@@ -1383,6 +1383,36 @@ mod tests {
     }
 
     #[test]
+    fn a_still_water_block_draws_one_upward_surface() {
+        let mut w = world();
+        let (mut d, mut r) = (HashSet::new(), Vec::new());
+        const SOURCE: u32 = 11;
+        let info = StateInfo {
+            flags: flags::LIQUID | flags::LIGHT_PASSES | (3 << flags::LAYER_SHIFT),
+            map_color: 0x4040FF,
+            tint: u32::MAX,
+            model: "fluid:minecraft:blocks/water_still".into(),
+        };
+        w.apply(Update::StateDef(SOURCE, info), &mut d, &mut r);
+        put(&mut w, IVec3::ZERO, &[(5, 5, 5, SOURCE), (5, 4, 5, STONE)]);
+        let mesh = w.mesh(IVec3::ZERO);
+        let quads: Vec<&[Vertex; 4]> = mesh.translucent.as_chunks::<4>().0.iter().collect();
+        let normal = |q: &[Vertex; 4]| {
+            let p = |i: usize| Vec3::from(q[i].pos);
+            (p(1) - p(0)).cross(p(2) - p(0)).normalize()
+        };
+        let up = quads.iter().filter(|q| normal(q).y > 0.9).count();
+        let down = quads.iter().filter(|q| normal(q).y < -0.9).count();
+        // Top + its reversed copy (shouldRenderSides), 4 sides drawn both ways, no underside on stone.
+        assert_eq!((up, down, quads.len()), (1, 1, 10));
+        // A lone source block: each corner averages its own column (level 0 weighs 10 + 1 at
+        // 1/9) with three air columns (1 each): 1 - (11/9 + 3) / 14, minus the 0.001 inset.
+        let top_y = quads.iter().find(|q| normal(q).y > 0.9).unwrap()[0].pos[1];
+        let expected = 5.0 + 1.0 - (11.0 / 9.0 + 3.0) / 14.0 - 0.001;
+        assert!((top_y - expected).abs() < 1e-4, "{top_y}");
+    }
+
+    #[test]
     fn overrides_replace_stored_states() {
         let mut w = world();
         put(&mut w, IVec3::ZERO, &[(0, 0, 0, STONE)]);
