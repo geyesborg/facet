@@ -171,7 +171,7 @@ public final class WorldFeed implements IWorldEventListener {
                 lerp(view.prevPosZ, view.posZ, t),
                 (float) lerp(view.prevRotationYaw, view.rotationYaw, t),
                 (float) lerp(view.prevRotationPitch, view.rotationPitch, t),
-                mc.gameSettings.fovSetting,
+                ((EntityRendererAccessor) mc.entityRenderer).rvGetFOVModifier(t, true),
                 mc.gameSettings.renderDistanceChunks * 16f,
                 renderer.getRvFogRed(), renderer.getRvFogGreen(), renderer.getRvFogBlue(),
                 renderer.getRvLightmapColors(),

@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.EntityRenderer;
 
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
+import org.spongepowered.asm.mixin.gen.Invoker;
 
 /**
  * Read-only view of vanilla's lightmap (the 16x16 sky x block colours it computes every frame,
@@ -29,5 +30,9 @@ public interface EntityRendererAccessor {
 
     @Accessor("fogColorBlue")
     float getRvFogBlue();
+
+    /** The effective vertical FOV the game renders with (speed, health and in-water modifiers applied). */
+    @Invoker("getFOVModifier")
+    float rvGetFOVModifier(float partialTicks, boolean useFOVSetting);
 
 }
