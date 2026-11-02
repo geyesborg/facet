@@ -52,6 +52,8 @@ pub const TAG_ASSET_ROOTS: u32 = 9;
 pub const TAG_OVERRIDES: u32 = 10;
 pub const TAG_BIOME: u32 = 11;
 pub const TAG_CHUNK_BIOMES: u32 = 12;
+/// `i32 cx, cy, cz; u32 n; (u32 cell, u32 rgb)[n]`: real colours for `TINT_CUSTOM` states.
+pub const TAG_TINTS: u32 = 13;
 
 /// Upper bound on state ids, so a corrupt record can't make the state table huge.
 pub const MAX_STATE_ID: u32 = 1 << 24;
@@ -162,6 +164,22 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
                     return Err(format!("{n} asset roots"));
                 }
                 Update::AssetRoots((0..n).map(|_| r.string()).collect::<Result<_, _>>()?)
+            }
+            TAG_TINTS => {
+                let pos = r.pos()?;
+                let n = r.u32()? as usize;
+                if n > SECTION_VOLUME {
+                    return Err(format!("section {pos}: {n} tints"));
+                }
+                let raw: Vec<u32> = r.u32s(n * 2)?.collect();
+                let mut cells = Vec::with_capacity(n);
+                for &[cell, rgb] in raw.as_chunks::<2>().0 {
+                    if cell as usize >= SECTION_VOLUME {
+                        return Err(format!("section {pos}: bad tint cell {cell}"));
+                    }
+                    cells.push((cell as u16, rgb & 0xFF_FFFF));
+                }
+                Update::Tints(pos, cells)
             }
             TAG_OVERRIDES => {
                 let pos = r.pos()?;

@@ -170,8 +170,12 @@ grass/dirt, water all textured and shaped, 120 fps, no unresolved models in vani
 ## Known limitations
 
 - No lighting/AO; translucent blocks drawn as cutout; no mipmaps (distant shimmer).
-- Biome tint: Java classifies each state's colour handler once with `TintProbe` (runs it against
-  a fake world whose only biome returns marker colours → grass / foliage / water / none), sends
+- Biome tint: Java classifies each state's colour handler once with `TintProbe`: it calls the
+  real handler with the real world at a real position and observes Forge's
+  `BiomeEvent.GetGrassColor/GetFoliageColor/GetWaterColor` (never changing them); biomes that
+  skip the events are caught by matching the result against `BiomeColorHelper` at that spot;
+  anything still unexplained that differs from the world-less answer is `TINT_CUSTOM`, whose
+  real per-block colours Java sends as tint records (only for those states). It also sends
   each chunk's biome id per column once and each biome's three colours once (at y=64, so swamp
   noise isn't modelled). Rust blends 3x3 columns like `BiomeColorHelper`. Handlers that aren't
   biome-based (redstone power, spruce/birch constants, stems) keep the fixed default tint, which

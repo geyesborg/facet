@@ -7,19 +7,30 @@ package com.geyesborg.rustvulkan;
 
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
-import net.minecraft.init.Blocks;
-import net.minecraft.tileentity.TileEntity;
-import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
-import net.minecraft.world.WorldType;
-import net.minecraft.world.biome.Biome;
+import net.minecraft.world.biome.BiomeColorHelper;
+import net.minecraftforge.event.terraingen.BiomeEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 
 /**
- * Finds out which biome colour a block's colour handler uses, once per state, without knowing
- * the handler: it runs the handler against a fake world whose only biome answers with marker
- * colours, then checks which marker came back. Rust then blends that colour from its own
- * per-column biome data, so tinting costs Java nothing per block.
+ * Finds out which biome colour a block's colour handler follows, once per state, using only the
+ * real world and Forge's public events. Rust then blends that colour from its own per-column
+ * biome data, so tinting costs Java nothing per block.
+ *
+ * <p>The real handler is called once at a real position (the same call the vanilla renderer
+ * makes), and the answer is read in this order:
+ * <ol>
+ *   <li>Forge's {@code BiomeEvent.GetGrassColor/GetFoliageColor/GetWaterColor}: biomes fire them
+ *       whenever their colour is computed, so whichever fired during the call names the colour.
+ *       Only observed; the colour is never changed.</li>
+ *   <li>Value match, for biomes that skip the events: the handler's result compared with
+ *       {@code BiomeColorHelper}'s grass/foliage/water colour at the same position.</li>
+ *   <li>Otherwise: a colour that is the same as the handler's world-less answer is a fixed tint;
+ *       one that differs depends on position in a way we can't model, so it is
+ *       {@link #CUSTOM}: Java evaluates the real handler for each such block (only those).</li>
+ * </ol>
  */
 final class TintProbe {
 
@@ -27,93 +38,90 @@ final class TintProbe {
     static final int GRASS = 1;
     static final int FOLIAGE = 2;
     static final int WATER = 3;
+    static final int CUSTOM = 4;
 
-    private static final int GRASS_MARK = 0x010203;
-    private static final int FOLIAGE_MARK = 0x040506;
-    private static final int WATER_MARK = 0x070809;
+    private static final int NO_COLOR = -1;
+    private static final TintProbe LISTENER = new TintProbe();
 
-    private static Biome probeBiome;
-    private static IBlockAccess probeWorld;
+    private boolean listening;
+    private boolean grass;
+    private boolean foliage;
+    private boolean water;
 
     private TintProbe() { }
 
-    /** Which biome colour {@code state}'s tint index 0 follows, or {@link #NONE}. */
-    static int classify(IBlockState state) {
+    /** The event listener; registered once on the Forge bus. */
+    static Object listener() {
+        return LISTENER;
+    }
+
+    /**
+     * Which biome colour {@code state}'s tint index 0 follows at {@code pos} in the real world.
+     * {@code fixedTint} is the handler's world-less answer ({@code -1} if none).
+     */
+    static int classify(IBlockState state, IBlockAccess world, BlockPos pos, int fixedTint) {
+        TintProbe p = LISTENER;
+        int color;
+        p.grass = p.foliage = p.water = false;
+        p.listening = true;
         try {
-            int color = Minecraft.getMinecraft().getBlockColors().colorMultiplier(state, world(), BlockPos.ORIGIN, 0) & 0xFFFFFF;
-            return switch (color) {
-                case GRASS_MARK -> GRASS;
-                case FOLIAGE_MARK -> FOLIAGE;
-                case WATER_MARK -> WATER;
-                default -> NONE;
-            };
+            color = Minecraft.getMinecraft().getBlockColors().colorMultiplier(state, world, pos, 0);
         } catch (RuntimeException e) {
-            // Handlers that need a real world (tile entities, specific blocks) don't follow a biome colour we can model.
             return NONE;
+        } finally {
+            p.listening = false;
+        }
+        if (color == NO_COLOR) {
+            return NONE;
+        }
+        // 1. Events (a handler reading several colours is rare; grass wins, then foliage, then water).
+        if (p.grass) {
+            return GRASS;
+        }
+        if (p.foliage) {
+            return FOLIAGE;
+        }
+        if (p.water) {
+            return WATER;
+        }
+        // 2. Value match for biomes that compute colours without firing the events.
+        int rgb = color & 0xFFFFFF;
+        try {
+            if (rgb == (BiomeColorHelper.getGrassColorAtPos(world, pos) & 0xFFFFFF)) {
+                return GRASS;
+            }
+            if (rgb == (BiomeColorHelper.getFoliageColorAtPos(world, pos) & 0xFFFFFF)) {
+                return FOLIAGE;
+            }
+            if (rgb == (BiomeColorHelper.getWaterColorAtPos(world, pos) & 0xFFFFFF)) {
+                return WATER;
+            }
+        } catch (RuntimeException ignored) {
+            // fall through to the fixed/custom decision
+        }
+        // 3. Fixed (same as without a world) or position-dependent in its own way.
+        return fixedTint != NO_COLOR && rgb == (fixedTint & 0xFFFFFF) ? NONE : CUSTOM;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onGrass(BiomeEvent.GetGrassColor event) {
+        if (listening) {
+            grass = true;
         }
     }
 
-    private static synchronized IBlockAccess world() {
-        if (probeWorld == null) {
-            probeBiome = new Biome(new Biome.BiomeProperties("rustvulkan tint probe")) {
-                @Override
-                public int getGrassColorAtPos(BlockPos pos) {
-                    return GRASS_MARK;
-                }
-
-                @Override
-                public int getFoliageColorAtPos(BlockPos pos) {
-                    return FOLIAGE_MARK;
-                }
-
-                @Override
-                public int getWaterColorMultiplier() {
-                    return WATER_MARK;
-                }
-            };
-            probeWorld = new IBlockAccess() {
-                @Override
-                public TileEntity getTileEntity(BlockPos pos) {
-                    return null;
-                }
-
-                @Override
-                public int getCombinedLight(BlockPos pos, int lightValue) {
-                    return 15 << 20 | 15 << 4;
-                }
-
-                @Override
-                public IBlockState getBlockState(BlockPos pos) {
-                    return Blocks.AIR.getDefaultState();
-                }
-
-                @Override
-                public boolean isAirBlock(BlockPos pos) {
-                    return true;
-                }
-
-                @Override
-                public Biome getBiome(BlockPos pos) {
-                    return probeBiome;
-                }
-
-                @Override
-                public int getStrongPower(BlockPos pos, EnumFacing direction) {
-                    return 0;
-                }
-
-                @Override
-                public WorldType getWorldType() {
-                    return WorldType.DEFAULT;
-                }
-
-                @Override
-                public boolean isSideSolid(BlockPos pos, EnumFacing side, boolean def) {
-                    return false;
-                }
-            };
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onFoliage(BiomeEvent.GetFoliageColor event) {
+        if (listening) {
+            foliage = true;
         }
-        return probeWorld;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onWater(BiomeEvent.GetWaterColor event) {
+        if (listening) {
+            water = true;
+        }
     }
 
 }

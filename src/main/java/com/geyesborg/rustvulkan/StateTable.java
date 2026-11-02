@@ -6,8 +6,10 @@
 package com.geyesborg.rustvulkan;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 
@@ -54,6 +56,8 @@ final class StateTable {
     static final int TINT_GRASS = 1 << 10;
     static final int TINT_FOLIAGE = 1 << 11;
     static final int TINT_WATER = 1 << 12;
+    /** Tint depends on position in a way Rust can't model: Java sends per-block colours. */
+    static final int TINT_CUSTOM = 1 << 13;
     private static final int NO_TINT = -1;
     /** {@code getActualState}: dev name and runtime (SRG) name. */
     private static final String[] ACTUAL_STATE_NAMES = {"getActualState", "func_176221_a"};
@@ -61,6 +65,7 @@ final class StateTable {
     private final Reference2IntOpenHashMap<IBlockState> ids = new Reference2IntOpenHashMap<>();
     private final Map<Block, Map<IBlockState, ModelResourceLocation>> models = new IdentityHashMap<>();
     private final Map<Class<?>, Boolean> actualState = new IdentityHashMap<>();
+    private final Set<IBlockState> custom = Collections.newSetFromMap(new IdentityHashMap<>());
     private int next = 1;
 
     StateTable() {
@@ -106,11 +111,16 @@ final class StateTable {
         ids.clear();
         models.clear();
         actualState.clear();
+        custom.clear();
         next = 1;
     }
 
-    /** The state's id, writing its definition into {@code feed} first if it is new. */
-    int id(IBlockState state, FeedBuffer feed, IBlockAccess world) {
+    /**
+     * The state's id, writing its definition into {@code feed} first if it is new. {@code pos}
+     * is a real position in a loaded chunk near where the state is used; the tint probe calls the
+     * block's colour handler there.
+     */
+    int id(IBlockState state, FeedBuffer feed, IBlockAccess world, BlockPos pos) {
         int id = ids.getInt(state);
         if (id >= 0) {
             return id;
@@ -118,13 +128,33 @@ final class StateTable {
         id = next++;
         ids.put(state, id);
         byte[] model = modelLocation(state).getBytes(StandardCharsets.UTF_8);
+        int tint = tint(state);
+        int flags = flags(state, world) | tintFlags(TintProbe.classify(state, world, pos, tint));
+        if ((flags & TINT_CUSTOM) != 0) {
+            custom.add(state);
+        }
         feed.begin(FeedBuffer.TAG_STATE_DEF, 24L + model.length)
                 .putInt(id)
-                .putInt(flags(state, world))
+                .putInt(flags)
                 .putInt(mapColor(state, world))
-                .putInt(tint(state))
+                .putInt(tint)
                 .putString(model);
         return id;
+    }
+
+    /** Whether the state's tint is evaluated per block by Java ({@link TintProbe#CUSTOM}). */
+    boolean customTint(IBlockState state) {
+        return custom.contains(state);
+    }
+
+    private static int tintFlags(int kind) {
+        return switch (kind) {
+            case TintProbe.GRASS -> TINT_GRASS;
+            case TintProbe.FOLIAGE -> TINT_FOLIAGE;
+            case TintProbe.WATER -> TINT_WATER;
+            case TintProbe.CUSTOM -> TINT_CUSTOM;
+            default -> 0;
+        };
     }
 
     private static int flags(IBlockState state, IBlockAccess world) {
@@ -152,12 +182,6 @@ final class StateTable {
         switch (state.getBlock().getOffsetType()) {
             case XZ -> flags |= OFFSET_XZ;
             case XYZ -> flags |= OFFSET_XYZ;
-            default -> { }
-        }
-        switch (TintProbe.classify(state)) {
-            case TintProbe.GRASS -> flags |= TINT_GRASS;
-            case TintProbe.FOLIAGE -> flags |= TINT_FOLIAGE;
-            case TintProbe.WATER -> flags |= TINT_WATER;
             default -> { }
         }
         return flags | state.getBlock().getRenderLayer().ordinal() << LAYER_SHIFT;

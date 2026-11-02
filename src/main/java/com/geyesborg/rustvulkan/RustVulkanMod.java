@@ -21,6 +21,7 @@ public class RustVulkanMod {
     public void preInit(FMLPreInitializationEvent event) {
         if (event.getSide().isClient() && NativeRender.load()) {
             MinecraftForge.EVENT_BUS.register(new WorldFeed());
+            MinecraftForge.EVENT_BUS.register(TintProbe.listener());
         }
     }
 

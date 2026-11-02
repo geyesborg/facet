@@ -47,6 +47,8 @@ pub mod flags {
     pub const TINT_GRASS: u32 = 1 << 10;
     pub const TINT_FOLIAGE: u32 = 1 << 11;
     pub const TINT_WATER: u32 = 1 << 12;
+    /// Tint varies by position in a way only Java knows; per-block colours arrive as tint records.
+    pub const TINT_CUSTOM: u32 = 1 << 13;
 }
 
 /// Which biome colour a state's tinted quads use: index into a biome's `[grass, foliage, water]`.
@@ -284,6 +286,8 @@ pub struct World {
     columns: HashMap<(i32, i32), Box<[u32; 256]>>,
     /// `[grass, foliage, water]` per biome id, `0xRRGGBB`.
     biomes: HashMap<u32, [u32; 3]>,
+    /// Real per-block colours of `TINT_CUSTOM` states, per section and cell.
+    tints: HashMap<IVec3, HashMap<u16, u32>>,
     states: Vec<StateInfo>,
     /// Parallel to `states`: what each state draws, `None` for nothing.
     renders: Vec<Option<Render>>,
@@ -301,6 +305,7 @@ impl Default for World {
             sections: HashMap::new(),
             columns: HashMap::new(),
             biomes: HashMap::new(),
+            tints: HashMap::new(),
             states: Vec::new(),
             renders: Vec::new(),
             asset_roots: Vec::new(),
@@ -318,6 +323,8 @@ impl World {
     pub fn apply(&mut self, update: Update, dirty: &mut HashSet<IVec3>, removed: &mut Vec<IVec3>) {
         match update {
             Update::Section(pos, blocks) => {
+                // A full resend carries its own tint records.
+                self.tints.remove(&pos);
                 if matches!(blocks, Blocks::Uniform(0)) {
                     if self.sections.remove(&pos).is_some() {
                         mark_with_neighbours(pos, dirty);
@@ -349,6 +356,10 @@ impl World {
                     dirty.insert(pos);
                 }
             }
+            Update::Tints(pos, cells) => {
+                self.tints.entry(pos).or_default().extend(cells);
+                dirty.insert(pos);
+            }
             Update::Biome(id, colors) => {
                 self.biomes.insert(id, colors);
             }
@@ -361,6 +372,7 @@ impl World {
             }
             Update::UnloadChunk(cx, cz) => {
                 self.columns.remove(&(cx, cz));
+                self.tints.retain(|p, _| p.x != cx || p.z != cz);
                 let gone: Vec<IVec3> = self.sections.keys().filter(|p| p.x == cx && p.z == cz).copied().collect();
                 for pos in gone {
                     self.sections.remove(&pos);
@@ -391,6 +403,7 @@ impl World {
                 self.sections.clear();
                 self.columns.clear();
                 self.biomes.clear();
+                self.tints.clear();
                 self.states.clear();
                 self.renders.clear();
                 dirty.clear();
@@ -530,6 +543,7 @@ impl World {
             return mesh;
         }
         let tints = self.section_tints(pos, palette);
+        let custom = self.tints.get(&pos);
         for y in 0..16 {
             for z in 0..16 {
                 for x in 0..16 {
@@ -541,10 +555,14 @@ impl World {
                     let state = self.state(id);
                     let origin = here.as_vec3() + state.offset(pos * 16 + here);
                     let cutout = state.cutout();
-                    let tint = biome_tint(state.flags)
-                        .and_then(|kind| tints[kind].as_ref())
-                        .and_then(|grid| grid[(z * 16 + x) as usize])
-                        .unwrap_or(render.tint);
+                    let tint = if state.flags & flags::TINT_CUSTOM != 0 {
+                        custom.and_then(|c| c.get(&(index(x, y, z) as u16))).copied()
+                    } else {
+                        biome_tint(state.flags)
+                            .and_then(|kind| tints[kind].as_ref())
+                            .and_then(|grid| grid[(z * 16 + x) as usize])
+                    }
+                    .unwrap_or(render.tint);
                     for quad in &render.model.quads {
                         if let Some(dir) = quad.cull {
                             let n = here + dir.offset();
@@ -722,6 +740,25 @@ mod tests {
         assert_eq!(w.biome_color(8, 8, 0), Some(0x000000), "inside one biome");
         // (0, 0): 4 loaded neighbours (the rest are in unloaded chunks), one of them biome 2.
         assert_eq!(w.biome_color(0, 0, 0), Some(0x242424));
+    }
+
+    #[test]
+    fn custom_tints_use_java_colours_and_reset_on_resend() {
+        let mut w = world();
+        let (mut d, mut r) = (HashSet::new(), Vec::new());
+        const ODD: u32 = 9;
+        let info = StateInfo {
+            flags: flags::OPAQUE | flags::FULL_CUBE | flags::COLLIDES | flags::TINT_CUSTOM,
+            map_color: 0x7FB238,
+            tint: 0x112233,
+            model: String::new(),
+        };
+        w.apply(Update::StateDef(ODD, info), &mut d, &mut r);
+        put(&mut w, IVec3::ZERO, &[(0, 0, 0, ODD)]);
+        w.apply(Update::Tints(IVec3::ZERO, vec![(0, 0xFF0000)]), &mut d, &mut r);
+        assert_eq!(w.tints[&IVec3::ZERO][&0], 0xFF0000);
+        put(&mut w, IVec3::ZERO, &[(0, 0, 0, ODD)]);
+        assert!(!w.tints.contains_key(&IVec3::ZERO), "a full resend drops stale tints");
     }
 
     #[test]

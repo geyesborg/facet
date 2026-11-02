@@ -210,6 +210,7 @@ public final class WorldFeed implements IWorldEventListener {
             queueChunkBiomes(chunk);
         }
         sent.add(key(cx, cy, cz));
+        BlockPos origin = new BlockPos(cx << 4, cy << 4, cz << 4);
         ExtendedBlockStorage storage = chunk.getBlockStorageArray()[cy];
         if (storage == Chunk.NULL_BLOCK_STORAGE || storage.isEmpty()) {
             feed.begin(FeedBuffer.TAG_CLEAR_SECTION, 16).putInt(cx).putInt(cy).putInt(cz);
@@ -228,7 +229,7 @@ public final class WorldFeed implements IWorldEventListener {
                 queueDirect(cx, cy, cz, container);
                 return;
             }
-            int id = states.id(only, feed, world);
+            int id = states.id(only, feed, world, origin);
             feed.begin(FeedBuffer.TAG_UNIFORM_SECTION, 20).putInt(cx).putInt(cy).putInt(cz).putInt(id);
             return;
         }
@@ -238,8 +239,10 @@ public final class WorldFeed implements IWorldEventListener {
         }
         int size = 0;
         boolean neighbourDependent = false;
+        boolean customTints = false;
         for (IBlockState state; size < paletteScratch.length && (state = palette.getBlockState(size)) != null; size++) {
-            paletteScratch[size] = states.id(state, feed, world);
+            paletteScratch[size] = states.id(state, feed, world, origin);
+            customTints |= states.customTint(state);
             neighbourDependent |= states.hasActualState(state.getBlock());
         }
         long[] longs = packedIndices.getBackingLongArray();
@@ -249,6 +252,43 @@ public final class WorldFeed implements IWorldEventListener {
                 .putInt(longs.length).putLongs(longs);
         if (neighbourDependent) {
             queueOverrides(cx, cy, cz, container);
+        }
+        if (customTints || neighbourDependent) {
+            queueTints(cx, cy, cz, container);
+        }
+    }
+
+    /**
+     * Real per-block colours for states whose tint depends on position in a way Rust can't
+     * model ({@link TintProbe#CUSTOM}); nothing is evaluated for other states.
+     */
+    private void queueTints(int cx, int cy, int cz, BlockStateContainer container) {
+        int count = 0;
+        int i = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++, i++) {
+                    cursor.setPos((cx << 4) + x, (cy << 4) + y, (cz << 4) + z);
+                    IBlockState drawn = states.actual(container.get(x, y, z), world, cursor);
+                    if (states.customTint(drawn)) {
+                        overrideScratch[count * 2] = i;
+                        overrideScratch[count * 2 + 1] = realTint(drawn, cursor);
+                        count++;
+                    }
+                }
+            }
+        }
+        if (count > 0) {
+            feed.begin(FeedBuffer.TAG_TINTS, 20L + 8L * count).putInt(cx).putInt(cy).putInt(cz).putInt(count)
+                    .putInts(overrideScratch, count * 2);
+        }
+    }
+
+    private int realTint(IBlockState state, BlockPos pos) {
+        try {
+            return Minecraft.getMinecraft().getBlockColors().colorMultiplier(state, world, pos, 0) & 0xFFFFFF;
+        } catch (RuntimeException e) {
+            return 0xFFFFFF;
         }
     }
 
@@ -293,7 +333,7 @@ public final class WorldFeed implements IWorldEventListener {
                     IBlockState actual = states.actual(stored, world, cursor);
                     if (actual != stored) {
                         overrideScratch[count * 2] = i;
-                        overrideScratch[count * 2 + 1] = states.id(actual, feed, world);
+                        overrideScratch[count * 2 + 1] = states.id(actual, feed, world, cursor);
                         count++;
                     }
                 }
@@ -312,12 +352,13 @@ public final class WorldFeed implements IWorldEventListener {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     cursor.setPos((cx << 4) + x, (cy << 4) + y, (cz << 4) + z);
-                    blockScratch[i++] = states.id(states.actual(container.get(x, y, z), world, cursor), feed, world);
+                    blockScratch[i++] = states.id(states.actual(container.get(x, y, z), world, cursor), feed, world, cursor);
                 }
             }
         }
         feed.begin(FeedBuffer.TAG_DIRECT_SECTION, 16L + 4L * SECTION_VOLUME).putInt(cx).putInt(cy).putInt(cz)
                 .putInts(blockScratch, SECTION_VOLUME);
+        queueTints(cx, cy, cz, container);
     }
 
     private void markSections(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
@@ -372,8 +413,14 @@ public final class WorldFeed implements IWorldEventListener {
             return;
         }
         // Rust remeshes the section and any neighbour the block touches; unchanged ids are no-ops there.
-        int id = states.id(states.actual(stored, world, pos), feed, world);
+        IBlockState actual = states.actual(stored, world, pos);
+        int id = states.id(actual, feed, world, pos);
         feed.begin(FeedBuffer.TAG_SET_BLOCK, 20).putInt(pos.getX()).putInt(pos.getY()).putInt(pos.getZ()).putInt(id);
+        if (states.customTint(actual)) {
+            int cell = ((pos.getY() & 15) * 16 + (pos.getZ() & 15)) * 16 + (pos.getX() & 15);
+            feed.begin(FeedBuffer.TAG_TINTS, 28).putInt(pos.getX() >> 4).putInt(pos.getY() >> 4).putInt(pos.getZ() >> 4)
+                    .putInt(1).putInt(cell).putInt(realTint(actual, pos));
+        }
     }
 
     @Override
