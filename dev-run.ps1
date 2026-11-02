@@ -9,7 +9,11 @@ $env:GRADLE_OPTS = '--enable-native-access=ALL-UNNAMED'
 Set-Location $PSScriptRoot
 .\gradlew.bat reobfJar --console=plain -q
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-$jar = 'build\libs\rustvulkan-0.0.1-dev.1.local.dirty.jar'
+# The version (and so the file name) changes with every commit; take the jar this build produced.
+$jar = Get-ChildItem 'build\libs\rustvulkan-*.jar' |
+    Where-Object { $_.Name -notmatch '-(mcp|sources|javadoc)\.jar$' } |
+    Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName
+Write-Host "deploying $(Split-Path $jar -Leaf)"
 $instances = @{
     'stock'    = '1.12.2 Cleanroom-Rust-Vulkan Mod'
     'wide-ids' = '1.12.2 Rust-Vulkan wide-ids'

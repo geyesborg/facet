@@ -23,8 +23,6 @@ use std::sync::{Mutex, MutexGuard};
 
 use glam::{DVec3, IVec3};
 
-use world::SECTION_VOLUME;
-
 /// Any export: a panic was caught.
 const ERR_PANIC: i32 = -1;
 /// `rv_init`: the render thread could not be spawned.
@@ -44,10 +42,16 @@ pub struct Camera {
 }
 
 /// One world-mirror change, applied by the render thread in order.
+#[derive(Debug)]
 pub enum Update {
-    Section(IVec3, Box<[u32; SECTION_VOLUME]>),
-    ClearSection(IVec3),
+    /// Replaces a section; `Blocks::Uniform(0)` clears it.
+    Section(IVec3, world::Blocks),
+    /// Block coordinates, state id.
+    SetBlock(IVec3, u32),
     UnloadChunk(i32, i32),
+    StateDef(u32, world::StateInfo),
+    /// Jars/folders to read models and textures from, highest priority first.
+    AssetRoots(Vec<String>),
     Reset,
 }
 

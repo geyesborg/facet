@@ -20,7 +20,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::camera::CAMERA;
 use crate::world::{Vertex, World};
-use crate::{BATCHES, Camera, SHUTDOWN, lock, protocol, set_error};
+use crate::{BATCHES, Camera, SHUTDOWN, Update, lock, protocol, set_error};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Linear-space sky colour; also the fog colour.
@@ -29,6 +29,7 @@ const SKY: [f32; 3] = [0.36, 0.55, 1.0];
 const MESH_BUDGET: Duration = Duration::from_millis(6);
 /// Radius of a section's bounding sphere (half the diagonal of a 16³ cube).
 const SECTION_RADIUS: f32 = 13.86;
+const FEED_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 const SHADER: &str = r#"
 struct Globals {
@@ -99,6 +100,32 @@ struct Stats {
     since: Option<Instant>,
     frames: u32,
     drawn: usize,
+    feed: FeedCounts,
+    feed_logged: Option<Instant>,
+}
+
+/// Records received since the last feed log line.
+#[derive(Default, PartialEq)]
+struct FeedCounts {
+    sections: u32,
+    set_blocks: u32,
+    states: u32,
+    unloads: u32,
+    resets: u32,
+    asset_roots: usize,
+}
+
+impl FeedCounts {
+    fn count(&mut self, update: &Update) {
+        match update {
+            Update::Section(..) => self.sections += 1,
+            Update::SetBlock(..) => self.set_blocks += 1,
+            Update::StateDef(..) => self.states += 1,
+            Update::UnloadChunk(..) => self.unloads += 1,
+            Update::Reset => self.resets += 1,
+            Update::AssetRoots(roots) => self.asset_roots = roots.len(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -195,6 +222,10 @@ impl App {
             match protocol::decode(&batch) {
                 Ok(updates) => {
                     for update in updates {
+                        if let Update::AssetRoots(roots) = &update {
+                            log::info!(target: "rustvulkan", "asset roots: {roots:?}");
+                        }
+                        self.stats.feed.count(&update);
                         self.world.apply(update, &mut self.dirty, &mut removed);
                     }
                 }
@@ -254,6 +285,17 @@ impl App {
             }
             self.stats.since = Some(now);
             self.stats.frames = 0;
+        }
+        let logged = *self.stats.feed_logged.get_or_insert(now);
+        if now - logged >= FEED_LOG_INTERVAL && self.stats.feed != FeedCounts::default() {
+            let f = std::mem::take(&mut self.stats.feed);
+            let (sections, states, bytes) = self.world.stats();
+            log::info!(
+                target: "rustvulkan",
+                "feed: +{} sections, +{} set-blocks, +{} states, +{} unloads, {} resets | mirror: {sections} sections ({} KiB), {states} states, {} meshes",
+                f.sections, f.set_blocks, f.states, f.unloads, f.resets, bytes / 1024, self.meshes.len()
+            );
+            self.stats.feed_logged = Some(now);
         }
     }
 }

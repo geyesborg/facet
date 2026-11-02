@@ -1,23 +1,30 @@
-//! Wire format of the Java → Rust world feed.
+//! Wire format of the Java → Rust world feed (v2).
 //!
 //! Java appends records to one off-heap buffer and hands it over with a single
 //! `rv_submit` call per tick; the FFI call only copies the bytes, decoding happens here on
-//! the render thread. Everything is little-endian, packed, no alignment.
+//! the render thread. Everything is little-endian, packed, no alignment. Strings are
+//! `u32 length` + UTF-8 bytes.
 //!
 //! | tag | record | payload |
 //! |-----|--------|---------|
 //! | 1 | palette section | `i32 cx, cy, cz; u32 bits; u32 n; u32 palette[n]; u32 m; u64 longs[m]` |
-//! | 2 | direct section | `i32 cx, cy, cz; u32 blocks[4096]` |
+//! | 2 | direct section | `i32 cx, cy, cz; u32 ids[4096]` |
 //! | 3 | clear section | `i32 cx, cy, cz` |
 //! | 4 | unload chunk | `i32 cx, cz` |
 //! | 5 | reset world | — |
-//! | 6 | uniform section | `i32 cx, cy, cz; u32 block` |
+//! | 6 | uniform section | `i32 cx, cy, cz; u32 id` |
+//! | 7 | state definition | `u32 id; u32 flags; u32 map_color; u32 tint; string model` |
+//! | 8 | set block | `i32 x, y, z` (block coordinates); `u32 id` |
+//! | 9 | asset roots | `u32 n; string path[n]`, highest priority first |
+//!
+//! Block values everywhere are **state ids**: Java numbers block states densely per world
+//! (1, 2, 3, ... in order of first use; 0 means nothing) and defines each id with a state
+//! definition record before the first record that uses it. A reset forgets all ids.
 //!
 //! A palette section is the game's own storage, sent as-is: `longs` is the `BitArray`
-//! backing array, each entry indexes `palette`, whose values are packed blocks (see
-//! `world.rs`). Block order is `(y * 16 + z) * 16 + x`, the same as
-//! `BlockStateContainer.getIndex`. Two `BitArray` layouts exist and are told apart by the
-//! long count:
+//! backing array, each entry indexes `palette`. Block order is `(y * 16 + z) * 16 + x`, the
+//! same as `BlockStateContainer.getIndex`. Two `BitArray` layouts exist and are told apart
+//! by the long count:
 //! - vanilla 1.12: entries may straddle two longs (`ceil(4096 * bits / 64)` longs);
 //! - 1.16+, and Cleanroom with wide IDs: entries never straddle, `64 / bits` per long
 //!   (`ceil(4096 / (64 / bits))` longs).
@@ -28,7 +35,7 @@
 use glam::IVec3;
 
 use crate::Update;
-use crate::world::SECTION_VOLUME;
+use crate::world::{Blocks, SECTION_VOLUME, StateInfo};
 
 pub const TAG_PALETTE_SECTION: u32 = 1;
 pub const TAG_DIRECT_SECTION: u32 = 2;
@@ -36,6 +43,13 @@ pub const TAG_CLEAR_SECTION: u32 = 3;
 pub const TAG_UNLOAD_CHUNK: u32 = 4;
 pub const TAG_RESET: u32 = 5;
 pub const TAG_UNIFORM_SECTION: u32 = 6;
+pub const TAG_STATE_DEF: u32 = 7;
+pub const TAG_SET_BLOCK: u32 = 8;
+pub const TAG_ASSET_ROOTS: u32 = 9;
+
+/// Upper bound on state ids, so a corrupt record can't make the state table huge.
+pub const MAX_STATE_ID: u32 = 1 << 24;
+const MAX_STRING: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Layout {
@@ -75,8 +89,24 @@ impl<'a> Reader<'a> {
         Ok(self.u32()? as i32)
     }
 
-    fn section_pos(&mut self) -> Result<IVec3, String> {
+    fn pos(&mut self) -> Result<IVec3, String> {
         Ok(IVec3::new(self.i32()?, self.i32()?, self.i32()?))
+    }
+
+    fn id(&mut self) -> Result<u32, String> {
+        let id = self.u32()?;
+        if id >= MAX_STATE_ID {
+            return Err(format!("state id {id} out of range"));
+        }
+        Ok(id)
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        let len = self.u32()? as usize;
+        if len > MAX_STRING {
+            return Err(format!("string of {len} bytes"));
+        }
+        String::from_utf8(self.take(len)?.to_vec()).map_err(|e| format!("bad UTF-8: {e}"))
     }
 
     fn u32s(&mut self, n: usize) -> Result<impl Iterator<Item = u32> + 'a, String> {
@@ -96,53 +126,37 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
     let mut updates = Vec::new();
     while r.at < bytes.len() {
         let update = match r.u32()? {
-            TAG_PALETTE_SECTION => {
-                let pos = r.section_pos()?;
-                let bits = r.u32()?;
-                if !(1..=32).contains(&bits) {
-                    return Err(format!("section {pos}: bad bits per entry {bits}"));
-                }
-                let palette_len = r.u32()? as usize;
-                if palette_len > SECTION_VOLUME {
-                    return Err(format!("section {pos}: palette of {palette_len} entries"));
-                }
-                let palette: Vec<u32> = r.u32s(palette_len)?.collect();
-                let long_count = r.u32()? as usize;
-                let width = bits as usize;
-                let layout = if long_count == padded_longs(width) {
-                    Layout::Padded
-                } else if long_count == straddling_longs(width) {
-                    Layout::Straddling
-                } else {
-                    return Err(format!(
-                        "section {pos}: {long_count} longs fit neither layout for {bits} bits ({} or {})",
-                        straddling_longs(width),
-                        padded_longs(width)
-                    ));
-                };
-                let longs: Vec<u64> = r.u64s(long_count)?.collect();
-                Update::Section(pos, unpack(&longs, bits, &palette, layout))
-            }
-            TAG_UNIFORM_SECTION => {
-                let pos = r.section_pos()?;
-                let block = r.u32()?;
-                if block == 0 {
-                    Update::ClearSection(pos)
-                } else {
-                    Update::Section(pos, Box::new([block; SECTION_VOLUME]))
-                }
-            }
+            TAG_PALETTE_SECTION => palette_section(&mut r)?,
+            TAG_UNIFORM_SECTION => Update::Section(r.pos()?, Blocks::Uniform(r.id()?)),
             TAG_DIRECT_SECTION => {
-                let pos = r.section_pos()?;
-                let mut blocks = Box::new([0u32; SECTION_VOLUME]);
-                for (dst, src) in blocks.iter_mut().zip(r.u32s(SECTION_VOLUME)?) {
-                    *dst = src;
+                let pos = r.pos()?;
+                let ids: Vec<u32> = r.u32s(SECTION_VOLUME)?.collect();
+                if ids.iter().any(|&id| id >= MAX_STATE_ID) {
+                    return Err(format!("section {pos}: state id out of range"));
                 }
-                Update::Section(pos, blocks)
+                Update::Section(pos, Blocks::from_ids(&ids))
             }
-            TAG_CLEAR_SECTION => Update::ClearSection(r.section_pos()?),
+            TAG_CLEAR_SECTION => Update::Section(r.pos()?, Blocks::Uniform(0)),
             TAG_UNLOAD_CHUNK => Update::UnloadChunk(r.i32()?, r.i32()?),
             TAG_RESET => Update::Reset,
+            TAG_STATE_DEF => {
+                let id = r.id()?;
+                let info = StateInfo {
+                    flags: r.u32()?,
+                    map_color: r.u32()?,
+                    tint: r.u32()?,
+                    model: r.string()?,
+                };
+                Update::StateDef(id, info)
+            }
+            TAG_SET_BLOCK => Update::SetBlock(r.pos()?, r.id()?),
+            TAG_ASSET_ROOTS => {
+                let n = r.u32()? as usize;
+                if n > 4096 {
+                    return Err(format!("{n} asset roots"));
+                }
+                Update::AssetRoots((0..n).map(|_| r.string()).collect::<Result<_, _>>()?)
+            }
             tag => return Err(format!("unknown record tag {tag} at byte {}", r.at - 4)),
         };
         updates.push(update);
@@ -150,29 +164,56 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
     Ok(updates)
 }
 
-/// Expands a `BitArray` through its palette. Mirrors `BitArray.getAt` for either layout;
-/// out-of-range palette indices decode as "nothing".
-fn unpack(longs: &[u64], bits: u32, palette: &[u32], layout: Layout) -> Box<[u32; SECTION_VOLUME]> {
-    let bits = bits as usize;
-    let mask = (1u64 << bits) - 1;
-    let per_long = 64 / bits;
-    let mut blocks = Box::new([0u32; SECTION_VOLUME]);
-    for (i, block) in blocks.iter_mut().enumerate() {
-        let raw = match layout {
-            Layout::Padded => longs[i / per_long] >> (i % per_long * bits),
-            Layout::Straddling => {
-                let bit = i * bits;
-                let (start, end, offset) = (bit / 64, ((i + 1) * bits - 1) / 64, bit % 64);
-                if start == end {
-                    longs[start] >> offset
-                } else {
-                    longs[start] >> offset | longs[end] << (64 - offset)
-                }
-            }
-        };
-        *block = palette.get((raw & mask) as usize).copied().unwrap_or(0);
+fn palette_section(r: &mut Reader) -> Result<Update, String> {
+    let pos = r.pos()?;
+    let bits = r.u32()?;
+    if !(1..=32).contains(&bits) {
+        return Err(format!("section {pos}: bad bits per entry {bits}"));
     }
-    blocks
+    let palette_len = r.u32()? as usize;
+    if palette_len > SECTION_VOLUME {
+        return Err(format!("section {pos}: palette of {palette_len} entries"));
+    }
+    let palette: Vec<u32> = r.u32s(palette_len)?.collect();
+    if palette.iter().any(|&id| id >= MAX_STATE_ID) {
+        return Err(format!("section {pos}: state id out of range"));
+    }
+    let long_count = r.u32()? as usize;
+    let width = bits as usize;
+    let layout = if long_count == padded_longs(width) {
+        Layout::Padded
+    } else if long_count == straddling_longs(width) {
+        Layout::Straddling
+    } else {
+        return Err(format!(
+            "section {pos}: {long_count} longs fit neither layout for {bits} bits ({} or {})",
+            straddling_longs(width),
+            padded_longs(width)
+        ));
+    };
+    let longs: Vec<u64> = r.u64s(long_count)?.collect();
+    Ok(Update::Section(pos, Blocks::from_palette(palette, |i| bit_array_get(&longs, width, layout, i))))
+}
+
+/// `BitArray.getAt` for either layout.
+fn bit_array_get(longs: &[u64], bits: usize, layout: Layout, i: usize) -> usize {
+    let mask = (1u64 << bits) - 1;
+    let raw = match layout {
+        Layout::Padded => {
+            let per_long = 64 / bits;
+            longs[i / per_long] >> (i % per_long * bits)
+        }
+        Layout::Straddling => {
+            let bit = i * bits;
+            let (start, end, offset) = (bit / 64, ((i + 1) * bits - 1) / 64, bit % 64);
+            if start == end {
+                longs[start] >> offset
+            } else {
+                longs[start] >> offset | longs[end] << (64 - offset)
+            }
+        }
+    };
+    (raw & mask) as usize
 }
 
 #[cfg(test)]
@@ -209,50 +250,61 @@ mod tests {
         longs
     }
 
-    fn palette_record(pos: IVec3, bits: u32, palette: &[u32], longs: &[u64]) -> Vec<u8> {
-        let mut out = Vec::new();
-        for v in [TAG_PALETTE_SECTION, pos.x as u32, pos.y as u32, pos.z as u32, bits, palette.len() as u32] {
-            out.extend_from_slice(&v.to_le_bytes());
+    #[derive(Default)]
+    struct Out(Vec<u8>);
+
+    impl Out {
+        fn u32s(mut self, values: &[u32]) -> Self {
+            values.iter().for_each(|v| self.0.extend_from_slice(&v.to_le_bytes()));
+            self
         }
-        palette.iter().for_each(|p| out.extend_from_slice(&p.to_le_bytes()));
-        out.extend_from_slice(&(longs.len() as u32).to_le_bytes());
+
+        fn string(mut self, s: &str) -> Self {
+            self = self.u32s(&[s.len() as u32]);
+            self.0.extend_from_slice(s.as_bytes());
+            self
+        }
+    }
+
+    fn palette_record(pos: IVec3, bits: u32, palette: &[u32], longs: &[u64]) -> Vec<u8> {
+        let mut out = Out::default()
+            .u32s(&[TAG_PALETTE_SECTION, pos.x as u32, pos.y as u32, pos.z as u32, bits, palette.len() as u32])
+            .u32s(palette)
+            .u32s(&[longs.len() as u32])
+            .0;
         longs.iter().for_each(|l| out.extend_from_slice(&l.to_le_bytes()));
         out
     }
 
-    fn only_section(updates: Vec<Update>) -> (IVec3, Box<[u32; SECTION_VOLUME]>) {
+    fn only_section(updates: Vec<Update>) -> (IVec3, Blocks) {
         match updates.into_iter().next() {
             Some(Update::Section(pos, blocks)) => (pos, blocks),
             _ => panic!("expected one section"),
         }
     }
 
-    #[test]
-    fn palette_sections_roundtrip_for_every_bit_width() {
-        // 5, 6, 7, 9, 13 bits make entries straddle longs; 4 and 8 don't.
-        for bits in [4u32, 5, 6, 7, 8, 9, 13] {
-            let palette: Vec<u32> = (0..(1u32 << bits).min(300)).map(|i| 0x0100_0000 | i).collect();
+    fn check_roundtrip(encode: fn(&[u32], usize) -> Vec<u64>, widths: &[u32]) {
+        for &bits in widths {
+            let palette: Vec<u32> = (0..(1u32 << bits).min(300)).map(|i| 100 + i).collect();
             let indices: Vec<u32> = (0..SECTION_VOLUME as u32).map(|i| (i * 7 + i / 13) % palette.len() as u32).collect();
-            let bytes = palette_record(IVec3::new(-3, 4, 1_000_000), bits, &palette, &mc_bit_array(&indices, bits as usize));
+            let bytes = palette_record(IVec3::new(-3, 4, 1_000_000), bits, &palette, &encode(&indices, bits as usize));
             let (pos, blocks) = only_section(decode(&bytes).unwrap());
             assert_eq!(pos, IVec3::new(-3, 4, 1_000_000));
             for (i, &index) in indices.iter().enumerate() {
-                assert_eq!(blocks[i], palette[index as usize], "bits {bits}, block {i}");
+                assert_eq!(blocks.get(i), palette[index as usize], "bits {bits}, block {i}");
             }
         }
     }
 
     #[test]
+    fn straddling_layout_roundtrips_for_every_bit_width() {
+        // 5, 6, 7, 9, 13 bits make entries straddle longs; 4 and 8 don't.
+        check_roundtrip(mc_bit_array, &[4, 5, 6, 7, 8, 9, 13]);
+    }
+
+    #[test]
     fn padded_layout_roundtrips_for_every_bit_width() {
-        for bits in [4u32, 5, 6, 7, 8, 9, 13, 21] {
-            let palette: Vec<u32> = (0..(1u32 << bits).min(300)).map(|i| 0x0100_0000 | i).collect();
-            let indices: Vec<u32> = (0..SECTION_VOLUME as u32).map(|i| (i * 11 + i / 7) % palette.len() as u32).collect();
-            let bytes = palette_record(IVec3::new(2, 15, -9), bits, &palette, &padded_bit_array(&indices, bits as usize));
-            let (_, blocks) = only_section(decode(&bytes).unwrap());
-            for (i, &index) in indices.iter().enumerate() {
-                assert_eq!(blocks[i], palette[index as usize], "bits {bits}, block {i}");
-            }
-        }
+        check_roundtrip(padded_bit_array, &[4, 5, 6, 7, 8, 9, 13, 21]);
     }
 
     #[test]
@@ -264,42 +316,45 @@ mod tests {
     }
 
     #[test]
-    fn uniform_sections() {
-        let mut bytes = Vec::new();
-        for v in [TAG_UNIFORM_SECTION, 1, 2, 3, 0x0300_0042, TAG_UNIFORM_SECTION, 4, 5, 6, 0] {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        let updates = decode(&bytes).unwrap();
-        assert!(matches!(&updates[0], Update::Section(p, b) if *p == IVec3::new(1, 2, 3) && b.iter().all(|&v| v == 0x0300_0042)));
-        assert!(matches!(updates[1], Update::ClearSection(p) if p == IVec3::new(4, 5, 6)));
-    }
-
-    #[test]
     fn indices_past_the_palette_decode_as_nothing() {
-        let indices = vec![3u32; SECTION_VOLUME];
-        let bytes = palette_record(IVec3::ZERO, 4, &[0x0100_0001, 0x0100_0002], &mc_bit_array(&indices, 4));
+        let mut indices = vec![3u32; SECTION_VOLUME];
+        indices[0] = 1;
+        let bytes = palette_record(IVec3::ZERO, 4, &[11, 12], &mc_bit_array(&indices, 4));
         let (_, blocks) = only_section(decode(&bytes).unwrap());
-        assert!(blocks.iter().all(|&b| b == 0));
+        assert_eq!(blocks.get(0), 12);
+        assert!((1..SECTION_VOLUME).all(|i| blocks.get(i) == 0));
     }
 
     #[test]
-    fn mixed_records_keep_order() {
-        let mut bytes = Vec::new();
-        for v in [TAG_CLEAR_SECTION, 1, 2, 3, TAG_UNLOAD_CHUNK, (-5i32) as u32, 6, TAG_RESET] {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        bytes.extend_from_slice(&TAG_DIRECT_SECTION.to_le_bytes());
-        for v in [7u32, 0, 8] {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-        for i in 0..SECTION_VOLUME as u32 {
-            bytes.extend_from_slice(&i.to_le_bytes());
-        }
+    fn records_decode_in_order() {
+        let bytes = Out::default()
+            .u32s(&[TAG_STATE_DEF, 7, 0b1100, 0x707070, u32::MAX])
+            .string("minecraft:stone#normal")
+            .u32s(&[TAG_ASSET_ROOTS, 2])
+            .string("C:/packs/faithful.zip")
+            .string("C:/libraries/minecraft-1.12.2-client.jar")
+            .u32s(&[TAG_UNIFORM_SECTION, 1, 2, 3, 7, TAG_CLEAR_SECTION, 4, 5, 6])
+            .u32s(&[TAG_SET_BLOCK, (-17i32) as u32, 64, 3, 7, TAG_UNLOAD_CHUNK, (-5i32) as u32, 6, TAG_RESET])
+            .0;
         let updates = decode(&bytes).unwrap();
-        assert!(matches!(updates[0], Update::ClearSection(p) if p == IVec3::new(1, 2, 3)));
-        assert!(matches!(updates[1], Update::UnloadChunk(-5, 6)));
-        assert!(matches!(updates[2], Update::Reset));
-        assert!(matches!(&updates[3], Update::Section(p, b) if *p == IVec3::new(7, 0, 8) && b[4095] == 4095));
+        assert!(matches!(&updates[0], Update::StateDef(7, info)
+            if info.flags == 0b1100 && info.map_color == 0x707070 && info.model == "minecraft:stone#normal"));
+        assert!(matches!(&updates[1], Update::AssetRoots(r) if r.len() == 2 && r[0].ends_with("faithful.zip")));
+        assert!(matches!(updates[2], Update::Section(p, Blocks::Uniform(7)) if p == IVec3::new(1, 2, 3)));
+        assert!(matches!(updates[3], Update::Section(p, Blocks::Uniform(0)) if p == IVec3::new(4, 5, 6)));
+        assert!(matches!(updates[4], Update::SetBlock(p, 7) if p == IVec3::new(-17, 64, 3)));
+        assert!(matches!(updates[5], Update::UnloadChunk(-5, 6)));
+        assert!(matches!(updates[6], Update::Reset));
+    }
+
+    #[test]
+    fn direct_sections_are_compressed() {
+        let ids: Vec<u32> = (0..SECTION_VOLUME as u32).map(|i| 1 + i % 3).collect();
+        let bytes = Out::default().u32s(&[TAG_DIRECT_SECTION, 7, 0, 8]).u32s(&ids).0;
+        let (pos, blocks) = only_section(decode(&bytes).unwrap());
+        assert_eq!(pos, IVec3::new(7, 0, 8));
+        assert!(matches!(&blocks, Blocks::Small { palette, .. } if palette.len() == 3));
+        assert_eq!((blocks.get(0), blocks.get(4095)), (1, ids[4095]));
     }
 
     #[test]
@@ -309,7 +364,9 @@ mod tests {
         let mut bad_bits = palette_record(IVec3::ZERO, 4, &[1], &[0; 256]);
         bad_bits[16..20].copy_from_slice(&40u32.to_le_bytes());
         assert!(decode(&bad_bits).is_err());
-        let short_longs = palette_record(IVec3::ZERO, 4, &[1], &[0; 10]);
-        assert!(decode(&short_longs).is_err());
+        assert!(decode(&palette_record(IVec3::ZERO, 4, &[1], &[0; 10])).is_err());
+        assert!(decode(&Out::default().u32s(&[TAG_UNIFORM_SECTION, 0, 0, 0, MAX_STATE_ID]).0).is_err());
+        assert!(decode(&Out::default().u32s(&[TAG_STATE_DEF, 1, 0, 0, 0, 999_999]).0).is_err());
+        assert!(decode(&Out::default().u32s(&[TAG_STATE_DEF, 1, 0, 0, 0, 2, 0xFFFF_FFFF]).0).is_err());
     }
 }

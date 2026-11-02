@@ -23,6 +23,9 @@ final class FeedBuffer {
     static final int TAG_UNLOAD_CHUNK = 4;
     static final int TAG_RESET = 5;
     static final int TAG_UNIFORM_SECTION = 6;
+    static final int TAG_STATE_DEF = 7;
+    static final int TAG_SET_BLOCK = 8;
+    static final int TAG_ASSET_ROOTS = 9;
 
     private static final ValueLayout.OfInt I32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfLong I64 = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
@@ -42,6 +45,20 @@ final class FeedBuffer {
     FeedBuffer putInt(int value) {
         buffer.set(I32, position, value);
         position += 4;
+        return this;
+    }
+
+    /** {@code u32} length, then the bytes (UTF-8 for strings). */
+    FeedBuffer putString(byte[] utf8) {
+        putInt(utf8.length);
+        MemorySegment.copy(utf8, 0, buffer, ValueLayout.JAVA_BYTE, position, utf8.length);
+        position += utf8.length;
+        return this;
+    }
+
+    FeedBuffer putInts(int[] values, int count) {
+        MemorySegment.copy(values, 0, buffer, I32, position, count);
+        position += 4L * count;
         return this;
     }
 

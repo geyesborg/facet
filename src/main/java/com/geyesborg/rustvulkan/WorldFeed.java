@@ -5,20 +5,20 @@
 
 package com.geyesborg.rustvulkan;
 
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
 import com.geyesborg.rustvulkan.mixin.BlockStateContainerAccessor;
 
 import it.unimi.dsi.fastutil.longs.LongArrays;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 
-import net.minecraft.block.material.MapColor;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.util.EnumBlockRenderType;
-import net.minecraft.util.SoundCategory;
 import net.minecraft.util.BitArray;
+import net.minecraft.util.SoundCategory;
 import net.minecraft.util.SoundEvent;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IWorldEventListener;
@@ -40,29 +40,26 @@ import net.minecraftforge.fml.common.gameevent.TickEvent;
  * every render frame through shared memory.
  *
  * <p>Sections normally go over as Minecraft stores them — palette plus the packed
- * {@code BitArray} longs — so Java packs a handful of palette entries instead of 4096 blocks.
+ * {@code BitArray} longs — with palette entries as {@link StateTable} ids, so Java handles a
+ * handful of palette entries instead of 4096 blocks. Single-block changes in sections Rust
+ * already holds go over as one set-block record.
  */
 public final class WorldFeed implements IWorldEventListener {
 
-    /** Packed block bits; must match {@code native/src/world.rs}. */
-    static final int PRESENT = 1 << 24;
-    static final int OPAQUE = 1 << 25;
-    /** Colour for see-through blocks whose map colour is "air" (glass, ice...). */
-    private static final int GLASS_COLOR = 0xC8DCE6;
     /** Above this, 1.12 switches to the global registry palette; those sections go over block by block. */
     private static final int MAX_LOCAL_PALETTE_BITS = 8;
     private static final int SECTION_VOLUME = 16 * 16 * 16;
     private static final long TICK_BUDGET_NANOS = 6_000_000L;
 
+    /** Sections waiting for a full send. */
     private final LongOpenHashSet dirty = new LongOpenHashSet();
-    private final Reference2IntOpenHashMap<IBlockState> packed = new Reference2IntOpenHashMap<>();
+    /** Sections Rust holds (sent at least once since the last reset); single-block changes go only to these. */
+    private final LongOpenHashSet sent = new LongOpenHashSet();
+    private final StateTable states = new StateTable();
     private final int[] paletteScratch = new int[1 << MAX_LOCAL_PALETTE_BITS];
+    private final int[] blockScratch = new int[SECTION_VOLUME];
     private final FeedBuffer feed = new FeedBuffer();
     private World world;
-
-    public WorldFeed() {
-        packed.defaultReturnValue(-1);
-    }
 
     // Section keys: 26 bits x, 26 bits z, 12 bits y (sections are 0..15 in 1.12, room to spare).
 
@@ -90,6 +87,7 @@ public final class WorldFeed implements IWorldEventListener {
             resetMirror();
             world = event.getWorld();
             world.addEventListener(this);
+            sendAssetRoots();
         }
     }
 
@@ -107,6 +105,7 @@ public final class WorldFeed implements IWorldEventListener {
         if (event.getWorld() == world) {
             Chunk chunk = event.getChunk();
             dirty.removeIf(k -> keyX(k) == chunk.x && keyZ(k) == chunk.z);
+            sent.removeIf(k -> keyX(k) == chunk.x && keyZ(k) == chunk.z);
             feed.begin(FeedBuffer.TAG_UNLOAD_CHUNK, 12).putInt(chunk.x).putInt(chunk.z);
         }
     }
@@ -148,10 +147,18 @@ public final class WorldFeed implements IWorldEventListener {
 
     private void resetMirror() {
         dirty.clear();
-        packed.clear();
+        sent.clear();
+        states.clear();
         feed.discard();
         feed.begin(FeedBuffer.TAG_RESET, 4);
         feed.flush();
+    }
+
+    private void sendAssetRoots() {
+        List<byte[]> roots = AssetRoots.collect().stream().map(s -> s.getBytes(StandardCharsets.UTF_8)).toList();
+        long size = 8L + roots.stream().mapToLong(r -> 4L + r.length).sum();
+        feed.begin(FeedBuffer.TAG_ASSET_ROOTS, size).putInt(roots.size());
+        roots.forEach(feed::putString);
     }
 
     // Shipping sections
@@ -185,6 +192,7 @@ public final class WorldFeed implements IWorldEventListener {
         if (chunk == null) {
             return;
         }
+        sent.add(key(cx, cy, cz));
         ExtendedBlockStorage storage = chunk.getBlockStorageArray()[cy];
         if (storage == Chunk.NULL_BLOCK_STORAGE || storage.isEmpty()) {
             feed.begin(FeedBuffer.TAG_CLEAR_SECTION, 16).putInt(cx).putInt(cy).putInt(cz);
@@ -195,10 +203,11 @@ public final class WorldFeed implements IWorldEventListener {
         int bits = raw.getRvBits();
         IBlockStatePalette palette = raw.getRvPalette();
         BitArray packedIndices = raw.getRvStorage();
+        // Ids are resolved before a record starts: a new id writes its definition record first.
         if (bits == 0 || packedIndices == null) {
             // Cleanroom wide IDs: a zero-bit container holds one state and no storage
-            feed.begin(FeedBuffer.TAG_UNIFORM_SECTION, 20).putInt(cx).putInt(cy).putInt(cz)
-                    .putInt(pack(container.get(0, 0, 0)));
+            int id = states.id(container.get(0, 0, 0), feed, world);
+            feed.begin(FeedBuffer.TAG_UNIFORM_SECTION, 20).putInt(cx).putInt(cy).putInt(cz).putInt(id);
             return;
         }
         if (bits > MAX_LOCAL_PALETTE_BITS) {
@@ -207,51 +216,27 @@ public final class WorldFeed implements IWorldEventListener {
         }
         int size = 0;
         for (IBlockState state; size < paletteScratch.length && (state = palette.getBlockState(size)) != null; size++) {
-            paletteScratch[size] = pack(state);
+            paletteScratch[size] = states.id(state, feed, world);
         }
         long[] longs = packedIndices.getBackingLongArray();
         feed.begin(FeedBuffer.TAG_PALETTE_SECTION, 28L + 4L * size + 8L * longs.length)
-                .putInt(cx).putInt(cy).putInt(cz).putInt(bits).putInt(size);
-        for (int i = 0; i < size; i++) {
-            feed.putInt(paletteScratch[i]);
-        }
-        feed.putInt(longs.length).putLongs(longs);
+                .putInt(cx).putInt(cy).putInt(cz).putInt(bits).putInt(size)
+                .putInts(paletteScratch, size)
+                .putInt(longs.length).putLongs(longs);
     }
 
-    /** Global-palette sections (more than 256 distinct states): one packed int per block. */
+    /** Global-palette sections (more than 256 distinct states): one id per block. */
     private void queueDirect(int cx, int cy, int cz, BlockStateContainer container) {
-        feed.begin(FeedBuffer.TAG_DIRECT_SECTION, 16L + 4L * SECTION_VOLUME).putInt(cx).putInt(cy).putInt(cz);
+        int i = 0;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
-                    feed.putInt(pack(container.get(x, y, z)));
+                    blockScratch[i++] = states.id(container.get(x, y, z), feed, world);
                 }
             }
         }
-    }
-
-    /**
-     * Packs one block state for the mirror, cached per state. Until real models arrive,
-     * everything drawable is a cube: full blocks and liquids are drawn, non-colliding
-     * decorations (grass, flowers, torches) are skipped so they don't turn into solid cubes.
-     * Map colour and collision are evaluated at the origin: vanilla doesn't vary either by
-     * position in a way that matters here.
-     */
-    private int pack(IBlockState state) {
-        int cached = packed.getInt(state);
-        if (cached != -1) {
-            return cached;
-        }
-        int value = 0;
-        boolean liquid = state.getMaterial().isLiquid();
-        if (state.getRenderType() != EnumBlockRenderType.INVISIBLE
-                && (liquid || state.isFullCube() || state.getCollisionBoundingBox(world, BlockPos.ORIGIN) != null)) {
-            MapColor mapColor = state.getMapColor(world, BlockPos.ORIGIN);
-            int color = mapColor == MapColor.AIR ? GLASS_COLOR : mapColor.colorValue & 0xFFFFFF;
-            value = PRESENT | (state.isOpaqueCube() ? OPAQUE : 0) | color;
-        }
-        packed.put(state, value);
-        return value;
+        feed.begin(FeedBuffer.TAG_DIRECT_SECTION, 16L + 4L * SECTION_VOLUME).putInt(cx).putInt(cy).putInt(cz)
+                .putInts(blockScratch, SECTION_VOLUME);
     }
 
     private void markSections(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
@@ -275,7 +260,21 @@ public final class WorldFeed implements IWorldEventListener {
 
     @Override
     public void notifyBlockUpdate(World worldIn, BlockPos pos, IBlockState oldState, IBlockState newState, int flags) {
-        markSections(pos.getX() - 1, pos.getY() - 1, pos.getZ() - 1, pos.getX() + 1, pos.getY() + 1, pos.getZ() + 1);
+        if (oldState == newState || pos.getY() < 0 || pos.getY() > 255) {
+            // Same state: a tile entity sync, nothing changes in the mirror
+            return;
+        }
+        long section = key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
+        if (dirty.contains(section)) {
+            return; // the pending full send will carry it
+        }
+        if (!sent.contains(section)) {
+            dirty.add(section);
+            return;
+        }
+        // Rust remeshes the section and any neighbour the block touches.
+        int id = states.id(newState, feed, world);
+        feed.begin(FeedBuffer.TAG_SET_BLOCK, 20).putInt(pos.getX()).putInt(pos.getY()).putInt(pos.getZ()).putInt(id);
     }
 
     @Override
