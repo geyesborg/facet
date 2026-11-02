@@ -310,6 +310,11 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Opaque and translucent vertices together (diagnostics).
+    pub fn all_vertices(&self) -> Vec<Vertex> {
+        self.vertices.iter().chain(&self.translucent).copied().collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty() && self.translucent.is_empty()
     }
@@ -421,11 +426,11 @@ impl World {
                 let l = local.as_vec3();
                 let top: Vec<String> = self
                     .mesh(section)
-                    .vertices
-                    .iter()
+                    .all_vertices()
+                    .into_iter()
                     .filter(|v| {
                         let p = Vec3::from(v.pos) - l;
-                        p.y > 0.999 && p.y < 1.001 && (-0.001..=1.001).contains(&p.x) && (-0.001..=1.001).contains(&p.z)
+                        p.y > 0.8 && p.y < 1.001 && (-0.001..=1.001).contains(&p.x) && (-0.001..=1.001).contains(&p.z)
                     })
                     .map(|v| {
                         let p = Vec3::from(v.pos) - l;
@@ -670,7 +675,14 @@ impl World {
                     let cell = self.state(id);
                     // getLightOpacity < 15 (air passes light).
                     t[x][y][z] = id == 0 || cell.flags & flags::LIGHT_PASSES != 0;
-                    let (bl, sl) = self.light_pair(section, p);
+                    // Each cell's own getPackedLightmapCoords: liquids take the brighter of
+                    // themselves and the cell above (BlockLiquid), others their stored light.
+                    let (mut bl, mut sl) = self.light_pair(section, p);
+                    if cell.liquid() {
+                        let (ab, asl) = self.light_pair(section, p + IVec3::Y);
+                        bl = bl.max(ab);
+                        sl = sl.max(asl);
+                    }
                     s[x][y][z] = i32::from(sl);
                     b[x][y][z] = i32::from(bl.max(((cell.flags >> flags::LIGHT_SHIFT) & 15) as u8));
                     ao[x][y][z] = if cell.flags & flags::NORMAL_CUBE != 0 { 0.2 } else { 1.0 };
@@ -964,6 +976,9 @@ impl World {
                     }
                     .unwrap_or(render.tint);
                     if state.liquid() && state.model.starts_with(FLUID_PREFIX) {
+                        if *NO_WATER.get_or_init(|| std::fs::read_to_string("rustvulkan-debug.txt").is_ok_and(|s| s.contains("nowater"))) {
+                            continue;
+                        }
                         self.fluid(&mut mesh, pos, here, id, if state.flags & flags::TINT_WATER != 0 { tint } else { WHITE }, cutout);
                         continue;
                     }
@@ -1173,6 +1188,9 @@ fn pack_color(c: f32) -> u8 {
 fn pack_light(l: f32) -> u8 {
     (l * 32767.0).round().clamp(0.0, 255.0) as u8
 }
+
+/// A/B diagnostic: "nowater" in rustvulkan-debug.txt skips fluids entirely.
+static NO_WATER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// The translucent layer's vertex-alpha code.
 pub const TRANSLUCENT_LAYER: u8 = 64;

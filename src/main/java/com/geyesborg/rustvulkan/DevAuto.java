@@ -40,10 +40,38 @@ public final class DevAuto {
             try (FileInputStream in = new FileInputStream(file)) {
                 props.load(in);
                 RustVulkanMod.LOGGER.info("Dev automation: {}", props);
+                if (Boolean.parseBoolean(props.getProperty("probe", "false"))) {
+                    System.setProperty("rustvulkan.probe", "true");
+                }
             } catch (IOException e) {
                 RustVulkanMod.LOGGER.warn("Could not read {}", file, e);
             }
         }
+    }
+
+    /** Teleports the player into the nearest surface water block within 64 blocks (for water checks). */
+    private static void standInNearestWater(Minecraft mc, IntegratedServer server) {
+        net.minecraft.util.math.BlockPos origin = new net.minecraft.util.math.BlockPos(mc.player);
+        net.minecraft.util.math.BlockPos best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (net.minecraft.util.math.BlockPos p : net.minecraft.util.math.BlockPos.getAllInBoxMutable(origin.add(-64, -16, -64), origin.add(64, 16, 64))) {
+            if (mc.world.getBlockState(p).getMaterial() == net.minecraft.block.material.Material.WATER
+                    && mc.world.isAirBlock(p.up())) {
+                double d = p.distanceSq(origin);
+                if (d < bestDistance) {
+                    bestDistance = d;
+                    best = p.toImmutable();
+                }
+            }
+        }
+        if (best == null) {
+            RustVulkanMod.LOGGER.warn("Dev automation: no surface water within 64 blocks");
+            return;
+        }
+        // Face north, looking 55 degrees down, so water fills the lower view.
+        String c = String.format(java.util.Locale.ROOT, "/tp @p %d %d %d 180 55", best.getX(), best.getY(), best.getZ());
+        RustVulkanMod.LOGGER.info("Dev automation: nearest water {} -> {}", best, c);
+        server.getCommandManager().executeCommand(server, c);
     }
 
     @SubscribeEvent
@@ -78,6 +106,9 @@ public final class DevAuto {
                         RustVulkanMod.LOGGER.info("Dev automation: {}", c);
                         server.getCommandManager().executeCommand(server, c);
                     }
+                }
+                if (Boolean.parseBoolean(props.getProperty("standInWater", "false"))) {
+                    standInNearestWater(mc, server);
                 }
             }
         }

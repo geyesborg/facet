@@ -225,8 +225,9 @@ public final class WorldFeed implements IWorldEventListener {
         if (Minecraft.getMinecraft().player == null) {
             return;
         }
-        // The block the player stands on.
-        BlockPos pos = new BlockPos(Minecraft.getMinecraft().player).down();
+        // The block at the player's feet (water when wading), else the one below.
+        BlockPos feet = new BlockPos(Minecraft.getMinecraft().player);
+        BlockPos pos = feet.down();
         IBlockState state = world.getBlockState(pos).getActualState(world, pos);
         net.minecraftforge.client.model.pipeline.BlockInfo info =
                 new net.minecraftforge.client.model.pipeline.BlockInfo(Minecraft.getMinecraft().getBlockColors());
@@ -262,7 +263,11 @@ public final class WorldFeed implements IWorldEventListener {
         buffer.setTranslation(-pos.getX(), -pos.getY(), -pos.getZ());
         net.minecraft.client.renderer.BlockRendererDispatcher dispatcher = Minecraft.getMinecraft().getBlockRendererDispatcher();
         IBlockState extended = state.getBlock().getExtendedState(state, world, pos);
-        dispatcher.getBlockModelRenderer().renderModel(world, dispatcher.getModelForState(state), extended, pos, buffer, true);
+        if (state.getMaterial().isLiquid()) {
+            dispatcher.renderBlock(state, pos, world, buffer);
+        } else {
+            dispatcher.getBlockModelRenderer().renderModel(world, dispatcher.getModelForState(state), extended, pos, buffer, true);
+        }
         buffer.finishDrawing();
         java.nio.ByteBuffer bytes = buffer.getByteBuffer();
         int stride = net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK.getSize();
@@ -270,7 +275,7 @@ public final class WorldFeed implements IWorldEventListener {
         for (int v = 0; v < buffer.getVertexCount(); v++) {
             int o = v * stride;
             float x = bytes.getFloat(o), y = bytes.getFloat(o + 4), z = bytes.getFloat(o + 8);
-            if (y > 0.999f) {
+            if (y > 0.8f) {
                 verts.append(String.format(java.util.Locale.ROOT, "(%.2f,%.2f rgb %d,%d,%d lm %d,%d) ", x, z,
                         bytes.get(o + 12) & 255, bytes.get(o + 13) & 255, bytes.get(o + 14) & 255,
                         bytes.getShort(o + 24) & 0xFFFF, bytes.getShort(o + 26) & 0xFFFF));

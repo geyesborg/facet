@@ -440,6 +440,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the local Minecraft jar"]
+    fn water_texture_keeps_its_alpha() {
+        let jar = std::fs::File::open(r"C:\Users\Matthew\.cleanroom\relauncher\libraries\com\mojang\minecraft\1.12.2\minecraft-1.12.2.jar").unwrap();
+        let mut zip = zip::ZipArchive::new(jar).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_name("assets/minecraft/textures/blocks/water_still.png").unwrap(), &mut bytes).unwrap();
+        let img = decode_png(&bytes).unwrap();
+        let avg_a = img.rgba.as_chunks::<4>().0.iter().take(256).map(|p| u32::from(p[3])).sum::<u32>() / 256;
+        eprintln!("DBG water {}x{} first-frame mean alpha {avg_a}", img.width, img.height);
+        assert!((170..=190).contains(&avg_a), "alpha {avg_a}");
+    }
+
+    #[test]
     fn only_block_textures_are_named() {
         assert_eq!(texture_name("assets/minecraft/textures/blocks/stone.png").as_deref(), Some("minecraft:blocks/stone"));
         assert_eq!(texture_name("assets/mymod/textures/blocks/ore/x.png").as_deref(), Some("mymod:blocks/ore/x"));

@@ -518,7 +518,7 @@ impl Gpu {
             bind_group_layouts: &[Some(&bind_layout)],
             immediate_size: 16,
         });
-        let terrain = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+        let terrain = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cull: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -532,10 +532,7 @@ impl Gpu {
                         attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4, 3 => Unorm8x4],
                     })],
                 },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: Some(wgpu::Face::Back),
-                    ..Default::default()
-                },
+                primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(depth_write),
@@ -555,7 +552,7 @@ impl Gpu {
                 cache: None,
             })
         };
-        let pipeline = terrain("terrain", None, true);
+        let pipeline = terrain("terrain", None, true, Some(wgpu::Face::Back));
         // The translucent layer: blended (SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO), depthMask(false).
         let translucent = terrain(
             "translucent",
@@ -568,6 +565,8 @@ impl Gpu {
                 alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
             }),
             false,
+            // A/B ("nocull" debug flag): the translucent pass without back-face culling.
+            if debug_flag("nocull") { None } else { Some(wgpu::Face::Back) },
         );
 
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
