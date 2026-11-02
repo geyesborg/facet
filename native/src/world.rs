@@ -430,14 +430,32 @@ impl World {
                     .into_iter()
                     .filter(|v| {
                         let p = Vec3::from(v.pos) - l;
-                        p.y > 0.8 && p.y < 1.001 && (-0.001..=1.001).contains(&p.x) && (-0.001..=1.001).contains(&p.z)
+                        p.x.abs() < 0.01 && (-0.001..=1.001).contains(&p.y) && (-0.001..=1.001).contains(&p.z)
                     })
                     .map(|v| {
                         let p = Vec3::from(v.pos) - l;
-                        format!("({:.2},{:.2} rgb {},{},{} lm {},{})", p.x, p.z, v.color[0], v.color[1], v.color[2], v.light[0], v.light[1])
+                        format!("({:.2},{:.2} rgb {},{},{} lm {},{})", p.y, p.z, v.color[0], v.color[1], v.color[2], v.light[0], v.light[1])
                     })
                     .collect();
                 log::info!(target: "rustvulkan", "rust top {}", top.join(" "));
+                let feet = block + IVec3::Y;
+                let mut area = String::new();
+                for dy in -1..=1 {
+                    for dz in -3..=3 {
+                        for dx in -3..=3 {
+                            let p = feet + IVec3::new(dx, dy, dz);
+                            let id = self.id_at(p.div_euclid(IVec3::splat(16)), p.rem_euclid(IVec3::splat(16)));
+                            let m = &self.state(id).model;
+                            let short = m.rsplit('/').next().unwrap_or(m);
+                            area.push_str(if id == 0 { "air" } else { short });
+                            area.push('#');
+                            area.push_str(&((self.state(id).flags >> flags::LEVEL_SHIFT) & 15).to_string());
+                            area.push(' ');
+                        }
+                        area.push('|');
+                    }
+                }
+                log::info!(target: "rustvulkan", "rust area {feet} {area}");
             }
             Update::Tints(pos, cells) => {
                 self.tints.entry(pos).or_default().extend(cells);

@@ -165,12 +165,21 @@ public final class WorldFeed implements IWorldEventListener {
         float t = event.renderTickTime;
         // Vanilla's own lightmap and fog colour (last frame's; it updates them while rendering).
         EntityRendererAccessor renderer = (EntityRendererAccessor) mc.entityRenderer;
+        float yaw = (float) lerp(view.prevRotationYaw, view.rotationYaw, t);
+        float pitch = (float) lerp(view.prevRotationPitch, view.rotationPitch, t);
+        // orientCamera: first-person camera is 0.05 behind the eye along the view direction.
+        double yawR = Math.toRadians(yaw);
+        double pitchR = Math.toRadians(pitch);
+        double back = 0.05;
+        double fx = -Math.sin(yawR) * Math.cos(pitchR);
+        double fy = -Math.sin(pitchR);
+        double fz = Math.cos(yawR) * Math.cos(pitchR);
         NativeRender.camera(
-                lerp(view.prevPosX, view.posX, t),
-                lerp(view.prevPosY, view.posY, t) + view.getEyeHeight(),
-                lerp(view.prevPosZ, view.posZ, t),
-                (float) lerp(view.prevRotationYaw, view.rotationYaw, t),
-                (float) lerp(view.prevRotationPitch, view.rotationPitch, t),
+                lerp(view.prevPosX, view.posX, t) - fx * back,
+                lerp(view.prevPosY, view.posY, t) + view.getEyeHeight() - fy * back,
+                lerp(view.prevPosZ, view.posZ, t) - fz * back,
+                yaw,
+                pitch,
                 ((EntityRendererAccessor) mc.entityRenderer).rvGetFOVModifier(t, true),
                 mc.gameSettings.renderDistanceChunks * 16f,
                 renderer.getRvFogRed(), renderer.getRvFogGreen(), renderer.getRvFogBlue(),
@@ -227,7 +236,8 @@ public final class WorldFeed implements IWorldEventListener {
         }
         // The block at the player's feet (water when wading), else the one below.
         BlockPos feet = new BlockPos(Minecraft.getMinecraft().player);
-        BlockPos pos = feet.down();
+        String[] off = System.getProperty("rustvulkan.probeOffset", "0,-1,0").split(",");
+        BlockPos pos = feet.add(Integer.parseInt(off[0].trim()), Integer.parseInt(off[1].trim()), Integer.parseInt(off[2].trim()));
         IBlockState state = world.getBlockState(pos).getActualState(world, pos);
         net.minecraftforge.client.model.pipeline.BlockInfo info =
                 new net.minecraftforge.client.model.pipeline.BlockInfo(Minecraft.getMinecraft().getBlockColors());
@@ -275,13 +285,25 @@ public final class WorldFeed implements IWorldEventListener {
         for (int v = 0; v < buffer.getVertexCount(); v++) {
             int o = v * stride;
             float x = bytes.getFloat(o), y = bytes.getFloat(o + 4), z = bytes.getFloat(o + 8);
-            if (y > 0.8f) {
-                verts.append(String.format(java.util.Locale.ROOT, "(%.2f,%.2f rgb %d,%d,%d lm %d,%d) ", x, z,
+            if (x < 0.01f) { // west face only
+                verts.append(String.format(java.util.Locale.ROOT, "(%.2f,%.2f rgb %d,%d,%d lm %d,%d) ", y, z,
                         bytes.get(o + 12) & 255, bytes.get(o + 13) & 255, bytes.get(o + 14) & 255,
                         bytes.getShort(o + 24) & 0xFFFF, bytes.getShort(o + 26) & 0xFFFF));
             }
         }
         RustVulkanMod.LOGGER.info("forge top {}", verts.toString().trim());
+        StringBuilder area = new StringBuilder();
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dz = -3; dz <= 3; dz++) {
+                for (int dx = -3; dx <= 3; dx++) {
+                    IBlockState s = world.getBlockState(feet.add(dx, dy, dz));
+                    String name = String.valueOf(s.getBlock().getRegistryName());
+                    area.append(name.startsWith("minecraft:") ? name.substring(10) : name).append('#').append(s.getBlock().getMetaFromState(s)).append(' ');
+                }
+                area.append('|');
+            }
+        }
+        RustVulkanMod.LOGGER.info("forge area {} {}", feet, area);
         feed.begin(FeedBuffer.TAG_PROBE, 16).putInt(pos.getX()).putInt(pos.getY()).putInt(pos.getZ());
     }
 
