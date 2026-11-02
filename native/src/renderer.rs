@@ -183,7 +183,7 @@ impl FeedCounts {
             Update::UnloadChunk(..) => self.unloads += 1,
             Update::Reset => self.resets += 1,
             Update::AssetRoots(roots) => self.asset_roots = roots.len(),
-            Update::Biome(..) | Update::ChunkBiomes(..) | Update::ColumnColors(..) | Update::Tints(..) | Update::Light(..) => {}
+            Update::Biome(..) | Update::ChunkBiomes(..) | Update::ColumnColors(..) | Update::Tints(..) | Update::Light(..) | Update::Probe(..) => {}
         }
     }
 }
@@ -485,6 +485,11 @@ impl Gpu {
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            // Measured against the game (tools/compare.ps1): with mip sampling on, flat surfaces
+            // came out ~7% darker than Cleanroom's; sampling the base level matched it within 1-2
+            // levels. So the base level is the default until the game's mip use is verified;
+            // "mips" in rustvulkan-debug.txt / RUSTVULKAN_DEBUG enables the mip chain.
+            lod_max_clamp: if debug_flag("mips") { 32.0 } else { 0.0 },
             ..Default::default()
         });
         let (_, placeholder) = create_atlas_texture(&device, &queue, 1, &[vec![255; 4]]);
@@ -890,6 +895,15 @@ fn create_bind_group(
             wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(lightmap_sampler) },
         ],
     })
+}
+
+/// Debug switches: words in `RUSTVULKAN_DEBUG` or in `rustvulkan-debug.txt` in the game directory.
+fn debug_flag(name: &str) -> bool {
+    let env = std::env::var("RUSTVULKAN_DEBUG").unwrap_or_default();
+    let file = std::fs::read_to_string("rustvulkan-debug.txt").unwrap_or_default();
+    let on = env.contains(name) || file.contains(name);
+    log::info!(target: "rustvulkan", "debug flag {name}: {on} (cwd {:?})", std::env::current_dir().ok());
+    on
 }
 
 fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {

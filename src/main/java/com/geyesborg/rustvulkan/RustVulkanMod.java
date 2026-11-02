@@ -25,6 +25,7 @@ public class RustVulkanMod {
             WorldFeed feed = new WorldFeed();
             MinecraftForge.EVENT_BUS.register(feed);
             MinecraftForge.EVENT_BUS.register(TintProbe.listener());
+            MinecraftForge.EVENT_BUS.register(new DevAuto());
             // Resource packs / F3+T: rebuild the mirror so Rust re-reads textures, models and colours.
             ((IReloadableResourceManager) Minecraft.getMinecraft().getResourceManager())
                     .registerReloadListener(manager -> feed.onResourcesReloaded());

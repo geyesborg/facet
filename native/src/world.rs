@@ -408,6 +408,32 @@ impl World {
                 self.light.insert(pos, light);
                 mark_with_neighbours(pos, dirty);
             }
+            Update::Probe(block) => {
+                let (section, local) = (block.div_euclid(IVec3::splat(16)), block.rem_euclid(IVec3::splat(16)));
+                let id = self.id_at(section, local);
+                let state = self.state(id).clone();
+                let m = self.light_matrix(section, local, &state);
+                let fmt = |g: &[[[[f32; 2]; 2]; 2]; 3]| {
+                    g.iter().flatten().flatten().flatten().map(|v| format!("{:.2}", v * 65535.0 / 32.0)).collect::<Vec<_>>().join(" ")
+                };
+                let ao: String = m.ao.iter().flatten().flatten().map(|&a| if a < 0.5 { '#' } else { '.' }).collect();
+                log::info!(target: "rustvulkan", "rust probe {block} {} sky [{}] block [{}] ao {ao}", state.model, fmt(&m.sky), fmt(&m.block));
+                let l = local.as_vec3();
+                let top: Vec<String> = self
+                    .mesh(section)
+                    .vertices
+                    .iter()
+                    .filter(|v| {
+                        let p = Vec3::from(v.pos) - l;
+                        p.y > 0.999 && p.y < 1.001 && (-0.001..=1.001).contains(&p.x) && (-0.001..=1.001).contains(&p.z)
+                    })
+                    .map(|v| {
+                        let p = Vec3::from(v.pos) - l;
+                        format!("({:.2},{:.2} rgb {},{},{} lm {},{})", p.x, p.z, v.color[0], v.color[1], v.color[2], v.light[0], v.light[1])
+                    })
+                    .collect();
+                log::info!(target: "rustvulkan", "rust top {}", top.join(" "));
+            }
             Update::Tints(pos, cells) => {
                 self.tints.entry(pos).or_default().extend(cells);
                 dirty.insert(pos);

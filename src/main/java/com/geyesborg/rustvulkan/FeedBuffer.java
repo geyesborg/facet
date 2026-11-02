@@ -32,6 +32,8 @@ final class FeedBuffer {
     static final int TAG_TINTS = 13;
     static final int TAG_COLUMN_COLORS = 14;
     static final int TAG_SECTION_LIGHT = 15;
+    /** Diagnostic: Rust logs its light matrix at a block position. */
+    static final int TAG_PROBE = 16;
 
     private static final ValueLayout.OfInt I32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfLong I64 = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);

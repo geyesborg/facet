@@ -74,6 +74,8 @@ pub enum Update {
     StateDef(u32, world::StateInfo),
     /// Jars/folders to read models and textures from, highest priority first.
     AssetRoots(Vec<String>),
+    /// Diagnostic: log the light matrix of the block at these coordinates.
+    Probe(IVec3),
     Reset,
 }
 

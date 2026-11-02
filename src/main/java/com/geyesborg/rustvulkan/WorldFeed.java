@@ -65,6 +65,7 @@ public final class WorldFeed implements IWorldEventListener {
     private final LongOpenHashSet sent = new LongOpenHashSet();
     /** Sections Rust holds whose light changed since the last tick. */
     private final LongOpenHashSet lightDirty = new LongOpenHashSet();
+    private int probeTicks;
     private static final byte[] NO_LIGHT = new byte[2048];
     private final StateTable states = new StateTable();
     /** Chunks whose biome ids Rust holds, and biome ids Rust has colours for. */
@@ -145,6 +146,9 @@ public final class WorldFeed implements IWorldEventListener {
         if (world != null && !dirty.isEmpty() && NativeRender.ready()) {
             queueDirtySections();
         }
+        if (world != null && ++probeTicks % 200 == 0 && Boolean.getBoolean("rustvulkan.probe")) {
+            probeLighting();
+        }
         if (world != null && !lightDirty.isEmpty() && NativeRender.ready()) {
             queueLightChanges();
         }
@@ -211,6 +215,69 @@ public final class WorldFeed implements IWorldEventListener {
         s[17] = flags;
         s[18] = view.getEyeHeight();
         return s;
+    }
+
+    /**
+     * Diagnostic: Forge's own light matrix (BlockInfo) for the block under the crosshair, logged
+     * and sent to Rust as a probe record so it logs its port's matrix for the same block.
+     */
+    private void probeLighting() {
+        if (Minecraft.getMinecraft().player == null) {
+            return;
+        }
+        // The block the player stands on.
+        BlockPos pos = new BlockPos(Minecraft.getMinecraft().player).down();
+        IBlockState state = world.getBlockState(pos).getActualState(world, pos);
+        net.minecraftforge.client.model.pipeline.BlockInfo info =
+                new net.minecraftforge.client.model.pipeline.BlockInfo(Minecraft.getMinecraft().getBlockColors());
+        info.setWorld(world);
+        info.setState(state);
+        info.setBlockPos(pos);
+        info.updateLightMatrix();
+        StringBuilder sky = new StringBuilder();
+        StringBuilder block = new StringBuilder();
+        for (int a = 0; a < 3; a++) {
+            for (int x = 0; x < 2; x++) {
+                for (int y = 0; y < 2; y++) {
+                    for (int z = 0; z < 2; z++) {
+                        sky.append(String.format(java.util.Locale.ROOT, "%.2f ", info.getSkyLight()[a][x][y][z] * 65535f / 32f));
+                        block.append(String.format(java.util.Locale.ROOT, "%.2f ", info.getBlockLight()[a][x][y][z] * 65535f / 32f));
+                    }
+                }
+            }
+        }
+        StringBuilder ao = new StringBuilder();
+        for (int x = 0; x < 3; x++) {
+            for (int y = 0; y < 3; y++) {
+                for (int z = 0; z < 3; z++) {
+                    ao.append(info.getAo()[x][y][z] < 0.5f ? '#' : '.');
+                }
+            }
+        }
+        RustVulkanMod.LOGGER.info("forge probe {} {} sky [{}] block [{}] ao {}", pos, state, sky.toString().trim(), block.toString().trim(), ao);
+        // The game's own output for this block: render it through BlockModelRenderer (Forge
+        // light pipeline included) into a buffer and log the top-face vertices.
+        net.minecraft.client.renderer.BufferBuilder buffer = new net.minecraft.client.renderer.BufferBuilder(1 << 16);
+        buffer.begin(7, net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK);
+        buffer.setTranslation(-pos.getX(), -pos.getY(), -pos.getZ());
+        net.minecraft.client.renderer.BlockRendererDispatcher dispatcher = Minecraft.getMinecraft().getBlockRendererDispatcher();
+        IBlockState extended = state.getBlock().getExtendedState(state, world, pos);
+        dispatcher.getBlockModelRenderer().renderModel(world, dispatcher.getModelForState(state), extended, pos, buffer, true);
+        buffer.finishDrawing();
+        java.nio.ByteBuffer bytes = buffer.getByteBuffer();
+        int stride = net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK.getSize();
+        StringBuilder verts = new StringBuilder();
+        for (int v = 0; v < buffer.getVertexCount(); v++) {
+            int o = v * stride;
+            float x = bytes.getFloat(o), y = bytes.getFloat(o + 4), z = bytes.getFloat(o + 8);
+            if (y > 0.999f) {
+                verts.append(String.format(java.util.Locale.ROOT, "(%.2f,%.2f rgb %d,%d,%d lm %d,%d) ", x, z,
+                        bytes.get(o + 12) & 255, bytes.get(o + 13) & 255, bytes.get(o + 14) & 255,
+                        bytes.getShort(o + 24) & 0xFFFF, bytes.getShort(o + 26) & 0xFFFF));
+            }
+        }
+        RustVulkanMod.LOGGER.info("forge top {}", verts.toString().trim());
+        feed.begin(FeedBuffer.TAG_PROBE, 16).putInt(pos.getX()).putInt(pos.getY()).putInt(pos.getZ());
     }
 
     private static double lerp(double from, double to, float t) {

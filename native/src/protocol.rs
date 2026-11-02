@@ -58,6 +58,8 @@ pub const TAG_TINTS: u32 = 13;
 pub const TAG_COLUMN_COLORS: u32 = 14;
 /// `i32 cx, cy, cz; u32 has_sky; u8 block[2048]; u8 sky[2048]` (the game's nibble arrays).
 pub const TAG_SECTION_LIGHT: u32 = 15;
+/// Diagnostic: `i32 x, y, z`; the render thread logs its light matrix for that block.
+pub const TAG_PROBE: u32 = 16;
 
 /// Upper bound on state ids, so a corrupt record can't make the state table huge.
 pub const MAX_STATE_ID: u32 = 1 << 24;
@@ -169,6 +171,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
                 }
                 Update::AssetRoots((0..n).map(|_| r.string()).collect::<Result<_, _>>()?)
             }
+            TAG_PROBE => Update::Probe(r.pos()?),
             TAG_SECTION_LIGHT => {
                 let pos = r.pos()?;
                 let _has_sky = r.u32()?;
