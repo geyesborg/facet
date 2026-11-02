@@ -12,7 +12,8 @@ use crate::Camera;
 use crate::atlas::Image;
 use crate::noise::JavaRandom;
 
-const MAX_VERTICES: usize = 64_000;
+/// Per-frame geometry: the sunrise fan (48 vertices) and the void box (30).
+const DYNAMIC_VERTICES: usize = 128;
 const SLOT: u64 = 256;
 const SLOTS: usize = 10;
 
@@ -26,7 +27,7 @@ struct Draw {
     // x = fog start, y = fog end, z = fog on (> 0.5), w = alpha test reference (< 0: off)
     fog: vec4<f32>,
     fog_color: vec4<f32>,
-    // x = textured (> 0.5)
+    // x = textured (> 0.5), yz = UV offset (moon phase, cloud scroll)
     misc: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> d: Draw;
@@ -45,7 +46,7 @@ fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2)
     let eye = d.model * vec4<f32>(pos, 1.0);
     var out: VOut;
     out.clip = d.view_proj * eye;
-    out.uv = uv;
+    out.uv = uv + d.misc.yz;
     out.color = color;
     out.dist = length(eye.xyz);
     return out;
@@ -108,7 +109,24 @@ struct DrawCall {
     pipe: Pipe,
     tex: Tex,
     slot: u32,
+    /// From the per-frame buffer (sunrise fan, void box) or the static one.
+    dynamic: bool,
     vertices: std::ops::Range<u32>,
+}
+
+/// Where each piece of static geometry lives in the static vertex buffer. Everything that
+/// moves (sun angle, cloud scroll and height, moon phase) moves through the draw's model
+/// matrix and UV offset, so nothing is rebuilt per frame.
+struct StaticRanges {
+    sky_upper: std::ops::Range<u32>,
+    sky_lower: std::ops::Range<u32>,
+    sun: std::ops::Range<u32>,
+    moon: std::ops::Range<u32>,
+    stars: std::ops::Range<u32>,
+    cloud_bottoms: std::ops::Range<u32>,
+    cloud_tops: std::ops::Range<u32>,
+    cloud_sides: std::ops::Range<u32>,
+    fast_clouds: std::ops::Range<u32>,
 }
 
 /// What `prepare` produced for this frame.
@@ -122,10 +140,11 @@ pub struct SkyRenderer {
     pipelines: [wgpu::RenderPipeline; 5],
     layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
-    vertices: wgpu::Buffer,
+    static_vertices: wgpu::Buffer,
+    dynamic_vertices: wgpu::Buffer,
+    ranges: StaticRanges,
     sampler: wgpu::Sampler,
     bind_groups: [wgpu::BindGroup; 4],
-    stars: Vec<[Vec3; 4]>,
 }
 
 impl SkyRenderer {
@@ -227,12 +246,21 @@ impl SkyRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sky vertices"),
-            size: (MAX_VERTICES * size_of::<Vertex>()) as u64,
+        let dynamic_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky dynamic vertices"),
+            size: (DYNAMIC_VERTICES * size_of::<Vertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let (geometry, ranges) = static_geometry();
+        let static_vertices = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("sky static vertices"),
+                contents: bytemuck::cast_slice(&geometry),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        );
         // Vanilla textures: GL_NEAREST, GL_REPEAT (clouds rely on the wrap).
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("sky"),
@@ -243,7 +271,7 @@ impl SkyRenderer {
         let white = Image { width: 1, height: 1, rgba: vec![255; 4] };
         let group = |image: &Image| bind_group(device, queue, &layout, &uniforms, &sampler, image);
         let bind_groups = [group(&white), group(&white), group(&white), group(&white)];
-        Self { pipelines, layout, uniforms, vertices, sampler, bind_groups, stars: stars() }
+        Self { pipelines, layout, uniforms, static_vertices, dynamic_vertices, ranges, sampler, bind_groups }
     }
 
     /// Sun, moon phases, clouds (missing ones stay white).
@@ -255,50 +283,55 @@ impl SkyRenderer {
         }
     }
 
-    /// Builds this frame's sky and cloud geometry and per-draw state.
+    /// This frame's sky and cloud draws: per-draw uniforms (a few hundred bytes) plus the
+    /// small dynamic geometry; the rest is static.
     pub fn prepare(&self, queue: &wgpu::Queue, camera: &Camera, view_proj: Mat4) -> Frame {
         let sky = &camera.sky;
+        let r = &self.ranges;
         let mut frame = Frame::default();
-        let mut verts: Vec<Vertex> = Vec::with_capacity(MAX_VERTICES);
+        let mut dynamic: Vec<Vertex> = Vec::new();
         let mut uniforms = vec![0u8; (SLOT as usize) * SLOTS];
         let mut slot = 0u32;
         let feet = Mat4::from_translation(Vec3::new(0.0, -sky.eye_height(), 0.0));
         let far = camera.view_distance;
         let fog_color = [camera.fog[0], camera.fog[1], camera.fog[2], 1.0];
-        let mut push = |list: &mut Vec<DrawCall>,
-                        verts: &mut Vec<Vertex>,
-                        geometry: Vec<Vertex>,
-                        pipe: Pipe,
-                        tex: Tex,
-                        model: Mat4,
-                        color: [f32; 4],
-                        fog: [f32; 4]| {
-            if geometry.is_empty() || verts.len() + geometry.len() > MAX_VERTICES || slot as usize >= SLOTS {
+        let mut push = |list: &mut Vec<DrawCall>, source: Source, pipe: Pipe, tex: Tex, model: Mat4, color: [f32; 4], fog: [f32; 4], uv: [f32; 2]| {
+            let (dyn_, vertices) = match source {
+                Source::Static(range) => (false, range),
+                Source::Dynamic(geometry) => {
+                    if dynamic.len() + geometry.len() > DYNAMIC_VERTICES {
+                        return;
+                    }
+                    let start = dynamic.len() as u32;
+                    dynamic.extend(geometry);
+                    (true, start..dynamic.len() as u32)
+                }
+            };
+            if vertices.is_empty() || slot as usize >= SLOTS {
                 return;
             }
-            let start = verts.len() as u32;
-            verts.extend(geometry);
             let u = DrawUniform {
                 view_proj: view_proj.to_cols_array_2d(),
                 model: model.to_cols_array_2d(),
                 color,
                 fog,
                 fog_color,
-                misc: [if matches!(tex, Tex::White) { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+                misc: [if matches!(tex, Tex::White) { 0.0 } else { 1.0 }, uv[0], uv[1], 0.0],
             };
             let at = slot as usize * SLOT as usize;
             uniforms[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&u));
-            list.push(DrawCall { pipe, tex, slot, vertices: start..verts.len() as u32 });
+            list.push(DrawCall { pipe, tex, slot, dynamic: dyn_, vertices });
             slot += 1;
         };
         let no_fog = [0.0, 1.0, 0.0, -1.0];
         // setupFog(-1): linear, start 0, end farPlaneDistance.
         let sky_fog = [0.0, far, 1.0, -1.0];
+        let none = [0.0; 2];
 
         if sky.flags() & 1 != 0 {
-            let [r, g, b] = sky.sky_color();
-            // The upper sky plane (skyVBO) in the sky colour, fogged towards the horizon.
-            push(&mut frame.sky, &mut verts, sky_plane(16.0, false), Pipe::Opaque, Tex::White, feet, [r, g, b, 1.0], sky_fog);
+            let [cr, cg, cb] = sky.sky_color();
+            // The upper sky plane in the sky colour, fogged towards the horizon.
+            push(&mut frame.sky, Source::Static(r.sky_upper.clone()), Pipe::Opaque, Tex::White, feet, [cr, cg, cb, 1.0], sky_fog, none);
             let angle = sky.celestial_angle();
             if let Some(rise) = sky.sunrise() {
                 let flip = if (angle * std::f32::consts::TAU).sin() < 0.0 { 180f32 } else { 0.0 };
@@ -306,29 +339,24 @@ impl SkyRenderer {
                     * Mat4::from_rotation_x(90f32.to_radians())
                     * Mat4::from_rotation_z(flip.to_radians())
                     * Mat4::from_rotation_z(90f32.to_radians());
-                push(&mut frame.sky, &mut verts, sunrise_fan(rise), Pipe::Alpha, Tex::White, model, [1.0; 4], no_fog);
+                push(&mut frame.sky, Source::Dynamic(sunrise_fan(rise)), Pipe::Alpha, Tex::White, model, [1.0; 4], no_fog, none);
             }
             let fade = 1.0 - sky.rain();
             let celestial = feet * Mat4::from_rotation_y((-90f32).to_radians()) * Mat4::from_rotation_x((angle * 360.0).to_radians());
-            let s = 30.0;
-            let sun = quad([[-s, 100.0, -s], [s, 100.0, -s], [s, 100.0, s], [-s, 100.0, s]], [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], [1.0; 4]);
-            push(&mut frame.sky, &mut verts, sun, Pipe::Additive, Tex::Sun, celestial, [1.0, 1.0, 1.0, fade], no_fog);
-            let (phase, m) = (sky.moon_phase(), 20.0);
-            let (k, i1) = ((phase % 4) as f32, (phase / 4 % 2) as f32);
-            let (u0, v0, u1, v1) = (k / 4.0, i1 / 2.0, (k + 1.0) / 4.0, (i1 + 1.0) / 2.0);
-            let moon = quad([[-m, -100.0, m], [m, -100.0, m], [m, -100.0, -m], [-m, -100.0, -m]], [[u1, v1], [u0, v1], [u0, v0], [u1, v0]], [1.0; 4]);
-            push(&mut frame.sky, &mut verts, moon, Pipe::Additive, Tex::Moon, celestial, [1.0, 1.0, 1.0, fade], no_fog);
+            push(&mut frame.sky, Source::Static(r.sun.clone()), Pipe::Additive, Tex::Sun, celestial, [1.0, 1.0, 1.0, fade], no_fog, none);
+            let phase = sky.moon_phase();
+            let moon_uv = [(phase % 4) as f32 / 4.0, (phase / 4 % 2) as f32 / 2.0];
+            push(&mut frame.sky, Source::Static(r.moon.clone()), Pipe::Additive, Tex::Moon, celestial, [1.0, 1.0, 1.0, fade], no_fog, moon_uv);
             let stars = sky.star_brightness() * fade;
             if stars > 0.0 {
-                let geometry = self.stars.iter().flat_map(|q| quad_v(*q, [[0.0; 2]; 4], [1.0; 4])).collect();
-                push(&mut frame.sky, &mut verts, geometry, Pipe::Additive, Tex::White, celestial, [stars; 4], no_fog);
+                push(&mut frame.sky, Source::Static(r.stars.clone()), Pipe::Additive, Tex::White, celestial, [stars; 4], no_fog, none);
             }
             let below = sky.above_horizon();
             if below < 0.0 {
                 // The dark lower plane and the black box around the view below the horizon.
                 let model = feet * Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
-                push(&mut frame.sky, &mut verts, sky_plane(-16.0, true), Pipe::Opaque, Tex::White, model, [0.0, 0.0, 0.0, 1.0], sky_fog);
-                push(&mut frame.sky, &mut verts, void_box(-((below + 65.0) as f32)), Pipe::Opaque, Tex::White, feet, [1.0; 4], sky_fog);
+                push(&mut frame.sky, Source::Static(r.sky_lower.clone()), Pipe::Opaque, Tex::White, model, [0.0, 0.0, 0.0, 1.0], sky_fog, none);
+                push(&mut frame.sky, Source::Dynamic(void_box(-((below + 65.0) as f32))), Pipe::Opaque, Tex::White, feet, [1.0; 4], sky_fog, none);
             }
             // (Vanilla's final glSkyList2 draw is a no-op with VBOs enabled, the default.)
         }
@@ -337,25 +365,47 @@ impl SkyRenderer {
             // setupFog(0): start 0.75 x far, end far; alphaFunc(GREATER, 0.1).
             let cloud_fog = [far * 0.75, far, 1.0, 0.1];
             let feet_pos = camera.pos - DVec3::new(0.0, f64::from(sky.eye_height()), 0.0);
-            let [r, g, b] = sky.cloud_color();
+            let [cr, cg, cb] = sky.cloud_color();
+            let ticks = sky.cloud_time();
+            let height = sky.cloud_height() - feet_pos.y as f32 + 0.33;
             if sky.flags() & 4 != 0 {
-                let (geometry, scale) = fancy_clouds(sky.cloud_time(), feet_pos, sky.cloud_height(), [r, g, b]);
-                let model = feet * scale;
-                push(&mut frame.clouds, &mut verts, geometry.clone(), Pipe::CloudDepth, Tex::Clouds, model, [1.0; 4], cloud_fog);
-                push(&mut frame.clouds, &mut verts, geometry, Pipe::CloudColor, Tex::Clouds, model, [1.0; 4], cloud_fog);
+                // renderCloudsFancy's per-frame values, applied to the static cell geometry.
+                let mut d1 = (feet_pos.x + ticks * f64::from(0.03f32)) / 12.0;
+                let mut d2 = feet_pos.z / 12.0 + f64::from(0.33f32);
+                d1 -= (d1 / 2048.0).floor() * 2048.0;
+                d2 -= (d2 / 2048.0).floor() * 2048.0;
+                let t = 0.00390625f32;
+                let uv = [d1.floor() as f32 * t, d2.floor() as f32 * t];
+                let (fx, fz) = ((d1 - d1.floor()) as f32, (d2 - d2.floor()) as f32);
+                let model = feet * Mat4::from_scale(Vec3::new(12.0, 1.0, 12.0)) * Mat4::from_translation(Vec3::new(-fx, height, -fz));
+                let color = [cr, cg, cb, 1.0];
+                for pipe in [Pipe::CloudDepth, Pipe::CloudColor] {
+                    if height > -5.0 {
+                        push(&mut frame.clouds, Source::Static(r.cloud_bottoms.clone()), pipe, Tex::Clouds, model, color, cloud_fog, uv);
+                    }
+                    if height <= 5.0 {
+                        push(&mut frame.clouds, Source::Static(r.cloud_tops.clone()), pipe, Tex::Clouds, model, color, cloud_fog, uv);
+                    }
+                    push(&mut frame.clouds, Source::Static(r.cloud_sides.clone()), pipe, Tex::Clouds, model, color, cloud_fog, uv);
+                }
             } else {
-                let geometry = fast_clouds(sky.cloud_time(), feet_pos, sky.cloud_height(), [r, g, b]);
-                push(&mut frame.clouds, &mut verts, geometry, Pipe::CloudColor, Tex::Clouds, feet, [1.0; 4], cloud_fog);
+                let s = 4.8828125e-4f32;
+                let mut d0 = feet_pos.x + ticks * f64::from(0.03f32);
+                let mut d1 = feet_pos.z;
+                d0 -= (d0 / 2048.0).floor() * 2048.0;
+                d1 -= (d1 / 2048.0).floor() * 2048.0;
+                let uv = [(d0 * f64::from(s)) as f32, (d1 * f64::from(s)) as f32];
+                let model = feet * Mat4::from_translation(Vec3::new(0.0, height, 0.0));
+                push(&mut frame.clouds, Source::Static(r.fast_clouds.clone()), Pipe::CloudColor, Tex::Clouds, model, [cr, cg, cb, 1.0], cloud_fog, uv);
             }
         }
 
-        if !verts.is_empty() {
-            queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&verts));
-            queue.write_buffer(&self.uniforms, 0, &uniforms);
+        queue.write_buffer(&self.uniforms, 0, &uniforms[..(slot as usize).max(1) * SLOT as usize]);
+        if !dynamic.is_empty() {
+            queue.write_buffer(&self.dynamic_vertices, 0, bytemuck::cast_slice(&dynamic));
         }
         frame
     }
-
     pub fn draw_sky(&self, pass: &mut wgpu::RenderPass, frame: &Frame) {
         self.draw(pass, &frame.sky);
     }
@@ -368,8 +418,9 @@ impl SkyRenderer {
         if calls.is_empty() {
             return;
         }
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
         for call in calls {
+            let buffer = if call.dynamic { &self.dynamic_vertices } else { &self.static_vertices };
+            pass.set_vertex_buffer(0, buffer.slice(..));
             pass.set_pipeline(&self.pipelines[call.pipe as usize]);
             pass.set_bind_group(0, &self.bind_groups[call.tex as usize], &[call.slot * SLOT as u32]);
             pass.draw(call.vertices.clone(), 0..1);
@@ -525,111 +576,96 @@ fn stars() -> Vec<[Vec3; 4]> {
     out
 }
 
-/// `renderClouds` with fast graphics: one flat textured layer.
-fn fast_clouds(ticks: f64, feet: DVec3, height: f32, [r, g, b]: [f32; 3]) -> Vec<Vertex> {
+enum Source {
+    Static(std::ops::Range<u32>),
+    Dynamic(Vec<Vertex>),
+}
+
+/// Everything that never changes shape, built once.
+fn static_geometry() -> (Vec<Vertex>, StaticRanges) {
+    let mut v: Vec<Vertex> = Vec::new();
+    let mut add = |g: Vec<Vertex>| {
+        let start = v.len() as u32;
+        v.extend(g);
+        start..v.len() as u32
+    };
+    let sky_upper = add(sky_plane(16.0, false));
+    let sky_lower = add(sky_plane(-16.0, true));
+    let s = 30.0;
+    let sun = add(quad([[-s, 100.0, -s], [s, 100.0, -s], [s, 100.0, s], [-s, 100.0, s]], [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], [1.0; 4]));
+    // Phase 0's cell of moon_phases.png; the phase moves it through the UV offset.
+    let m = 20.0;
+    let moon = add(quad([[-m, -100.0, m], [m, -100.0, m], [m, -100.0, -m], [-m, -100.0, -m]], [[0.25, 0.5], [0.0, 0.5], [0.0, 0.0], [0.25, 0.0]], [1.0; 4]));
+    let stars = add(stars().iter().flat_map(|q| quad_v(*q, [[0.0; 2]; 4], [1.0; 4])).collect());
+    let (bottoms, tops, sides) = fancy_cloud_cells();
+    let cloud_bottoms = add(bottoms);
+    let cloud_tops = add(tops);
+    let cloud_sides = add(sides);
+    let fast_clouds = add(fast_cloud_plane());
+    (v, StaticRanges { sky_upper, sky_lower, sun, moon, stars, cloud_bottoms, cloud_tops, cloud_sides, fast_clouds })
+}
+
+/// `renderClouds` with fast graphics: one flat layer, at height 0 with no scroll (the draw
+/// translates it to the cloud height and offsets its UVs).
+fn fast_cloud_plane() -> Vec<Vertex> {
     let s = 4.8828125e-4f32;
-    let mut d0 = feet.x + ticks * f64::from(0.03f32);
-    let mut d1 = feet.z;
-    d0 -= (d0 / 2048.0).floor() * 2048.0;
-    d1 -= (d1 / 2048.0).floor() * 2048.0;
-    let y = height - feet.y as f32 + 0.33;
-    let (f7, f8) = ((d0 * f64::from(s)) as f32, (d1 * f64::from(s)) as f32);
-    let c = [r, g, b, 0.8];
+    let c = [1.0, 1.0, 1.0, 0.8];
     let mut out = Vec::new();
     for i in (-256..256).step_by(32) {
         for j in (-256..256).step_by(32) {
             let (x0, x1, z0, z1) = (i as f32, (i + 32) as f32, j as f32, (j + 32) as f32);
-            let uv = |x: f32, z: f32| [x * s + f7, z * s + f8];
-            out.extend(quad([[x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0]], [uv(x0, z1), uv(x1, z1), uv(x1, z0), uv(x0, z0)], c));
+            let uv = |x: f32, z: f32| [x * s, z * s];
+            out.extend(quad([[x0, 0.0, z1], [x1, 0.0, z1], [x1, 0.0, z0], [x0, 0.0, z0]], [uv(x0, z1), uv(x1, z1), uv(x1, z0), uv(x0, z0)], c));
         }
     }
     out
 }
 
-/// `renderCloudsFancy`: 8x8-texel cells of layered planes (bottom, top, and one plane per
-/// texel column on each side) that sample clouds.png so the texels read as boxes. Geometry is
-/// in vanilla's scaled space; the returned matrix is its `scale(12, 1, 12)`.
-fn fancy_clouds(ticks: f64, feet: DVec3, height: f32, [f3, f4, f5]: [f32; 3]) -> (Vec<Vertex>, Mat4) {
-    let mut d1 = (feet.x + ticks * f64::from(0.03f32)) / 12.0;
-    let mut d2 = feet.z / 12.0 + f64::from(0.33f32);
-    let f2 = height - feet.y as f32 + 0.33;
-    d1 -= (d1 / 2048.0).floor() * 2048.0;
-    d2 -= (d2 / 2048.0).floor() * 2048.0;
-    let side_x = [f3 * 0.9, f4 * 0.9, f5 * 0.9, 0.8];
-    let bottom = [f3 * 0.7, f4 * 0.7, f5 * 0.7, 0.8];
-    let side_z = [f3 * 0.8, f4 * 0.8, f5 * 0.8, 0.8];
-    let top = [f3, f4, f5, 0.8];
+/// `renderCloudsFancy`'s 8x8 grid of 8x8-texel cells with no scroll, fraction or height:
+/// bottoms, tops and the layered side planes that make the texels read as boxes. The draw
+/// applies `scale(12, 1, 12) * translate(-frac_x, height, -frac_z)` and the UV offset; the
+/// vertex colours are vanilla's per-face factors (the cloud colour is the draw colour).
+fn fancy_cloud_cells() -> (Vec<Vertex>, Vec<Vertex>, Vec<Vertex>) {
     let t = 0.00390625f32;
-    let f16 = d1.floor() as f32 * t;
-    let f17 = d2.floor() as f32 * t;
-    let f18 = (d1 - d1.floor()) as f32;
-    let f19 = (d2 - d2.floor()) as f32;
     let e = 9.765625e-4f32;
-    let mut out = Vec::new();
+    let (bottom_c, top_c, side_x, side_z) = ([0.7, 0.7, 0.7, 0.8], [1.0, 1.0, 1.0, 0.8], [0.9, 0.9, 0.9, 0.8], [0.8, 0.8, 0.8, 0.8]);
+    let (mut bottoms, mut tops, mut sides) = (Vec::new(), Vec::new(), Vec::new());
+    let uv = |u: f32, v: f32| [u * t, v * t];
     for j1 in -3..=4 {
         for k1 in -3..=4 {
-            let f21 = (j1 * 8) as f32;
-            let f22 = (k1 * 8) as f32;
-            let f23 = f21 - f18;
-            let f24 = f22 - f19;
-            let uv = |u: f32, v: f32| [u * t + f16, v * t + f17];
-            if f2 > -5.0 {
-                out.extend(quad(
-                    [[f23, f2, f24 + 8.0], [f23 + 8.0, f2, f24 + 8.0], [f23 + 8.0, f2, f24], [f23, f2, f24]],
-                    [uv(f21, f22 + 8.0), uv(f21 + 8.0, f22 + 8.0), uv(f21 + 8.0, f22), uv(f21, f22)],
-                    bottom,
-                ));
-            }
-            if f2 <= 5.0 {
-                let y = f2 + 4.0 - e;
-                out.extend(quad(
-                    [[f23, y, f24 + 8.0], [f23 + 8.0, y, f24 + 8.0], [f23 + 8.0, y, f24], [f23, y, f24]],
-                    [uv(f21, f22 + 8.0), uv(f21 + 8.0, f22 + 8.0), uv(f21 + 8.0, f22), uv(f21, f22)],
-                    top,
-                ));
-            }
+            let x0 = (j1 * 8) as f32;
+            let z0 = (k1 * 8) as f32;
+            let corners = [uv(x0, z0 + 8.0), uv(x0 + 8.0, z0 + 8.0), uv(x0 + 8.0, z0), uv(x0, z0)];
+            bottoms.extend(quad([[x0, 0.0, z0 + 8.0], [x0 + 8.0, 0.0, z0 + 8.0], [x0 + 8.0, 0.0, z0], [x0, 0.0, z0]], corners, bottom_c));
+            let y = 4.0 - e;
+            tops.extend(quad([[x0, y, z0 + 8.0], [x0 + 8.0, y, z0 + 8.0], [x0 + 8.0, y, z0], [x0, y, z0]], corners, top_c));
             for l in 0..8 {
                 let l = l as f32;
-                let u = f21 + l + 0.5;
+                let u = x0 + l + 0.5;
+                let x_plane = |x: f32| {
+                    quad([[x, 0.0, z0 + 8.0], [x, 4.0, z0 + 8.0], [x, 4.0, z0], [x, 0.0, z0]], [uv(u, z0 + 8.0), uv(u, z0 + 8.0), uv(u, z0), uv(u, z0)], side_x)
+                };
                 if j1 > -1 {
-                    let x = f23 + l;
-                    out.extend(quad(
-                        [[x, f2, f24 + 8.0], [x, f2 + 4.0, f24 + 8.0], [x, f2 + 4.0, f24], [x, f2, f24]],
-                        [uv(u, f22 + 8.0), uv(u, f22 + 8.0), uv(u, f22), uv(u, f22)],
-                        side_x,
-                    ));
+                    sides.extend(x_plane(x0 + l));
                 }
                 if j1 <= 1 {
-                    let x = f23 + l + 1.0 - e;
-                    out.extend(quad(
-                        [[x, f2, f24 + 8.0], [x, f2 + 4.0, f24 + 8.0], [x, f2 + 4.0, f24], [x, f2, f24]],
-                        [uv(u, f22 + 8.0), uv(u, f22 + 8.0), uv(u, f22), uv(u, f22)],
-                        side_x,
-                    ));
+                    sides.extend(x_plane(x0 + l + 1.0 - e));
                 }
-                let v = f22 + l + 0.5;
+                let v = z0 + l + 0.5;
+                let z_plane = |z: f32| {
+                    quad([[x0, 4.0, z], [x0 + 8.0, 4.0, z], [x0 + 8.0, 0.0, z], [x0, 0.0, z]], [uv(x0, v), uv(x0 + 8.0, v), uv(x0 + 8.0, v), uv(x0, v)], side_z)
+                };
                 if k1 > -1 {
-                    let z = f24 + l;
-                    out.extend(quad(
-                        [[f23, f2 + 4.0, z], [f23 + 8.0, f2 + 4.0, z], [f23 + 8.0, f2, z], [f23, f2, z]],
-                        [uv(f21, v), uv(f21 + 8.0, v), uv(f21 + 8.0, v), uv(f21, v)],
-                        side_z,
-                    ));
+                    sides.extend(z_plane(z0 + l));
                 }
                 if k1 <= 1 {
-                    let z = f24 + l + 1.0 - e;
-                    out.extend(quad(
-                        [[f23, f2 + 4.0, z], [f23 + 8.0, f2 + 4.0, z], [f23 + 8.0, f2, z], [f23, f2, z]],
-                        [uv(f21, v), uv(f21 + 8.0, v), uv(f21 + 8.0, v), uv(f21, v)],
-                        side_z,
-                    ));
+                    sides.extend(z_plane(z0 + l + 1.0 - e));
                 }
             }
         }
     }
-    (out, Mat4::from_scale(Vec3::new(12.0, 1.0, 12.0)))
+    (bottoms, tops, sides)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,8 +689,13 @@ mod tests {
     }
 
     #[test]
-    fn fancy_clouds_fit_the_vertex_budget() {
-        let (v, _) = fancy_clouds(1234.5, DVec3::new(100.0, 70.0, -50.0), 128.0, [1.0; 3]);
-        assert!(v.len() * 2 + 14_000 < MAX_VERTICES, "{}", v.len());
+    fn static_geometry_has_every_piece() {
+        let (v, r) = static_geometry();
+        for range in [&r.sky_upper, &r.sky_lower, &r.sun, &r.moon, &r.stars, &r.cloud_bottoms, &r.cloud_tops, &r.cloud_sides, &r.fast_clouds] {
+            assert!(!range.is_empty() && range.end as usize <= v.len());
+        }
+        // 64 cells: one bottom and one top quad each.
+        assert_eq!(r.cloud_bottoms.len(), 64 * 6);
+        assert!(sunrise_fan([1.0; 4]).len() + void_box(-70.0).len() <= DYNAMIC_VERTICES);
     }
 }
