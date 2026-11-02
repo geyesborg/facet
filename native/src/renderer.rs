@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use glam::camera::rh;
-use glam::{IVec3, Mat4, Vec3, Vec4};
+use glam::{DVec3, IVec3, Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -84,14 +84,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mipped = textureSample(atlas, atlas_sampler, in.uv);
     let base = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0);
     let texel = select(mipped, base, in.cutout > 0.75);
-    // alphaFunc(GL_GREATER, 0.5) for the cutout layers; the solid layer ignores texture alpha.
-    if in.cutout > 0.25 && texel.a <= 0.5 {
+    // alphaFunc(GL_GREATER, ref): 0.5 for the cutout layers, 0.1 for translucent (code 0.25);
+    // the solid layer ignores texture alpha.
+    let translucent = abs(in.cutout - 0.251) < 0.05;
+    let alpha_ref = select(0.5, 0.1, translucent);
+    if in.cutout > 0.2 && texel.a <= alpha_ref {
         discard;
     }
     let lit = textureSample(lightmap, lightmap_sampler, in.light_uv).rgb;
     let end = globals.fog.w;
     let fog = clamp((in.distance - end * 0.75) / (end * 0.25), 0.0, 1.0);
-    return vec4<f32>(mix(texel.rgb * in.color * lit, globals.fog.rgb, fog), 1.0);
+    let alpha = select(1.0, texel.a, translucent);
+    return vec4<f32>(mix(texel.rgb * in.color * lit, globals.fog.rgb, fog), alpha);
 }
 "#;
 
@@ -103,9 +107,20 @@ struct Globals {
 }
 
 struct GpuMesh {
+    /// Solid and cutout layers (`None` when the section has none).
+    opaque: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    translucent: Option<TranslucentMesh>,
+}
+
+/// Translucent quads of one section and the state of their back-to-front order.
+struct TranslucentMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    /// Quad centres, section-local.
+    centers: Vec<Vec3>,
+    /// Camera position the index order was last sorted for.
+    sorted_for: Option<DVec3>,
 }
 
 struct Gpu {
@@ -116,6 +131,7 @@ struct Gpu {
     config: wgpu::SurfaceConfiguration,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    translucent: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     bind_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
@@ -262,6 +278,7 @@ impl App {
         let Some(gpu) = self.gpu.as_ref() else {
             return;
         };
+        gpu.resort(&camera, &mut self.meshes);
         self.stats.drawn = gpu.draw(&camera, &self.meshes);
         self.report();
     }
@@ -311,7 +328,7 @@ impl App {
                 continue;
             }
             let mesh = self.world.mesh(pos);
-            if mesh.indices.is_empty() {
+            if mesh.is_empty() {
                 self.meshes.remove(&pos);
             } else {
                 self.meshes.insert(pos, gpu.upload(&mesh));
@@ -492,41 +509,57 @@ impl Gpu {
             bind_group_layouts: &[Some(&bind_layout)],
             immediate_size: 16,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terrain"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4, 3 => Unorm8x4],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                // GL_LEQUAL in reverse-Z: coplanar later quads win (grass side overlay over its base).
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
+        let terrain = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4, 3 => Unorm8x4],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(depth_write),
+                    // GL_LEQUAL in reverse-Z: coplanar later quads win (grass side overlay over its base).
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: config.format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = terrain("terrain", None, true);
+        // The translucent layer: blended (SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO), depthMask(false).
+        let translucent = terrain(
+            "translucent",
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
             }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(config.format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+            false,
+        );
 
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         Ok(Self {
@@ -537,6 +570,7 @@ impl Gpu {
             config,
             depth,
             pipeline,
+            translucent,
             globals,
             bind_layout,
             bind_group,
@@ -581,20 +615,65 @@ impl Gpu {
     }
 
     fn upload(&self, mesh: &crate::world::Mesh) -> GpuMesh {
-        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("section vertices"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+        let buffer = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
+            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage })
+        };
+        let opaque = (!mesh.indices.is_empty()).then(|| {
+            (
+                buffer("section vertices", bytemuck::cast_slice(&mesh.vertices), wgpu::BufferUsages::VERTEX),
+                buffer("section indices", bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
+                mesh.indices.len() as u32,
+            )
         });
-        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("section indices"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
+        let translucent = (!mesh.translucent.is_empty()).then(|| {
+            let centers: Vec<Vec3> = mesh
+                .translucent
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|q| q.iter().map(|v| Vec3::from(v.pos)).sum::<Vec3>() / 4.0)
+                .collect();
+            let indices = quad_indices(&(0..centers.len() as u32).collect::<Vec<_>>());
+            TranslucentMesh {
+                vertices: buffer("translucent vertices", bytemuck::cast_slice(&mesh.translucent), wgpu::BufferUsages::VERTEX),
+                indices: buffer(
+                    "translucent indices",
+                    bytemuck::cast_slice(&indices),
+                    wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                ),
+                count: indices.len() as u32,
+                centers,
+                sorted_for: None,
+            }
         });
-        GpuMesh {
-            vertices,
-            indices,
-            count: mesh.indices.len() as u32,
+        GpuMesh { opaque, translucent }
+    }
+
+    /// `RenderGlobal.renderBlockLayer`'s resort: once the camera has moved more than a block,
+    /// re-sort the nearest (up to 15) translucent sections' quads farthest first, by squared
+    /// distance from the camera to each quad's centre (`BufferBuilder.sortVertexData`).
+    fn resort(&self, camera: &Camera, meshes: &mut HashMap<IVec3, GpuMesh>) {
+        let mut stale: Vec<(f64, IVec3)> = meshes
+            .iter()
+            .filter_map(|(pos, m)| {
+                let t = m.translucent.as_ref()?;
+                let moved = t.sorted_for.is_none_or(|p| p.distance_squared(camera.pos) > 1.0);
+                moved.then(|| ((pos.as_dvec3() * 16.0 + DVec3::splat(8.0)).distance_squared(camera.pos), *pos))
+            })
+            .collect();
+        stale.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, pos) in stale.into_iter().take(15) {
+            let Some(t) = meshes.get_mut(&pos).and_then(|m| m.translucent.as_mut()) else {
+                continue;
+            };
+            let eye = (camera.pos - pos.as_dvec3() * 16.0).as_vec3();
+            let mut order: Vec<u32> = (0..t.centers.len() as u32).collect();
+            order.sort_by(|&a, &b| {
+                let (da, db) = (t.centers[a as usize].distance_squared(eye), t.centers[b as usize].distance_squared(eye));
+                db.total_cmp(&da)
+            });
+            self.queue.write_buffer(&t.indices, 0, bytemuck::cast_slice(&quad_indices(&order)));
+            t.sorted_for = Some(camera.pos);
         }
     }
 
@@ -632,6 +711,7 @@ impl Gpu {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut drawn = 0;
+        let mut visible_translucent: Vec<(f32, Vec3, &TranslucentMesh)> = Vec::new();
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("terrain"),
@@ -671,19 +751,50 @@ impl Gpu {
                 if center.length() > max_distance + SECTION_RADIUS || !sphere_visible(&planes, center) {
                     continue;
                 }
+                if let Some(t) = &mesh.translucent {
+                    visible_translucent.push((center.length_squared(), offset, t));
+                }
+                let Some((vertices, indices, count)) = &mesh.opaque else {
+                    continue;
+                };
                 pass.set_immediates(0, bytemuck::bytes_of(&[offset.x, offset.y, offset.z, 0.0f32]));
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.count, 0, 0..1);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
                 drawn += 1;
             }
-            self.sky.draw_clouds(&mut pass, &sky_frame);
+            // renderWorldPass: clouds before the translucent layer below y 128, after it above.
+            let above_clouds = camera.pos.y >= 128.0;
+            if !above_clouds {
+                self.sky.draw_clouds(&mut pass, &sky_frame);
+            }
+            // Translucent sections farthest first, each with its quads sorted back to front.
+            visible_translucent.sort_by(|a, b| b.0.total_cmp(&a.0));
+            pass.set_pipeline(&self.translucent);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            for (_, offset, t) in &visible_translucent {
+                pass.set_immediates(0, bytemuck::bytes_of(&[offset.x, offset.y, offset.z, 0.0f32]));
+                pass.set_vertex_buffer(0, t.vertices.slice(..));
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..t.count, 0, 0..1);
+            }
+            if above_clouds {
+                self.sky.draw_clouds(&mut pass, &sky_frame);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.queue.present(frame);
         drawn
     }
+}
+
+/// Two triangles per quad, for quads listed in draw order.
+fn quad_indices(quads: &[u32]) -> Vec<u32> {
+    quads.iter().flat_map(|&q| {
+        let b = q * 4;
+        [b, b + 1, b + 2, b, b + 2, b + 3]
+    }).collect()
 }
 
 fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, levels: &[Vec<u8>]) -> wgpu::TextureView {

@@ -121,13 +121,15 @@ impl StateInfo {
         if self.tint == u32::MAX { WHITE } else { self.tint }
     }
 
-    /// Vertex-alpha layer code: 0 solid (no alpha test), 128 cutout-mipped / translucent,
-    /// 255 cutout (alpha-tested, no mipmapping, like vanilla's CUTOUT layer).
+    /// Vertex-alpha layer code: 0 solid (no alpha test), 64 translucent (blended, alpha test
+    /// 0.1), 128 cutout-mipped (alpha test 0.5), 255 cutout (alpha test 0.5, no mipmapping,
+    /// like vanilla's CUTOUT layer).
     fn layer_alpha(&self) -> u8 {
         match (self.flags & flags::LAYER_MASK) >> flags::LAYER_SHIFT {
             0 => 0,
+            1 => 128,
             2 => 255,
-            _ => 128,
+            _ => TRANSLUCENT_LAYER,
         }
     }
 
@@ -294,6 +296,15 @@ pub struct Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Translucent-layer quads, four vertices each, in mesh order; the renderer sorts them
+    /// back to front for the camera (`BufferBuilder.sortVertexData`).
+    pub translucent: Vec<Vertex>,
+}
+
+impl Mesh {
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty() && self.translucent.is_empty()
+    }
 }
 
 pub fn index(x: i32, y: i32, z: i32) -> usize {
@@ -931,18 +942,26 @@ fn pack_light(l: f32) -> u8 {
     (l * 32767.0).round().clamp(0.0, 255.0) as u8
 }
 
+/// The translucent layer's vertex-alpha code.
+pub const TRANSLUCENT_LAYER: u8 = 64;
+
 /// Colour alpha carries the layer code (see `StateInfo::layer_alpha`).
 fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, colors: [[u8; 3]; 4], lights: [[u8; 2]; 4], layer: u8) {
-    let base = mesh.vertices.len() as u32;
-    for i in 0..4 {
+    let vertex = |i: usize| {
         let [r, g, b] = colors[i];
-        mesh.vertices.push(Vertex {
+        Vertex {
             pos: (origin + quad.pos[i]).to_array(),
             uv: quad.uv[i],
             color: [r, g, b, layer],
             light: [lights[i][0], lights[i][1], 0, 0],
-        });
+        }
+    };
+    if layer == TRANSLUCENT_LAYER {
+        mesh.translucent.extend((0..4).map(vertex));
+        return;
     }
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.extend((0..4).map(vertex));
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
@@ -1142,6 +1161,19 @@ mod tests {
         assert!(east < west, "crease corners are darker: east {east}, west {west}");
         // Open corners: shade 255 x tint 0x70 / 255 x AO 1.0, truncated like vanilla.
         assert!(west >= 0x6F, "open corners have no occlusion: {west}");
+    }
+
+    #[test]
+    fn translucent_layer_quads_go_to_their_own_list() {
+        let mut w = world();
+        let (mut d, mut r) = (HashSet::new(), Vec::new());
+        const STAINED: u32 = 10;
+        let info = StateInfo { flags: flags::FULL_CUBE | flags::COLLIDES | flags::SELF_CULL | (3 << flags::LAYER_SHIFT), map_color: 0x9933CC, tint: u32::MAX, model: String::new() };
+        w.apply(Update::StateDef(STAINED, info), &mut d, &mut r);
+        put(&mut w, IVec3::ZERO, &[(1, 1, 1, STAINED), (5, 5, 5, STONE)]);
+        let mesh = w.mesh(IVec3::ZERO);
+        assert_eq!((mesh.translucent.len(), mesh.vertices.len()), (24, 24), "one cube each");
+        assert!(mesh.translucent.iter().all(|v| v.color[3] == TRANSLUCENT_LAYER));
     }
 
     #[test]
