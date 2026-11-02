@@ -197,3 +197,21 @@ grass/dirt, water all textured and shaped, 120 fps, no unresolved models in vani
 2. Actual state for connected blocks (Rust-side rules for vanilla fences/panes/walls; Java fallback for mods).
 3. Mipmaps with per-tile padding; animated textures (`.mcmeta`).
 4. M3: lighting (sky + block light in the mirror), smooth lighting/AO, translucency pass, occlusion culling.
+
+## Parity checks against the game (2026-11-02)
+
+Measured with `tools/compare.ps1` (resizes the debug view to the game's client size, captures both,
+reports per-pixel differences) in frozen noon light, using the dev automation in
+`rustvulkan-dev.properties` (`autoJoin`, `commands`, optional `probe`/`probeOffset`/`standInWater`).
+
+- Light data, Forge `BlockInfo` light matrices and final vertex output (colour bytes, lightmap
+  coordinates) are identical to the game's for grass, water surface, riverbed and underwater walls
+  (`-Drustvulkan.probe=true` logs both sides for the block under the player).
+- Fixed from these checks: liquids report the brighter of their cell and the cell above
+  (`BlockLiquid.getPackedLightmapCoords`), so faces under water are no longer 3 levels too dark;
+  the camera uses the game's effective FOV (`getFOVModifier`) and sits 0.05 behind the eye
+  (`orientCamera`); the atlas samples its base level by default (with mip sampling on, flat
+  surfaces came out ~7% darker than the game; the mip chain is built and the `mips` debug flag in
+  `rustvulkan-debug.txt` enables it).
+- Sky, sun, moon, stars, clouds: 96% of pixels within 8 levels. Terrain and water: within 1-4 levels
+  mean; remaining differences are texel registration at block edges, not colour.

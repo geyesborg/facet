@@ -94,7 +94,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lit = textureSample(lightmap, lightmap_sampler, in.light_uv).rgb;
     let end = globals.fog.w;
     let fog = clamp((in.distance - end * 0.75) / (end * 0.25), 0.0, 1.0);
-    let alpha = select(1.0, select(texel.a, 0.5, globals.fog.a < -0.5), translucent);
+    let alpha = select(1.0, texel.a, translucent);
     return vec4<f32>(mix(texel.rgb * in.color * lit, globals.fog.rgb, fog), alpha);
 }
 "#;
@@ -142,7 +142,6 @@ struct Gpu {
     lightmap_sampler: wgpu::Sampler,
     sky: SkyRenderer,
     /// `World` atlas version currently on the GPU; `None` until the first upload.
-    half_water: bool,
     atlas_version: Option<u64>,
     atlas_texture: Option<wgpu::Texture>,
     /// Per animation: the (frame, next, position) last uploaded.
@@ -567,8 +566,7 @@ impl Gpu {
                 alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
             }),
             false,
-            // A/B ("nocull" debug flag): the translucent pass without back-face culling.
-            if debug_flag("nocull") { None } else { Some(wgpu::Face::Back) },
+            Some(wgpu::Face::Back),
         );
 
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
@@ -589,7 +587,6 @@ impl Gpu {
             lightmap_view,
             lightmap_sampler,
             sky,
-            half_water: debug_flag("halfwater"),
             atlas_version: None,
             atlas_texture: None,
             animation_state: Vec::new(),
@@ -756,8 +753,7 @@ impl Gpu {
             0,
             bytemuck::bytes_of(&Globals {
                 view_proj: view_proj.to_cols_array_2d(),
-                // fog.a < -0.5 is the "halfwater" A/B switch (translucent alpha forced to 0.5).
-                fog: [fr, fg, fb, if self.half_water { -1.0 } else { camera.view_distance }],
+                fog: [fr, fg, fb, camera.view_distance],
             }),
         );
         let sky_frame = self.sky.prepare(&self.queue, camera, view_proj);

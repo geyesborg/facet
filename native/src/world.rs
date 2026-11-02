@@ -994,9 +994,6 @@ impl World {
                     }
                     .unwrap_or(render.tint);
                     if state.liquid() && state.model.starts_with(FLUID_PREFIX) {
-                        if *NO_WATER.get_or_init(|| std::fs::read_to_string("rustvulkan-debug.txt").is_ok_and(|s| s.contains("nowater"))) {
-                            continue;
-                        }
                         self.fluid(&mut mesh, pos, here, id, if state.flags & flags::TINT_WATER != 0 { tint } else { WHITE }, cutout);
                         continue;
                     }
@@ -1206,9 +1203,6 @@ fn pack_color(c: f32) -> u8 {
 fn pack_light(l: f32) -> u8 {
     (l * 32767.0).round().clamp(0.0, 255.0) as u8
 }
-
-/// A/B diagnostic: "nowater" in rustvulkan-debug.txt skips fluids entirely.
-static NO_WATER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// The translucent layer's vertex-alpha code.
 pub const TRANSLUCENT_LAYER: u8 = 64;
