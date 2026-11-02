@@ -57,8 +57,8 @@ pub mod flags {
     pub const TINT_CUSTOM: u32 = 1 << 13;
     /// `isBlockNormalCube`: AO value 0.2.
     pub const NORMAL_CUBE: u32 = 1 << 14;
-    /// `isTranslucent`: light passes (AO corner rule).
-    pub const TRANSLUCENT: u32 = 1 << 15;
+    /// `getLightOpacity() < 15`: light passes (Forge light matrix).
+    pub const LIGHT_PASSES: u32 = 1 << 15;
     /// Bits 16..19: the state's own light emission (`getLightValue`).
     pub const LIGHT_SHIFT: u32 = 16;
 }
@@ -386,6 +386,7 @@ impl World {
                 dirty.insert(pos);
             }
             Update::Biome(id, colors, biome_flags) => {
+                log::debug!(target: "rustvulkan", "biome {id}: grass {:06X} foliage {:06X} water {:06X} flags {biome_flags}", colors[0], colors[1], colors[2]);
                 self.biomes.insert(id, (colors, biome_flags));
             }
             Update::ColumnColors(cx, cz, cols) => {
@@ -414,6 +415,10 @@ impl World {
                 }
             }
             Update::StateDef(id, info) => {
+                let tint_bits = info.flags & (flags::TINT_GRASS | flags::TINT_FOLIAGE | flags::TINT_WATER | flags::TINT_CUSTOM);
+                if tint_bits != 0 || info.tint != u32::MAX {
+                    log::debug!(target: "rustvulkan", "state {id} {}: tint kind {:#x}, default tint {:06X}", info.model, tint_bits >> 10, info.tint);
+                }
                 let id = id as usize;
                 if id >= self.states.len() {
                     self.states.resize(id + 1, StateInfo::default());
@@ -587,62 +592,80 @@ impl World {
         (nibble(0), nibble(2048))
     }
 
-    /// `getAmbientOcclusionLightValue`: 0.2 for normal cubes, 1.0 otherwise.
-    fn ao_value(&self, section: IVec3, p: IVec3) -> f32 {
-        if self.state(self.id_at(section, p)).flags & flags::NORMAL_CUBE != 0 { 0.2 } else { 1.0 }
-    }
-
-    fn translucent(&self, section: IVec3, p: IVec3) -> bool {
-        let id = self.id_at(section, p);
-        id == 0 || self.state(id).flags & flags::TRANSLUCENT != 0
-    }
-
-    /// `state.getPackedLightmapCoords(world, p)` for the block being drawn: the cell's sky and
-    /// block light, the block light raised to the drawn block's own emission. As (block, sky)
-    /// in lightmap units (level * 16).
-    fn packed_light(&self, section: IVec3, p: IVec3, emission: u8) -> (u32, u32) {
-        let (block, sky) = self.light_pair(section, p);
-        (u32::from(block.max(emission)) * 16, u32::from(sky) * 16)
-    }
-
-    /// Port of 1.12 `BlockModelRenderer.AmbientOcclusionFace.updateVertexBrightness`: per
-    /// corner of a quad facing `dir`, the packed lightmap coords (block, sky) and the AO factor.
-    /// `flush` = the quad lies on the block boundary (vanilla's bounds flag 0): sample the layer
-    /// in front, otherwise the block's own layer.
-    fn smooth_light(&self, section: IVec3, here: IVec3, dir: Dir, flush: bool, emission: u8, pos: &[Vec3; 4]) -> [[f32; 3]; 4] {
-        let layer = if flush { here + dir.offset() } else { here };
-        let (u, v) = match dir {
-            Dir::Down | Dir::Up => (IVec3::X, IVec3::Z),
-            Dir::North | Dir::South => (IVec3::X, IVec3::Y),
-            Dir::West | Dir::East => (IVec3::Z, IVec3::Y),
+    /// Forge `BlockInfo.updateLightMatrix` for the block at `here` (section-relative): the 3x3x3
+    /// neighbourhood's light-passes flags, packed light (each cell's own emission) and AO
+    /// values, folded into per-corner sky and block light matrices.
+    fn light_matrix(&self, section: IVec3, here: IVec3, state: &StateInfo) -> LightMatrix {
+        let mut t = [[[false; 3]; 3]; 3];
+        let mut s = [[[0i32; 3]; 3]; 3];
+        let mut b = [[[0i32; 3]; 3]; 3];
+        let mut ao = [[[1.0f32; 3]; 3]; 3];
+        for x in 0..3 {
+            for y in 0..3 {
+                for z in 0..3 {
+                    let p = here + IVec3::new(x as i32 - 1, y as i32 - 1, z as i32 - 1);
+                    let id = self.id_at(section, p);
+                    let cell = self.state(id);
+                    // getLightOpacity < 15 (air passes light).
+                    t[x][y][z] = id == 0 || cell.flags & flags::LIGHT_PASSES != 0;
+                    let (bl, sl) = self.light_pair(section, p);
+                    s[x][y][z] = i32::from(sl);
+                    b[x][y][z] = i32::from(bl.max(((cell.flags >> flags::LIGHT_SHIFT) & 15) as u8));
+                    ao[x][y][z] = if cell.flags & flags::NORMAL_CUBE != 0 { 0.2 } else { 1.0 };
+                }
+            }
+        }
+        // doesSideBlockRendering (isOpaqueCube by default): sides that don't hide the
+        // neighbour get at least the centre's light minus one.
+        if !state.opaque() {
+            for dir in Dir::ALL {
+                let o = dir.offset() + IVec3::ONE;
+                let (x, y, z) = (o.x as usize, o.y as usize, o.z as usize);
+                s[x][y][z] = (s[1][1][1] - 1).max(s[x][y][z]);
+                b[x][y][z] = (b[1][1][1] - 1).max(b[x][y][z]);
+            }
+        }
+        let combine = |c: i32, s1: i32, s2: i32, s3: i32, t0: bool, t1: bool, t2: bool, t3: bool| -> f32 {
+            let c = if c == 0 && !t0 { (s1.max(s2) - 1).max(0) } else { c };
+            let s1 = if s1 == 0 && !t1 { (c - 1).max(0) } else { s1 };
+            let s2 = if s2 == 0 && !t2 { (c - 1).max(0) } else { s2 };
+            let s3 = if s3 == 0 && !t3 { (s1.max(s2) - 1).max(0) } else { s3 };
+            (c + s1 + s2 + s3) as f32 * 32.0 / (4.0 * 65535.0)
         };
-        let front = here + dir.offset();
-        let center = if flush || !self.state(self.id_at(section, front)).opaque() {
-            self.packed_light(section, front, emission)
-        } else {
-            self.packed_light(section, here, emission)
+        let mut m = LightMatrix { sky: [[[[0.0; 2]; 2]; 2]; 3], block: [[[[0.0; 2]; 2]; 2]; 3], ao };
+        for x in 0..2 {
+            for y in 0..2 {
+                for z in 0..2 {
+                    let (x1, y1, z1) = (x * 2, y * 2, z * 2);
+                    for (grid, out) in [(&s, &mut m.sky), (&b, &mut m.block)] {
+                        let v = |a: usize, b2: usize, c: usize| grid[a][b2][c];
+                        let (xyz, txyz) = (v(x1, y1, z1), t[x1][y1][z1]);
+                        let (xz, xy, yz) = (v(x1, 1, z1), v(x1, y1, 1), v(1, y1, z1));
+                        let (txz, txy, tyz) = (t[x1][1][z1], t[x1][y1][1], t[1][y1][z1]);
+                        let (sx, sy, sz) = (v(x1, 1, 1), v(1, y1, 1), v(1, 1, z1));
+                        let (tx, ty, tz) = (t[x1][1][1], t[1][y1][1], t[1][1][z1]);
+                        out[0][x][y][z] = combine(sx, xz, xy, if txz || txy { xyz } else { sx }, tx, txz, txy, if txz || txy { txyz } else { tx });
+                        out[1][x][y][z] = combine(sy, xy, yz, if txy || tyz { xyz } else { sy }, ty, txy, tyz, if txy || tyz { txyz } else { ty });
+                        out[2][x][y][z] = combine(sz, yz, xz, if tyz || txz { xyz } else { sz }, tz, tyz, txz, if tyz || txz { txyz } else { tz });
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    /// Forge `BlockInfo.updateFlatLighting`: packed light of the block's own cell and its six
+    /// neighbours, all with the drawn block's emission (`state.getPackedLightmapCoords`).
+    fn flat_lights(&self, section: IVec3, here: IVec3, emission: u8) -> [(u8, u8); 7] {
+        let at = |p: IVec3| {
+            let (b, s) = self.light_pair(section, p);
+            (b.max(emission), s)
         };
-        let center_ao = self.ao_value(section, layer);
-        std::array::from_fn(|i| {
-            let along = |axis: IVec3| if pos[i].dot(axis.as_vec3()) < 0.5 { -1 } else { 1 };
-            let (du, dv) = (u * along(u), v * along(v));
-            let (e1, e2) = (layer + du, layer + dv);
-            let (b1, b2) = (self.packed_light(section, e1, emission), self.packed_light(section, e2, emission));
-            let (a1, a2) = (self.ao_value(section, e1), self.ao_value(section, e2));
-            // The corner counts only if light can get round one of the edges.
-            let open = self.translucent(section, e1 + dir.offset()) || self.translucent(section, e2 + dir.offset());
-            let (bc, ac) = if open {
-                (self.packed_light(section, layer + du + dv, emission), self.ao_value(section, layer + du + dv))
-            } else {
-                (b1, a1)
-            };
-            // getAoBrightness: zero samples take the centre, then each field averages (>> 2).
-            let pick = |s: (u32, u32)| if s == (0, 0) { center } else { s };
-            let samples = [pick(b1), pick(b2), pick(bc), center];
-            let block = samples.iter().map(|s| s.0).sum::<u32>() >> 2;
-            let sky = samples.iter().map(|s| s.1).sum::<u32>() >> 2;
-            [block as f32, sky as f32, (a1 + a2 + ac + center_ao) * 0.25]
-        })
+        let mut out = [at(here); 7];
+        for (i, dir) in FORGE_SIDES.iter().enumerate() {
+            out[i + 1] = at(here + dir.offset());
+        }
+        out
     }
     /// Builds the mesh for one section. Returns an empty mesh for missing/fully hidden sections.
     pub fn mesh(&self, pos: IVec3) -> Mesh {
@@ -671,6 +694,11 @@ impl World {
                     let origin = here.as_vec3() + state.offset(pos * 16 + here);
                     let cutout = state.cutout();
                     let emission = ((state.flags >> flags::LIGHT_SHIFT) & 15) as u8;
+                    let smooth = render.model.ambient_occlusion && emission == 0;
+                    let full = state.flags & flags::FULL_CUBE != 0;
+                    let shift = state.offset(pos * 16 + here);
+                    let matrix = smooth.then(|| self.light_matrix(pos, here, state));
+                    let flat = (!smooth).then(|| self.flat_lights(pos, here, emission));
                     let tint = if state.flags & flags::TINT_CUSTOM != 0 {
                         custom.and_then(|c| c.get(&(index(x, y, z) as u16))).copied()
                     } else {
@@ -691,9 +719,35 @@ impl World {
                                 continue;
                             }
                         }
-                        // Vanilla smooth lighting runs for every quad, by the quad's own facing.
-                        let light = self.smooth_light(pos, here, quad.face, quad.flush, emission, &quad.pos);
-                        push_quad(&mut mesh, origin, quad, if quad.tinted { tint } else { WHITE }, cutout, light);
+                        // Forge light pipeline (ForgeBlockModelRenderer, on by default):
+                        // VertexLighterSmoothAo when vanilla would smooth-light, else VertexLighterFlat.
+                        let n = quad_normal(&quad.pos);
+                        let tint_rgb = quad.tinted.then(|| {
+                            let c = |shift: u32| ((tint >> shift) & 0xFF) as f32 / 255.0;
+                            [c(16), c(8), c(0)]
+                        });
+                        let d = if quad.diffuse { diffuse(n) } else { 1.0 };
+                        let mut colors = [[0u8; 3]; 4];
+                        let mut lights = [[0u8; 2]; 4];
+                        for i in 0..4 {
+                            let p = quad.pos[i] + shift - Vec3::splat(0.5) + n * 0.5;
+                            let (lm, ao) = match (&matrix, &flat) {
+                                (Some(m), _) => {
+                                    let (bl, sl) = calc_lightmap(m, p.x, p.y, p.z);
+                                    ([pack_light(bl), pack_light(sl)], get_ao(m, p.x, p.y, p.z))
+                                }
+                                (None, Some(f)) => {
+                                    let (bl, sl) = f[flat_side(n, p.x, p.y, p.z, full)];
+                                    let unit = |l: u8| pack_light(f32::from(l) * 32.0 / 65535.0);
+                                    ([unit(bl), unit(sl)], 1.0)
+                                }
+                                (None, None) => ([0, 0], 1.0),
+                            };
+                            let base = tint_rgb.unwrap_or([1.0; 3]);
+                            colors[i] = base.map(|c| pack_color(c * ao * d));
+                            lights[i] = lm;
+                        }
+                        push_quad(&mut mesh, origin, quad, colors, lights, cutout);
                     }
                 }
             }
@@ -709,17 +763,168 @@ fn mark_with_neighbours(pos: IVec3, dirty: &mut HashSet<IVec3>) {
     }
 }
 
-/// Colour alpha carries the alpha-test switch: 255 cutout, 0 solid. Colours are baked like
-/// vanilla: the face shade byte (`FaceBakery.getFaceShadeColor`) times tint times AO,
-/// truncated per channel (`BufferBuilder.putColorMultiplier`). Light is the packed lightmap
-/// coordinate pair (0..240 each).
-fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32, cutout: bool, light: [[f32; 3]; 4]) {
-    let shade = (quad.shade * 255.0) as i32 as f32;
+/// `EnumFacing` order; Forge indexes the flat packed lights by `side.ordinal() + 1`.
+const FORGE_SIDES: [Dir; 6] = [Dir::Down, Dir::Up, Dir::North, Dir::South, Dir::West, Dir::East];
+
+/// Forge `BlockInfo`'s per-corner light matrices and AO values for one block.
+struct LightMatrix {
+    sky: [[[[f32; 2]; 2]; 2]; 3],
+    block: [[[[f32; 2]; 2]; 2]; 3],
+    ao: [[[f32; 3]; 3]; 3],
+}
+
+/// Forge `VertexLighterSmoothAo.calcLightmap`: (block, sky) in Forge's lightmap units.
+fn calc_lightmap(m: &LightMatrix, mut x: f32, mut y: f32, mut z: f32) -> (f32, f32) {
+    x *= 2.0;
+    y *= 2.0;
+    z *= 2.0;
+    let l2 = x * x + y * y + z * z;
+    if l2 > 6.0 - 2e-2 {
+        let s = ((6.0 - 2e-2) / l2).sqrt();
+        x *= s;
+        y *= s;
+        z *= s;
+    }
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    let e1 = 1.0 + 1e-4;
+    let edge = |v: f32| if v < 0.0 { -2.0 + 1e-4 } else { 2.0 - 1e-4 };
+    if ax > 2.0 - 1e-4 && ay <= e1 && az <= e1 {
+        x = edge(x);
+    } else if ay > 2.0 - 1e-4 && az <= e1 && ax <= e1 {
+        y = edge(y);
+    } else if az > 2.0 - 1e-4 && ax <= e1 && ay <= e1 {
+        z = edge(z);
+    }
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    if ax <= e1 && ay + az > 3.0 - 1e-4 {
+        let s = (3.0 - 1e-4) / (ay + az);
+        y *= s;
+        z *= s;
+    } else if ay <= e1 && az + ax > 3.0 - 1e-4 {
+        let s = (3.0 - 1e-4) / (az + ax);
+        z *= s;
+        x *= s;
+    } else if az <= e1 && ax + ay > 3.0 - 1e-4 {
+        let s = (3.0 - 1e-4) / (ax + ay);
+        x *= s;
+        y *= s;
+    } else if ax + ay + az > 4.0 - 1e-4 {
+        let s = (4.0 - 1e-4) / (ax + ay + az);
+        x *= s;
+        y *= s;
+        z *= s;
+    }
+    let (mut bl, mut sl, mut s) = (0.0f32, 0.0f32, 0.0f32);
+    for ix in 0..2 {
+        for iy in 0..2 {
+            for iz in 0..2 {
+                let sign = |i: usize| if i == 0 { 1.0 } else { -1.0 };
+                let vx = x * sign(ix);
+                let vy = y * sign(iy);
+                let vz = z * sign(iz);
+                let s3 = vx + vy + vz + 4.0;
+                let sx = vy + vz + 3.0;
+                let sy = vz + vx + 3.0;
+                let sz = vx + vy + 3.0;
+                let bx = (2.0 * vx + vy + vz + 6.0) / (s3 * sy * sz * (vx + 2.0));
+                s += bx;
+                bl += bx * m.block[0][ix][iy][iz];
+                sl += bx * m.sky[0][ix][iy][iz];
+                let by = (2.0 * vy + vz + vx + 6.0) / (s3 * sz * sx * (vy + 2.0));
+                s += by;
+                bl += by * m.block[1][ix][iy][iz];
+                sl += by * m.sky[1][ix][iy][iz];
+                let bz = (2.0 * vz + vx + vy + 6.0) / (s3 * sx * sy * (vz + 2.0));
+                s += bz;
+                bl += bz * m.block[2][ix][iy][iz];
+                sl += bz * m.sky[2][ix][iy][iz];
+            }
+        }
+    }
+    let max = 15.0 * 32.0 / 65535.0;
+    ((bl / s).clamp(0.0, max), (sl / s).clamp(0.0, max))
+}
+
+/// Forge `VertexLighterSmoothAo.getAo`: trilinear blend of the 3x3x3 AO values.
+fn get_ao(m: &LightMatrix, mut x: f32, mut y: f32, mut z: f32) -> f32 {
+    let sx = if x < 0.0 { 1 } else { 2 };
+    let sy = if y < 0.0 { 1 } else { 2 };
+    let sz = if z < 0.0 { 1 } else { 2 };
+    if x < 0.0 {
+        x += 1.0;
+    }
+    if y < 0.0 {
+        y += 1.0;
+    }
+    if z < 0.0 {
+        z += 1.0;
+    }
+    let ao = &m.ao;
+    let mut a = 0.0;
+    a += ao[sx - 1][sy - 1][sz - 1] * (1.0 - x) * (1.0 - y) * (1.0 - z);
+    a += ao[sx - 1][sy - 1][sz] * (1.0 - x) * (1.0 - y) * z;
+    a += ao[sx - 1][sy][sz - 1] * (1.0 - x) * y * (1.0 - z);
+    a += ao[sx - 1][sy][sz] * (1.0 - x) * y * z;
+    a += ao[sx][sy - 1][sz - 1] * x * (1.0 - y) * (1.0 - z);
+    a += ao[sx][sy - 1][sz] * x * (1.0 - y) * z;
+    a += ao[sx][sy][sz - 1] * x * y * (1.0 - z);
+    a += ao[sx][sy][sz] * x * y * z;
+    a.clamp(0.0, 1.0)
+}
+
+/// `LightUtil.diffuseLight`.
+fn diffuse(n: Vec3) -> f32 {
+    (n.x * n.x * 0.6 + n.y * n.y * ((3.0 + n.y) / 4.0) + n.z * n.z * 0.8).min(1.0)
+}
+
+/// The quad normal as Forge stores it (`ForgeHooksClient.fillNormal`: bytes of n * 127).
+fn quad_normal(pos: &[Vec3; 4]) -> Vec3 {
+    let n = (pos[2] - pos[0]).cross(pos[3] - pos[1]).normalize_or_zero();
+    let q = |v: f32| ((v * 127.0) as i32 as i8) as f32 / 127.0;
+    Vec3::new(q(n.x), q(n.y), q(n.z))
+}
+
+/// Forge `VertexLighterFlat.updateLightmap`'s side choice: which of the 7 flat lights a vertex uses.
+fn flat_side(n: Vec3, x: f32, y: f32, z: f32, full: bool) -> usize {
+    let (e1, e2) = (1.0 - 1e-2, 0.95);
+    let side = if (full || y < -e1) && n.y < -e2 {
+        Some(0)
+    } else if (full || y > e1) && n.y > e2 {
+        Some(1)
+    } else if (full || z < -e1) && n.z < -e2 {
+        Some(2)
+    } else if (full || z > e1) && n.z > e2 {
+        Some(3)
+    } else if (full || x < -e1) && n.x < -e2 {
+        Some(4)
+    } else if (full || x > e1) && n.x > e2 {
+        Some(5)
+    } else {
+        None
+    };
+    side.map_or(0, |s| s + 1)
+}
+
+/// `LightUtil.pack`: floats to normalised bytes / shorts with rounding.
+fn pack_color(c: f32) -> u8 {
+    (c * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn pack_light(l: f32) -> u8 {
+    (l * 32767.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Colour alpha carries the alpha-test switch: 255 cutout, 0 solid.
+fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, colors: [[u8; 3]; 4], lights: [[u8; 2]; 4], cutout: bool) {
     let base = mesh.vertices.len() as u32;
-    for ((p, uv), [block, sky, ao]) in quad.pos.iter().zip(quad.uv).zip(light) {
-        let channel = |shift: u32| (shade * (((tint >> shift) & 0xFF) as f32 / 255.0 * ao)) as u8;
-        let color = [channel(16), channel(8), channel(0), if cutout { 255 } else { 0 }];
-        mesh.vertices.push(Vertex { pos: (origin + *p).to_array(), uv, color, light: [block as u8, sky as u8, 0, 0] });
+    for i in 0..4 {
+        let [r, g, b] = colors[i];
+        mesh.vertices.push(Vertex {
+            pos: (origin + quad.pos[i]).to_array(),
+            uv: quad.uv[i],
+            color: [r, g, b, if cutout { 255 } else { 0 }],
+            light: [lights[i][0], lights[i][1], 0, 0],
+        });
     }
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
@@ -741,7 +946,7 @@ mod tests {
         let (mut d, mut r) = (HashSet::new(), Vec::new());
         let def = |flags, map_color| StateInfo { flags, map_color, tint: u32::MAX, model: String::new() };
         for (id, info) in [
-            (AIR, def(flags::INVISIBLE | flags::TRANSLUCENT, 0)),
+            (AIR, def(flags::INVISIBLE | flags::LIGHT_PASSES, 0)),
             (STONE, def(flags::OPAQUE | flags::FULL_CUBE | flags::COLLIDES | flags::NORMAL_CUBE, 0x707070)),
             (WATER, def(flags::LIQUID, 0x4040FF)),
             (WATER_LOW, def(flags::LIQUID, 0x4040FF)),
@@ -895,7 +1100,8 @@ mod tests {
         let mesh = w.mesh(IVec3::ZERO);
         let top = mesh.vertices.iter().find(|v| v.pos[1] == 6.0).unwrap();
         let side = mesh.vertices.iter().find(|v| v.pos[0] == 6.0).unwrap();
-        assert_eq!(top.light[1], 240, "top face sees full sky light (level 15 in lightmap units)");
+        // Forge blends each corner with its three dark neighbours: a quarter of level 15.
+        assert!((55..=65).contains(&top.light[1]), "top corner sees the lit cell: {}", top.light[1]);
         assert_eq!(side.light[1], 0, "side face is dark");
     }
 

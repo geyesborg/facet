@@ -68,15 +68,6 @@ impl Dir {
         }
     }
 
-    /// Vanilla's fixed directional shading.
-    fn shade(self) -> f32 {
-        match self {
-            Dir::Down => 0.5,
-            Dir::Up => 1.0,
-            Dir::North | Dir::South => 0.8,
-            Dir::West | Dir::East => 0.6,
-        }
-    }
 }
 
 /// One baked quad, in block space (`0..1`), counter-clockwise seen from outside.
@@ -88,28 +79,22 @@ pub struct BakedQuad {
     /// Skip this quad when the neighbour on this side hides it.
     pub cull: Option<Dir>,
     pub tinted: bool,
-    pub shade: f32,
-    /// The quad's facing (`BakedQuad.getFace`, from its normal): drives smooth lighting.
-    pub face: Dir,
-    /// Lies on the block boundary for its facing (vanilla `fillQuadBounds` flag 0).
-    pub flush: bool,
+    /// The element's `shade` flag: Forge applies `LightUtil.diffuseLight` from the normal.
+    pub diffuse: bool,
 }
 
-/// Vanilla's bounds flag 0: all corners on the block face for `face` (within 1e-4).
-fn flush(face: Dir, pos: &[Vec3; 4]) -> bool {
-    pos.iter().all(|p| match face {
-        Dir::Down => p.y < 1.0e-4,
-        Dir::Up => p.y > 0.9999,
-        Dir::North => p.z < 1.0e-4,
-        Dir::South => p.z > 0.9999,
-        Dir::West => p.x < 1.0e-4,
-        Dir::East => p.x > 0.9999,
-    })
-}
-
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BlockModel {
     pub quads: Vec<BakedQuad>,
+    /// `ModelBlock.isAmbientOcclusion` (the root model's `ambientocclusion`, default true):
+    /// false means vanilla draws it with flat lighting (plants: `block/cross`).
+    pub ambient_occlusion: bool,
+}
+
+impl Default for BlockModel {
+    fn default() -> Self {
+        Self { quads: Vec::new(), ambient_occlusion: true }
+    }
 }
 
 /// A blockstate variant: which model, how it's rotated, texture overrides (Forge format).
@@ -124,6 +109,7 @@ struct Variant {
 #[derive(Debug)]
 struct RawModel {
     parent: Option<String>,
+    ambient_occlusion: bool,
     textures: HashMap<String, String>,
     elements: Option<Vec<Element>>,
 }
@@ -146,8 +132,8 @@ struct Face {
     tinted: bool,
 }
 
-/// A model's elements and its fully merged texture variables.
-type Resolved = (Arc<Vec<Element>>, HashMap<String, String>);
+/// A model's elements, its fully merged texture variables, and the root model's AO flag.
+type Resolved = (Arc<Vec<Element>>, HashMap<String, String>, bool);
 
 #[derive(Default)]
 pub struct Models {
@@ -188,7 +174,8 @@ impl Models {
         let mut model = BlockModel::default();
         for v in variants {
             let name = v.model.as_deref().ok_or("variant without a model")?;
-            let (elements, textures) = self.resolve(name, ns, assets, &v.textures)?;
+            let (elements, textures, ao) = self.resolve(name, ns, assets, &v.textures)?;
+            model.ambient_occlusion &= ao;
             let rotation = Mat3::from_rotation_y((-v.y as f32).to_radians()) * Mat3::from_rotation_x((-v.x as f32).to_radians());
             for element in elements.iter() {
                 bake_element(element, &textures, rotation, atlas, &mut model.quads);
@@ -223,6 +210,7 @@ impl Models {
             .ok_or_else(|| format!("model {name} not found"))?;
         let mut textures = HashMap::new();
         let mut elements = None;
+        let mut ambient_occlusion = true;
         let mut next = Some(first);
         let mut depth = 0;
         while let Some(loc) = next.take() {
@@ -237,12 +225,14 @@ impl Models {
             if elements.is_none() {
                 elements = raw.elements.as_ref().map(|e| e.iter().map(Element::clone_shallow).collect::<Vec<_>>());
             }
+            // isAmbientOcclusion: a model with a parent defers to it, so the root decides.
+            ambient_occlusion = raw.ambient_occlusion;
             next = raw.parent.clone();
         }
         for (k, v) in overrides {
             textures.insert(k.clone(), v.clone());
         }
-        Ok((Arc::new(elements.unwrap_or_default()), textures))
+        Ok((Arc::new(elements.unwrap_or_default()), textures, ambient_occlusion))
     }
 
     fn raw(&mut self, location: &str, assets: &mut Assets) -> Option<Arc<RawModel>> {
@@ -397,10 +387,10 @@ pub fn cube(atlas: &Atlas, tile: usize, tinted: bool) -> BlockModel {
                 let [u, v] = vertex_uv([0.0, 0.0, 16.0, 16.0], 0, i);
                 rect.at(u, v)
             });
-            BakedQuad { pos, uv, cull: Some(dir), tinted, shade: dir.shade(), face: dir, flush: true }
+            BakedQuad { pos, uv, cull: Some(dir), tinted, diffuse: true }
         })
         .collect();
-    BlockModel { quads }
+    BlockModel { quads, ambient_occlusion: true }
 }
 
 fn parse_model(v: &Value) -> RawModel {
@@ -414,7 +404,8 @@ fn parse_model(v: &Value) -> RawModel {
         .map(|t| t.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
         .unwrap_or_default();
     let elements = v.get("elements").and_then(Value::as_array).map(|els| els.iter().filter_map(parse_element).collect());
-    RawModel { parent, textures, elements }
+    let ambient_occlusion = v.get("ambientocclusion").and_then(Value::as_bool).unwrap_or(true);
+    RawModel { parent, ambient_occlusion, textures, elements }
 }
 
 fn vec3(v: Option<&Value>) -> Option<Vec3> {
@@ -538,16 +529,12 @@ fn bake_element(element: &Element, textures: &HashMap<String, String>, variant: 
             let [u, v] = vertex_uv(uv, face.rotation, i);
             rect.at(u, v)
         });
-        let normal = (pos[1] - pos[0]).cross(pos[2] - pos[0]);
-        let facing = Dir::nearest(normal);
         out.push(BakedQuad {
             pos,
             uv,
             cull: face.cullface.map(|c| Dir::nearest(variant * c.offset().as_vec3())),
             tinted: face.tinted,
-            shade: if element.shade { facing.shade() } else { 1.0 },
-            face: facing,
-            flush: flush(facing, &pos),
+            diffuse: element.shade,
         });
     }
 }

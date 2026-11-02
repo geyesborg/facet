@@ -134,6 +134,7 @@ struct Stats {
     /// Lightmap entries (block 0 / sky 0, block 0 / sky 15, block 15 / sky 15) and fog, for the log.
     lightmap_probe: [u32; 3],
     fog: [f32; 3],
+
 }
 
 /// Records received since the last feed log line.
@@ -244,6 +245,7 @@ impl App {
         let camera = self.drain_feed();
         self.stats.lightmap_probe = [camera.lightmap[0], camera.lightmap[15 * 16], camera.lightmap[255]];
         self.stats.fog = camera.fog;
+
         let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
