@@ -1,0 +1,578 @@
+//! Render thread: owns the debug window, the GPU, the world mirror and the section meshes.
+//!
+//! Terrain is drawn camera-relative: vertices are section-local, and each draw gets its
+//! section's offset from the camera as immediate data, so precision doesn't degrade far
+//! from the origin. Depth is reverse-Z with an infinite far plane.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use glam::camera::rh;
+use glam::{IVec3, Mat4, Vec3, Vec4};
+use wgpu::util::DeviceExt;
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::{Window, WindowAttributes, WindowId};
+
+use crate::camera::CAMERA;
+use crate::world::{Vertex, World};
+use crate::{BATCHES, Camera, SHUTDOWN, lock, protocol, set_error};
+
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Linear-space sky colour; also the fog colour.
+const SKY: [f32; 3] = [0.36, 0.55, 1.0];
+/// Time per frame spent remeshing before the rest of the dirty set waits for the next frame.
+const MESH_BUDGET: Duration = Duration::from_millis(6);
+/// Radius of a section's bounding sphere (half the diagonal of a 16³ cube).
+const SECTION_RADIUS: f32 = 13.86;
+
+const SHADER: &str = r#"
+struct Globals {
+    view_proj: mat4x4<f32>,
+    // rgb = fog colour, w = fog end distance in blocks
+    fog: vec4<f32>,
+}
+struct Section {
+    // xyz = section origin minus camera position
+    offset: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+var<immediate> section: Section;
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec3<f32>,
+    @location(1) distance: f32,
+}
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VsOut {
+    let rel = pos + section.offset.xyz;
+    var out: VsOut;
+    out.clip = globals.view_proj * vec4<f32>(rel, 1.0);
+    // Vertex colours are sRGB bytes; the surface is sRGB, so convert to linear first.
+    out.color = pow(color.rgb, vec3<f32>(2.2));
+    out.distance = length(rel.xz);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let end = globals.fog.w;
+    let fog = clamp((in.distance - end * 0.75) / (end * 0.25), 0.0, 1.0);
+    return vec4<f32>(mix(in.color, globals.fog.rgb, fog), 1.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Globals {
+    view_proj: [[f32; 4]; 4],
+    fog: [f32; 4],
+}
+
+struct GpuMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+}
+
+struct Gpu {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    depth: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+    globals: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+#[derive(Default)]
+struct Stats {
+    since: Option<Instant>,
+    frames: u32,
+    drawn: usize,
+}
+
+#[derive(Default)]
+struct App {
+    gpu: Option<Gpu>,
+    world: World,
+    meshes: HashMap<IVec3, GpuMesh>,
+    dirty: HashSet<IVec3>,
+    stats: Stats,
+    failed: bool,
+}
+
+/// Runs the debug window's event loop until it is closed or `rv_shutdown` is called.
+pub fn run() {
+    let mut builder = EventLoop::builder();
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    let event_loop = match builder.build() {
+        Ok(event_loop) => event_loop,
+        Err(err) => return set_error(format!("event loop: {err}")),
+    };
+    let mut app = App::default();
+    if let Err(err) = event_loop.run_app(&mut app) {
+        set_error(format!("event loop stopped with an error: {err}"));
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gpu.is_some() || self.failed {
+            return;
+        }
+        let attributes = WindowAttributes::default()
+            .with_title("Rust Vulkan (debug view)")
+            .with_inner_size(PhysicalSize::new(1280, 720))
+            .with_active(false);
+        let created = event_loop
+            .create_window(attributes)
+            .map_err(|e| format!("create_window: {e}"))
+            .and_then(|window| Gpu::new(Arc::new(window)));
+        match created {
+            Ok(gpu) => {
+                log::info!(target: "rustvulkan", "debug window up: {}", gpu.adapter_name());
+                self.gpu = Some(gpu);
+            }
+            Err(err) => {
+                self.failed = true;
+                set_error(format!("renderer init failed: {err}"));
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(gpu) = self.gpu.as_mut() {
+                    gpu.resize(size);
+                }
+            }
+            WindowEvent::RedrawRequested => self.frame(),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if SHUTDOWN.load(Ordering::Acquire) {
+            event_loop.exit();
+        } else if let Some(gpu) = &self.gpu {
+            gpu.window.request_redraw();
+        }
+    }
+}
+
+impl App {
+    fn frame(&mut self) {
+        let camera = self.drain_feed();
+        self.remesh(camera);
+        let Some(gpu) = self.gpu.as_ref() else {
+            return;
+        };
+        self.stats.drawn = gpu.draw(&camera, &self.meshes);
+        self.report();
+    }
+
+    fn drain_feed(&mut self) -> Camera {
+        let batches = std::mem::take(&mut *lock(&BATCHES));
+        let mut removed = Vec::new();
+        for batch in batches {
+            match protocol::decode(&batch) {
+                Ok(updates) => {
+                    for update in updates {
+                        self.world.apply(update, &mut self.dirty, &mut removed);
+                    }
+                }
+                Err(err) => set_error(format!("dropped a malformed feed batch: {err}")),
+            }
+        }
+        for pos in removed {
+            self.meshes.remove(&pos);
+        }
+        CAMERA.read()
+    }
+
+    /// Rebuilds dirty section meshes, nearest first, within the per-frame budget.
+    fn remesh(&mut self, camera: Camera) {
+        let Some(gpu) = self.gpu.as_ref() else {
+            return;
+        };
+        if self.dirty.is_empty() {
+            return;
+        }
+        let eye = camera.pos.as_vec3() / 16.0;
+        let mut order: Vec<IVec3> = self.dirty.iter().copied().collect();
+        order.sort_by(|a, b| a.as_vec3().distance_squared(eye).total_cmp(&b.as_vec3().distance_squared(eye)));
+        let start = Instant::now();
+        for pos in order {
+            if start.elapsed() > MESH_BUDGET {
+                break;
+            }
+            self.dirty.remove(&pos);
+            if !self.world.contains(pos) {
+                self.meshes.remove(&pos);
+                continue;
+            }
+            let mesh = self.world.mesh(pos);
+            if mesh.indices.is_empty() {
+                self.meshes.remove(&pos);
+            } else {
+                self.meshes.insert(pos, gpu.upload(&mesh));
+            }
+        }
+    }
+
+    fn report(&mut self) {
+        let now = Instant::now();
+        let since = *self.stats.since.get_or_insert(now);
+        self.stats.frames += 1;
+        let elapsed = now - since;
+        if elapsed >= Duration::from_secs(1) {
+            if let Some(gpu) = &self.gpu {
+                gpu.window.set_title(&format!(
+                    "Rust Vulkan (debug view) | {:.0} fps | {} meshes, {} drawn, {} pending",
+                    f64::from(self.stats.frames) / elapsed.as_secs_f64(),
+                    self.meshes.len(),
+                    self.stats.drawn,
+                    self.dirty.len()
+                ));
+            }
+            self.stats.since = Some(now);
+            self.stats.frames = 0;
+        }
+    }
+}
+
+impl Gpu {
+    fn new(window: Arc<Window>) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let surface = instance
+            .create_surface(window.clone())
+            .map_err(|e| format!("create_surface: {e}"))?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("request_adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("rustvulkan"),
+            required_features: wgpu::Features::IMMEDIATES,
+            required_limits: wgpu::Limits {
+                max_immediate_size: 16,
+                ..Default::default()
+            },
+            ..Default::default()
+        }))
+        .map_err(|e| format!("request_device: {e}"))?;
+        // wgpu's default handler panics; log and keep going instead.
+        device.on_uncaptured_error(Arc::new(|err| set_error(format!("wgpu device error: {err}"))));
+
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or("surface not supported by adapter")?;
+        config.present_mode = wgpu::PresentMode::Fifo;
+        surface.configure(&device, &config);
+        let depth = create_depth(&device, &config);
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("globals"),
+            size: size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("globals"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout: &bind_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 16,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(config.format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        Ok(Self {
+            window,
+            surface,
+            device,
+            queue,
+            config,
+            depth,
+            pipeline,
+            globals,
+            bind_group,
+        })
+    }
+
+    fn adapter_name(&self) -> String {
+        format!("{:?} surface, {}x{}", self.config.format, self.config.width, self.config.height)
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface.configure(&self.device, &self.config);
+        self.depth = create_depth(&self.device, &self.config);
+    }
+
+    fn upload(&self, mesh: &crate::world::Mesh) -> GpuMesh {
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("section vertices"),
+            contents: bytemuck::cast_slice(&mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("section indices"),
+            contents: bytemuck::cast_slice(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        GpuMesh {
+            vertices,
+            indices,
+            count: mesh.indices.len() as u32,
+        }
+    }
+
+    /// Draws one frame; returns how many section meshes survived culling.
+    fn draw(&self, camera: &Camera, meshes: &HashMap<IVec3, GpuMesh>) -> usize {
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return 0;
+            }
+            _ => return 0,
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let aspect = self.config.width as f32 / self.config.height as f32;
+        let view_proj = view_projection(camera, aspect);
+        self.queue.write_buffer(
+            &self.globals,
+            0,
+            bytemuck::bytes_of(&Globals {
+                view_proj: view_proj.to_cols_array_2d(),
+                fog: [SKY[0], SKY[1], SKY[2], camera.view_distance],
+            }),
+        );
+        let planes = frustum_planes(&view_proj);
+        let max_distance = camera.view_distance + 16.0;
+
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut drawn = 0;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("terrain"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(SKY[0]),
+                            g: f64::from(SKY[1]),
+                            b: f64::from(SKY[2]),
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            for (pos, mesh) in meshes {
+                // f64 subtraction first, so far-out coordinates stay exact.
+                let offset = ((pos.as_dvec3() * 16.0) - camera.pos).as_vec3();
+                let center = offset + Vec3::splat(8.0);
+                if center.length() > max_distance + SECTION_RADIUS || !sphere_visible(&planes, center) {
+                    continue;
+                }
+                pass.set_immediates(0, bytemuck::bytes_of(&[offset.x, offset.y, offset.z, 0.0f32]));
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.count, 0, 0..1);
+                drawn += 1;
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        self.window.pre_present_notify();
+        self.queue.present(frame);
+        drawn
+    }
+}
+
+fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// Minecraft camera → camera-relative view-projection (the eye sits at the origin).
+fn view_projection(camera: &Camera, aspect: f32) -> Mat4 {
+    // wgpu clip space follows the DirectX convention (y up, depth 0..1), not raw Vulkan's.
+    let projection = rh::proj::directx::perspective_infinite_reverse(camera.fov.to_radians(), aspect, 0.05);
+    projection * rh::view::look_to_mat4(Vec3::ZERO, forward(camera.yaw, camera.pitch), Vec3::Y)
+}
+
+/// Minecraft yaw/pitch (degrees) → unit look direction. Yaw 0 faces +Z, 90 faces -X;
+/// positive pitch looks down.
+fn forward(yaw: f32, pitch: f32) -> Vec3 {
+    let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+    Vec3::new(-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos())
+}
+
+/// Left, right, bottom, top planes (the infinite reverse-Z projection has no useful far plane).
+fn frustum_planes(m: &Mat4) -> [Vec4; 4] {
+    let (r0, r1, r3) = (m.row(0), m.row(1), m.row(3));
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1].map(|p| p / p.truncate().length())
+}
+
+fn sphere_visible(planes: &[Vec4; 4], center: Vec3) -> bool {
+    planes.iter().all(|p| p.truncate().dot(center) + p.w >= -SECTION_RADIUS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-5
+    }
+
+    #[test]
+    fn minecraft_angles() {
+        assert!(approx(forward(0.0, 0.0), Vec3::Z));
+        assert!(approx(forward(90.0, 0.0), -Vec3::X));
+        assert!(approx(forward(180.0, 0.0), -Vec3::Z));
+        assert!(approx(forward(0.0, 90.0), -Vec3::Y));
+    }
+
+    #[test]
+    fn frustum_keeps_ahead_and_drops_behind() {
+        let camera = Camera {
+            pos: glam::DVec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            fov: 70.0,
+            view_distance: 128.0,
+        };
+        let planes = frustum_planes(&view_projection(&camera, 16.0 / 9.0));
+        assert!(sphere_visible(&planes, Vec3::new(0.0, 0.0, 50.0)));
+        assert!(!sphere_visible(&planes, Vec3::new(0.0, 0.0, -50.0)));
+        assert!(!sphere_visible(&planes, Vec3::new(200.0, 0.0, 10.0)));
+    }
+
+    #[test]
+    fn point_ahead_projects_inside_clip_space_with_reverse_depth() {
+        let camera = Camera {
+            pos: glam::DVec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            fov: 70.0,
+            view_distance: 128.0,
+        };
+        let m = view_projection(&camera, 1.0);
+        let near = m.project_point3(Vec3::new(0.0, 0.0, 1.0));
+        let far = m.project_point3(Vec3::new(0.0, 0.0, 100.0));
+        assert!(near.x.abs() < 1e-5 && near.y.abs() < 1e-5);
+        assert!(near.z > far.z && far.z > 0.0, "reverse-Z: nearer is larger");
+    }
+}

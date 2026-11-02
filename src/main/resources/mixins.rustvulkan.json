@@ -5,7 +5,7 @@
 	"package": "com.geyesborg.rustvulkan.mixin",
 	"refmap": "mixins.rustvulkan.refmap.json",
 	"mixins": [
-		"WindowMixin"
+		"BlockStateContainerAccessor"
 	],
 	"injectors": {
 		"defaultRequire": 1

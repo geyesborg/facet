@@ -106,6 +106,20 @@ tasks.register('bundleNatives', Copy) {
     into "$buildDir/natives"
 }
 
+tasks.withType(Jar).configureEach {
+    doFirst {
+        manifest.attributes 'MixinConfigs': 'mixins.rustvulkan.json'
+    }
+}
+
+tasks.matching { it.name == 'reobfJar' }.configureEach {
+    if (it.hasProperty('manifest')) {
+        doFirst {
+            manifest.attributes 'MixinConfigs': 'mixins.rustvulkan.json'
+        }
+    }
+}
+
 jar {
     dependsOn 'bundleNatives'
     from "$buildDir/natives", {

@@ -1,188 +1,214 @@
 //! Rust + Vulkan renderer for the Cleanroom mod shim.
 //!
-//! M1 scope: create a Vulkan surface on Cleanroom's SDL window (via its platform
-//! handle, currently Win32-only), and clear the swapchain to a cycling color every
-//! frame. The Java side calls `rv_frame` once per frame in place of SDL_GL_SwapWindow;
-//! when it returns nonzero, the GL swap is suppressed and Vulkan owns the window.
+//! Development layout (until M6): the game keeps its own GL window untouched, and the
+//! renderer draws its view of the world into a separate debug window on its own
+//! thread.
+//!
+//! The FFI surface is deliberately tiny so almost nothing crosses per event:
+//! - the camera lives in shared memory ([`camera::CAMERA`]); Java writes it, no calls;
+//! - world changes go through one `rv_submit` per tick: a batch of records (see
+//!   [`protocol`]) that is only copied here and decoded on the render thread.
+//!
+//! No panic may unwind into the JVM: every export runs under `guarded`, failures are
+//! reported through return codes, and `rv_last_error` exposes the message.
 
-use std::num::NonZeroIsize;
-use std::sync::Mutex;
+mod camera;
+mod protocol;
+mod renderer;
+mod world;
 
-use raw_window_handle::{
-    RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
-};
-use wgpu::{
-    Adapter, Device, Instance, Queue, Surface, SurfaceConfiguration,
-};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
-struct Renderer {
-    surface: Surface<'static>,
-    device: Device,
-    queue: Queue,
-    config: SurfaceConfiguration,
-    frames: u64,
+use glam::{DVec3, IVec3};
+
+use world::SECTION_VOLUME;
+
+/// Any export: a panic was caught.
+const ERR_PANIC: i32 = -1;
+/// `rv_init`: the render thread could not be spawned.
+const ERR_THREAD: i32 = 2;
+/// `rv_submit`: the render thread isn't running (window closed or never started).
+const ERR_NOT_RUNNING: i32 = 4;
+
+/// Camera state as the game sees it this frame. Angles follow Minecraft: degrees, yaw 0
+/// faces +Z and grows clockwise, positive pitch looks down.
+#[derive(Clone, Copy)]
+pub struct Camera {
+    pub pos: DVec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov: f32,
+    pub view_distance: f32,
 }
 
-static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
-static INIT_DONE: Mutex<()> = Mutex::new(());
+/// One world-mirror change, applied by the render thread in order.
+pub enum Update {
+    Section(IVec3, Box<[u32; SECTION_VOLUME]>),
+    ClearSection(IVec3),
+    UnloadChunk(i32, i32),
+    Reset,
+}
 
-/// Attaches the renderer to a platform window.
-///
-/// `hwnd` is the platform window handle (HWND on Win32). `hinstance` may be 0, in
-/// which case the current process's instance is used. Returns 0 on success.
-#[no_mangle]
-pub extern "C" fn rv_init(hwnd: isize, hinstance: isize, width: i32, height: i32) -> i32 {
-    let _guard = INIT_DONE.lock().unwrap();
-    if RENDERER.lock().unwrap().is_some() {
-        return 0;
+/// Submitted, not yet decoded batches (see [`protocol`]), oldest first.
+pub static BATCHES: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// True while the render thread is running; batches are refused otherwise so they can't pile up.
+pub static ALIVE: AtomicBool = AtomicBool::new(false);
+/// Set by `rv_shutdown`; the render thread exits on its next iteration.
+pub static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static STARTED: AtomicBool = AtomicBool::new(false);
+static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+
+/// Game stderr is not in latest.log, so native logs (ours + wgpu warnings) go to
+/// `logs/rustvulkan.log` under the game directory.
+struct FileLogger(Mutex<Option<std::fs::File>>);
+
+impl log::Log for FileLogger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Warn || m.target().starts_with("rustvulkan")
     }
-    match create(hwnd, hinstance, width.max(1) as u32, height.max(1) as u32) {
-        Ok(renderer) => {
-            *RENDERER.lock().unwrap() = Some(renderer);
-            0
+
+    fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) {
+            return;
         }
-        Err(err) => {
-            eprintln!("[rustvulkan] init failed: {err}");
-            1
+        let line = format!("[{}] {}: {}\n", r.level(), r.target(), r.args());
+        eprint!("{line}");
+        if let Some(f) = lock(&self.0).as_mut() {
+            use std::io::Write;
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static LOGGER: FileLogger = FileLogger(Mutex::new(None));
+
+fn init_logging() {
+    {
+        let mut file = lock(&LOGGER.0);
+        if file.is_none() {
+            *file = std::fs::File::create("logs/rustvulkan.log")
+                .or_else(|_| std::fs::File::create("rustvulkan.log"))
+                .ok();
+        }
+    }
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+        std::panic::set_hook(Box::new(|info| {
+            log::error!(target: "rustvulkan", "panic: {info}");
+        }));
+    }
+}
+
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn set_error(msg: String) {
+    log::error!(target: "rustvulkan", "{msg}");
+    *lock(&LAST_ERROR) = msg;
+}
+
+fn guarded(what: &str, f: impl FnOnce() -> i32) -> i32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(code) => code,
+        Err(payload) => {
+            set_error(format!("{what} panicked: {}", panic_message(&*payload)));
+            ERR_PANIC
         }
     }
 }
 
-/// Presents one cleared frame. Returns nonzero when a frame was presented.
-#[no_mangle]
-pub extern "C" fn rv_frame(width: i32, height: i32) -> i32 {
-    let mut guard = RENDERER.lock().unwrap();
-    let Some(r) = guard.as_mut() else {
-        return 0;
-    };
-    let w = width.max(1) as u32;
-    let h = height.max(1) as u32;
-    if w != r.config.width || h != r.config.height {
-        r.config.width = w;
-        r.config.height = h;
-        r.surface.configure(&r.device, &r.config);
-    }
-    let frame = match r.surface.get_current_texture() {
-        Ok(frame) => frame,
-        Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-            r.surface.configure(&r.device, &r.config);
-            match r.surface.get_current_texture() {
-                Ok(frame) => frame,
-                Err(err) => {
-                    eprintln!("[rustvulkan] swapchain retry failed: {err}");
-                    return 0;
-                }
-            }
-        }
-        Err(wgpu::SurfaceError::Timeout) => return 0,
-        Err(err) => {
-            eprintln!("[rustvulkan] get_current_texture failed: {err}");
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic payload".to_string())
+}
+
+/// Starts the render thread and its debug window. Idempotent; returns 0 on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_init() -> i32 {
+    guarded("rv_init", || {
+        init_logging();
+        if STARTED.swap(true, Ordering::AcqRel) {
             return 0;
         }
-    };
-    let view = frame.texture.create_view(&Default::default());
-    let mut encoder = r
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("rustvulkan frame"),
-        });
-    // Cycling hue so it's obvious Vulkan, not GL, owns the window.
-    let phase = (r.frames % 240) as f64 / 240.0;
-    let color = wgpu::Color {
-        r: phase,
-        g: 0.15,
-        b: 1.0 - phase,
-        a: 1.0,
-    };
-    {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(color),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            ..Default::default()
-        });
-    }
-    r.queue.submit([encoder.finish()]);
-    frame.present();
-    r.frames += 1;
-    1
-}
-
-/// Drops the renderer. Called by the Java shim on shutdown.
-#[no_mangle]
-pub extern "C" fn rv_shutdown() {
-    *RENDERER.lock().unwrap() = None;
-}
-
-fn create(hwnd: isize, hinstance: isize, width: u32, height: u32) -> Result<Renderer, String> {
-    let hwnd = NonZeroIsize::new(hwnd).ok_or("null window handle")?;
-    let mut window = Win32WindowHandle::new(hwnd);
-    window.hinstance = NonZeroIsize::new(hinstance).or_else(process_hinstance);
-
-    let instance = Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..Default::default()
-    });
-    let surface = unsafe {
-        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: RawDisplayHandle::Windows(WindowsDisplayHandle::new()),
-            raw_window_handle: RawWindowHandle::Win32(window),
-        })
-    }
-    .map_err(|e| format!("create_surface: {e}"))?;
-
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: Some(&surface),
-        force_fallback_adapter: false,
-    }))
-    .map_err(|e| format!("request_adapter: {e}"))?;
-    eprintln!("[rustvulkan] adapter: {}", adapter_name(&adapter));
-
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("rustvulkan"),
-        ..Default::default()
-    }))
-    .map_err(|e| format!("request_device: {e}"))?;
-
-    let mut config = surface
-        .get_default_config(&adapter, width, height)
-        .ok_or("no default surface config")?;
-    config.present_mode = wgpu::PresentMode::Fifo;
-    surface.configure(&device, &config);
-
-    Ok(Renderer {
-        surface,
-        device,
-        queue,
-        config,
-        frames: 0,
+        ALIVE.store(true, Ordering::Release);
+        let spawned = std::thread::Builder::new()
+            .name("rustvulkan-render".into())
+            .spawn(|| {
+                if let Err(payload) = catch_unwind(renderer::run) {
+                    set_error(format!("render thread panicked: {}", panic_message(&*payload)));
+                }
+                ALIVE.store(false, Ordering::Release);
+                lock(&BATCHES).clear();
+                log::info!(target: "rustvulkan", "render thread stopped");
+            });
+        match spawned {
+            Ok(_) => 0,
+            Err(err) => {
+                ALIVE.store(false, Ordering::Release);
+                set_error(format!("could not spawn render thread: {err}"));
+                ERR_THREAD
+            }
+        }
     })
 }
 
-fn adapter_name(adapter: &Adapter) -> String {
-    let info = adapter.get_info();
-    format!("{} ({:?})", info.name, info.backend)
+/// Address of the shared camera block (48 bytes, see [`camera`]). Valid for the life of
+/// the process; Java writes it with the seqlock protocol.
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_camera_block() -> *const camera::SharedCamera {
+    &camera::CAMERA
 }
 
-/// The HWND's owning process is this one, so the process instance handle works
-/// when the caller didn't pass one. Win32-only; elsewhere returns None.
-#[cfg(windows)]
-fn process_hinstance() -> Option<NonZeroIsize> {
-    extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> isize;
+/// Hands over one batch of world-feed records (see [`protocol`]). Only copies the bytes,
+/// so it is short and never calls back into Java (safe for a critical downcall).
+/// Returns 0, or `ERR_NOT_RUNNING` once the render thread has stopped.
+///
+/// # Safety
+/// `bytes` must be valid for reading `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rv_submit(bytes: *const u8, len: usize) -> i32 {
+    guarded("rv_submit", || {
+        if !ALIVE.load(Ordering::Acquire) {
+            return ERR_NOT_RUNNING;
+        }
+        if bytes.is_null() || len == 0 {
+            return 0;
+        }
+        // SAFETY: the caller guarantees `len` readable bytes.
+        let batch = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
+        lock(&BATCHES).push(batch);
+        0
+    })
+}
+
+/// Copies the last error message (UTF-8, not NUL-terminated) into `buf`, up to `cap`
+/// bytes. Returns the full message length in bytes.
+///
+/// # Safety
+/// `buf` must be null or valid for writing `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rv_last_error(buf: *mut u8, cap: usize) -> usize {
+    let msg = lock(&LAST_ERROR);
+    let bytes = msg.as_bytes();
+    if !buf.is_null() {
+        let n = bytes.len().min(cap);
+        // SAFETY: the caller guarantees `cap` writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n) };
     }
-    NonZeroIsize::new(unsafe { GetModuleHandleW(std::ptr::null()) })
+    bytes.len()
 }
 
-#[cfg(not(windows))]
-fn process_hinstance() -> Option<NonZeroIsize> {
-    None
+/// Asks the render thread to close its window and stop.
+#[unsafe(no_mangle)]
+pub extern "C" fn rv_shutdown() {
+    SHUTDOWN.store(true, Ordering::Release);
 }

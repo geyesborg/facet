@@ -26,7 +26,7 @@
   </module>
   <!-- Wrapped HEADER, one regex per line so the copyright year never forces a source rewrite. -->
   <module name="RegexpHeader">
-    <property name="header" value="^/\*$\n^ \* Copyright \(c\) \d{4}(?:-(?:\d{4}|present))? CleanroomMC contributors$\n^ \* SPDX-License-Identifier: LGPL-3\.0-only$\n^ \*/$"/>
+    <property name="header" value="^/\*$\n^ \* Copyright \(c\) \d{4}(?:-(?:\d{4}|present))? Matthew$\n^ \* SPDX-License-Identifier: MIT$\n^ \*/$"/>
   </module>
   <module name="TreeWalker">
 

@@ -10,116 +10,203 @@ import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 
-import com.cleanroommc.client.sdl.Compositor;
-import com.cleanroommc.client.sdl.NativeWindow;
-import com.cleanroommc.client.sdl.SDL;
-import com.cleanroommc.client.sdl.Window;
-
 /**
- * FFI bridge to the Rust renderer. Lazily attaches to Cleanroom's SDL window on the first
- * frame, then takes over presentation: every call to {@link #frame} presents a Vulkan frame
- * instead of letting {@code SDL_GL_SwapWindow} run.
+ * FFI bridge to the Rust renderer. Until M6 the renderer draws into its own debug window on
+ * its own thread; the game window and OpenGL are left alone. Disable with
+ * {@code -Drustvulkan.disable=true}.
  *
- * <p>The GL context stays alive — vanilla code that still issues GL commands keeps working
- * (its output just never reaches the screen). Disable with {@code -Drustvulkan.disable=true}.
+ * <p>The boundary is built to cross as rarely as possible:
+ * <ul>
+ *   <li>the camera is a struct in Rust's memory that Java writes every frame (seqlock, no call);</li>
+ *   <li>world changes are batched by {@link FeedBuffer} and handed over with one critical
+ *       {@code rv_submit} downcall per tick, which only copies the bytes.</li>
+ * </ul>
+ * Every call becomes a no-op once anything failed, so a native problem never takes the game down.
  */
 public final class NativeRender {
 
     private static final String DISABLE_PROPERTY = "rustvulkan.disable";
     private static final String LIB_PROPERTY = "rustvulkan.lib";
+    private static final int ERR_NOT_RUNNING = 4;
+
+    /** Must match {@code native/src/camera.rs}. */
+    private static final StructLayout CAMERA_LAYOUT = MemoryLayout.structLayout(
+            ValueLayout.JAVA_INT.withName("seq"),
+            MemoryLayout.paddingLayout(4),
+            ValueLayout.JAVA_DOUBLE.withName("x"),
+            ValueLayout.JAVA_DOUBLE.withName("y"),
+            ValueLayout.JAVA_DOUBLE.withName("z"),
+            ValueLayout.JAVA_FLOAT.withName("yaw"),
+            ValueLayout.JAVA_FLOAT.withName("pitch"),
+            ValueLayout.JAVA_FLOAT.withName("fov"),
+            ValueLayout.JAVA_FLOAT.withName("viewDistance"));
+    private static final VarHandle CAM_SEQ = cameraField("seq");
+    private static final VarHandle CAM_X = cameraField("x");
+    private static final VarHandle CAM_Y = cameraField("y");
+    private static final VarHandle CAM_Z = cameraField("z");
+    private static final VarHandle CAM_YAW = cameraField("yaw");
+    private static final VarHandle CAM_PITCH = cameraField("pitch");
+    private static final VarHandle CAM_FOV = cameraField("fov");
+    private static final VarHandle CAM_VIEW_DISTANCE = cameraField("viewDistance");
 
     private static MethodHandle rvInit;
-    private static MethodHandle rvFrame;
-    private static volatile boolean failed;
+    private static MethodHandle rvSubmit;
+    private static MethodHandle rvLastError;
+    private static MethodHandle rvShutdown;
+    private static MemorySegment camera;
+    private static boolean loaded;
+    private static boolean started;
     private static volatile boolean ready;
 
     private NativeRender() { }
 
-    /** Loads the native library and resolves its symbols. Safe to call more than once. */
-    public static void load() {
+    private static VarHandle cameraField(String name) {
+        // Layout var handles take (segment, base offset); the base is always 0 here.
+        return MethodHandles.insertCoordinates(CAMERA_LAYOUT.varHandle(MemoryLayout.PathElement.groupElement(name)), 1, 0L);
+    }
+
+    /** Loads the native library and binds its exports. Returns true when the library is usable. */
+    public static synchronized boolean load() {
+        if (loaded) {
+            return true;
+        }
         if (Boolean.getBoolean(DISABLE_PROPERTY)) {
             RustVulkanMod.LOGGER.info("Rust Vulkan disabled via -D{}", DISABLE_PROPERTY);
-            return;
-        }
-        if (rvInit != null || failed) {
-            return;
+            return false;
         }
         try {
             Path library = resolveLibrary();
-            Arena arena = Arena.ofConfined();
-            SymbolLookup lookup = SymbolLookup.libraryLookup(library, arena);
+            SymbolLookup lookup = SymbolLookup.libraryLookup(library, Arena.ofShared());
             Linker linker = Linker.nativeLinker();
-            rvInit = linker.downcallHandle(
-                    lookup.find("rv_init").orElseThrow(() -> new IOException("rv_init not exported")),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
-                            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
-            rvFrame = linker.downcallHandle(
-                    lookup.find("rv_frame").orElseThrow(() -> new IOException("rv_frame not exported")),
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+            rvInit = bind(linker, lookup, "rv_init", FunctionDescriptor.of(ValueLayout.JAVA_INT));
+            // Short, never calls back into Java: skip the thread-state transition.
+            rvSubmit = bind(linker, lookup, "rv_submit",
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG),
+                    Linker.Option.critical(false));
+            rvLastError = bind(linker, lookup, "rv_last_error",
+                    FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+            rvShutdown = bind(linker, lookup, "rv_shutdown", FunctionDescriptor.ofVoid());
+            MethodHandle cameraBlock = bind(linker, lookup, "rv_camera_block", FunctionDescriptor.of(ValueLayout.ADDRESS));
+            camera = ((MemorySegment) cameraBlock.invokeExact()).reinterpret(CAMERA_LAYOUT.byteSize());
+            loaded = true;
             RustVulkanMod.LOGGER.info("Loaded native renderer from {}", library);
         } catch (Throwable t) {
-            failed = true;
             RustVulkanMod.LOGGER.error("Could not load the native renderer", t);
         }
+        return loaded;
     }
 
     /**
-     * Called by the swap-buffers mixin every frame. Returns true when Rust presented, in
-     * which case the GL swap must be skipped. Returns false on any problem so GL keeps
-     * presenting and the game stays playable.
+     * Starts the render thread and opens the debug window. Call once loading has finished: a
+     * window appearing during the Forge splash moves focus, which Cleanroom reports as key
+     * events and which auto-answers (and then crashes) the splash's warning prompt.
      */
-    public static boolean frame(int width, int height) {
-        if (failed || rvFrame == null) {
-            return false;
+    public static synchronized void start() {
+        if (!loaded || started) {
+            return;
         }
-        if (!ready) {
-            attach(width, height);
-            if (!ready) {
-                return false;
-            }
-        }
+        started = true;
         try {
-            return (int) rvFrame.invokeExact(width, height) != 0;
+            int rc = (int) rvInit.invokeExact();
+            if (rc != 0) {
+                RustVulkanMod.LOGGER.error("rv_init failed with code {}: {}", rc, lastError());
+                return;
+            }
+            Runtime.getRuntime().addShutdownHook(new Thread(NativeRender::shutdown, "rustvulkan-shutdown"));
+            ready = true;
+            RustVulkanMod.LOGGER.info("Native renderer started");
         } catch (Throwable t) {
-            failed = true;
-            RustVulkanMod.LOGGER.error("Native render failed; staying on OpenGL", t);
-            return false;
+            RustVulkanMod.LOGGER.error("Could not start the native renderer", t);
         }
     }
 
-    private static synchronized void attach(int width, int height) {
-        if (ready || failed) {
+    public static boolean ready() {
+        return ready;
+    }
+
+    /**
+     * Publishes the camera through shared memory (seqlock: odd while writing). Eye position,
+     * yaw/pitch in degrees, vertical FOV in degrees, view distance in blocks. Client thread only.
+     */
+    public static void camera(double x, double y, double z, float yaw, float pitch, float fov, float viewDistance) {
+        if (!ready) {
+            return;
+        }
+        int seq = (int) CAM_SEQ.getOpaque(camera);
+        CAM_SEQ.setOpaque(camera, seq + 1);
+        VarHandle.releaseFence();
+        CAM_X.setOpaque(camera, x);
+        CAM_Y.setOpaque(camera, y);
+        CAM_Z.setOpaque(camera, z);
+        CAM_YAW.setOpaque(camera, yaw);
+        CAM_PITCH.setOpaque(camera, pitch);
+        CAM_FOV.setOpaque(camera, fov);
+        CAM_VIEW_DISTANCE.setOpaque(camera, viewDistance);
+        CAM_SEQ.setRelease(camera, seq + 2);
+    }
+
+    /** Hands {@code length} bytes of feed records to Rust (copied before returning). */
+    static void submit(MemorySegment records, long length) {
+        if (!ready) {
             return;
         }
         try {
-            Window window = SDL.window();
-            NativeWindow nativeWindow = window.nativeWindow();
-            if (nativeWindow.compositor() != Compositor.WIN32 || !nativeWindow.known()) {
-                failed = true;
-                RustVulkanMod.LOGGER.error("Rust Vulkan only supports Win32 windows so far (got {})", nativeWindow.compositor());
-                return;
+            int rc = (int) rvSubmit.invokeExact(records, length);
+            if (rc == ERR_NOT_RUNNING) {
+                ready = false;
+                RustVulkanMod.LOGGER.info("Rust debug window closed; world feed stopped");
+            } else if (rc != 0) {
+                ready = false;
+                RustVulkanMod.LOGGER.error("rv_submit failed with code {}: {}; native renderer stopped", rc, lastError());
             }
-            int rc = (int) rvInit.invokeExact(nativeWindow.handle(), 0L, width, height);
-            if (rc != 0) {
-                failed = true;
-                RustVulkanMod.LOGGER.error("rv_init failed with code {}", rc);
-                return;
-            }
-            ready = true;
-            RustVulkanMod.LOGGER.info("Vulkan took over presentation of window {:#x}", nativeWindow.handle());
         } catch (Throwable t) {
-            failed = true;
-            RustVulkanMod.LOGGER.error("Could not attach the renderer to the window", t);
+            ready = false;
+            RustVulkanMod.LOGGER.error("rv_submit failed; native renderer stopped", t);
+        }
+    }
+
+    private static void shutdown() {
+        if (ready) {
+            ready = false;
+            try {
+                rvShutdown.invokeExact();
+            } catch (Throwable ignored) {
+                // JVM is going down anyway.
+            }
+        }
+    }
+
+    private static MethodHandle bind(Linker linker, SymbolLookup lookup, String name, FunctionDescriptor descriptor,
+            Linker.Option... options) throws IOException {
+        return linker.downcallHandle(
+                lookup.find(name).orElseThrow(() -> new IOException(name + " not exported")), descriptor, options);
+    }
+
+    private static String lastError() {
+        if (rvLastError == null) {
+            return "<no detail>";
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buf = arena.allocate(4096);
+            long len = (long) rvLastError.invokeExact(buf, buf.byteSize());
+            byte[] bytes = buf.asSlice(0, Math.min(len, buf.byteSize())).toArray(ValueLayout.JAVA_BYTE);
+            return new String(bytes, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return "<could not read native error: " + t + ">";
         }
     }
 
