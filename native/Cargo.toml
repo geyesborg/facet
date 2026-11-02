@@ -1,0 +1,16 @@
+[package]
+name = "rustvulkan"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wgpu = "25"
+raw-window-handle = "0.6"
+pollster = "0.4"
+
+[profile.release]
+lto = true
+opt-level = 3

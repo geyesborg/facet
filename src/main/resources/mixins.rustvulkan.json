@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"minVersion": "0.8.7",
+	"compatibilityLevel": "JAVA_25",
+	"package": "com.geyesborg.rustvulkan.mixin",
+	"refmap": "mixins.rustvulkan.refmap.json",
+	"mixins": [
+		"WindowMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}
