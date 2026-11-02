@@ -61,6 +61,8 @@ pub enum Update {
     Biome(u32, [u32; 3], u32),
     /// Chunk x, z; biome id per column (`z * 16 + x`).
     ChunkBiomes(i32, i32, Box<[u32; 256]>),
+    /// Chunk x, z; (column, `[grass, foliage]`) real colours of position-dependent biomes.
+    ColumnColors(i32, i32, Vec<(u8, [u32; 2])>),
     StateDef(u32, world::StateInfo),
     /// Jars/folders to read models and textures from, highest priority first.
     AssetRoots(Vec<String>),

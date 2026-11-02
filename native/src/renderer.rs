@@ -143,7 +143,7 @@ impl FeedCounts {
             Update::UnloadChunk(..) => self.unloads += 1,
             Update::Reset => self.resets += 1,
             Update::AssetRoots(roots) => self.asset_roots = roots.len(),
-            Update::Biome(..) | Update::ChunkBiomes(..) | Update::Tints(..) => {}
+            Update::Biome(..) | Update::ChunkBiomes(..) | Update::ColumnColors(..) | Update::Tints(..) => {}
         }
     }
 }

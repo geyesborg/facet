@@ -22,6 +22,8 @@ use crate::noise;
 
 /// Biome flag: grass colour follows the swamp noise (`BiomeSwamp.getGrassColorAtPos`).
 const BIOME_SWAMP_NOISE: u32 = 1;
+/// Biome flag: colour varies by position; real per-column colours arrive separately.
+const BIOME_DYNAMIC: u32 = 2;
 
 pub const SECTION_VOLUME: usize = 16 * 16 * 16;
 
@@ -292,6 +294,8 @@ pub struct World {
     biomes: HashMap<u32, ([u32; 3], u32)>,
     /// Real per-block colours of `TINT_CUSTOM` states, per section and cell.
     tints: HashMap<IVec3, HashMap<u16, u32>>,
+    /// Real `[grass, foliage]` per column for position-dependent biomes.
+    column_colors: HashMap<(i32, i32), HashMap<u8, [u32; 2]>>,
     states: Vec<StateInfo>,
     /// Parallel to `states`: what each state draws, `None` for nothing.
     renders: Vec<Option<Render>>,
@@ -310,6 +314,7 @@ impl Default for World {
             columns: HashMap::new(),
             biomes: HashMap::new(),
             tints: HashMap::new(),
+            column_colors: HashMap::new(),
             states: Vec::new(),
             renders: Vec::new(),
             asset_roots: Vec::new(),
@@ -367,6 +372,12 @@ impl World {
             Update::Biome(id, colors, biome_flags) => {
                 self.biomes.insert(id, (colors, biome_flags));
             }
+            Update::ColumnColors(cx, cz, cols) => {
+                self.column_colors.insert((cx, cz), cols.into_iter().collect());
+                dirty.extend(
+                    self.sections.keys().filter(|p| (p.x - cx).abs() <= 1 && (p.z - cz).abs() <= 1).copied(),
+                );
+            }
             Update::ChunkBiomes(cx, cz, ids) => {
                 self.columns.insert((cx, cz), ids);
                 // Blending reaches one block into neighbouring chunks.
@@ -377,6 +388,7 @@ impl World {
             Update::UnloadChunk(cx, cz) => {
                 self.columns.remove(&(cx, cz));
                 self.tints.retain(|p, _| p.x != cx || p.z != cz);
+                self.column_colors.remove(&(cx, cz));
                 let gone: Vec<IVec3> = self.sections.keys().filter(|p| p.x == cx && p.z == cz).copied().collect();
                 for pos in gone {
                     self.sections.remove(&pos);
@@ -408,6 +420,7 @@ impl World {
                 self.columns.clear();
                 self.biomes.clear();
                 self.tints.clear();
+                self.column_colors.clear();
                 // The next asset roots record reloads textures and models even if the paths
                 // are unchanged (a resource reload sends reset + roots again).
                 self.asset_roots.clear();
@@ -510,7 +523,15 @@ impl World {
                 let Some((colors, biome_flags)) = self.biomes.get(&id) else {
                     continue;
                 };
-                let c = if kind == 0 && biome_flags & BIOME_SWAMP_NOISE != 0 { noise::swamp_grass(bx, bz) } else { colors[kind] };
+                let (cx, cz, col) = (bx.div_euclid(16), bz.div_euclid(16), (bz.rem_euclid(16) * 16 + bx.rem_euclid(16)) as u8);
+                let real = (kind < 2 && biome_flags & BIOME_DYNAMIC != 0)
+                    .then(|| self.column_colors.get(&(cx, cz)).and_then(|c| c.get(&col)).map(|c| c[kind]))
+                    .flatten();
+                let c = match real {
+                    Some(c) => c,
+                    None if kind == 0 && biome_flags & BIOME_SWAMP_NOISE != 0 => noise::swamp_grass(bx, bz),
+                    None => colors[kind],
+                };
                 sum = [sum[0] + (c >> 16 & 0xFF), sum[1] + (c >> 8 & 0xFF), sum[2] + (c & 0xFF)];
                 n += 1;
             }

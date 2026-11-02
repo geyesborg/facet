@@ -54,6 +54,8 @@ pub const TAG_BIOME: u32 = 11;
 pub const TAG_CHUNK_BIOMES: u32 = 12;
 /// `i32 cx, cy, cz; u32 n; (u32 cell, u32 rgb)[n]`: real colours for `TINT_CUSTOM` states.
 pub const TAG_TINTS: u32 = 13;
+/// `i32 cx, cz; u32 n; (u32 column, u32 grass, u32 foliage)[n]`: real colours of position-dependent biomes.
+pub const TAG_COLUMN_COLORS: u32 = 14;
 
 /// Upper bound on state ids, so a corrupt record can't make the state table huge.
 pub const MAX_STATE_ID: u32 = 1 << 24;
@@ -164,6 +166,22 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
                     return Err(format!("{n} asset roots"));
                 }
                 Update::AssetRoots((0..n).map(|_| r.string()).collect::<Result<_, _>>()?)
+            }
+            TAG_COLUMN_COLORS => {
+                let (cx, cz) = (r.i32()?, r.i32()?);
+                let n = r.u32()? as usize;
+                if n > 256 {
+                    return Err(format!("chunk {cx},{cz}: {n} column colours"));
+                }
+                let raw: Vec<u32> = r.u32s(n * 3)?.collect();
+                let mut cols = Vec::with_capacity(n);
+                for &[col, grass, foliage] in raw.as_chunks::<3>().0 {
+                    if col >= 256 {
+                        return Err(format!("chunk {cx},{cz}: bad column {col}"));
+                    }
+                    cols.push((col as u8, [grass & 0xFF_FFFF, foliage & 0xFF_FFFF]));
+                }
+                Update::ColumnColors(cx, cz, cols)
             }
             TAG_TINTS => {
                 let pos = r.pos()?;

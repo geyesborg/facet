@@ -66,6 +66,7 @@ public final class WorldFeed implements IWorldEventListener {
     /** Every loaded chunk Rust has sections of; survives a resource-reload reset. */
     private final LongOpenHashSet knownChunks = new LongOpenHashSet();
     private final IntOpenHashSet definedBiomes = new IntOpenHashSet();
+    private final IntOpenHashSet dynamicBiomes = new IntOpenHashSet();
     private final int[] biomeScratch = new int[256];
     private final int[] paletteScratch = new int[1 << MAX_LOCAL_PALETTE_BITS];
     private final int[] blockScratch = new int[SECTION_VOLUME];
@@ -168,6 +169,7 @@ public final class WorldFeed implements IWorldEventListener {
         sent.clear();
         biomeChunks.clear();
         definedBiomes.clear();
+        dynamicBiomes.clear();
         states.clear();
         feed.discard();
         feed.begin(FeedBuffer.TAG_RESET, 4);
@@ -310,16 +312,54 @@ public final class WorldFeed implements IWorldEventListener {
                 Biome biome = chunk.getBiome(cursor, world.getBiomeProvider());
                 int id = Biome.getIdForBiome(biome);
                 if (definedBiomes.add(id)) {
+                    boolean swamp = usesSwampNoise(biome);
+                    boolean dynamic = !swamp && variesWithPosition(biome);
+                    if (dynamic) {
+                        dynamicBiomes.add(id);
+                    }
                     feed.begin(FeedBuffer.TAG_BIOME, 24).putInt(id)
                             .putInt(biome.getGrassColorAtPos(cursor) & 0xFFFFFF)
                             .putInt(biome.getFoliageColorAtPos(cursor) & 0xFFFFFF)
                             .putInt(biome.getWaterColorMultiplier() & 0xFFFFFF)
-                            .putInt(usesSwampNoise(biome) ? 1 : 0);
+                            .putInt((swamp ? 1 : 0) | (dynamic ? 2 : 0));
                 }
                 biomeScratch[z * 16 + x] = id;
             }
         }
         feed.begin(FeedBuffer.TAG_CHUNK_BIOMES, 12L + 4L * 256).putInt(chunk.x).putInt(chunk.z).putInts(biomeScratch, 256);
+        // Biomes whose colour changes with position: the real per-column colours, only for those columns.
+        int count = 0;
+        for (int i = 0; i < 256; i++) {
+            if (dynamicBiomes.contains(biomeScratch[i])) {
+                cursor.setPos((chunk.x << 4) + (i & 15), 64, (chunk.z << 4) + (i >> 4));
+                Biome biome = chunk.getBiome(cursor, world.getBiomeProvider());
+                overrideScratch[count * 3] = i;
+                overrideScratch[count * 3 + 1] = biome.getGrassColorAtPos(cursor) & 0xFFFFFF;
+                overrideScratch[count * 3 + 2] = biome.getFoliageColorAtPos(cursor) & 0xFFFFFF;
+                count++;
+            }
+        }
+        if (count > 0) {
+            feed.begin(FeedBuffer.TAG_COLUMN_COLORS, 16L + 12L * count).putInt(chunk.x).putInt(chunk.z).putInt(count)
+                    .putInts(overrideScratch, count * 3);
+        }
+    }
+
+    /**
+     * Samples the biome's grass and foliage colour at scattered positions; any difference means
+     * its colour depends on position (mod noise, position-aware Forge event handlers).
+     */
+    private static boolean variesWithPosition(Biome biome) {
+        BlockPos first = new BlockPos(0, 64, 0);
+        int grass = biome.getGrassColorAtPos(first);
+        int foliage = biome.getFoliageColorAtPos(first);
+        for (int k = 1; k < 12; k++) {
+            BlockPos p = new BlockPos(k * 1031 - 6000, 64, k * -733 + 4000);
+            if (biome.getGrassColorAtPos(p) != grass || biome.getFoliageColorAtPos(p) != foliage) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
