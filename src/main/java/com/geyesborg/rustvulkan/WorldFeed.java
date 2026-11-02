@@ -159,7 +159,11 @@ public final class WorldFeed implements IWorldEventListener {
     public void onRenderTick(TickEvent.RenderTickEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         Entity view = mc.getRenderViewEntity();
-        if (event.phase != TickEvent.Phase.START || view == null || world == null) {
+        if (event.phase == TickEvent.Phase.END) {
+            EntityCapture.endFrame();
+            return;
+        }
+        if (view == null || world == null) {
             return;
         }
         float t = event.renderTickTime;

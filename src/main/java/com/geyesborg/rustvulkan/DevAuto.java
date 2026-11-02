@@ -43,6 +43,9 @@ public final class DevAuto {
                 if (Boolean.parseBoolean(props.getProperty("probe", "false"))) {
                     System.setProperty("rustvulkan.probe", "true");
                 }
+                if (Boolean.parseBoolean(props.getProperty("dumpEntities", "false"))) {
+                    System.setProperty("rustvulkan.dumpEntities", "true");
+                }
                 if (props.getProperty("probeOffset") != null) {
                     System.setProperty("rustvulkan.probeOffset", props.getProperty("probeOffset"));
                 }

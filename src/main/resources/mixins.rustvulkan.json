@@ -9,7 +9,10 @@
 	],
 	"client": [
 		"EntityRendererAccessor",
-		"RenderGlobalAccessor"
+		"RenderGlobalAccessor",
+		"RenderGlobalMixin",
+		"TessellatorMixin",
+		"GlStateManagerMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1
