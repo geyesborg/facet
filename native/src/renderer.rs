@@ -359,7 +359,11 @@ impl Gpu {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("surface not supported by adapter")?;
-        config.present_mode = wgpu::PresentMode::Fifo;
+        // Uncapped by default so the debug view shows the renderer's real frame rate
+        // (Immediate, or Mailbox where tearing isn't supported); RUSTVULKAN_VSYNC=1 caps it.
+        let vsync = std::env::var("RUSTVULKAN_VSYNC").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        config.present_mode = if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        log::info!(target: "rustvulkan", "present mode: {:?}", config.present_mode);
         surface.configure(&device, &config);
         let depth = create_depth(&device, &config);
 
