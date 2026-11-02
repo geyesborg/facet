@@ -18,11 +18,13 @@ import net.minecraft.block.BlockBreakable;
 import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.MapColor;
 import net.minecraft.block.material.Material;
+import net.minecraft.block.state.BlockFaceShape;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.ModelResourceLocation;
 import net.minecraft.client.renderer.block.statemap.BlockStateMapper;
 import net.minecraft.util.EnumBlockRenderType;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.fluids.IFluidBlock;
@@ -64,6 +66,14 @@ final class StateTable {
     static final int LIGHT_PASSES = 1 << 15;
     /** Bits 16..19: the state's own light emission. */
     static final int LIGHT_SHIFT = 16;
+    /** Bits 20..23: {@code BlockLiquid.LEVEL} for vanilla liquids (fluid heights and flow). */
+    static final int LEVEL_SHIFT = 20;
+    /** {@code getMaterial().blocksMovement()} (liquid flow). */
+    static final int BLOCKS_MOVEMENT = 1 << 24;
+    /** {@code getBlockFaceShape(..., side) == SOLID} on its sides (water overlay texture). */
+    static final int FACE_SOLID = 1 << 25;
+    /** {@code getMaterial().isSolid()} (fluid heights). */
+    static final int MATERIAL_SOLID = 1 << 26;
     private static final int NO_TINT = -1;
     /** {@code getActualState}: dev name and runtime (SRG) name. */
     private static final String[] ACTUAL_STATE_NAMES = {"getActualState", "func_176221_a"};
@@ -192,6 +202,22 @@ final class StateTable {
             flags |= LIGHT_PASSES;
         }
         flags |= Math.min(15, Math.max(0, state.getLightValue())) << LIGHT_SHIFT;
+        if (state.getBlock() instanceof BlockLiquid) {
+            flags |= state.getValue(BlockLiquid.LEVEL) << LEVEL_SHIFT;
+        }
+        if (state.getMaterial().blocksMovement()) {
+            flags |= BLOCKS_MOVEMENT;
+        }
+        if (state.getMaterial().isSolid()) {
+            flags |= MATERIAL_SOLID;
+        }
+        try {
+            if (state.getBlockFaceShape(world, BlockPos.ORIGIN, EnumFacing.NORTH) == BlockFaceShape.SOLID) {
+                flags |= FACE_SOLID;
+            }
+        } catch (RuntimeException ignored) {
+            // shape depends on a world the state isn't in; treat as not solid
+        }
         switch (state.getBlock().getOffsetType()) {
             case XZ -> flags |= OFFSET_XZ;
             case XYZ -> flags |= OFFSET_XYZ;

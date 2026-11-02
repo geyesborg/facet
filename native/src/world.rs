@@ -61,6 +61,14 @@ pub mod flags {
     pub const LIGHT_PASSES: u32 = 1 << 15;
     /// Bits 16..19: the state's own light emission (`getLightValue`).
     pub const LIGHT_SHIFT: u32 = 16;
+    /// Bits 20..23: `BlockLiquid.LEVEL`.
+    pub const LEVEL_SHIFT: u32 = 20;
+    /// `Material.blocksMovement`.
+    pub const BLOCKS_MOVEMENT: u32 = 1 << 24;
+    /// Side face shape is `BlockFaceShape.SOLID`.
+    pub const FACE_SOLID: u32 = 1 << 25;
+    /// `Material.isSolid`.
+    pub const MATERIAL_SOLID: u32 = 1 << 26;
 }
 
 /// Which biome colour a state's tinted quads use: index into a biome's `[grass, foliage, water]`.
@@ -695,6 +703,200 @@ impl World {
         }
         out
     }
+    fn same_fluid(&self, other: u32, id: u32) -> bool {
+        let (a, b) = (self.state(other), self.state(id));
+        a.liquid() && a.model == b.model
+    }
+
+    fn level(&self, id: u32) -> i32 {
+        ((self.state(id).flags >> flags::LEVEL_SHIFT) & 15) as i32
+    }
+
+    /// `BlockLiquid.getRenderedDepth`: the level (falling counts as 0), -1 for other materials.
+    fn rendered_depth(&self, other: u32, id: u32) -> i32 {
+        if !self.same_fluid(other, id) {
+            return -1;
+        }
+        let l = self.level(other);
+        if l >= 8 { 0 } else { l }
+    }
+
+    /// `BlockFluidRenderer.getFluidHeight` for the corner at `p` (section-relative).
+    fn fluid_height(&self, section: IVec3, p: IVec3, id: u32) -> f32 {
+        let (mut count, mut sum) = (0i32, 0.0f32);
+        for j in 0..4 {
+            let q = p + IVec3::new(-(j & 1), 0, -((j >> 1) & 1));
+            if self.same_fluid(self.id_at(section, q + IVec3::Y), id) {
+                return 1.0;
+            }
+            let other = self.id_at(section, q);
+            if self.same_fluid(other, id) {
+                let k = self.level(other);
+                // getLiquidHeightPercent: (level, falling as 0) + 1, over 9.
+                let percent = ((if k >= 8 { 0 } else { k }) + 1) as f32 / 9.0;
+                if k >= 8 || k == 0 {
+                    sum += percent * 10.0;
+                    count += 10;
+                }
+                sum += percent;
+                count += 1;
+            } else if other == 0 || self.state(other).flags & flags::MATERIAL_SOLID == 0 {
+                sum += 1.0;
+                count += 1;
+            }
+        }
+        1.0 - sum / count as f32
+    }
+
+    /// `BlockLiquid.getSlopeAngle` via `getFlow`: the flow direction's angle, or -1000 when
+    /// still. (The downward-current term only rescales the vector, so it can't change the angle.)
+    fn slope_angle(&self, section: IVec3, p: IVec3, id: u32) -> f32 {
+        let depth = self.rendered_depth(id, id);
+        let (mut dx, mut dz) = (0.0f64, 0.0f64);
+        // EnumFacing.Plane.HORIZONTAL order: north, east, south, west.
+        for off in [IVec3::NEG_Z, IVec3::X, IVec3::Z, IVec3::NEG_X] {
+            let n = p + off;
+            let other = self.id_at(section, n);
+            let mut j = self.rendered_depth(other, id);
+            if j < 0 {
+                let blocks = other != 0 && self.state(other).flags & flags::BLOCKS_MOVEMENT != 0;
+                if !blocks {
+                    j = self.rendered_depth(self.id_at(section, n - IVec3::Y), id);
+                    if j >= 0 {
+                        let k = j - (depth - 8);
+                        dx += f64::from(off.x * k);
+                        dz += f64::from(off.z * k);
+                    }
+                }
+            } else {
+                let l = j - depth;
+                dx += f64::from(off.x * l);
+                dz += f64::from(off.z * l);
+            }
+        }
+        if dx == 0.0 && dz == 0.0 { -1000.0 } else { (dz.atan2(dx) - std::f64::consts::FRAC_PI_2) as f32 }
+    }
+
+    /// `BlockLiquid.getPackedLightmapCoords`: per component, the max of the cell and the one above.
+    fn fluid_light(&self, section: IVec3, p: IVec3) -> [u8; 2] {
+        let (b0, s0) = self.light_pair(section, p);
+        let (b1, s1) = self.light_pair(section, p + IVec3::Y);
+        [b0.max(b1) * 16, s0.max(s1) * 16]
+    }
+
+    /// Port of `BlockFluidRenderer.renderFluid` (vanilla liquids).
+    fn fluid(&self, mesh: &mut Mesh, section: IVec3, here: IVec3, id: u32, tint: u32, layer: u8) {
+        let state = self.state(id);
+        let still_name = state.model.strip_prefix(FLUID_PREFIX).unwrap_or_default();
+        let lava = still_name.contains("lava");
+        let tile = |name: &str| self.atlas.rect(self.atlas.tile(name).unwrap_or(Atlas::MISSING));
+        let still = tile(still_name);
+        let flow = tile(&still_name.replace("_still", "_flow"));
+        let overlay = tile("minecraft:blocks/water_overlay");
+        let f = |shift: u32| ((tint >> shift) & 0xFF) as f32 / 255.0;
+        let (cr, cg, cb) = (f(16), f(8), f(0));
+        let byte = |v: f32| (v * 255.0) as u8;
+        let side_rendered = |off: IVec3| {
+            let other = self.id_at(section, here + off);
+            !self.same_fluid(other, id) && (off == IVec3::Y || other == 0 || !self.state(other).opaque())
+        };
+        let up = side_rendered(IVec3::Y);
+        let down = side_rendered(IVec3::NEG_Y);
+        let sides = [IVec3::NEG_Z, IVec3::Z, IVec3::NEG_X, IVec3::X].map(side_rendered);
+        let mut h = [
+            self.fluid_height(section, here, id),
+            self.fluid_height(section, here + IVec3::Z, id),
+            self.fluid_height(section, here + IVec3::new(1, 0, 1), id),
+            self.fluid_height(section, here + IVec3::X, id),
+        ];
+        let o = here.as_vec3();
+        let mut quad = |p: [Vec3; 4], uv: [[f32; 2]; 4], color: [u8; 3], light: [u8; 2]| {
+            let base = if layer == TRANSLUCENT_LAYER { mesh.translucent.len() as u32 } else { mesh.vertices.len() as u32 };
+            let verts = (0..4).map(|i| Vertex {
+                pos: (o + p[i]).to_array(),
+                uv: uv[i],
+                color: [color[0], color[1], color[2], layer],
+                light: [light[0], light[1], 0, 0],
+            });
+            if layer == TRANSLUCENT_LAYER {
+                mesh.translucent.extend(verts);
+            } else {
+                mesh.vertices.extend(verts);
+                mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        };
+        let v = Vec3::new;
+        if up {
+            let angle = self.slope_angle(section, here, id);
+            let sprite = if angle > -999.0 { flow } else { still };
+            for x in &mut h {
+                *x -= 0.001;
+            }
+            let at = |u: f32, w: f32| sprite.at(u / 16.0, w / 16.0);
+            let uv = if angle < -999.0 {
+                [at(0.0, 0.0), at(0.0, 16.0), at(16.0, 16.0), at(16.0, 0.0)]
+            } else {
+                let (s, c) = (crate::sky::mc_sin(angle) * 0.25, crate::sky::mc_cos(angle) * 0.25);
+                [
+                    at(8.0 + (-c - s) * 16.0, 8.0 + (-c + s) * 16.0),
+                    at(8.0 + (-c + s) * 16.0, 8.0 + (c + s) * 16.0),
+                    at(8.0 + (c + s) * 16.0, 8.0 + (c - s) * 16.0),
+                    at(8.0 + (c - s) * 16.0, 8.0 + (-c - s) * 16.0),
+                ]
+            };
+            let light = self.fluid_light(section, here);
+            let color = [byte(cr), byte(cg), byte(cb)];
+            let top = [v(0.0, h[0], 0.0), v(0.0, h[1], 1.0), v(1.0, h[2], 1.0), v(1.0, h[3], 0.0)];
+            quad(top, uv, color, light);
+            if self.renders_sides_above(section, here + IVec3::Y, id) {
+                quad([top[0], top[3], top[2], top[1]], [uv[0], uv[3], uv[2], uv[1]], color, light);
+            }
+        }
+        if down {
+            let light = self.fluid_light(section, here - IVec3::Y);
+            let (u0, u1, v0, v1) = (still.u0, still.u1, still.v0, still.v1);
+            let c = byte(0.5);
+            quad([v(0.0, 0.0, 1.0), v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 0.0, 1.0)], [[u0, v1], [u0, v0], [u1, v0], [u1, v1]], [c, c, c], light);
+        }
+        let e = 0.001f32;
+        for (i, off) in [IVec3::NEG_Z, IVec3::Z, IVec3::NEG_X, IVec3::X].into_iter().enumerate() {
+            if !sides[i] {
+                continue;
+            }
+            let neighbour = self.id_at(section, here + off);
+            let use_overlay = !lava && neighbour != 0 && self.state(neighbour).flags & flags::FACE_SOLID != 0;
+            let sprite = if use_overlay { overlay } else { flow };
+            let (h1, h2, a, b) = match i {
+                0 => (h[0], h[3], v(0.0, 0.0, e), v(1.0, 0.0, e)),
+                1 => (h[2], h[1], v(1.0, 0.0, 1.0 - e), v(0.0, 0.0, 1.0 - e)),
+                2 => (h[1], h[0], v(e, 0.0, 1.0), v(e, 0.0, 0.0)),
+                _ => (h[3], h[2], v(1.0 - e, 0.0, 0.0), v(1.0 - e, 0.0, 1.0)),
+            };
+            let at = |u: f32, w: f32| sprite.at(u / 16.0, w / 16.0);
+            let (uv_a_top, uv_b_top) = (at(0.0, (1.0 - h1) * 16.0 * 0.5), at(8.0, (1.0 - h2) * 16.0 * 0.5));
+            let (uv_b_bottom, uv_a_bottom) = (at(8.0, 8.0), at(0.0, 8.0));
+            let light = self.fluid_light(section, here + off);
+            let shade = if i < 2 { 0.8 } else { 0.6 };
+            let color = [byte(shade * cr), byte(shade * cg), byte(shade * cb)];
+            let pts = [a + v(0.0, h1, 0.0), b + v(0.0, h2, 0.0), b, a];
+            let uvs = [uv_a_top, uv_b_top, uv_b_bottom, uv_a_bottom];
+            quad(pts, uvs, color, light);
+            if !use_overlay {
+                quad([pts[3], pts[2], pts[1], pts[0]], [uvs[3], uvs[2], uvs[1], uvs[0]], color, light);
+            }
+        }
+    }
+
+    /// `BlockLiquid.shouldRenderSides`: any of the 3x3 cells at `p`'s level is neither this
+    /// fluid nor a full block.
+    fn renders_sides_above(&self, section: IVec3, p: IVec3, id: u32) -> bool {
+        (-1..=1).any(|x| {
+            (-1..=1).any(|z| {
+                let other = self.id_at(section, p + IVec3::new(x, 0, z));
+                !self.same_fluid(other, id) && (other == 0 || !self.state(other).opaque())
+            })
+        })
+    }
     /// Builds the mesh for one section. Returns an empty mesh for missing/fully hidden sections.
     pub fn mesh(&self, pos: IVec3) -> Mesh {
         let mut mesh = Mesh::default();
@@ -735,6 +937,10 @@ impl World {
                             .and_then(|grid| grid[(z * 16 + x) as usize])
                     }
                     .unwrap_or(render.tint);
+                    if state.liquid() && state.model.starts_with(FLUID_PREFIX) {
+                        self.fluid(&mut mesh, pos, here, id, if state.flags & flags::TINT_WATER != 0 { tint } else { WHITE }, cutout);
+                        continue;
+                    }
                     for quad in &render.model.quads {
                         if let Some(dir) = quad.cull {
                             let n = here + dir.offset();

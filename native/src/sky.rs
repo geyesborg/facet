@@ -526,12 +526,12 @@ fn void_box(top: f32) -> Vec<Vertex> {
 }
 
 /// `MathHelper.sin` / `cos`: a 65536-entry table indexed by `(int)(a * 10430.378)`.
-fn mc_sin(a: f32) -> f32 {
+pub(crate) fn mc_sin(a: f32) -> f32 {
     let i = ((a * 10430.378) as i32 & 0xFFFF) as f64;
     (i * std::f64::consts::TAU / 65536.0).sin() as f32
 }
 
-fn mc_cos(a: f32) -> f32 {
+pub(crate) fn mc_cos(a: f32) -> f32 {
     let i = ((a * 10430.378 + 16384.0) as i32 & 0xFFFF) as f64;
     (i * std::f64::consts::TAU / 65536.0).sin() as f32
 }
