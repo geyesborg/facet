@@ -11,6 +11,10 @@ use std::io::Cursor;
 use crate::assets::Assets;
 
 const MAX_SIZE: u32 = 8192;
+/// Vanilla's default `mipmapLevels` (options.txt). Tile slots are aligned to `1 << MIP_LEVELS`
+/// so every tile's mip chain lands on whole texels, like the vanilla stitcher.
+pub const MIP_LEVELS: u32 = 4;
+const ALIGN: u32 = 1 << MIP_LEVELS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -35,7 +39,8 @@ struct Image {
 
 pub struct Atlas {
     pub size: u32,
-    pub rgba: Vec<u8>,
+    /// Level 0, then `MIP_LEVELS` smaller levels (`size >> level` squared each).
+    pub levels: Vec<Vec<u8>>,
     rects: Vec<Rect>,
     by_name: HashMap<String, usize>,
 }
@@ -46,13 +51,13 @@ impl Atlas {
 
     /// Only the built-in tiles; used until the asset roots arrive.
     pub fn empty() -> Self {
-        Self::pack(vec![String::new(), String::new()], &[missing_image(), solid_image(4, [255, 255, 255, 255])])
+        Self::pack(vec![String::new(), String::new()], &[missing_image(), solid_image(16, [255, 255, 255, 255])])
     }
 
     /// Loads every block texture from `assets` and packs them.
     pub fn build(assets: &mut Assets) -> Self {
         let mut names = vec![String::new(), String::new()];
-        let mut images = vec![missing_image(), solid_image(4, [255, 255, 255, 255])];
+        let mut images = vec![missing_image(), solid_image(16, [255, 255, 255, 255])];
         let mut failed = 0;
         for path in assets.list("assets/", ".png") {
             let Some(name) = texture_name(&path) else {
@@ -81,20 +86,21 @@ impl Atlas {
     }
 
     fn pack(names: Vec<String>, images: &[Image]) -> Self {
+        let slots: Vec<(u32, u32)> = images.iter().map(|i| (i.width.next_multiple_of(ALIGN), i.height.next_multiple_of(ALIGN))).collect();
         let mut order: Vec<usize> = (0..images.len()).collect();
-        order.sort_by_key(|&i| (std::cmp::Reverse(images[i].height), std::cmp::Reverse(images[i].width)));
+        order.sort_by_key(|&i| (std::cmp::Reverse(slots[i].1), std::cmp::Reverse(slots[i].0)));
         let mut size = 256;
         let positions = loop {
-            if let Some(p) = shelf_pack(images, &order, size) {
+            if let Some(p) = shelf_pack(&slots, &order, size) {
                 break p;
             }
             if size >= MAX_SIZE {
                 log::warn!(target: "rustvulkan", "block textures don't fit in {MAX_SIZE}x{MAX_SIZE}; dropping the largest");
-                break shelf_pack_partial(images, &order, size);
+                break shelf_pack_partial(&slots, &order, size);
             }
             size *= 2;
         };
-        let mut rgba = vec![0u8; (size * size * 4) as usize];
+        let mut levels: Vec<Vec<u8>> = (0..=MIP_LEVELS).map(|l| vec![0u8; ((size >> l) * (size >> l) * 4) as usize]).collect();
         let mut rects = vec![Rect { u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0 }; images.len()];
         let mut by_name = HashMap::new();
         let s = size as f32;
@@ -103,11 +109,14 @@ impl Atlas {
                 rects[i] = rects[Self::MISSING];
                 continue;
             };
-            for row in 0..image.height {
-                let src = (row * image.width * 4) as usize;
-                let dst = (((y + row) * size + x) * 4) as usize;
-                let len = (image.width * 4) as usize;
-                rgba[dst..dst + len].copy_from_slice(&image.rgba[src..src + len]);
+            for (level, mip) in mip_chain(image).iter().enumerate() {
+                let (lx, ly, ls) = (x >> level, y >> level, size >> level);
+                for row in 0..mip.height {
+                    let src = (row * mip.width * 4) as usize;
+                    let dst = (((ly + row) * ls + lx) * 4) as usize;
+                    let len = (mip.width * 4) as usize;
+                    levels[level][dst..dst + len].copy_from_slice(&mip.rgba[src..src + len]);
+                }
             }
             rects[i] = Rect {
                 u0: x as f32 / s,
@@ -119,7 +128,7 @@ impl Atlas {
                 by_name.insert(names[i].clone(), i);
             }
         }
-        Self { size, rgba, rects, by_name }
+        Self { size, levels, rects, by_name }
     }
 
     /// Tile index for a texture name (`ns:path`, namespace defaulting to `minecraft`).
@@ -179,6 +188,63 @@ fn first_frame(image: Image) -> Image {
     }
 }
 
+/// `pow(i / 255, 2.2)` for every byte, like `TextureUtil.MIPMAP_BUFFER`'s gamma table.
+fn gamma_table() -> &'static [f32; 256] {
+    static TABLE: std::sync::LazyLock<[f32; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|i| ((i as f32 / 255.0) as f64).powf(2.2) as f32));
+    &TABLE
+}
+
+/// `TextureUtil.generateMipmapData` for one tile: level 0 plus up to `MIP_LEVELS` halvings.
+fn mip_chain(base: &Image) -> Vec<Image> {
+    let g = gamma_table();
+    // Any fully transparent pixel switches the whole sprite to the alpha-aware blend.
+    let alpha = base.rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 0);
+    let mut chain = vec![Image { width: base.width, height: base.height, rgba: base.rgba.clone() }];
+    for _ in 0..MIP_LEVELS {
+        let prev = chain.last().unwrap();
+        let (w, h) = (prev.width / 2, prev.height / 2);
+        if w == 0 || h == 0 {
+            break;
+        }
+        let px = |x: u32, y: u32| {
+            let i = ((y * prev.width + x) * 4) as usize;
+            [prev.rgba[i], prev.rgba[i + 1], prev.rgba[i + 2], prev.rgba[i + 3]]
+        };
+        let encode = |f: f32| ((f as f64).powf(0.45454545454545453) * 255.0) as i32;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let quad = [px(2 * x, 2 * y), px(2 * x + 1, 2 * y), px(2 * x, 2 * y + 1), px(2 * x + 1, 2 * y + 1)];
+                let out = if alpha {
+                    // blendColors(.., true): only non-transparent texels add, but always / 4.
+                    let mut sum = [0.0f32; 4];
+                    for p in quad.iter().filter(|p| p[3] != 0) {
+                        for c in 0..4 {
+                            sum[c] += g[p[c] as usize];
+                        }
+                    }
+                    let mut v = sum.map(|s| encode(s / 4.0));
+                    if v[3] < 96 {
+                        v[3] = 0;
+                    }
+                    v
+                } else {
+                    // blendColorComponent per channel.
+                    std::array::from_fn(|c| {
+                        let s = quad.iter().map(|p| g[p[c] as usize]).sum::<f32>();
+                        let f = ((s as f64 * 0.25).powf(0.45454545454545453)) as f32;
+                        (f as f64 * 255.0) as i32
+                    })
+                };
+                rgba.extend(out.map(|v| v.clamp(0, 255) as u8));
+            }
+        }
+        chain.push(Image { width: w, height: h, rgba });
+    }
+    chain
+}
+
 fn missing_image() -> Image {
     let rgba = (0..16 * 16)
         .flat_map(|i| if (i % 16 < 8) ^ (i / 16 < 8) { [248, 0, 248, 255] } else { [0, 0, 0, 255] })
@@ -190,17 +256,17 @@ fn solid_image(size: u32, rgba: [u8; 4]) -> Image {
     Image { width: size, height: size, rgba: rgba.repeat((size * size) as usize) }
 }
 
-fn shelf_pack(images: &[Image], order: &[usize], size: u32) -> Option<Vec<Option<(u32, u32)>>> {
-    let packed = shelf_pack_partial(images, order, size);
+fn shelf_pack(slots: &[(u32, u32)], order: &[usize], size: u32) -> Option<Vec<Option<(u32, u32)>>> {
+    let packed = shelf_pack_partial(slots, order, size);
     packed.iter().all(Option::is_some).then_some(packed)
 }
 
 /// Rows of tiles, tallest first; tiles that don't fit get `None`.
-fn shelf_pack_partial(images: &[Image], order: &[usize], size: u32) -> Vec<Option<(u32, u32)>> {
-    let mut out = vec![None; images.len()];
+fn shelf_pack_partial(slots: &[(u32, u32)], order: &[usize], size: u32) -> Vec<Option<(u32, u32)>> {
+    let mut out = vec![None; slots.len()];
     let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
     for &i in order {
-        let (w, h) = (images[i].width, images[i].height);
+        let (w, h) = slots[i];
         if w > size {
             continue;
         }
@@ -242,6 +308,27 @@ mod tests {
     }
 
     #[test]
+    fn mipmaps_blend_in_gamma_space_like_vanilla() {
+        // Black and white texels average to pow(0.5, 1 / 2.2) * 255 = 186, not 127.
+        let checker: Vec<u8> = (0..16 * 16).flat_map(|i| if (i % 16 + i / 16) % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+        let chain = mip_chain(&Image { width: 16, height: 16, rgba: checker });
+        assert_eq!(chain.len(), 1 + MIP_LEVELS as usize);
+        assert_eq!((chain[1].width, chain[4].width), (8, 1));
+        assert_eq!(&chain[1].rgba[..4], &[186, 186, 186, 255]);
+        // A sprite with transparent texels: they don't add, but the sum is still / 4,
+        // and alpha below 96 becomes 0.
+        let one_of_four = |a: u8| {
+            let mut holes = vec![a; 2 * 2 * 4];
+            holes[3] = 0;
+            holes[7] = 0;
+            holes[11] = 0;
+            mip_chain(&Image { width: 2, height: 2, rgba: holes })[1].rgba[3]
+        };
+        // (gamma(200) / 4)^(1/2.2) * 255 = 106 stays; (gamma(100) / 4)^(1/2.2) * 255 = 53 < 96 drops.
+        assert_eq!((one_of_four(200), one_of_four(100)), (106, 0));
+    }
+
+    #[test]
     fn only_block_textures_are_named() {
         assert_eq!(texture_name("assets/minecraft/textures/blocks/stone.png").as_deref(), Some("minecraft:blocks/stone"));
         assert_eq!(texture_name("assets/mymod/textures/blocks/ore/x.png").as_deref(), Some("mymod:blocks/ore/x"));
@@ -270,6 +357,6 @@ mod tests {
         // The pixel at tile 7's top-left corner carries its colour.
         let r = atlas.rect(7);
         let (x, y) = ((r.u0 * atlas.size as f32) as u32, (r.v0 * atlas.size as f32) as u32);
-        assert_eq!(atlas.rgba[((y * atlas.size + x) * 4) as usize], 5);
+        assert_eq!(atlas.levels[0][((y * atlas.size + x) * 4) as usize], 5);
     }
 }

@@ -78,10 +78,13 @@ fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2)
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(atlas, atlas_sampler, in.uv);
-    // Cutout layers (leaves, plants, glass edges) are alpha-tested; the solid layer ignores
-    // texture alpha. Translucent blocks are drawn as cutout for now.
-    if in.cutout > 0.5 && texel.a < 0.5 {
+    // Layer in vertex alpha: 0 solid, 0.5 cutout-mipped (and translucent, drawn as cutout for
+    // now), 1 cutout. Vanilla draws the CUTOUT layer with mipmapping off (base level only).
+    let mipped = textureSample(atlas, atlas_sampler, in.uv);
+    let base = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0);
+    let texel = select(mipped, base, in.cutout > 0.75);
+    // alphaFunc(GL_GREATER, 0.5) for the cutout layers; the solid layer ignores texture alpha.
+    if in.cutout > 0.25 && texel.a <= 0.5 {
         discard;
     }
     let lit = textureSample(lightmap, lightmap_sampler, in.light_uv).rgb;
@@ -453,14 +456,15 @@ impl Gpu {
                 },
             ],
         });
-        // Pixel-art textures: nearest filtering, no mipmaps yet.
+        // The block atlas with mipmaps: GL_NEAREST_MIPMAP_LINEAR / GL_NEAREST, like TextureMap.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let placeholder = create_atlas_texture(&device, &queue, 1, &[255; 4]);
+        let placeholder = create_atlas_texture(&device, &queue, 1, &[vec![255; 4]]);
         // Vanilla's lightmap texture: linear filtering, clamped (EntityRenderer.enableLightmap).
         let lightmap = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lightmap"),
@@ -506,7 +510,8 @@ impl Gpu {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
+                // GL_LEQUAL in reverse-Z: coplanar later quads win (grass side overlay over its base).
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -542,7 +547,7 @@ impl Gpu {
 
     /// Uploads a (re)built atlas and rebinds it.
     fn upload_atlas(&mut self, atlas: &Atlas, version: u64) {
-        let view = create_atlas_texture(&self.device, &self.queue, atlas.size, &atlas.rgba);
+        let view = create_atlas_texture(&self.device, &self.queue, atlas.size, &atlas.levels);
         self.bind_group = create_bind_group(
             &self.device,
             &self.bind_layout,
@@ -671,24 +676,28 @@ impl Gpu {
     }
 }
 
-fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, rgba: &[u8]) -> wgpu::TextureView {
+fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, levels: &[Vec<u8>]) -> wgpu::TextureView {
     let extent = wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 };
+    let levels = &levels[..levels.len().min(size.ilog2() as usize + 1)];
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("atlas"),
         size: extent,
-        mip_level_count: 1,
+        mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    queue.write_texture(
-        texture.as_image_copy(),
-        rgba,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size), rows_per_image: Some(size) },
-        extent,
-    );
+    for (level, rgba) in levels.iter().enumerate() {
+        let s = size >> level;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * s), rows_per_image: Some(s) },
+            wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+        );
+    }
     texture.create_view(&Default::default())
 }
 

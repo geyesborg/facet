@@ -121,9 +121,14 @@ impl StateInfo {
         if self.tint == u32::MAX { WHITE } else { self.tint }
     }
 
-    /// Solid-layer blocks ignore texture alpha; everything else is alpha-tested.
-    fn cutout(&self) -> bool {
-        self.flags & flags::LAYER_MASK != 0
+    /// Vertex-alpha layer code: 0 solid (no alpha test), 128 cutout-mipped / translucent,
+    /// 255 cutout (alpha-tested, no mipmapping, like vanilla's CUTOUT layer).
+    fn layer_alpha(&self) -> u8 {
+        match (self.flags & flags::LAYER_MASK) >> flags::LAYER_SHIFT {
+            0 => 0,
+            2 => 255,
+            _ => 128,
+        }
     }
 
     /// Vanilla `Block.getOffset`: a per-column pseudo-random shift for flowers and grass.
@@ -692,7 +697,7 @@ impl World {
                     let here = IVec3::new(x, y, z);
                     let state = self.state(id);
                     let origin = here.as_vec3() + state.offset(pos * 16 + here);
-                    let cutout = state.cutout();
+                    let cutout = state.layer_alpha();
                     let emission = ((state.flags >> flags::LIGHT_SHIFT) & 15) as u8;
                     let smooth = render.model.ambient_occlusion && emission == 0;
                     let full = state.flags & flags::FULL_CUBE != 0;
@@ -914,15 +919,15 @@ fn pack_light(l: f32) -> u8 {
     (l * 32767.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// Colour alpha carries the alpha-test switch: 255 cutout, 0 solid.
-fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, colors: [[u8; 3]; 4], lights: [[u8; 2]; 4], cutout: bool) {
+/// Colour alpha carries the layer code (see `StateInfo::layer_alpha`).
+fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, colors: [[u8; 3]; 4], lights: [[u8; 2]; 4], layer: u8) {
     let base = mesh.vertices.len() as u32;
     for i in 0..4 {
         let [r, g, b] = colors[i];
         mesh.vertices.push(Vertex {
             pos: (origin + quad.pos[i]).to_array(),
             uv: quad.uv[i],
-            color: [r, g, b, if cutout { 255 } else { 0 }],
+            color: [r, g, b, layer],
             light: [lights[i][0], lights[i][1], 0, 0],
         });
     }
@@ -1016,7 +1021,7 @@ mod tests {
         put(&mut w, IVec3::ZERO, &[(5, 5, 5, LEAVES), (6, 5, 5, LEAVES)]);
         let mesh = w.mesh(IVec3::ZERO);
         assert_eq!(mesh.vertices.len() / 4, 12, "fancy leaves draw the faces between them");
-        assert!(mesh.vertices.iter().all(|v| v.color[3] == 255), "cutout layer");
+        assert!(mesh.vertices.iter().all(|v| v.color[3] == 128), "cutout-mipped layer (leaves)");
         put(&mut w, IVec3::ZERO, &[(5, 5, 5, STONE)]);
         assert!(w.mesh(IVec3::ZERO).vertices.iter().all(|v| v.color[3] == 0), "solid layer");
     }
