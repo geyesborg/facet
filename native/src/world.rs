@@ -4,16 +4,20 @@
 //! palette-compressed: one id for uniform sections, otherwise a palette plus one- or
 //! two-byte indices. The state table maps each id to what Java reported about it once.
 //!
-//! The mesher (flat colours until models arrive) emits one quad per visible face;
-//! positions are section-local so the renderer can offset them camera-relative without
-//! losing float precision.
+//! Each state draws a model baked on the Rust side (`models.rs`) from the asset roots;
+//! the mesher emits its quads, culled against neighbours, with section-local positions so
+//! the renderer can offset them camera-relative without losing float precision.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 
 use crate::Update;
+use crate::assets::Assets;
+use crate::atlas::Atlas;
+use crate::models::{self, BakedQuad, BlockModel, Dir, Models};
 
 pub const SECTION_VOLUME: usize = 16 * 16 * 16;
 
@@ -62,26 +66,39 @@ impl Default for StateInfo {
 
 /// Colour for see-through blocks whose map colour is "air" (glass, ice...).
 const GLASS_COLOR: u32 = 0xC8DCE6;
-
-/// What the flat-colour mesher draws for a state: a cube of one colour.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Cube {
-    color: u32,
-    opaque: bool,
-}
+const WHITE: u32 = 0xFFFFFF;
+/// Model location prefix Java uses for fluids: `fluid:<still texture>`.
+const FLUID_PREFIX: &str = "fluid:";
 
 impl StateInfo {
-    /// Until models arrive, everything drawable is a cube: full blocks and liquids are
-    /// drawn, non-colliding decorations (grass, flowers, torches) are skipped so they don't
-    /// turn into solid cubes.
-    fn cube(&self) -> Option<Cube> {
-        let f = self.flags;
-        let drawn = f & flags::INVISIBLE == 0 && f & (flags::LIQUID | flags::FULL_CUBE | flags::COLLIDES) != 0;
-        drawn.then_some(Cube {
-            color: if self.map_color == 0 { GLASS_COLOR } else { self.map_color },
-            opaque: f & flags::OPAQUE != 0,
-        })
+    fn opaque(&self) -> bool {
+        self.flags & flags::OPAQUE != 0
     }
+
+    fn liquid(&self) -> bool {
+        self.flags & flags::LIQUID != 0
+    }
+
+    /// Whether the flat-colour fallback should draw this state: full blocks, colliding blocks
+    /// and liquids; non-colliding decorations without a model would otherwise become cubes.
+    fn fallback_drawn(&self) -> bool {
+        self.flags & flags::INVISIBLE == 0 && self.flags & (flags::LIQUID | flags::FULL_CUBE | flags::COLLIDES) != 0
+    }
+
+    fn fallback_color(&self) -> u32 {
+        if self.map_color == 0 { GLASS_COLOR } else { self.map_color }
+    }
+
+    fn tint_or_white(&self) -> u32 {
+        if self.tint == u32::MAX { WHITE } else { self.tint }
+    }
+}
+
+/// How a state is drawn: a baked model and the colour its tinted quads are multiplied by.
+#[derive(Clone, Debug)]
+struct Render {
+    model: Arc<BlockModel>,
+    tint: u32,
 }
 
 /// Block storage of one section.
@@ -204,6 +221,9 @@ impl Blocks {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct Vertex {
     pub pos: [f32; 3],
+    /// Atlas coordinates.
+    pub uv: [f32; 2],
+    /// sRGB tint × shade; multiplies the texture.
     pub color: [u8; 4],
 }
 
@@ -213,26 +233,36 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
-/// Face directions with their four corners, counter-clockwise seen from outside, and a
-/// fixed shade so faces read apart without lighting.
-const FACES: [(IVec3, [[u8; 3]; 4], f32); 6] = [
-    (IVec3::new(1, 0, 0), [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], 0.6),
-    (IVec3::new(-1, 0, 0), [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], 0.6),
-    (IVec3::new(0, 1, 0), [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], 1.0),
-    (IVec3::new(0, -1, 0), [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], 0.5),
-    (IVec3::new(0, 0, 1), [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], 0.8),
-    (IVec3::new(0, 0, -1), [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], 0.8),
-];
-
 pub fn index(x: i32, y: i32, z: i32) -> usize {
     ((y * 16 + z) * 16 + x) as usize
 }
 
-#[derive(Default)]
 pub struct World {
     sections: HashMap<IVec3, Blocks>,
     states: Vec<StateInfo>,
+    /// Parallel to `states`: what each state draws, `None` for nothing.
+    renders: Vec<Option<Render>>,
     asset_roots: Vec<String>,
+    assets: Option<Assets>,
+    atlas: Atlas,
+    /// Bumped whenever the atlas is rebuilt, so the renderer re-uploads it.
+    atlas_version: u64,
+    models: Models,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self {
+            sections: HashMap::new(),
+            states: Vec::new(),
+            renders: Vec::new(),
+            asset_roots: Vec::new(),
+            assets: None,
+            atlas: Atlas::empty(),
+            atlas_version: 0,
+            models: Models::default(),
+        }
+    }
 }
 
 impl World {
@@ -257,10 +287,10 @@ impl World {
                     .or_insert(Blocks::Uniform(0))
                     .set(index(local.x, local.y, local.z), id);
                 dirty.insert(pos);
-                for (dir, _, _) in FACES {
-                    let n = local + dir;
+                for dir in Dir::ALL {
+                    let n = local + dir.offset();
                     if n.min_element() < 0 || n.max_element() > 15 {
-                        dirty.insert(pos + dir);
+                        dirty.insert(pos + dir.offset());
                     }
                 }
             }
@@ -276,17 +306,62 @@ impl World {
                 let id = id as usize;
                 if id >= self.states.len() {
                     self.states.resize(id + 1, StateInfo::default());
+                    self.renders.resize(id + 1, None);
                 }
+                self.renders[id] = self.render_for(&info);
                 self.states[id] = info;
             }
-            Update::AssetRoots(roots) => self.asset_roots = roots,
+            Update::AssetRoots(roots) => {
+                if roots != self.asset_roots {
+                    self.load_assets(roots);
+                    for i in 0..self.states.len() {
+                        self.renders[i] = self.render_for(&self.states[i].clone());
+                    }
+                    dirty.extend(self.sections.keys().copied());
+                }
+            }
             Update::Reset => {
                 removed.extend(self.sections.keys().copied());
                 self.sections.clear();
                 self.states.clear();
+                self.renders.clear();
                 dirty.clear();
             }
         }
+    }
+
+    fn load_assets(&mut self, roots: Vec<String>) {
+        let started = std::time::Instant::now();
+        let mut assets = Assets::open(&roots);
+        self.atlas = Atlas::build(&mut assets);
+        self.atlas_version += 1;
+        self.models = Models::default();
+        self.assets = Some(assets);
+        self.asset_roots = roots;
+        log::info!(target: "rustvulkan", "assets loaded in {:?}", started.elapsed());
+    }
+
+    /// Bakes what a state draws. Models come from the asset roots; fluids get a cube of
+    /// their still texture; anything without a usable model falls back to a flat-colour cube.
+    fn render_for(&mut self, info: &StateInfo) -> Option<Render> {
+        if info.flags & flags::INVISIBLE != 0 {
+            return None;
+        }
+        if let Some(texture) = info.model.strip_prefix(FLUID_PREFIX) {
+            let tile = self.atlas.tile(texture).unwrap_or(Atlas::MISSING);
+            return Some(Render { model: Arc::new(models::cube(&self.atlas, tile, true)), tint: info.tint_or_white() });
+        }
+        if !info.model.is_empty()
+            && let Some(assets) = self.assets.as_mut()
+            && let Some(model) = self.models.bake(&info.model, assets, &self.atlas)
+            && !model.quads.is_empty()
+        {
+            return Some(Render { model, tint: info.tint_or_white() });
+        }
+        info.fallback_drawn().then(|| Render {
+            model: Arc::new(models::cube(&self.atlas, Atlas::WHITE, true)),
+            tint: info.fallback_color(),
+        })
     }
 
     pub fn contains(&self, pos: IVec3) -> bool {
@@ -298,9 +373,12 @@ impl World {
         self.states.get(id as usize).unwrap_or(&UNKNOWN)
     }
 
-    #[expect(dead_code, reason = "read by the asset loader")]
-    pub fn asset_roots(&self) -> &[String] {
-        &self.asset_roots
+    fn render(&self, id: u32) -> Option<&Render> {
+        self.renders.get(id as usize).and_then(Option::as_ref)
+    }
+
+    pub fn atlas(&self) -> (&Atlas, u64) {
+        (&self.atlas, self.atlas_version)
     }
 
     /// Sections, defined states, and bytes of block data, for stats.
@@ -308,11 +386,27 @@ impl World {
         (self.sections.len(), self.states.len(), self.sections.values().map(Blocks::heap_bytes).sum())
     }
 
-    fn cube_at(&self, section: IVec3, x: i32, y: i32, z: i32) -> Option<Cube> {
-        let offset = IVec3::new(x.div_euclid(16), y.div_euclid(16), z.div_euclid(16));
-        let blocks = self.sections.get(&(section + offset))?;
-        let id = blocks.get(index(x.rem_euclid(16), y.rem_euclid(16), z.rem_euclid(16)));
-        self.state(id).cube()
+    /// The state id at a position relative to `section`'s origin; 0 outside loaded sections.
+    fn id_at(&self, section: IVec3, p: IVec3) -> u32 {
+        let local = p.rem_euclid(IVec3::splat(16));
+        self.sections
+            .get(&(section + p.div_euclid(IVec3::splat(16))))
+            .map_or(0, |b| b.get(index(local.x, local.y, local.z)))
+    }
+
+    /// Whether the neighbour `other` hides a face of `id` that touches it: opaque cubes hide
+    /// everything; identical see-through blocks hide each other (glass, leaves); liquids of
+    /// the same kind hide each other whatever their level.
+    fn hides(&self, other: u32, id: u32) -> bool {
+        let n = self.state(other);
+        if other == 0 {
+            return false;
+        }
+        if n.opaque() || other == id {
+            return true;
+        }
+        let s = self.state(id);
+        n.liquid() && s.liquid() && n.model == s.model
     }
 
     /// Builds the mesh for one section. Returns an empty mesh for missing/fully hidden sections.
@@ -321,34 +415,34 @@ impl World {
         let Some(blocks) = self.sections.get(&pos) else {
             return mesh;
         };
-        // Look each palette entry up once instead of once per block.
-        let cubes: HashMap<u32, Option<Cube>> = match blocks {
-            Blocks::Uniform(id) => [(*id, self.state(*id).cube())].into(),
-            Blocks::Small { palette, .. } | Blocks::Large { palette, .. } => {
-                palette.iter().map(|&id| (id, self.state(id).cube())).collect()
-            }
+        let palette: &[u32] = match blocks {
+            Blocks::Uniform(id) => std::slice::from_ref(id),
+            Blocks::Small { palette, .. } | Blocks::Large { palette, .. } => palette,
         };
-        if cubes.values().all(Option::is_none) {
+        if palette.iter().all(|&id| self.render(id).is_none()) {
             return mesh;
         }
-        let local = |x: i32, y: i32, z: i32| cubes[&blocks.get(index(x, y, z))];
         for y in 0..16 {
             for z in 0..16 {
                 for x in 0..16 {
-                    let Some(cube) = local(x, y, z) else {
+                    let id = blocks.get(index(x, y, z));
+                    let Some(render) = self.render(id) else {
                         continue;
                     };
-                    for (dir, corners, shade) in FACES {
-                        let (nx, ny, nz) = (x + dir.x, y + dir.y, z + dir.z);
-                        let neighbour = if (0..16).contains(&nx) && (0..16).contains(&ny) && (0..16).contains(&nz) {
-                            local(nx, ny, nz)
-                        } else {
-                            self.cube_at(pos, nx, ny, nz)
-                        };
-                        if hides(neighbour, cube) {
-                            continue;
+                    let here = IVec3::new(x, y, z);
+                    for quad in &render.model.quads {
+                        if let Some(dir) = quad.cull {
+                            let n = here + dir.offset();
+                            let other = if n.min_element() >= 0 && n.max_element() <= 15 {
+                                blocks.get(index(n.x, n.y, n.z))
+                            } else {
+                                self.id_at(pos, n)
+                            };
+                            if self.hides(other, id) {
+                                continue;
+                            }
                         }
-                        push_quad(&mut mesh, [x as u8, y as u8, z as u8], corners, color(cube, shade));
+                        push_quad(&mut mesh, here.as_vec3(), quad, if quad.tinted { render.tint } else { WHITE });
                     }
                 }
             }
@@ -359,33 +453,17 @@ impl World {
 
 fn mark_with_neighbours(pos: IVec3, dirty: &mut HashSet<IVec3>) {
     dirty.insert(pos);
-    for (dir, _, _) in FACES {
-        dirty.insert(pos + dir);
+    for dir in Dir::ALL {
+        dirty.insert(pos + dir.offset());
     }
 }
 
-/// A face is hidden behind an opaque neighbour, or between two identical see-through
-/// blocks (water next to water, glass next to glass).
-fn hides(neighbour: Option<Cube>, cube: Cube) -> bool {
-    neighbour.is_some_and(|n| n.opaque || n == cube)
-}
-
-fn color(cube: Cube, shade: f32) -> [u8; 4] {
-    let channel = |shift: u32| (((cube.color >> shift) & 0xFF) as f32 * shade) as u8;
-    [channel(16), channel(8), channel(0), if cube.opaque { 255 } else { 200 }]
-}
-
-fn push_quad(mesh: &mut Mesh, origin: [u8; 3], corners: [[u8; 3]; 4], color: [u8; 4]) {
+fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32) {
+    let channel = |shift: u32| (((tint >> shift) & 0xFF) as f32 * quad.shade) as u8;
+    let color = [channel(16), channel(8), channel(0), 255];
     let base = mesh.vertices.len() as u32;
-    for c in corners {
-        mesh.vertices.push(Vertex {
-            pos: [
-                f32::from(origin[0] + c[0]),
-                f32::from(origin[1] + c[1]),
-                f32::from(origin[2] + c[2]),
-            ],
-            color,
-        });
+    for (p, uv) in quad.pos.iter().zip(quad.uv) {
+        mesh.vertices.push(Vertex { pos: (origin + *p).to_array(), uv, color });
     }
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
@@ -399,6 +477,7 @@ mod tests {
     const WATER: u32 = 3;
     const WATER_LOW: u32 = 4;
     const GRASS_PLANT: u32 = 5;
+    const GLASS: u32 = 6;
 
     fn world() -> World {
         let mut w = World::default();
@@ -410,6 +489,7 @@ mod tests {
             (WATER, def(flags::LIQUID, 0x4040FF)),
             (WATER_LOW, def(flags::LIQUID, 0x4040FF)),
             (GRASS_PLANT, def(0, 0x7FB238)),
+            (GLASS, def(flags::FULL_CUBE | flags::COLLIDES, 0)),
         ] {
             w.apply(Update::StateDef(id, info), &mut d, &mut r);
         }
@@ -460,19 +540,26 @@ mod tests {
     }
 
     #[test]
-    fn plants_and_air_are_not_drawn() {
+    fn glass_hides_glass_but_not_stone_behind_it() {
+        let mut w = world();
+        put(&mut w, IVec3::ZERO, &[(5, 5, 5, GLASS), (6, 5, 5, GLASS), (7, 5, 5, STONE)]);
+        // Glass pair: 12 - 2 shared - 1 against stone; stone keeps its face toward glass.
+        assert_eq!(faces(&w, IVec3::ZERO), 9 + 6);
+    }
+
+    #[test]
+    fn plants_without_models_and_air_are_not_drawn() {
         let mut w = world();
         put(&mut w, IVec3::ZERO, &[(1, 1, 1, GRASS_PLANT)]);
         assert_eq!(faces(&w, IVec3::ZERO), 0);
     }
 
     #[test]
-    fn faces_point_outward() {
-        for (dir, corners, _) in FACES {
-            let p = corners.map(|c| glam::Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32));
-            let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
-            assert_eq!(normal, dir.as_vec3(), "face {dir}");
-        }
+    fn fallback_colours_and_tint() {
+        let mut w = world();
+        put(&mut w, IVec3::ZERO, &[(0, 0, 0, STONE)]);
+        let top = w.mesh(IVec3::ZERO).vertices.iter().find(|v| v.pos[1] == 1.0 && v.color[0] == 0x70).copied();
+        assert!(top.is_some(), "top face carries the map colour at full shade");
     }
 
     #[test]
@@ -499,8 +586,7 @@ mod tests {
         let mut dirty = HashSet::new();
         w.apply(Update::SetBlock(IVec3::new(-1, 20, 31), STONE), &mut dirty, &mut Vec::new());
         // Block (-1, 20, 31) is in section (-1, 1, 1) at local (15, 4, 15).
-        let expected: HashSet<IVec3> =
-            [IVec3::new(-1, 1, 1), IVec3::new(0, 1, 1), IVec3::new(-1, 1, 2)].into();
+        let expected: HashSet<IVec3> = [IVec3::new(-1, 1, 1), IVec3::new(0, 1, 1), IVec3::new(-1, 1, 2)].into();
         assert_eq!(dirty, expected);
         assert_eq!(faces(&w, IVec3::new(-1, 1, 1)), 6);
     }

@@ -12,7 +12,10 @@
 //! No panic may unwind into the JVM: every export runs under `guarded`, failures are
 //! reported through return codes, and `rv_last_error` exposes the message.
 
+mod assets;
+mod atlas;
 mod camera;
+mod models;
 mod protocol;
 mod renderer;
 mod world;

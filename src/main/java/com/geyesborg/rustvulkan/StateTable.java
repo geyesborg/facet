@@ -12,7 +12,9 @@ import java.util.Map;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.MapColor;
+import net.minecraft.block.material.Material;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.ModelResourceLocation;
@@ -20,6 +22,7 @@ import net.minecraft.client.renderer.block.statemap.BlockStateMapper;
 import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
+import net.minecraftforge.fluids.IFluidBlock;
 
 /**
  * Per-world numbering of block states for the Rust mirror. Ids are dense (1, 2, 3, ... in order
@@ -114,12 +117,22 @@ final class StateTable {
         }
     }
 
-    /** {@code namespace:path#variant}, or empty for blocks drawn by builtin renderers. */
+    /**
+     * {@code namespace:path#variant}; {@code fluid:<still texture>} for fluids, which have no
+     * model; empty for other blocks drawn by builtin renderers (chests, signs, ...).
+     */
     private String modelLocation(IBlockState state) {
-        Map<IBlockState, ModelResourceLocation> variants = models.computeIfAbsent(state.getBlock(), block -> {
+        Block block = state.getBlock();
+        if (block instanceof IFluidBlock fluidBlock && fluidBlock.getFluid() != null) {
+            return "fluid:" + fluidBlock.getFluid().getStill();
+        }
+        if (block instanceof BlockLiquid) {
+            return state.getMaterial() == Material.LAVA ? "fluid:minecraft:blocks/lava_still" : "fluid:minecraft:blocks/water_still";
+        }
+        Map<IBlockState, ModelResourceLocation> variants = models.computeIfAbsent(block, b -> {
             BlockStateMapper mapper = Minecraft.getMinecraft().getBlockRendererDispatcher()
                     .getBlockModelShapes().getBlockStateMapper();
-            return mapper.getVariants(block);
+            return mapper.getVariants(b);
         });
         ModelResourceLocation location = variants.get(state);
         return location == null ? "" : location.toString();

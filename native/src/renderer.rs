@@ -18,6 +18,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::atlas::Atlas;
 use crate::camera::CAMERA;
 use crate::world::{Vertex, World};
 use crate::{BATCHES, Camera, SHUTDOWN, Update, lock, protocol, set_error};
@@ -43,20 +44,24 @@ struct Section {
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var atlas_sampler: sampler;
 var<immediate> section: Section;
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) color: vec3<f32>,
-    @location(1) distance: f32,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) distance: f32,
 }
 
 @vertex
-fn vs_main(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VsOut {
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> VsOut {
     let rel = pos + section.offset.xyz;
     var out: VsOut;
     out.clip = globals.view_proj * vec4<f32>(rel, 1.0);
-    // Vertex colours are sRGB bytes; the surface is sRGB, so convert to linear first.
+    out.uv = uv;
+    // Vertex colours (tint x shade) are sRGB bytes; the surface is sRGB, so convert to linear.
     out.color = pow(color.rgb, vec3<f32>(2.2));
     out.distance = length(rel.xz);
     return out;
@@ -64,9 +69,14 @@ fn vs_main(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VsOut 
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(atlas, atlas_sampler, in.uv);
+    // Cutout: leaves, plants, glass edges. Translucent blocks are drawn as cutout for now.
+    if texel.a < 0.5 {
+        discard;
+    }
     let end = globals.fog.w;
     let fog = clamp((in.distance - end * 0.75) / (end * 0.25), 0.0, 1.0);
-    return vec4<f32>(mix(in.color, globals.fog.rgb, fog), 1.0);
+    return vec4<f32>(mix(texel.rgb * in.color, globals.fog.rgb, fog), 1.0);
 }
 "#;
 
@@ -92,7 +102,11 @@ struct Gpu {
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
+    bind_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    /// `World` atlas version currently on the GPU; `None` until the first upload.
+    atlas_version: Option<u64>,
 }
 
 #[derive(Default)]
@@ -207,6 +221,13 @@ impl ApplicationHandler for App {
 impl App {
     fn frame(&mut self) {
         let camera = self.drain_feed();
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+        let (atlas, version) = self.world.atlas();
+        if gpu.atlas_version != Some(version) {
+            gpu.upload_atlas(atlas, version);
+        }
         self.remesh(camera);
         let Some(gpu) = self.gpu.as_ref() else {
             return;
@@ -347,26 +368,45 @@ impl Gpu {
             mapped_at_creation: false,
         });
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("globals"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            label: Some("terrain"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &bind_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            }],
+        // Pixel-art textures: nearest filtering, no mipmaps yet.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("atlas"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
         });
+        let placeholder = create_atlas_texture(&device, &queue, 1, &[255; 4]);
+        let bind_group = create_bind_group(&device, &bind_layout, &globals, &placeholder, &sampler);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain"),
             bind_group_layouts: &[Some(&bind_layout)],
@@ -382,7 +422,7 @@ impl Gpu {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -416,8 +456,19 @@ impl Gpu {
             depth,
             pipeline,
             globals,
+            bind_layout,
             bind_group,
+            sampler,
+            atlas_version: None,
         })
+    }
+
+    /// Uploads a (re)built atlas and rebinds it.
+    fn upload_atlas(&mut self, atlas: &Atlas, version: u64) {
+        let view = create_atlas_texture(&self.device, &self.queue, atlas.size, &atlas.rgba);
+        self.bind_group = create_bind_group(&self.device, &self.bind_layout, &self.globals, &view, &self.sampler);
+        self.atlas_version = Some(version);
+        log::info!(target: "rustvulkan", "atlas {version} uploaded ({}x{})", atlas.size, atlas.size);
     }
 
     fn adapter_name(&self) -> String {
@@ -526,6 +577,45 @@ impl Gpu {
         self.queue.present(frame);
         drawn
     }
+}
+
+fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, rgba: &[u8]) -> wgpu::TextureView {
+    let extent = wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("atlas"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        rgba,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size), rows_per_image: Some(size) },
+        extent,
+    );
+    texture.create_view(&Default::default())
+}
+
+fn create_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    globals: &wgpu::Buffer,
+    atlas: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("terrain"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(atlas) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
 }
 
 fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::TextureView {

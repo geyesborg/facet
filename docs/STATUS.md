@@ -1,9 +1,9 @@
-# rustvulkan — status as of 2026-11-01 (late)
+# rustvulkan — status as of 2026-11-02
 
-**M1 done, M2 started ("M2a"): real terrain from the live game renders in Rust/Vulkan,
-in a separate debug window.** Verified in the Prism instance: 120 fps (vsync), ~2500
-section meshes at render distance 12, trees/water/sand/mountains and fog visible, camera
-follows the player.
+**M1 done, M2 mostly done: the live world renders in Rust/Vulkan with real textures and
+block shapes, in a separate debug window.** Rust reads blockstates, models and textures from
+the jars itself; Java only names each block state once. 120 fps (vsync), ~2750 section meshes
+at render distance 12. See "M2b" below.
 
 ## Direction change: debug window until M6
 
@@ -139,18 +139,43 @@ Rust tests: `cd native; cargo test --release`; lint: `cargo clippy --release --a
   depth state fields are `Option`s, push constants are now "immediates".
 - glam 0.34 removed `Mat4::perspective_*` / `look_to_*`; use the `glam::camera` module.
 
-## Known limitations (M2a)
+## M2b: textures and real block shapes, owned by Rust (2026-11-02)
 
-- Flat map colours, no textures; every drawable block is a full cube; plants/torches skipped.
-- No lighting, no translucency sorting (water/glass drawn opaque), no smooth chunk fade-in.
+Java's per-state work is one definition record (state ids, see `StateTable`): the model
+location from the block's state mapper (`ns:path#variant`; `fluid:<still texture>` for fluids;
+empty for builtin renderers like chests), code-only flags, default tint (`BlockColors` with no
+world), map colour. Plus the asset roots once per world load. Everything else is Rust:
+
+- `assets.rs` — reads the roots (zip jars or folders) highest priority first.
+- `atlas.rs` — loads every `assets/*/textures/blocks/**.png` (first frame of animated strips),
+  shelf-packs a square RGBA8 atlas (vanilla: 478 textures in 512x512, ~20 ms), checker tile for
+  missing textures, white tile for flat-colour fallbacks.
+- `models.rs` — blockstate (vanilla `variants`, `multipart` with OR/AND/`a|b`, Forge
+  `forge_marker` defaults + per-property merge) → model JSON with `parent` chain and `#texture`
+  variables → `FaceBakery`-equivalent baking (vertex order, default UVs, UV rotation, element
+  rotation + rescale, x/y variant rotation, rotated cullfaces, directional shade).
+- `world.rs` — per state: baked model + tint; fluids as a cube of their still texture; anything
+  unresolvable falls back to a flat map-colour cube. Quads with a cullface are skipped behind
+  opaque neighbours, identical see-through neighbours (glass, leaves) and same-kind liquids.
+- Renderer samples the atlas (nearest, no mips), alpha < 0.5 is discarded (cutout).
+
+Verified in the stock instance: leaves, logs, birch, flowers and tall grass (cross models),
+grass/dirt, water all textured and shaped, 120 fps, no unresolved models in vanilla.
+
+## Known limitations
+
+- No lighting/AO; translucent blocks drawn as cutout; no mipmaps (distant shimmer).
+- Tint is the biome-independent default (grass/leaves look plains-coloured everywhere).
+- `getActualState` isn't applied: fences/walls/panes/redstone show their stored state (posts only).
+- No `uvlock`; custom model loaders (OBJ/B3D/code-built `IBakedModel`s) fall back to flat cubes;
+  textures outside `textures/blocks/` show the missing checker; animated textures are static.
+- Fluids are full cubes (no level heights or flow).
 - Initial load is bounded by the 6 ms/tick Java budget (a few seconds at render distance 12).
-- f32 section offsets are fine; vertex data is u8-range positions stored as f32 (16 B/vertex) — packing later.
-- Closing the debug window stops the render thread for the rest of the session (winit allows one event loop per process).
+- Closing the debug window stops the render thread for the rest of the session.
 
-## Next (rest of M2)
+## Next
 
-1. Texture atlas: ship the stitched block atlas pixels + per-state UVs from Java once per resource reload.
-2. Real block models: bake `IBakedModel` quads per state Java-side (or ship the model JSON data) so
-   slabs/stairs/plants/torches have correct shapes; mesher consumes quads instead of cubes.
-3. Biome tint (grass/leaves/water colour) per block.
-4. Then M3: lighting (sky + block light in the mirror), translucency pass, occlusion culling.
+1. Biome tint in Rust (colormap textures + per-column biome ids from the chunk feed).
+2. Actual state for connected blocks (Rust-side rules for vanilla fences/panes/walls; Java fallback for mods).
+3. Mipmaps with per-tile padding; animated textures (`.mcmeta`).
+4. M3: lighting (sky + block light in the mirror), smooth lighting/AO, translucency pass, occlusion culling.
