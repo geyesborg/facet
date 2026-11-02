@@ -27,6 +27,8 @@ final class FeedBuffer {
     static final int TAG_SET_BLOCK = 8;
     static final int TAG_ASSET_ROOTS = 9;
     static final int TAG_OVERRIDES = 10;
+    static final int TAG_BIOME = 11;
+    static final int TAG_CHUNK_BIOMES = 12;
 
     private static final ValueLayout.OfInt I32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfLong I64 = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);

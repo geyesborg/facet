@@ -170,7 +170,12 @@ grass/dirt, water all textured and shaped, 120 fps, no unresolved models in vani
 ## Known limitations
 
 - No lighting/AO; translucent blocks drawn as cutout; no mipmaps (distant shimmer).
-- Tint is the biome-independent default (grass/leaves look plains-coloured everywhere).
+- Biome tint: Java classifies each state's colour handler once with `TintProbe` (runs it against
+  a fake world whose only biome returns marker colours → grass / foliage / water / none), sends
+  each chunk's biome id per column once and each biome's three colours once (at y=64, so swamp
+  noise isn't modelled). Rust blends 3x3 columns like `BiomeColorHelper`. Handlers that aren't
+  biome-based (redstone power, spruce/birch constants, stems) keep the fixed default tint, which
+  for state-dependent ones (redstone, stems) is the no-world value.
 - Actual states (`getActualState`: tall flowers, doors, fences, snowy grass) are computed Java-side,
   but only for blocks whose class overrides it, and sent as override records / set-blocks; a
   change refreshes the 6 neighbours. Not refreshed yet: cells on a section border when the
@@ -184,7 +189,7 @@ grass/dirt, water all textured and shaped, 120 fps, no unresolved models in vani
 
 ## Next
 
-1. Biome tint in Rust (colormap textures + per-column biome ids from the chunk feed).
+1. (done) Biome tint.
 2. Actual state for connected blocks (Rust-side rules for vanilla fences/panes/walls; Java fallback for mods).
 3. Mipmaps with per-tile padding; animated textures (`.mcmeta`).
 4. M3: lighting (sky + block light in the mirror), smooth lighting/AO, translucency pass, occlusion culling.

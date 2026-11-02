@@ -10,6 +10,7 @@ import java.util.List;
 
 import com.geyesborg.rustvulkan.mixin.BlockStateContainerAccessor;
 
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongArrays;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
@@ -22,6 +23,8 @@ import net.minecraft.util.EnumFacing;
 import net.minecraft.util.SoundCategory;
 import net.minecraft.util.SoundEvent;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.ChunkPos;
+import net.minecraft.world.biome.Biome;
 import net.minecraft.world.IWorldEventListener;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.BlockStateContainer;
@@ -57,6 +60,10 @@ public final class WorldFeed implements IWorldEventListener {
     /** Sections Rust holds (sent at least once since the last reset); single-block changes go only to these. */
     private final LongOpenHashSet sent = new LongOpenHashSet();
     private final StateTable states = new StateTable();
+    /** Chunks whose biome ids Rust holds, and biome ids Rust has colours for. */
+    private final LongOpenHashSet biomeChunks = new LongOpenHashSet();
+    private final IntOpenHashSet definedBiomes = new IntOpenHashSet();
+    private final int[] biomeScratch = new int[256];
     private final int[] paletteScratch = new int[1 << MAX_LOCAL_PALETTE_BITS];
     private final int[] blockScratch = new int[SECTION_VOLUME];
     /** (cell index, id) pairs, up to one per cell. */
@@ -110,6 +117,7 @@ public final class WorldFeed implements IWorldEventListener {
             Chunk chunk = event.getChunk();
             dirty.removeIf(k -> keyX(k) == chunk.x && keyZ(k) == chunk.z);
             sent.removeIf(k -> keyX(k) == chunk.x && keyZ(k) == chunk.z);
+            biomeChunks.remove(ChunkPos.asLong(chunk.x, chunk.z));
             feed.begin(FeedBuffer.TAG_UNLOAD_CHUNK, 12).putInt(chunk.x).putInt(chunk.z);
         }
     }
@@ -152,6 +160,8 @@ public final class WorldFeed implements IWorldEventListener {
     private void resetMirror() {
         dirty.clear();
         sent.clear();
+        biomeChunks.clear();
+        definedBiomes.clear();
         states.clear();
         feed.discard();
         feed.begin(FeedBuffer.TAG_RESET, 4);
@@ -196,6 +206,9 @@ public final class WorldFeed implements IWorldEventListener {
         if (chunk == null) {
             return;
         }
+        if (biomeChunks.add(ChunkPos.asLong(cx, cz))) {
+            queueChunkBiomes(chunk);
+        }
         sent.add(key(cx, cy, cz));
         ExtendedBlockStorage storage = chunk.getBlockStorageArray()[cy];
         if (storage == Chunk.NULL_BLOCK_STORAGE || storage.isEmpty()) {
@@ -237,6 +250,28 @@ public final class WorldFeed implements IWorldEventListener {
         if (neighbourDependent) {
             queueOverrides(cx, cy, cz, container);
         }
+    }
+
+    /**
+     * The chunk's biome per column, once per chunk; each biome's grass, foliage and water
+     * colours are defined the first time it appears. Rust blends them per block.
+     */
+    private void queueChunkBiomes(Chunk chunk) {
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 16; x++) {
+                cursor.setPos((chunk.x << 4) + x, 64, (chunk.z << 4) + z);
+                Biome biome = chunk.getBiome(cursor, world.getBiomeProvider());
+                int id = Biome.getIdForBiome(biome);
+                if (definedBiomes.add(id)) {
+                    feed.begin(FeedBuffer.TAG_BIOME, 20).putInt(id)
+                            .putInt(biome.getGrassColorAtPos(cursor) & 0xFFFFFF)
+                            .putInt(biome.getFoliageColorAtPos(cursor) & 0xFFFFFF)
+                            .putInt(biome.getWaterColorMultiplier() & 0xFFFFFF);
+                }
+                biomeScratch[z * 16 + x] = id;
+            }
+        }
+        feed.begin(FeedBuffer.TAG_CHUNK_BIOMES, 12L + 4L * 256).putInt(chunk.x).putInt(chunk.z).putInts(biomeScratch, 256);
     }
 
     /**

@@ -50,6 +50,10 @@ final class StateTable {
     static final int OFFSET_XZ = 1 << 6;
     static final int OFFSET_XYZ = 1 << 7;
     static final int LAYER_SHIFT = 8;
+    /** Which biome colour tinted quads use (see {@link TintProbe}): grass, foliage, water. */
+    static final int TINT_GRASS = 1 << 10;
+    static final int TINT_FOLIAGE = 1 << 11;
+    static final int TINT_WATER = 1 << 12;
     private static final int NO_TINT = -1;
     /** {@code getActualState}: dev name and runtime (SRG) name. */
     private static final String[] ACTUAL_STATE_NAMES = {"getActualState", "func_176221_a"};
@@ -148,6 +152,12 @@ final class StateTable {
         switch (state.getBlock().getOffsetType()) {
             case XZ -> flags |= OFFSET_XZ;
             case XYZ -> flags |= OFFSET_XYZ;
+            default -> { }
+        }
+        switch (TintProbe.classify(state)) {
+            case TintProbe.GRASS -> flags |= TINT_GRASS;
+            case TintProbe.FOLIAGE -> flags |= TINT_FOLIAGE;
+            case TintProbe.WATER -> flags |= TINT_WATER;
             default -> { }
         }
         return flags | state.getBlock().getRenderLayer().ordinal() << LAYER_SHIFT;

@@ -42,6 +42,16 @@ pub mod flags {
     /// `BlockRenderLayer` ordinal: 0 solid, 1 cutout-mipped, 2 cutout, 3 translucent.
     pub const LAYER_SHIFT: u32 = 8;
     pub const LAYER_MASK: u32 = 0b11 << LAYER_SHIFT;
+    /// Tinted quads take the biome's grass / foliage / water colour (blended 3x3) instead
+    /// of the fixed default tint.
+    pub const TINT_GRASS: u32 = 1 << 10;
+    pub const TINT_FOLIAGE: u32 = 1 << 11;
+    pub const TINT_WATER: u32 = 1 << 12;
+}
+
+/// Which biome colour a state's tinted quads use: index into a biome's `[grass, foliage, water]`.
+fn biome_tint(flags: u32) -> Option<usize> {
+    [flags::TINT_GRASS, flags::TINT_FOLIAGE, flags::TINT_WATER].iter().position(|&f| flags & f != 0)
 }
 
 /// What Java reports once per state (see `STATE_DEF` in `protocol.rs`).
@@ -270,6 +280,10 @@ pub fn index(x: i32, y: i32, z: i32) -> usize {
 
 pub struct World {
     sections: HashMap<IVec3, Blocks>,
+    /// Biome id per column of each chunk, `z * 16 + x`.
+    columns: HashMap<(i32, i32), Box<[u32; 256]>>,
+    /// `[grass, foliage, water]` per biome id, `0xRRGGBB`.
+    biomes: HashMap<u32, [u32; 3]>,
     states: Vec<StateInfo>,
     /// Parallel to `states`: what each state draws, `None` for nothing.
     renders: Vec<Option<Render>>,
@@ -285,6 +299,8 @@ impl Default for World {
     fn default() -> Self {
         Self {
             sections: HashMap::new(),
+            columns: HashMap::new(),
+            biomes: HashMap::new(),
             states: Vec::new(),
             renders: Vec::new(),
             asset_roots: Vec::new(),
@@ -333,7 +349,18 @@ impl World {
                     dirty.insert(pos);
                 }
             }
+            Update::Biome(id, colors) => {
+                self.biomes.insert(id, colors);
+            }
+            Update::ChunkBiomes(cx, cz, ids) => {
+                self.columns.insert((cx, cz), ids);
+                // Blending reaches one block into neighbouring chunks.
+                dirty.extend(
+                    self.sections.keys().filter(|p| (p.x - cx).abs() <= 1 && (p.z - cz).abs() <= 1).copied(),
+                );
+            }
             Update::UnloadChunk(cx, cz) => {
+                self.columns.remove(&(cx, cz));
                 let gone: Vec<IVec3> = self.sections.keys().filter(|p| p.x == cx && p.z == cz).copied().collect();
                 for pos in gone {
                     self.sections.remove(&pos);
@@ -362,6 +389,8 @@ impl World {
             Update::Reset => {
                 removed.extend(self.sections.keys().copied());
                 self.sections.clear();
+                self.columns.clear();
+                self.biomes.clear();
                 self.states.clear();
                 self.renders.clear();
                 dirty.clear();
@@ -447,6 +476,46 @@ impl World {
         n.liquid() && s.liquid() && n.model == s.model
     }
 
+    /// Biome colour `kind` (0 grass, 1 foliage, 2 water) at a block column, averaged over the
+    /// 3x3 columns around it like `BiomeColorHelper`; `None` where no biome data is loaded.
+    fn biome_color(&self, x: i32, z: i32, kind: usize) -> Option<u32> {
+        let (mut sum, mut n) = ([0u32; 3], 0u32);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let (bx, bz) = (x + dx, z + dz);
+                let Some(ids) = self.columns.get(&(bx.div_euclid(16), bz.div_euclid(16))) else {
+                    continue;
+                };
+                let id = ids[(bz.rem_euclid(16) * 16 + bx.rem_euclid(16)) as usize];
+                let Some(colors) = self.biomes.get(&id) else {
+                    continue;
+                };
+                let c = colors[kind];
+                sum = [sum[0] + (c >> 16 & 0xFF), sum[1] + (c >> 8 & 0xFF), sum[2] + (c & 0xFF)];
+                n += 1;
+            }
+        }
+        (n > 0).then(|| ((sum[0] / n) << 16) | ((sum[1] / n) << 8) | (sum[2] / n))
+    }
+
+    /// Per kind, the blended biome colour of each of a section's 16x16 columns (only kinds
+    /// the section's states use).
+    fn section_tints(&self, pos: IVec3, palette: &[u32]) -> [Option<Box<[Option<u32>; 256]>>; 3] {
+        let mut out: [Option<Box<[Option<u32>; 256]>>; 3] = [None, None, None];
+        for &id in palette {
+            if let Some(kind) = biome_tint(self.state(id).flags)
+                && out[kind].is_none()
+            {
+                let mut grid = Box::new([None; 256]);
+                for (i, cell) in grid.iter_mut().enumerate() {
+                    *cell = self.biome_color(pos.x * 16 + (i % 16) as i32, pos.z * 16 + (i / 16) as i32, kind);
+                }
+                out[kind] = Some(grid);
+            }
+        }
+        out
+    }
+
     /// Builds the mesh for one section. Returns an empty mesh for missing/fully hidden sections.
     pub fn mesh(&self, pos: IVec3) -> Mesh {
         let mut mesh = Mesh::default();
@@ -460,6 +529,7 @@ impl World {
         if palette.iter().all(|&id| self.render(id).is_none()) {
             return mesh;
         }
+        let tints = self.section_tints(pos, palette);
         for y in 0..16 {
             for z in 0..16 {
                 for x in 0..16 {
@@ -471,6 +541,10 @@ impl World {
                     let state = self.state(id);
                     let origin = here.as_vec3() + state.offset(pos * 16 + here);
                     let cutout = state.cutout();
+                    let tint = biome_tint(state.flags)
+                        .and_then(|kind| tints[kind].as_ref())
+                        .and_then(|grid| grid[(z * 16 + x) as usize])
+                        .unwrap_or(render.tint);
                     for quad in &render.model.quads {
                         if let Some(dir) = quad.cull {
                             let n = here + dir.offset();
@@ -483,7 +557,7 @@ impl World {
                                 continue;
                             }
                         }
-                        push_quad(&mut mesh, origin, quad, if quad.tinted { render.tint } else { WHITE }, cutout);
+                        push_quad(&mut mesh, origin, quad, if quad.tinted { tint } else { WHITE }, cutout);
                     }
                 }
             }
@@ -621,6 +695,33 @@ mod tests {
             i.wrapping_mul(i).wrapping_mul(42_317_861).wrapping_add(i * 11)
         });
         assert_eq!(StateInfo::default().offset(IVec3::ONE), Vec3::ZERO);
+    }
+
+    #[test]
+    fn biome_tint_blends_3x3_and_falls_back_to_the_default() {
+        let mut w = world();
+        let (mut d, mut r) = (HashSet::new(), Vec::new());
+        const GRASS: u32 = 8;
+        let info = StateInfo {
+            flags: flags::OPAQUE | flags::FULL_CUBE | flags::COLLIDES | flags::TINT_GRASS,
+            map_color: 0x7FB238,
+            tint: 0x112233,
+            model: String::new(),
+        };
+        w.apply(Update::StateDef(GRASS, info), &mut d, &mut r);
+        put(&mut w, IVec3::ZERO, &[(0, 0, 0, GRASS), (8, 0, 8, GRASS)]);
+        // No biome data yet: the default tint isn't used by the flat fallback (map colour is),
+        // but biome_color reports nothing.
+        assert_eq!(w.biome_color(8, 8, 0), None);
+        w.apply(Update::Biome(1, [0x000000, 0, 0]), &mut d, &mut r);
+        w.apply(Update::Biome(2, [0x909090, 0, 0]), &mut d, &mut r);
+        let mut ids = Box::new([1u32; 256]);
+        ids[0] = 2; // column (0, 0) is the other biome
+        w.apply(Update::ChunkBiomes(0, 0, ids), &mut d, &mut r);
+        assert!(d.contains(&IVec3::ZERO), "chunk biomes remesh the column");
+        assert_eq!(w.biome_color(8, 8, 0), Some(0x000000), "inside one biome");
+        // (0, 0): 4 loaded neighbours (the rest are in unloaded chunks), one of them biome 2.
+        assert_eq!(w.biome_color(0, 0, 0), Some(0x242424));
     }
 
     #[test]
