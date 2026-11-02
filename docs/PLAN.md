@@ -192,3 +192,30 @@ mirror sync) before the long tail of content.
 - **SDL window flag** — handled by the window-ownership mixins (in progress).
 - **Fullscreen/display-mode quirks** — SDL handles most, but this is classic
   long-tail territory.
+
+## M4 design: entities, tile entities, particles (decided 2026-11-02)
+
+Vanilla and mod entity rendering is Java code (ModelBase boxes, setRotationAngles, armour and
+item layers, TESRs, Forge render events). Reimplementing it per model in Rust would not scale to
+mods. Instead the Java side keeps running the game's own renderers, and we capture what they emit:
+
+1. **Capture, don't reimplement.** During `RenderWorldLast`/entity passes, a mixin on
+   `BufferBuilder`/`Tessellator.draw` (and `GlStateManager` texture binds) records the vertex
+   stream the game produces for entities, TESRs and particles into an off-heap frame buffer:
+   per draw call the bound texture id, blend/light state and vertices (pos, uv, colour,
+   lightmap, normal) in `DefaultVertexFormats` layouts.
+2. **One copy per frame.** The frame buffer is handed to Rust through the existing shared memory
+   path (seqlock, like the camera), no FFI call per entity. Typical frames are tens of KB.
+3. **Textures by GL id.** Java sends each newly seen GL texture once (id, size, pixels via
+   `glGetTexImage` at bind time, invalidated on reload); Rust keeps a texture cache keyed by id.
+   Entity textures, armour, item atlases and the block atlas all arrive the same way.
+4. **Rust draws the stream** with an entity pipeline: the game's model-view per draw (we record
+   the modelview matrix at draw time, camera-relative), lightmap from the recorded coords,
+   alpha/blend state from the recorded GL state.
+5. **Later (M6):** when the GL window is taken over, the Java renderers still run against a
+   headless GL context or a stub `BufferBuilder`, so the capture keeps working without a visible
+   GL frame.
+
+First step: the capture mixin and a frame dump (`-Drustvulkan.dumpEntities=true`) to confirm the
+stream has what Rust needs; then the Rust entity pipeline for POSITION_TEX_COLOR_NORMAL and
+ENTITY/PARTICLE formats.
