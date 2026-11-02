@@ -143,6 +143,9 @@ struct Gpu {
     sky: SkyRenderer,
     /// `World` atlas version currently on the GPU; `None` until the first upload.
     atlas_version: Option<u64>,
+    atlas_texture: Option<wgpu::Texture>,
+    /// Per animation: the (frame, next, position) last uploaded.
+    animation_state: Vec<Option<(usize, usize, u32)>>,
 }
 
 #[derive(Default)]
@@ -274,6 +277,7 @@ impl App {
         if gpu.atlas_version != Some(version) {
             gpu.upload_atlas(atlas, self.world.environment(), version);
         }
+        gpu.animate(atlas, camera.sky.cloud_time().floor() as u64);
         self.remesh(camera);
         let Some(gpu) = self.gpu.as_ref() else {
             return;
@@ -483,7 +487,7 @@ impl Gpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let placeholder = create_atlas_texture(&device, &queue, 1, &[vec![255; 4]]);
+        let (_, placeholder) = create_atlas_texture(&device, &queue, 1, &[vec![255; 4]]);
         // Vanilla's lightmap texture: linear filtering, clamped (EntityRenderer.enableLightmap).
         let lightmap = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lightmap"),
@@ -580,13 +584,56 @@ impl Gpu {
             lightmap_sampler,
             sky,
             atlas_version: None,
+            atlas_texture: None,
+            animation_state: Vec::new(),
         })
+    }
+
+    /// Animated tiles (water, lava, fire, portals...): uploads the frame each animation shows at
+    /// the game's tick (vanilla's cloudTickCounter, one per client tick), every mip level,
+    /// only when it changed. Interpolated animations blend towards the next frame per tick.
+    fn animate(&mut self, atlas: &Atlas, tick: u64) {
+        let Some(texture) = &self.atlas_texture else {
+            return;
+        };
+        for (i, anim) in atlas.animations.iter().enumerate() {
+            let (frame, next, t, time) = anim.at(tick);
+            let key = (frame, next, if anim.interpolate { t } else { 0 });
+            if self.animation_state.get(i).copied().flatten() == Some(key) {
+                continue;
+            }
+            let chain: Vec<Image> = if anim.interpolate && frame != next {
+                let f = 1.0 - f64::from(t) / f64::from(time);
+                anim.frames[frame].iter().zip(&anim.frames[next]).map(|(a, b)| crate::atlas::interpolate(a, b, f)).collect()
+            } else {
+                Vec::new()
+            };
+            let levels = if chain.is_empty() { &anim.frames[frame] } else { &chain };
+            for (level, image) in levels.iter().enumerate().take(texture.mip_level_count() as usize) {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: level as u32,
+                        origin: wgpu::Origin3d { x: anim.x >> level, y: anim.y >> level, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &image.rgba,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * image.width), rows_per_image: Some(image.height) },
+                    wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 },
+                );
+            }
+            if let Some(slot) = self.animation_state.get_mut(i) {
+                *slot = Some(key);
+            }
+        }
     }
 
     /// Uploads a (re)built atlas and rebinds it.
     fn upload_atlas(&mut self, atlas: &Atlas, env: &[Option<Arc<Image>>; 3], version: u64) {
         self.sky.set_textures(&self.device, &self.queue, env);
-        let view = create_atlas_texture(&self.device, &self.queue, atlas.size, &atlas.levels);
+        let (texture, view) = create_atlas_texture(&self.device, &self.queue, atlas.size, &atlas.levels);
+        self.atlas_texture = Some(texture);
+        self.animation_state = vec![None; atlas.animations.len()];
         self.bind_group = create_bind_group(
             &self.device,
             &self.bind_layout,
@@ -797,7 +844,7 @@ fn quad_indices(quads: &[u32]) -> Vec<u32> {
     }).collect()
 }
 
-fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, levels: &[Vec<u8>]) -> wgpu::TextureView {
+fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, levels: &[Vec<u8>]) -> (wgpu::Texture, wgpu::TextureView) {
     let extent = wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 };
     let levels = &levels[..levels.len().min(size.ilog2() as usize + 1)];
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -819,7 +866,8 @@ fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, l
             wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
         );
     }
-    texture.create_view(&Default::default())
+    let view = texture.create_view(&Default::default());
+    (texture, view)
 }
 
 fn create_bind_group(

@@ -43,6 +43,38 @@ pub struct Atlas {
     pub levels: Vec<Vec<u8>>,
     rects: Vec<Rect>,
     by_name: HashMap<String, usize>,
+    /// Top-left texel of each tile in level 0 (`None` when it didn't fit).
+    pos: Vec<Option<(u32, u32)>>,
+    pub animations: Vec<Animation>,
+}
+
+/// An animated tile (`.mcmeta` `animation`): every frame's mip chain and the frame order.
+pub struct Animation {
+    /// Level-0 texel position of the tile.
+    pub x: u32,
+    pub y: u32,
+    /// Mip chain per frame (frame index as in the strip).
+    pub frames: Vec<Vec<Image>>,
+    /// (frame index, duration in ticks), in play order.
+    pub order: Vec<(usize, u32)>,
+    pub interpolate: bool,
+}
+
+impl Animation {
+    /// `TextureAtlasSprite.updateAnimation` at a tick: the frame shown, the next frame and the
+    /// position within the current frame (for `interpolate`).
+    pub fn at(&self, tick: u64) -> (usize, usize, u32, u32) {
+        let total: u64 = self.order.iter().map(|&(_, t)| u64::from(t)).sum::<u64>().max(1);
+        let mut t = tick % total;
+        for (i, &(frame, time)) in self.order.iter().enumerate() {
+            if t < u64::from(time) {
+                let next = self.order[(i + 1) % self.order.len()].0;
+                return (frame, next, t as u32, time);
+            }
+            t -= u64::from(time);
+        }
+        (self.order[0].0, self.order[0].0, 0, 1)
+    }
 }
 
 impl Atlas {
@@ -59,12 +91,17 @@ impl Atlas {
         let mut names = vec![String::new(), String::new()];
         let mut images = vec![missing_image(), solid_image(16, [255, 255, 255, 255])];
         let mut failed = 0;
+        let mut pending: Vec<(usize, AnimationParts)> = Vec::new();
         for path in assets.list("assets/", ".png") {
             let Some(name) = texture_name(&path) else {
                 continue;
             };
             match assets.read(&path).ok_or_else(|| "unreadable".to_string()).and_then(|b| decode_png(&b)) {
                 Ok(image) => {
+                    let meta = assets.read(&format!("{path}.mcmeta")).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                    if let Some(anim) = animation_frames(&image, meta.as_ref()) {
+                        pending.push((images.len(), anim));
+                    }
                     names.push(name);
                     images.push(first_frame(image));
                 }
@@ -74,7 +111,14 @@ impl Atlas {
                 }
             }
         }
-        let atlas = Self::pack(names, &images);
+        let mut atlas = Self::pack(names, &images);
+        atlas.animations = pending
+            .into_iter()
+            .filter_map(|(tile, (frames, order, interpolate))| {
+                let (x, y) = atlas.pos[tile]?;
+                Some(Animation { x, y, frames: frames.iter().map(mip_chain).collect(), order, interpolate })
+            })
+            .collect();
         log::info!(
             target: "rustvulkan",
             "atlas: {} textures in {}x{} ({failed} unreadable)",
@@ -128,7 +172,7 @@ impl Atlas {
                 by_name.insert(names[i].clone(), i);
             }
         }
-        Self { size, levels, rects, by_name }
+        Self { size, levels, rects, by_name, pos: positions, animations: Vec::new() }
     }
 
     /// Tile index for a texture name (`ns:path`, namespace defaulting to `minecraft`).
@@ -177,6 +221,54 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     Ok(Image { width: w, height: h, rgba })
 }
 
+/// Frames, play order (frame, ticks) and the interpolate flag of an animated texture.
+type AnimationParts = (Vec<Image>, Vec<(usize, u32)>, bool);
+
+/// Splits an animation strip into frames and reads its `.mcmeta` (`AnimationMetadataSection`):
+/// `frametime` (default 1), `frames` (indices or `{index, time}`, default all in order) and
+/// `interpolate`. `None` for still textures.
+fn animation_frames(image: &Image, meta: Option<&serde_json::Value>) -> Option<AnimationParts> {
+    let anim = meta?.get("animation")?;
+    let w = image.width;
+    if w == 0 || image.height <= w || !image.height.is_multiple_of(w) {
+        return None;
+    }
+    let count = (image.height / w) as usize;
+    let frame_bytes = (w * w * 4) as usize;
+    let frames: Vec<Image> = (0..count)
+        .map(|i| Image { width: w, height: w, rgba: image.rgba[i * frame_bytes..(i + 1) * frame_bytes].to_vec() })
+        .collect();
+    let frametime = anim.get("frametime").and_then(serde_json::Value::as_u64).unwrap_or(1).max(1) as u32;
+    let order: Vec<(usize, u32)> = match anim.get("frames").and_then(serde_json::Value::as_array) {
+        Some(list) => list
+            .iter()
+            .filter_map(|f| match f {
+                serde_json::Value::Number(n) => Some((n.as_u64()? as usize, frametime)),
+                obj => Some((obj.get("index")?.as_u64()? as usize, obj.get("time").and_then(serde_json::Value::as_u64).map_or(frametime, |t| t.max(1) as u32))),
+            })
+            .filter(|&(i, _)| i < count)
+            .collect(),
+        None => (0..count).map(|i| (i, frametime)).collect(),
+    };
+    let interpolate = anim.get("interpolate").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    (!order.is_empty()).then_some((frames, order, interpolate))
+}
+
+/// `updateAnimationInterpolated`: rgb blended `f * current + (1 - f) * next`, alpha from current.
+pub fn interpolate(current: &Image, next: &Image, f: f64) -> Image {
+    let rgba = current
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(next.rgba.as_chunks::<4>().0)
+        .flat_map(|(a, b)| {
+            let mix = |c: usize| (f * f64::from(a[c]) + (1.0 - f) * f64::from(b[c])) as u8;
+            [mix(0), mix(1), mix(2), a[3]]
+        })
+        .collect();
+    Image { width: current.width, height: current.height, rgba }
+}
 /// Animated textures are vertical strips of square frames; keep the first frame.
 fn first_frame(image: Image) -> Image {
     if image.height > image.width && image.height.is_multiple_of(image.width) {
@@ -326,6 +418,25 @@ mod tests {
         };
         // (gamma(200) / 4)^(1/2.2) * 255 = 106 stays; (gamma(100) / 4)^(1/2.2) * 255 = 53 < 96 drops.
         assert_eq!((one_of_four(200), one_of_four(100)), (106, 0));
+    }
+
+    #[test]
+    fn animations_follow_mcmeta_timing() {
+        let strip = Image { width: 2, height: 6, rgba: (0..2 * 6).flat_map(|i| [i as u8 / 4, 0, 0, 255]).collect() };
+        // Water-style: frametime 2, all frames in order.
+        let meta: serde_json::Value = serde_json::from_str(r#"{ "animation": { "frametime": 2 } }"#).unwrap();
+        let (frames, order, interpolate) = animation_frames(&strip, Some(&meta)).unwrap();
+        assert_eq!((frames.len(), order.clone(), interpolate), (3, vec![(0, 2), (1, 2), (2, 2)], false));
+        let anim = Animation { x: 0, y: 0, frames: frames.iter().map(mip_chain).collect(), order, interpolate };
+        assert_eq!(anim.at(0).0, 0);
+        assert_eq!(anim.at(3).0, 1);
+        assert_eq!(anim.at(5).0, 2);
+        assert_eq!(anim.at(6).0, 0, "loops");
+        // Explicit frame list with per-frame times.
+        let meta: serde_json::Value = serde_json::from_str(r#"{ "animation": { "frames": [2, { "index": 0, "time": 5 }] } }"#).unwrap();
+        let (_, order, _) = animation_frames(&strip, Some(&meta)).unwrap();
+        assert_eq!(order, vec![(2, 1), (0, 5)]);
+        assert!(animation_frames(&strip, None).is_none(), "no mcmeta: not animated");
     }
 
     #[test]
