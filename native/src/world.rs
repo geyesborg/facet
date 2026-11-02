@@ -566,16 +566,57 @@ impl World {
         out
     }
 
-    /// Combined light level (max of block and sky, 0..15) at a position relative to `section`.
-    /// Sections without light data (air above the terrain) count as open sky.
-    fn light_at(&self, section: IVec3, p: IVec3) -> u8 {
+    /// (block, sky) light at a position relative to `section`. Sections without light data
+    /// (air above the terrain) count as open sky.
+    fn light_pair(&self, section: IVec3, p: IVec3) -> (u8, u8) {
         let local = p.rem_euclid(IVec3::splat(16));
         let Some(light) = self.light.get(&(section + p.div_euclid(IVec3::splat(16)))) else {
-            return 15;
+            return (0, 15);
         };
         let i = index(local.x, local.y, local.z);
         let nibble = |base: usize| (light[base + i / 2] >> ((i & 1) * 4)) & 15;
-        nibble(0).max(nibble(2048))
+        (nibble(0), nibble(2048))
+    }
+
+    fn light_at(&self, section: IVec3, p: IVec3) -> u8 {
+        let (block, sky) = self.light_pair(section, p);
+        block.max(sky)
+    }
+
+    /// Whether a cell darkens corners (vanilla: `isBlockNormalCube` → AO value 0.2).
+    fn occludes(&self, section: IVec3, p: IVec3) -> bool {
+        let s = self.state(self.id_at(section, p));
+        s.opaque() && s.flags & flags::FULL_CUBE != 0
+    }
+
+    /// Vanilla-style smooth light × ambient occlusion for the four corners of an axis-aligned
+    /// face looking along `dir` from cell `here` (section-relative).
+    fn smooth_light(&self, section: IVec3, here: IVec3, dir: Dir, pos: &[Vec3; 4]) -> [f32; 4] {
+        let front = here + dir.offset();
+        let (u, v) = match dir {
+            Dir::Down | Dir::Up => (IVec3::X, IVec3::Z),
+            Dir::North | Dir::South => (IVec3::X, IVec3::Y),
+            Dir::West | Dir::East => (IVec3::Z, IVec3::Y),
+        };
+        let center = self.light_pair(section, front);
+        std::array::from_fn(|i| {
+            let along = |axis: IVec3| if pos[i].dot(axis.as_vec3()) < 0.5 { -1 } else { 1 };
+            let (du, dv) = (u * along(u), v * along(v));
+            let (e1, e2, c) = (front + du, front + dv, front + du + dv);
+            let (o1, o2) = (self.occludes(section, e1), self.occludes(section, e2));
+            let oc = (o1 && o2) || self.occludes(section, c);
+            let samples = [(center, false), (self.light_pair(section, e1), o1), (self.light_pair(section, e2), o2),
+                (if o1 && o2 { (0, 0) } else { self.light_pair(section, c) }, oc)];
+            let (mut block, mut sky, mut ao) = (0.0, 0.0, 0.0);
+            for ((b, s), occ) in samples {
+                // Opaque (unlit) samples take the face light, like vanilla's getAoBrightness.
+                let (b, s) = if occ || (b == 0 && s == 0) { center } else { (b, s) };
+                block += f32::from(b);
+                sky += f32::from(s);
+                ao += if occ { 0.2 } else { 1.0 };
+            }
+            brightness_f((block / 4.0).max(sky / 4.0)) * (ao / 4.0)
+        })
     }
 
     /// Builds the mesh for one section. Returns an empty mesh for missing/fully hidden sections.
@@ -624,9 +665,11 @@ impl World {
                                 continue;
                             }
                         }
-                        // Flat lighting: the cell the face looks into (its own cell for inner quads).
-                        let lit = here + quad.cull.map_or(IVec3::ZERO, Dir::offset);
-                        let light = brightness(self.light_at(pos, lit));
+                        // Faces on a block side: smooth light + AO; inner quads (plants): their own cell.
+                        let light = match quad.cull {
+                            Some(dir) => self.smooth_light(pos, here, dir, &quad.pos),
+                            None => [brightness(self.light_at(pos, here)); 4],
+                        };
                         push_quad(&mut mesh, origin, quad, if quad.tinted { tint } else { WHITE }, cutout, light);
                     }
                 }
@@ -646,15 +689,20 @@ fn mark_with_neighbours(pos: IVec3, dirty: &mut HashSet<IVec3>) {
 /// Colour alpha carries the alpha-test switch: 255 cutout, 0 solid.
 /// Vanilla's light table (`WorldProvider.generateLightBrightnessTable`, no gamma boost).
 fn brightness(level: u8) -> f32 {
-    let f = 1.0 - f32::from(level) / 15.0;
+    brightness_f(f32::from(level))
+}
+
+/// `brightness` for an averaged (fractional) light level.
+fn brightness_f(level: f32) -> f32 {
+    let f = 1.0 - level / 15.0;
     (1.0 - f) / (f * 3.0 + 1.0) * 0.95 + 0.05
 }
 
-fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32, cutout: bool, light: f32) {
-    let channel = |shift: u32| (((tint >> shift) & 0xFF) as f32 * quad.shade * light) as u8;
-    let color = [channel(16), channel(8), channel(0), if cutout { 255 } else { 0 }];
+fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32, cutout: bool, light: [f32; 4]) {
     let base = mesh.vertices.len() as u32;
-    for (p, uv) in quad.pos.iter().zip(quad.uv) {
+    for ((p, uv), l) in quad.pos.iter().zip(quad.uv).zip(light) {
+        let channel = |shift: u32| (((tint >> shift) & 0xFF) as f32 * quad.shade * l) as u8;
+        let color = [channel(16), channel(8), channel(0), if cutout { 255 } else { 0 }];
         mesh.vertices.push(Vertex { pos: (origin + *p).to_array(), uv, color });
     }
     mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -834,6 +882,27 @@ mod tests {
         assert_eq!(top.color[0], 0x70, "lit top face at full brightness");
         assert!(side.color[0] < 6, "dark side face down to the 5% ambient floor: {}", side.color[0]);
         assert_eq!((brightness(0), brightness(15)), (0.05, 1.0));
+    }
+
+    #[test]
+    fn ambient_occlusion_darkens_corners_next_to_blocks() {
+        let mut w = world();
+        // A block, and another one up and to the east of it: the top face's east corners are in a crease.
+        put(&mut w, IVec3::ZERO, &[(5, 5, 5, STONE), (6, 6, 5, STONE)]);
+        let mesh = w.mesh(IVec3::ZERO);
+        let top: Vec<&Vertex> = mesh
+            .vertices
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|q| q.iter().all(|v| v.pos[1] == 6.0 && (5.0..=6.0).contains(&v.pos[0])))
+            .unwrap()
+            .iter()
+            .collect();
+        let east = top.iter().filter(|v| v.pos[0] == 6.0).map(|v| v.color[0]).max().unwrap();
+        let west = top.iter().filter(|v| v.pos[0] == 5.0).map(|v| v.color[0]).min().unwrap();
+        assert!(east < west, "crease corners are darker: east {east}, west {west}");
+        assert_eq!(west, 0x70, "open corners keep full brightness");
     }
 
     #[test]
