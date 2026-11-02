@@ -24,8 +24,6 @@ use crate::world::{Vertex, World};
 use crate::{BATCHES, Camera, SHUTDOWN, Update, lock, protocol, set_error};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Linear-space sky colour; also the fog colour.
-const SKY: [f32; 3] = [0.36, 0.55, 1.0];
 /// Time per frame spent remeshing before the rest of the dirty set waits for the next frame.
 const MESH_BUDGET: Duration = Duration::from_millis(6);
 /// Radius of a section's bounding sphere (half the diagonal of a 16³ cube).
@@ -33,9 +31,12 @@ const SECTION_RADIUS: f32 = 13.86;
 const FEED_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 const SHADER: &str = r#"
+// Mirrors vanilla's fixed-function terrain path: texture x vertex colour (shade x tint x AO,
+// baked exactly like BlockModelRenderer) x lightmap texel, then linear fog. All values are the
+// raw 0..1 numbers GL works with (no sRGB conversion), so colours match the game's.
 struct Globals {
     view_proj: mat4x4<f32>,
-    // rgb = fog colour, w = fog end distance in blocks
+    // rgb = vanilla's fog colour, w = fog end (render distance in blocks)
     fog: vec4<f32>,
 }
 struct Section {
@@ -46,6 +47,8 @@ struct Section {
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
+@group(0) @binding(3) var lightmap: texture_2d<f32>;
+@group(0) @binding(4) var lightmap_sampler: sampler;
 var<immediate> section: Section;
 
 struct VsOut {
@@ -54,18 +57,22 @@ struct VsOut {
     @location(1) color: vec3<f32>,
     @location(2) distance: f32,
     @location(3) cutout: f32,
+    // vanilla lightmap coordinates (block, sky), already in texture space
+    @location(4) light_uv: vec2<f32>,
 }
 
 @vertex
-fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> VsOut {
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>, @location(3) light: vec4<f32>) -> VsOut {
     let rel = pos + section.offset.xyz;
     var out: VsOut;
     out.clip = globals.view_proj * vec4<f32>(rel, 1.0);
     out.uv = uv;
-    // Vertex colours (tint x shade) are sRGB bytes; the surface is sRGB, so convert to linear.
-    out.color = pow(color.rgb, vec3<f32>(2.2));
-    out.distance = length(rel.xz);
+    out.color = color.rgb;
+    // GL_NV_fog_distance radial fog, which vanilla enables where available.
+    out.distance = length(rel);
     out.cutout = color.a;
+    // Packed lightmap coords (0..240) through vanilla's texture matrix: (c + 8) / 256.
+    out.light_uv = (light.xy * 255.0 + 8.0) / 256.0;
     return out;
 }
 
@@ -77,9 +84,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if in.cutout > 0.5 && texel.a < 0.5 {
         discard;
     }
+    let lit = textureSample(lightmap, lightmap_sampler, in.light_uv).rgb;
     let end = globals.fog.w;
     let fog = clamp((in.distance - end * 0.75) / (end * 0.25), 0.0, 1.0);
-    return vec4<f32>(mix(texel.rgb * in.color, globals.fog.rgb, fog), 1.0);
+    return vec4<f32>(mix(texel.rgb * in.color * lit, globals.fog.rgb, fog), 1.0);
 }
 "#;
 
@@ -108,6 +116,10 @@ struct Gpu {
     bind_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
+    /// Vanilla's 16x16 lightmap (sky x block), re-uploaded every frame from the shared camera block.
+    lightmap: wgpu::Texture,
+    lightmap_view: wgpu::TextureView,
+    lightmap_sampler: wgpu::Sampler,
     /// `World` atlas version currently on the GPU; `None` until the first upload.
     atlas_version: Option<u64>,
 }
@@ -119,6 +131,9 @@ struct Stats {
     drawn: usize,
     feed: FeedCounts,
     feed_logged: Option<Instant>,
+    /// Lightmap entries (block 0 / sky 0, block 0 / sky 15, block 15 / sky 15) and fog, for the log.
+    lightmap_probe: [u32; 3],
+    fog: [f32; 3],
 }
 
 /// Records received since the last feed log line.
@@ -227,6 +242,8 @@ impl ApplicationHandler for App {
 impl App {
     fn frame(&mut self) {
         let camera = self.drain_feed();
+        self.stats.lightmap_probe = [camera.lightmap[0], camera.lightmap[15 * 16], camera.lightmap[255]];
+        self.stats.fog = camera.fog;
         let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
@@ -322,6 +339,11 @@ impl App {
                 "feed: +{} sections, +{} actual-state cells, +{} set-blocks, +{} states, +{} unloads, {} resets | mirror: {sections} sections ({} KiB), {states} states, {} meshes",
                 f.sections, f.overrides, f.set_blocks, f.states, f.unloads, f.resets, bytes / 1024, self.meshes.len()
             );
+            log::info!(
+                target: "rustvulkan",
+                "lightmap dark {:08X}, sky15 {:08X}, full {:08X}; fog {:.3?}",
+                self.stats.lightmap_probe[0], self.stats.lightmap_probe[1], self.stats.lightmap_probe[2], self.stats.fog
+            );
             self.stats.feed_logged = Some(now);
         }
     }
@@ -359,6 +381,11 @@ impl Gpu {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("surface not supported by adapter")?;
+        // Vanilla blends raw 0..1 values with no sRGB encoding; a non-sRGB swapchain does the same.
+        let caps = surface.get_capabilities(&adapter);
+        if let Some(&linear) = caps.formats.iter().find(|f| !f.is_srgb()) {
+            config.format = linear;
+        }
         // Uncapped by default so the debug view shows the renderer's real frame rate
         // (Immediate, or Mailbox where tearing isn't supported); RUSTVULKAN_VSYNC=1 caps it.
         let vsync = std::env::var("RUSTVULKAN_VSYNC").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
@@ -406,6 +433,22 @@ impl Gpu {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         // Pixel-art textures: nearest filtering, no mipmaps yet.
@@ -416,7 +459,26 @@ impl Gpu {
             ..Default::default()
         });
         let placeholder = create_atlas_texture(&device, &queue, 1, &[255; 4]);
-        let bind_group = create_bind_group(&device, &bind_layout, &globals, &placeholder, &sampler);
+        // Vanilla's lightmap texture: linear filtering, clamped (EntityRenderer.enableLightmap).
+        let lightmap = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("lightmap"),
+            size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // lightmapColors are 0xAARRGGBB ints: little-endian bytes B, G, R, A.
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let lightmap_view = lightmap.create_view(&Default::default());
+        let lightmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("lightmap"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bind_group = create_bind_group(&device, &bind_layout, &globals, &placeholder, &sampler, &lightmap_view, &lightmap_sampler);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain"),
             bind_group_layouts: &[Some(&bind_layout)],
@@ -432,7 +494,7 @@ impl Gpu {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4, 3 => Unorm8x4],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -469,6 +531,9 @@ impl Gpu {
             bind_layout,
             bind_group,
             sampler,
+            lightmap,
+            lightmap_view,
+            lightmap_sampler,
             atlas_version: None,
         })
     }
@@ -476,7 +541,15 @@ impl Gpu {
     /// Uploads a (re)built atlas and rebinds it.
     fn upload_atlas(&mut self, atlas: &Atlas, version: u64) {
         let view = create_atlas_texture(&self.device, &self.queue, atlas.size, &atlas.rgba);
-        self.bind_group = create_bind_group(&self.device, &self.bind_layout, &self.globals, &view, &self.sampler);
+        self.bind_group = create_bind_group(
+            &self.device,
+            &self.bind_layout,
+            &self.globals,
+            &view,
+            &self.sampler,
+            &self.lightmap_view,
+            &self.lightmap_sampler,
+        );
         self.atlas_version = Some(version);
         log::info!(target: "rustvulkan", "atlas {version} uploaded ({}x{})", atlas.size, atlas.size);
     }
@@ -526,12 +599,19 @@ impl Gpu {
         let view = frame.texture.create_view(&Default::default());
         let aspect = self.config.width as f32 / self.config.height as f32;
         let view_proj = view_projection(camera, aspect);
+        let [fr, fg, fb] = camera.fog;
+        self.queue.write_texture(
+            self.lightmap.as_image_copy(),
+            bytemuck::cast_slice(&camera.lightmap),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(64), rows_per_image: Some(16) },
+            wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
+        );
         self.queue.write_buffer(
             &self.globals,
             0,
             bytemuck::bytes_of(&Globals {
                 view_proj: view_proj.to_cols_array_2d(),
-                fog: [SKY[0], SKY[1], SKY[2], camera.view_distance],
+                fog: [fr, fg, fb, camera.view_distance],
             }),
         );
         let planes = frustum_planes(&view_proj);
@@ -548,9 +628,9 @@ impl Gpu {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(SKY[0]),
-                            g: f64::from(SKY[1]),
-                            b: f64::from(SKY[2]),
+                            r: f64::from(fr),
+                            g: f64::from(fg),
+                            b: f64::from(fb),
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -597,7 +677,7 @@ fn create_atlas_texture(device: &wgpu::Device, queue: &wgpu::Queue, size: u32, r
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -616,6 +696,8 @@ fn create_bind_group(
     globals: &wgpu::Buffer,
     atlas: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    lightmap: &wgpu::TextureView,
+    lightmap_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("terrain"),
@@ -624,6 +706,8 @@ fn create_bind_group(
             wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(atlas) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(lightmap) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(lightmap_sampler) },
         ],
     })
 }
@@ -695,6 +779,7 @@ mod tests {
             pitch: 0.0,
             fov: 70.0,
             view_distance: 128.0,
+            ..Camera::default()
         };
         let planes = frustum_planes(&view_projection(&camera, 16.0 / 9.0));
         assert!(sphere_visible(&planes, Vec3::new(0.0, 0.0, 50.0)));
@@ -710,6 +795,7 @@ mod tests {
             pitch: 0.0,
             fov: 70.0,
             view_distance: 128.0,
+            ..Camera::default()
         };
         let m = view_projection(&camera, 1.0);
         let near = m.project_point3(Vec3::new(0.0, 0.0, 1.0));

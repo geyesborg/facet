@@ -53,7 +53,13 @@ public final class NativeRender {
             ValueLayout.JAVA_FLOAT.withName("yaw"),
             ValueLayout.JAVA_FLOAT.withName("pitch"),
             ValueLayout.JAVA_FLOAT.withName("fov"),
-            ValueLayout.JAVA_FLOAT.withName("viewDistance"));
+            ValueLayout.JAVA_FLOAT.withName("viewDistance"),
+            ValueLayout.JAVA_FLOAT.withName("fogRed"),
+            ValueLayout.JAVA_FLOAT.withName("fogGreen"),
+            ValueLayout.JAVA_FLOAT.withName("fogBlue"),
+            MemoryLayout.paddingLayout(4),
+            MemoryLayout.sequenceLayout(256, ValueLayout.JAVA_INT).withName("lightmap"));
+    private static final long LIGHTMAP_OFFSET = CAMERA_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("lightmap"));
     private static final VarHandle CAM_SEQ = cameraField("seq");
     private static final VarHandle CAM_X = cameraField("x");
     private static final VarHandle CAM_Y = cameraField("y");
@@ -62,6 +68,9 @@ public final class NativeRender {
     private static final VarHandle CAM_PITCH = cameraField("pitch");
     private static final VarHandle CAM_FOV = cameraField("fov");
     private static final VarHandle CAM_VIEW_DISTANCE = cameraField("viewDistance");
+    private static final VarHandle CAM_FOG_RED = cameraField("fogRed");
+    private static final VarHandle CAM_FOG_GREEN = cameraField("fogGreen");
+    private static final VarHandle CAM_FOG_BLUE = cameraField("fogBlue");
 
     private static MethodHandle rvInit;
     private static MethodHandle rvSubmit;
@@ -140,9 +149,11 @@ public final class NativeRender {
 
     /**
      * Publishes the camera through shared memory (seqlock: odd while writing). Eye position,
-     * yaw/pitch in degrees, vertical FOV in degrees, view distance in blocks. Client thread only.
+     * yaw/pitch in degrees, vertical FOV in degrees, view distance in blocks, vanilla's fog colour
+     * and its 256-entry lightmap ({@code EntityRenderer.lightmapColors}, copied as-is). Client thread only.
      */
-    public static void camera(double x, double y, double z, float yaw, float pitch, float fov, float viewDistance) {
+    public static void camera(double x, double y, double z, float yaw, float pitch, float fov, float viewDistance,
+            float fogRed, float fogGreen, float fogBlue, int[] lightmap) {
         if (!ready) {
             return;
         }
@@ -156,6 +167,10 @@ public final class NativeRender {
         CAM_PITCH.setOpaque(camera, pitch);
         CAM_FOV.setOpaque(camera, fov);
         CAM_VIEW_DISTANCE.setOpaque(camera, viewDistance);
+        CAM_FOG_RED.setOpaque(camera, fogRed);
+        CAM_FOG_GREEN.setOpaque(camera, fogGreen);
+        CAM_FOG_BLUE.setOpaque(camera, fogBlue);
+        MemorySegment.copy(lightmap, 0, camera, ValueLayout.JAVA_INT, LIGHTMAP_OFFSET, 256);
         CAM_SEQ.setRelease(camera, seq + 2);
     }
 

@@ -7,6 +7,9 @@
 	"mixins": [
 		"BlockStateContainerAccessor"
 	],
+	"client": [
+		"EntityRendererAccessor"
+	],
 	"injectors": {
 		"defaultRequire": 1
 	}

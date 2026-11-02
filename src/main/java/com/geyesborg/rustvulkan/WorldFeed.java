@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import com.geyesborg.rustvulkan.mixin.BlockStateContainerAccessor;
+import com.geyesborg.rustvulkan.mixin.EntityRendererAccessor;
 
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongArrays;
@@ -156,6 +157,8 @@ public final class WorldFeed implements IWorldEventListener {
             return;
         }
         float t = event.renderTickTime;
+        // Vanilla's own lightmap and fog colour (last frame's; it updates them while rendering).
+        EntityRendererAccessor renderer = (EntityRendererAccessor) mc.entityRenderer;
         NativeRender.camera(
                 lerp(view.prevPosX, view.posX, t),
                 lerp(view.prevPosY, view.posY, t) + view.getEyeHeight(),
@@ -163,7 +166,9 @@ public final class WorldFeed implements IWorldEventListener {
                 (float) lerp(view.prevRotationYaw, view.rotationYaw, t),
                 (float) lerp(view.prevRotationPitch, view.rotationPitch, t),
                 mc.gameSettings.fovSetting,
-                mc.gameSettings.renderDistanceChunks * 16f);
+                mc.gameSettings.renderDistanceChunks * 16f,
+                renderer.getRvFogRed(), renderer.getRvFogGreen(), renderer.getRvFogBlue(),
+                renderer.getRvLightmapColors());
     }
 
     private static double lerp(double from, double to, float t) {

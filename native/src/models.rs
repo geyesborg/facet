@@ -89,6 +89,22 @@ pub struct BakedQuad {
     pub cull: Option<Dir>,
     pub tinted: bool,
     pub shade: f32,
+    /// The quad's facing (`BakedQuad.getFace`, from its normal): drives smooth lighting.
+    pub face: Dir,
+    /// Lies on the block boundary for its facing (vanilla `fillQuadBounds` flag 0).
+    pub flush: bool,
+}
+
+/// Vanilla's bounds flag 0: all corners on the block face for `face` (within 1e-4).
+fn flush(face: Dir, pos: &[Vec3; 4]) -> bool {
+    pos.iter().all(|p| match face {
+        Dir::Down => p.y < 1.0e-4,
+        Dir::Up => p.y > 0.9999,
+        Dir::North => p.z < 1.0e-4,
+        Dir::South => p.z > 0.9999,
+        Dir::West => p.x < 1.0e-4,
+        Dir::East => p.x > 0.9999,
+    })
 }
 
 #[derive(Debug, Default)]
@@ -381,7 +397,7 @@ pub fn cube(atlas: &Atlas, tile: usize, tinted: bool) -> BlockModel {
                 let [u, v] = vertex_uv([0.0, 0.0, 16.0, 16.0], 0, i);
                 rect.at(u, v)
             });
-            BakedQuad { pos, uv, cull: Some(dir), tinted, shade: dir.shade() }
+            BakedQuad { pos, uv, cull: Some(dir), tinted, shade: dir.shade(), face: dir, flush: true }
         })
         .collect();
     BlockModel { quads }
@@ -530,6 +546,8 @@ fn bake_element(element: &Element, textures: &HashMap<String, String>, variant: 
             cull: face.cullface.map(|c| Dir::nearest(variant * c.offset().as_vec3())),
             tinted: face.tinted,
             shade: if element.shade { facing.shade() } else { 1.0 },
+            face: facing,
+            flush: flush(facing, &pos),
         });
     }
 }

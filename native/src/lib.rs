@@ -43,6 +43,10 @@ pub struct Camera {
     pub pitch: f32,
     pub fov: f32,
     pub view_distance: f32,
+    /// Vanilla's fog / clear colour (raw 0..1 values as GL uses them).
+    pub fog: [f32; 3],
+    /// Vanilla's lightmap, `0xAARRGGBB`, index `sky * 16 + block`.
+    pub lightmap: [u32; 256],
 }
 
 /// One world-mirror change, applied by the render thread in order.

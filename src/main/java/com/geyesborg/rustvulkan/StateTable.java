@@ -58,6 +58,12 @@ final class StateTable {
     static final int TINT_WATER = 1 << 12;
     /** Tint depends on position in a way Rust can't model: Java sends per-block colours. */
     static final int TINT_CUSTOM = 1 << 13;
+    /** {@code isBlockNormalCube}: ambient occlusion value 0.2. */
+    static final int NORMAL_CUBE = 1 << 14;
+    /** {@code isTranslucent}: light passes (smooth-lighting corner rule). */
+    static final int TRANSLUCENT = 1 << 15;
+    /** Bits 16..19: the state's own light emission. */
+    static final int LIGHT_SHIFT = 16;
     private static final int NO_TINT = -1;
     /** {@code getActualState}: dev name and runtime (SRG) name. */
     private static final String[] ACTUAL_STATE_NAMES = {"getActualState", "func_176221_a"};
@@ -179,6 +185,13 @@ final class StateTable {
         if (state.getBlock() instanceof BlockBreakable) {
             flags |= SELF_CULL;
         }
+        if (state.isBlockNormalCube()) {
+            flags |= NORMAL_CUBE;
+        }
+        if (state.isTranslucent()) {
+            flags |= TRANSLUCENT;
+        }
+        flags |= Math.min(15, Math.max(0, state.getLightValue())) << LIGHT_SHIFT;
         switch (state.getBlock().getOffsetType()) {
             case XZ -> flags |= OFFSET_XZ;
             case XYZ -> flags |= OFFSET_XYZ;
