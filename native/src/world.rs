@@ -31,12 +31,16 @@ pub mod flags {
     pub const OPAQUE: u32 = 1 << 2;
     /// `isFullCube`.
     pub const FULL_CUBE: u32 = 1 << 3;
-    /// Has a collision box (used to skip plants until models exist).
+    /// Has a collision box (decides the flat-colour fallback).
     pub const COLLIDES: u32 = 1 << 4;
+    /// Hides faces against the same state (glass, ice). Leaves don't: fancy leaves draw
+    /// their inner faces, fast leaves are opaque anyway.
+    pub const SELF_CULL: u32 = 1 << 5;
+    /// `Block.EnumOffsetType`: random per-position offset (flowers, tall grass).
+    pub const OFFSET_XZ: u32 = 1 << 6;
+    pub const OFFSET_XYZ: u32 = 1 << 7;
     /// `BlockRenderLayer` ordinal: 0 solid, 1 cutout-mipped, 2 cutout, 3 translucent.
-    #[expect(dead_code, reason = "read by the textured renderer")]
     pub const LAYER_SHIFT: u32 = 8;
-    #[expect(dead_code, reason = "read by the textured renderer")]
     pub const LAYER_MASK: u32 = 0b11 << LAYER_SHIFT;
 }
 
@@ -92,6 +96,33 @@ impl StateInfo {
     fn tint_or_white(&self) -> u32 {
         if self.tint == u32::MAX { WHITE } else { self.tint }
     }
+
+    /// Solid-layer blocks ignore texture alpha; everything else is alpha-tested.
+    fn cutout(&self) -> bool {
+        self.flags & flags::LAYER_MASK != 0
+    }
+
+    /// Vanilla `Block.getOffset`: a per-column pseudo-random shift for flowers and grass.
+    fn offset(&self, block: IVec3) -> Vec3 {
+        let xyz = self.flags & flags::OFFSET_XYZ != 0;
+        if !xyz && self.flags & flags::OFFSET_XZ == 0 {
+            return Vec3::ZERO;
+        }
+        let r = coordinate_random(block.x, 0, block.z);
+        let nibble = |shift: u32| ((r >> shift) & 15) as f32 / 15.0;
+        Vec3::new(
+            (nibble(16) - 0.5) * 0.5,
+            if xyz { (nibble(20) - 1.0) * 0.2 } else { 0.0 },
+            (nibble(24) - 0.5) * 0.5,
+        )
+    }
+}
+
+/// `MathHelper.getCoordinateRandom`, overflow behaviour included (`x * 3129871` is an int multiply).
+fn coordinate_random(x: i32, y: i32, z: i32) -> i64 {
+    let mut i = i64::from(x.wrapping_mul(3_129_871)) ^ i64::from(z).wrapping_mul(116_129_781) ^ i64::from(y);
+    i = i.wrapping_mul(i).wrapping_mul(42_317_861).wrapping_add(i.wrapping_mul(11));
+    i
 }
 
 /// How a state is drawn: a baked model and the colour its tinted quads are multiplied by.
@@ -294,6 +325,14 @@ impl World {
                     }
                 }
             }
+            Update::Overrides(pos, cells) => {
+                if let Some(blocks) = self.sections.get_mut(&pos) {
+                    for (cell, id) in cells {
+                        blocks.set(usize::from(cell), id);
+                    }
+                    dirty.insert(pos);
+                }
+            }
             Update::UnloadChunk(cx, cz) => {
                 let gone: Vec<IVec3> = self.sections.keys().filter(|p| p.x == cx && p.z == cz).copied().collect();
                 for pos in gone {
@@ -395,17 +434,16 @@ impl World {
     }
 
     /// Whether the neighbour `other` hides a face of `id` that touches it: opaque cubes hide
-    /// everything; identical see-through blocks hide each other (glass, leaves); liquids of
-    /// the same kind hide each other whatever their level.
+    /// everything; self-culling blocks (glass, ice) hide their own kind; liquids of the same
+    /// kind hide each other whatever their level.
     fn hides(&self, other: u32, id: u32) -> bool {
-        let n = self.state(other);
         if other == 0 {
             return false;
         }
-        if n.opaque() || other == id {
+        let (n, s) = (self.state(other), self.state(id));
+        if n.opaque() || (other == id && s.flags & flags::SELF_CULL != 0) {
             return true;
         }
-        let s = self.state(id);
         n.liquid() && s.liquid() && n.model == s.model
     }
 
@@ -430,6 +468,9 @@ impl World {
                         continue;
                     };
                     let here = IVec3::new(x, y, z);
+                    let state = self.state(id);
+                    let origin = here.as_vec3() + state.offset(pos * 16 + here);
+                    let cutout = state.cutout();
                     for quad in &render.model.quads {
                         if let Some(dir) = quad.cull {
                             let n = here + dir.offset();
@@ -442,7 +483,7 @@ impl World {
                                 continue;
                             }
                         }
-                        push_quad(&mut mesh, here.as_vec3(), quad, if quad.tinted { render.tint } else { WHITE });
+                        push_quad(&mut mesh, origin, quad, if quad.tinted { render.tint } else { WHITE }, cutout);
                     }
                 }
             }
@@ -458,9 +499,10 @@ fn mark_with_neighbours(pos: IVec3, dirty: &mut HashSet<IVec3>) {
     }
 }
 
-fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32) {
+/// Colour alpha carries the alpha-test switch: 255 cutout, 0 solid.
+fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32, cutout: bool) {
     let channel = |shift: u32| (((tint >> shift) & 0xFF) as f32 * quad.shade) as u8;
-    let color = [channel(16), channel(8), channel(0), 255];
+    let color = [channel(16), channel(8), channel(0), if cutout { 255 } else { 0 }];
     let base = mesh.vertices.len() as u32;
     for (p, uv) in quad.pos.iter().zip(quad.uv) {
         mesh.vertices.push(Vertex { pos: (origin + *p).to_array(), uv, color });
@@ -478,6 +520,7 @@ mod tests {
     const WATER_LOW: u32 = 4;
     const GRASS_PLANT: u32 = 5;
     const GLASS: u32 = 6;
+    const LEAVES: u32 = 7;
 
     fn world() -> World {
         let mut w = World::default();
@@ -489,7 +532,8 @@ mod tests {
             (WATER, def(flags::LIQUID, 0x4040FF)),
             (WATER_LOW, def(flags::LIQUID, 0x4040FF)),
             (GRASS_PLANT, def(0, 0x7FB238)),
-            (GLASS, def(flags::FULL_CUBE | flags::COLLIDES, 0)),
+            (GLASS, def(flags::FULL_CUBE | flags::COLLIDES | flags::SELF_CULL, 0)),
+            (LEAVES, def(flags::FULL_CUBE | flags::COLLIDES | (1 << flags::LAYER_SHIFT), 0x48B518)),
         ] {
             w.apply(Update::StateDef(id, info), &mut d, &mut r);
         }
@@ -545,6 +589,49 @@ mod tests {
         put(&mut w, IVec3::ZERO, &[(5, 5, 5, GLASS), (6, 5, 5, GLASS), (7, 5, 5, STONE)]);
         // Glass pair: 12 - 2 shared - 1 against stone; stone keeps its face toward glass.
         assert_eq!(faces(&w, IVec3::ZERO), 9 + 6);
+    }
+
+    #[test]
+    fn leaves_keep_inner_faces_and_are_alpha_tested() {
+        let mut w = world();
+        put(&mut w, IVec3::ZERO, &[(5, 5, 5, LEAVES), (6, 5, 5, LEAVES)]);
+        let mesh = w.mesh(IVec3::ZERO);
+        assert_eq!(mesh.vertices.len() / 4, 12, "fancy leaves draw the faces between them");
+        assert!(mesh.vertices.iter().all(|v| v.color[3] == 255), "cutout layer");
+        put(&mut w, IVec3::ZERO, &[(5, 5, 5, STONE)]);
+        assert!(w.mesh(IVec3::ZERO).vertices.iter().all(|v| v.color[3] == 0), "solid layer");
+    }
+
+    #[test]
+    fn offsets_match_vanilla() {
+        // Vanilla Block.getOffset for (0, y, 0) and (1, y, 2), XZ type.
+        let s = StateInfo { flags: flags::OFFSET_XZ, ..StateInfo::default() };
+        let check = |x: i32, z: i32| {
+            let r = coordinate_random(x, 0, z);
+            let expect = |shift: u32| (((r >> shift) & 15) as f32 / 15.0 - 0.5) * 0.5;
+            let o = s.offset(IVec3::new(x, 70, z));
+            assert_eq!((o.x, o.y, o.z), (expect(16), 0.0, expect(24)));
+            assert!(o.x.abs() <= 0.25 && o.z.abs() <= 0.25);
+        };
+        check(0, 0);
+        check(1, 2);
+        check(-30_000_000, 29_999_999);
+        assert_eq!(coordinate_random(1, 0, 2), {
+            let i: i64 = 3_129_871 ^ (2 * 116_129_781);
+            i.wrapping_mul(i).wrapping_mul(42_317_861).wrapping_add(i * 11)
+        });
+        assert_eq!(StateInfo::default().offset(IVec3::ONE), Vec3::ZERO);
+    }
+
+    #[test]
+    fn overrides_replace_stored_states() {
+        let mut w = world();
+        put(&mut w, IVec3::ZERO, &[(0, 0, 0, STONE)]);
+        let mut dirty = HashSet::new();
+        w.apply(Update::Overrides(IVec3::ZERO, vec![(index(0, 0, 0) as u16, GLASS)]), &mut dirty, &mut Vec::new());
+        assert!(dirty.contains(&IVec3::ZERO));
+        assert_eq!(faces(&w, IVec3::ZERO), 6);
+        assert_eq!(w.id_at(IVec3::ZERO, IVec3::ZERO), GLASS);
     }
 
     #[test]

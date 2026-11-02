@@ -11,6 +11,8 @@ public static class Shot {
   [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   public static uint FindPid(string titlePrefix) {
     uint found = 0;
@@ -26,6 +28,8 @@ public static class Shot {
     EnumWindows((h, p) => {
       uint owner; GetWindowThreadProcessId(h, out owner);
       if (owner != pid || !IsWindowVisible(h)) return true;
+      // Minimized windows have no size to capture; restore without taking focus (SW_SHOWNOACTIVATE).
+      if (IsIconic(h)) { ShowWindow(h, 4); System.Threading.Thread.Sleep(500); }
       var title = new StringBuilder(256); GetWindowText(h, title, 256);
       RECT r; GetWindowRect(h, out r);
       int w = r.R - r.L, hgt = r.B - r.T;

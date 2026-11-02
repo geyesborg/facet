@@ -51,6 +51,8 @@ pub enum Update {
     Section(IVec3, world::Blocks),
     /// Block coordinates, state id.
     SetBlock(IVec3, u32),
+    /// Section position; (cell, state id) pairs replacing stored states with actual ones.
+    Overrides(IVec3, Vec<(u16, u32)>),
     UnloadChunk(i32, i32),
     StateDef(u32, world::StateInfo),
     /// Jars/folders to read models and textures from, highest priority first.

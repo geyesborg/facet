@@ -12,6 +12,7 @@ import java.util.Map;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockBreakable;
 import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.MapColor;
 import net.minecraft.block.material.Material;
@@ -43,21 +44,64 @@ final class StateTable {
     static final int OPAQUE = 1 << 2;
     static final int FULL_CUBE = 1 << 3;
     static final int COLLIDES = 1 << 4;
+    /** Hides faces against the same state (glass, ice: {@code BlockBreakable}). */
+    static final int SELF_CULL = 1 << 5;
+    /** {@code Block.EnumOffsetType}: random per-position offset (flowers, grass). */
+    static final int OFFSET_XZ = 1 << 6;
+    static final int OFFSET_XYZ = 1 << 7;
     static final int LAYER_SHIFT = 8;
     private static final int NO_TINT = -1;
+    /** {@code getActualState}: dev name and runtime (SRG) name. */
+    private static final String[] ACTUAL_STATE_NAMES = {"getActualState", "func_176221_a"};
 
     private final Reference2IntOpenHashMap<IBlockState> ids = new Reference2IntOpenHashMap<>();
     private final Map<Block, Map<IBlockState, ModelResourceLocation>> models = new IdentityHashMap<>();
+    private final Map<Class<?>, Boolean> actualState = new IdentityHashMap<>();
     private int next = 1;
 
     StateTable() {
         ids.defaultReturnValue(-1);
     }
 
+    /**
+     * Whether the block's look depends on its neighbours ({@code getActualState} overridden:
+     * tall flowers, doors, fences, snowy grass, ...). Only those cells cost per-block work.
+     */
+    boolean hasActualState(Block block) {
+        return actualState.computeIfAbsent(block.getClass(), StateTable::overridesActualState);
+    }
+
+    private static boolean overridesActualState(Class<?> type) {
+        for (Class<?> c = type; c != null && c != Block.class; c = c.getSuperclass()) {
+            for (String name : ACTUAL_STATE_NAMES) {
+                try {
+                    c.getDeclaredMethod(name, IBlockState.class, IBlockAccess.class, BlockPos.class);
+                    return true;
+                } catch (NoSuchMethodException ignored) {
+                    // keep looking up the hierarchy
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The state as it is drawn at {@code pos}; the stored state when that fails or isn't needed. */
+    IBlockState actual(IBlockState state, IBlockAccess world, BlockPos pos) {
+        if (!hasActualState(state.getBlock())) {
+            return state;
+        }
+        try {
+            return state.getActualState(world, pos);
+        } catch (RuntimeException e) {
+            return state;
+        }
+    }
+
     /** Forgets every id (the Rust side forgets them on the same reset record). */
     void clear() {
         ids.clear();
         models.clear();
+        actualState.clear();
         next = 1;
     }
 
@@ -97,6 +141,14 @@ final class StateTable {
         // Evaluated at the origin: position doesn't change whether a block collides at all.
         if (state.getCollisionBoundingBox(world, BlockPos.ORIGIN) != null) {
             flags |= COLLIDES;
+        }
+        if (state.getBlock() instanceof BlockBreakable) {
+            flags |= SELF_CULL;
+        }
+        switch (state.getBlock().getOffsetType()) {
+            case XZ -> flags |= OFFSET_XZ;
+            case XYZ -> flags |= OFFSET_XYZ;
+            default -> { }
         }
         return flags | state.getBlock().getRenderLayer().ordinal() << LAYER_SHIFT;
     }

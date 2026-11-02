@@ -157,7 +157,12 @@ world), map colour. Plus the asset roots once per world load. Everything else is
 - `world.rs` — per state: baked model + tint; fluids as a cube of their still texture; anything
   unresolvable falls back to a flat map-colour cube. Quads with a cullface are skipped behind
   opaque neighbours, identical see-through neighbours (glass, leaves) and same-kind liquids.
-- Renderer samples the atlas (nearest, no mips), alpha < 0.5 is discarded (cutout).
+- Renderer samples the atlas (nearest, no mips); cutout layers discard alpha < 0.5, the solid
+  layer ignores texture alpha (vertex colour alpha carries the switch).
+- Culling follows vanilla: same-state faces are hidden only for `BlockBreakable` (glass, ice;
+  `SELF_CULL` flag), so fancy leaves keep their inner faces; flowers/grass get vanilla's
+  per-position offset (`OFFSET_XZ`/`OFFSET_XYZ`, `MathHelper.getCoordinateRandom` ported).
+- Focus is the wide-IDs build (`dev-run.ps1` default); stock Cleanroom isn't re-tested for now.
 
 Verified in the stock instance: leaves, logs, birch, flowers and tall grass (cross models),
 grass/dirt, water all textured and shaped, 120 fps, no unresolved models in vanilla.
@@ -166,7 +171,11 @@ grass/dirt, water all textured and shaped, 120 fps, no unresolved models in vani
 
 - No lighting/AO; translucent blocks drawn as cutout; no mipmaps (distant shimmer).
 - Tint is the biome-independent default (grass/leaves look plains-coloured everywhere).
-- `getActualState` isn't applied: fences/walls/panes/redstone show their stored state (posts only).
+- Actual states (`getActualState`: tall flowers, doors, fences, snowy grass) are computed Java-side,
+  but only for blocks whose class overrides it, and sent as override records / set-blocks; a
+  change refreshes the 6 neighbours. Not refreshed yet: cells on a section border when the
+  neighbouring section arrives later (e.g. a fence at a chunk edge connecting into a new chunk).
+  Neighbour refreshes are sent even when unchanged (Rust ignores them) — cheap, could be filtered.
 - No `uvlock`; custom model loaders (OBJ/B3D/code-built `IBakedModel`s) fall back to flat cubes;
   textures outside `textures/blocks/` show the missing checker; animated textures are static.
 - Fluids are full cubes (no level heights or flow).

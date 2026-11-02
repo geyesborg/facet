@@ -5,7 +5,9 @@ Cleanroom 1.12.2 mod (Java 25, FFM) + Rust/wgpu Vulkan renderer (`native/`). Rea
 
 - Shell: the default bash is WSL; use PowerShell for Windows tooling (gradle, cargo, Prism).
 - Build + deploy + launch + print logs: `.\dev-run.ps1` (`-NoLaunch`, `-WaitSeconds N`,
-  `-Instance stock|wide-ids`). Must keep working on both stock Cleanroom and the wide-IDs build.
+  `-Instance wide-ids|stock`). Test on the wide-IDs build (default); stock Cleanroom is not a
+  target for now (Matthew, 2026-11-02), but keep the code layout-agnostic where it's free.
+- Prism runs one copy of an instance at a time; `-l` is silently ignored while it's open.
 - Rust tests / lint: `cd native; cargo test --release; cargo clippy --release --all-targets`.
 - Screenshots of the running game + debug window: `powershell.exe -File tools\screenshot.ps1`
   (Windows PowerShell 5.1), output in `%TEMP%\rv-game.png` / `rv-debug.png`.

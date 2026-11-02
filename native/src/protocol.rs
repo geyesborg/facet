@@ -16,6 +16,7 @@
 //! | 7 | state definition | `u32 id; u32 flags; u32 map_color; u32 tint; string model` |
 //! | 8 | set block | `i32 x, y, z` (block coordinates); `u32 id` |
 //! | 9 | asset roots | `u32 n; string path[n]`, highest priority first |
+//! | 10 | overrides | `i32 cx, cy, cz; u32 n; (u32 cell, u32 id)[n]` — cells whose drawn (actual) state differs from the stored one |
 //!
 //! Block values everywhere are **state ids**: Java numbers block states densely per world
 //! (1, 2, 3, ... in order of first use; 0 means nothing) and defines each id with a state
@@ -46,6 +47,7 @@ pub const TAG_UNIFORM_SECTION: u32 = 6;
 pub const TAG_STATE_DEF: u32 = 7;
 pub const TAG_SET_BLOCK: u32 = 8;
 pub const TAG_ASSET_ROOTS: u32 = 9;
+pub const TAG_OVERRIDES: u32 = 10;
 
 /// Upper bound on state ids, so a corrupt record can't make the state table huge.
 pub const MAX_STATE_ID: u32 = 1 << 24;
@@ -156,6 +158,23 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
                     return Err(format!("{n} asset roots"));
                 }
                 Update::AssetRoots((0..n).map(|_| r.string()).collect::<Result<_, _>>()?)
+            }
+            TAG_OVERRIDES => {
+                let pos = r.pos()?;
+                let n = r.u32()? as usize;
+                if n > SECTION_VOLUME {
+                    return Err(format!("section {pos}: {n} overrides"));
+                }
+                let raw: Vec<u32> = r.u32s(n * 2)?.collect();
+                let mut cells = Vec::with_capacity(n);
+                for &[cell, id] in raw.as_chunks::<2>().0 {
+                    let cell = cell as usize;
+                    if cell >= SECTION_VOLUME || id >= MAX_STATE_ID {
+                        return Err(format!("section {pos}: bad override {cell} -> {id}"));
+                    }
+                    cells.push((cell as u16, id));
+                }
+                Update::Overrides(pos, cells)
             }
             tag => return Err(format!("unknown record tag {tag} at byte {}", r.at - 4)),
         };
@@ -335,6 +354,7 @@ mod tests {
             .string("C:/libraries/minecraft-1.12.2-client.jar")
             .u32s(&[TAG_UNIFORM_SECTION, 1, 2, 3, 7, TAG_CLEAR_SECTION, 4, 5, 6])
             .u32s(&[TAG_SET_BLOCK, (-17i32) as u32, 64, 3, 7, TAG_UNLOAD_CHUNK, (-5i32) as u32, 6, TAG_RESET])
+            .u32s(&[TAG_OVERRIDES, 1, 2, 3, 2, 10, 7, 4095, 8])
             .0;
         let updates = decode(&bytes).unwrap();
         assert!(matches!(&updates[0], Update::StateDef(7, info)
@@ -345,6 +365,8 @@ mod tests {
         assert!(matches!(updates[4], Update::SetBlock(p, 7) if p == IVec3::new(-17, 64, 3)));
         assert!(matches!(updates[5], Update::UnloadChunk(-5, 6)));
         assert!(matches!(updates[6], Update::Reset));
+        assert!(matches!(&updates[7], Update::Overrides(p, c) if *p == IVec3::new(1, 2, 3) && c == &[(10, 7), (4095, 8)]));
+        assert!(decode(&Out::default().u32s(&[TAG_OVERRIDES, 0, 0, 0, 1, 4096, 7]).0).is_err());
     }
 
     #[test]

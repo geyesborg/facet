@@ -2,7 +2,7 @@
 #   -Instance stock     Cleanroom 0.7.14 through CleanroomRelauncher (Forge 2864 + relauncher mod)
 #   -Instance wide-ids  local Cleanroom build from ..\cleanroom-wide-ids (MMC pack, wide IDs)
 # The jar is always deployed to both, so they never drift apart.
-param([int]$WaitSeconds = 45, [switch]$NoLaunch, [ValidateSet('stock', 'wide-ids')][string]$Instance = 'stock')
+param([int]$WaitSeconds = 45, [switch]$NoLaunch, [ValidateSet('stock', 'wide-ids')][string]$Instance = 'wide-ids')
 $ErrorActionPreference = 'Stop'
 $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-25.0.5.8-hotspot'
 $env:GRADLE_OPTS = '--enable-native-access=ALL-UNNAMED'

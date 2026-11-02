@@ -18,6 +18,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.BitArray;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.util.SoundCategory;
 import net.minecraft.util.SoundEvent;
 import net.minecraft.util.math.BlockPos;
@@ -58,7 +59,10 @@ public final class WorldFeed implements IWorldEventListener {
     private final StateTable states = new StateTable();
     private final int[] paletteScratch = new int[1 << MAX_LOCAL_PALETTE_BITS];
     private final int[] blockScratch = new int[SECTION_VOLUME];
+    /** (cell index, id) pairs, up to one per cell. */
+    private final int[] overrideScratch = new int[2 * SECTION_VOLUME];
     private final FeedBuffer feed = new FeedBuffer();
+    private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private World world;
 
     // Section keys: 26 bits x, 26 bits z, 12 bits y (sections are 0..15 in 1.12, room to spare).
@@ -206,7 +210,12 @@ public final class WorldFeed implements IWorldEventListener {
         // Ids are resolved before a record starts: a new id writes its definition record first.
         if (bits == 0 || packedIndices == null) {
             // Cleanroom wide IDs: a zero-bit container holds one state and no storage
-            int id = states.id(container.get(0, 0, 0), feed, world);
+            IBlockState only = container.get(0, 0, 0);
+            if (states.hasActualState(only.getBlock())) {
+                queueDirect(cx, cy, cz, container);
+                return;
+            }
+            int id = states.id(only, feed, world);
             feed.begin(FeedBuffer.TAG_UNIFORM_SECTION, 20).putInt(cx).putInt(cy).putInt(cz).putInt(id);
             return;
         }
@@ -215,23 +224,60 @@ public final class WorldFeed implements IWorldEventListener {
             return;
         }
         int size = 0;
+        boolean neighbourDependent = false;
         for (IBlockState state; size < paletteScratch.length && (state = palette.getBlockState(size)) != null; size++) {
             paletteScratch[size] = states.id(state, feed, world);
+            neighbourDependent |= states.hasActualState(state.getBlock());
         }
         long[] longs = packedIndices.getBackingLongArray();
         feed.begin(FeedBuffer.TAG_PALETTE_SECTION, 28L + 4L * size + 8L * longs.length)
                 .putInt(cx).putInt(cy).putInt(cz).putInt(bits).putInt(size)
                 .putInts(paletteScratch, size)
                 .putInt(longs.length).putLongs(longs);
+        if (neighbourDependent) {
+            queueOverrides(cx, cy, cz, container);
+        }
     }
 
-    /** Global-palette sections (more than 256 distinct states): one id per block. */
+    /**
+     * Cells whose drawn state differs from the stored one ({@code getActualState}: which half
+     * of which tall flower, door hinges, snowy grass, fence connections). Only blocks that
+     * override {@code getActualState} are evaluated.
+     */
+    private void queueOverrides(int cx, int cy, int cz, BlockStateContainer container) {
+        int count = 0;
+        int i = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++, i++) {
+                    IBlockState stored = container.get(x, y, z);
+                    if (!states.hasActualState(stored.getBlock())) {
+                        continue;
+                    }
+                    cursor.setPos((cx << 4) + x, (cy << 4) + y, (cz << 4) + z);
+                    IBlockState actual = states.actual(stored, world, cursor);
+                    if (actual != stored) {
+                        overrideScratch[count * 2] = i;
+                        overrideScratch[count * 2 + 1] = states.id(actual, feed, world);
+                        count++;
+                    }
+                }
+            }
+        }
+        if (count > 0) {
+            feed.begin(FeedBuffer.TAG_OVERRIDES, 20L + 8L * count).putInt(cx).putInt(cy).putInt(cz).putInt(count)
+                    .putInts(overrideScratch, count * 2);
+        }
+    }
+
+    /** Global-palette sections (more than 256 distinct states): one id per block, actual states applied. */
     private void queueDirect(int cx, int cy, int cz, BlockStateContainer container) {
         int i = 0;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
-                    blockScratch[i++] = states.id(container.get(x, y, z), feed, world);
+                    cursor.setPos((cx << 4) + x, (cy << 4) + y, (cz << 4) + z);
+                    blockScratch[i++] = states.id(states.actual(container.get(x, y, z), world, cursor), feed, world);
                 }
             }
         }
@@ -264,16 +310,34 @@ public final class WorldFeed implements IWorldEventListener {
             // Same state: a tile entity sync, nothing changes in the mirror
             return;
         }
+        sendBlock(pos, newState, true);
+        // Neighbours whose look depends on this block (fences connecting, the other half of a
+        // door or tall flower, grass under snow) get their actual state refreshed.
+        for (EnumFacing side : EnumFacing.VALUES) {
+            BlockPos n = pos.offset(side);
+            if (n.getY() >= 0 && n.getY() <= 255) {
+                IBlockState neighbour = world.getBlockState(n);
+                if (states.hasActualState(neighbour.getBlock())) {
+                    sendBlock(n, neighbour, false);
+                }
+            }
+        }
+    }
+
+    /** One block's actual state as a set-block record, or a full resend if Rust doesn't hold its section yet. */
+    private void sendBlock(BlockPos pos, IBlockState stored, boolean markUnsent) {
         long section = key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
         if (dirty.contains(section)) {
             return; // the pending full send will carry it
         }
         if (!sent.contains(section)) {
-            dirty.add(section);
+            if (markUnsent) {
+                dirty.add(section);
+            }
             return;
         }
-        // Rust remeshes the section and any neighbour the block touches.
-        int id = states.id(newState, feed, world);
+        // Rust remeshes the section and any neighbour the block touches; unchanged ids are no-ops there.
+        int id = states.id(states.actual(stored, world, pos), feed, world);
         feed.begin(FeedBuffer.TAG_SET_BLOCK, 20).putInt(pos.getX()).putInt(pos.getY()).putInt(pos.getZ()).putInt(id);
     }
 

@@ -53,6 +53,7 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec3<f32>,
     @location(2) distance: f32,
+    @location(3) cutout: f32,
 }
 
 @vertex
@@ -64,14 +65,16 @@ fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2)
     // Vertex colours (tint x shade) are sRGB bytes; the surface is sRGB, so convert to linear.
     out.color = pow(color.rgb, vec3<f32>(2.2));
     out.distance = length(rel.xz);
+    out.cutout = color.a;
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let texel = textureSample(atlas, atlas_sampler, in.uv);
-    // Cutout: leaves, plants, glass edges. Translucent blocks are drawn as cutout for now.
-    if texel.a < 0.5 {
+    // Cutout layers (leaves, plants, glass edges) are alpha-tested; the solid layer ignores
+    // texture alpha. Translucent blocks are drawn as cutout for now.
+    if in.cutout > 0.5 && texel.a < 0.5 {
         discard;
     }
     let end = globals.fog.w;
@@ -122,6 +125,7 @@ struct Stats {
 #[derive(Default, PartialEq)]
 struct FeedCounts {
     sections: u32,
+    overrides: u32,
     set_blocks: u32,
     states: u32,
     unloads: u32,
@@ -133,6 +137,7 @@ impl FeedCounts {
     fn count(&mut self, update: &Update) {
         match update {
             Update::Section(..) => self.sections += 1,
+            Update::Overrides(_, cells) => self.overrides += cells.len() as u32,
             Update::SetBlock(..) => self.set_blocks += 1,
             Update::StateDef(..) => self.states += 1,
             Update::UnloadChunk(..) => self.unloads += 1,
@@ -313,8 +318,8 @@ impl App {
             let (sections, states, bytes) = self.world.stats();
             log::info!(
                 target: "rustvulkan",
-                "feed: +{} sections, +{} set-blocks, +{} states, +{} unloads, {} resets | mirror: {sections} sections ({} KiB), {states} states, {} meshes",
-                f.sections, f.set_blocks, f.states, f.unloads, f.resets, bytes / 1024, self.meshes.len()
+                "feed: +{} sections, +{} actual-state cells, +{} set-blocks, +{} states, +{} unloads, {} resets | mirror: {sections} sections ({} KiB), {states} states, {} meshes",
+                f.sections, f.overrides, f.set_blocks, f.states, f.unloads, f.resets, bytes / 1024, self.meshes.len()
             );
             self.stats.feed_logged = Some(now);
         }
