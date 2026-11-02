@@ -16,7 +16,7 @@
 //! | 7 | state definition | `u32 id; u32 flags; u32 map_color; u32 tint; string model` |
 //! | 8 | set block | `i32 x, y, z` (block coordinates); `u32 id` |
 //! | 9 | asset roots | `u32 n; string path[n]`, highest priority first |
-//! | 11 | biome | `u32 id; u32 grass, foliage, water` (`0xRRGGBB`), defined before first use |
+//! | 11 | biome | `u32 id; u32 grass, foliage, water` (`0xRRGGBB`); `u32 flags` (1 = swamp grass noise), defined before first use |
 //! | 12 | chunk biomes | `i32 cx, cz; u32 ids[256]` (`z * 16 + x`) |
 //! | 10 | overrides | `i32 cx, cy, cz; u32 n; (u32 cell, u32 id)[n]` — cells whose drawn (actual) state differs from the stored one |
 //!
@@ -198,7 +198,11 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
                 }
                 Update::Overrides(pos, cells)
             }
-            TAG_BIOME => Update::Biome(r.u32()?, [r.u32()? & 0xFF_FFFF, r.u32()? & 0xFF_FFFF, r.u32()? & 0xFF_FFFF]),
+            TAG_BIOME => {
+                let id = r.u32()?;
+                let colors = [r.u32()? & 0xFF_FFFF, r.u32()? & 0xFF_FFFF, r.u32()? & 0xFF_FFFF];
+                Update::Biome(id, colors, r.u32()?)
+            }
             TAG_CHUNK_BIOMES => {
                 let (cx, cz) = (r.i32()?, r.i32()?);
                 let mut ids = Box::new([0u32; 256]);
@@ -398,10 +402,10 @@ mod tests {
         assert!(matches!(updates[6], Update::Reset));
         assert!(matches!(&updates[7], Update::Overrides(p, c) if *p == IVec3::new(1, 2, 3) && c == &[(10, 7), (4095, 8)]));
         assert!(decode(&Out::default().u32s(&[TAG_OVERRIDES, 0, 0, 0, 1, 4096, 7]).0).is_err());
-        let mut biomes = Out::default().u32s(&[TAG_BIOME, 4, 0xFF7FB238, 0x48B518, 0x3F76E4, TAG_CHUNK_BIOMES, 1, (-2i32) as u32]);
+        let mut biomes = Out::default().u32s(&[TAG_BIOME, 4, 0xFF7FB238, 0x48B518, 0x3F76E4, 1, TAG_CHUNK_BIOMES, 1, (-2i32) as u32]);
         biomes = biomes.u32s(&[4; 256]);
         let updates = decode(&biomes.0).unwrap();
-        assert!(matches!(updates[0], Update::Biome(4, [0x7FB238, 0x48B518, 0x3F76E4])));
+        assert!(matches!(updates[0], Update::Biome(4, [0x7FB238, 0x48B518, 0x3F76E4], 1)));
         assert!(matches!(&updates[1], Update::ChunkBiomes(1, -2, ids) if ids[255] == 4));
     }
 

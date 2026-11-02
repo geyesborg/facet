@@ -16,6 +16,7 @@ mod assets;
 mod atlas;
 mod camera;
 mod models;
+mod noise;
 mod protocol;
 mod renderer;
 mod world;
@@ -56,8 +57,8 @@ pub enum Update {
     /// Section position; (cell, state id) pairs replacing stored states with actual ones.
     Overrides(IVec3, Vec<(u16, u32)>),
     UnloadChunk(i32, i32),
-    /// Biome id, `[grass, foliage, water]` colours.
-    Biome(u32, [u32; 3]),
+    /// Biome id, `[grass, foliage, water]` colours, flags (`BIOME_SWAMP_NOISE`).
+    Biome(u32, [u32; 3], u32),
     /// Chunk x, z; biome id per column (`z * 16 + x`).
     ChunkBiomes(i32, i32, Box<[u32; 256]>),
     StateDef(u32, world::StateInfo),

@@ -25,6 +25,7 @@ import net.minecraft.util.SoundEvent;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.biome.Biome;
+import net.minecraft.world.biome.BiomeSwamp;
 import net.minecraft.world.IWorldEventListener;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.BlockStateContainer;
@@ -62,6 +63,8 @@ public final class WorldFeed implements IWorldEventListener {
     private final StateTable states = new StateTable();
     /** Chunks whose biome ids Rust holds, and biome ids Rust has colours for. */
     private final LongOpenHashSet biomeChunks = new LongOpenHashSet();
+    /** Every loaded chunk Rust has sections of; survives a resource-reload reset. */
+    private final LongOpenHashSet knownChunks = new LongOpenHashSet();
     private final IntOpenHashSet definedBiomes = new IntOpenHashSet();
     private final int[] biomeScratch = new int[256];
     private final int[] paletteScratch = new int[1 << MAX_LOCAL_PALETTE_BITS];
@@ -95,6 +98,7 @@ public final class WorldFeed implements IWorldEventListener {
     @SubscribeEvent
     public void onWorldLoad(WorldEvent.Load event) {
         if (event.getWorld().isRemote) {
+            knownChunks.clear();
             resetMirror();
             world = event.getWorld();
             world.addEventListener(this);
@@ -107,6 +111,7 @@ public final class WorldFeed implements IWorldEventListener {
         if (event.getWorld() == world) {
             world.removeEventListener(this);
             world = null;
+            knownChunks.clear();
             resetMirror();
         }
     }
@@ -118,6 +123,7 @@ public final class WorldFeed implements IWorldEventListener {
             dirty.removeIf(k -> keyX(k) == chunk.x && keyZ(k) == chunk.z);
             sent.removeIf(k -> keyX(k) == chunk.x && keyZ(k) == chunk.z);
             biomeChunks.remove(ChunkPos.asLong(chunk.x, chunk.z));
+            knownChunks.remove(ChunkPos.asLong(chunk.x, chunk.z));
             feed.begin(FeedBuffer.TAG_UNLOAD_CHUNK, 12).putInt(chunk.x).putInt(chunk.z);
         }
     }
@@ -206,6 +212,7 @@ public final class WorldFeed implements IWorldEventListener {
         if (chunk == null) {
             return;
         }
+        knownChunks.add(ChunkPos.asLong(cx, cz));
         if (biomeChunks.add(ChunkPos.asLong(cx, cz))) {
             queueChunkBiomes(chunk);
         }
@@ -303,15 +310,56 @@ public final class WorldFeed implements IWorldEventListener {
                 Biome biome = chunk.getBiome(cursor, world.getBiomeProvider());
                 int id = Biome.getIdForBiome(biome);
                 if (definedBiomes.add(id)) {
-                    feed.begin(FeedBuffer.TAG_BIOME, 20).putInt(id)
+                    feed.begin(FeedBuffer.TAG_BIOME, 24).putInt(id)
                             .putInt(biome.getGrassColorAtPos(cursor) & 0xFFFFFF)
                             .putInt(biome.getFoliageColorAtPos(cursor) & 0xFFFFFF)
-                            .putInt(biome.getWaterColorMultiplier() & 0xFFFFFF);
+                            .putInt(biome.getWaterColorMultiplier() & 0xFFFFFF)
+                            .putInt(usesSwampNoise(biome) ? 1 : 0);
                 }
                 biomeScratch[z * 16 + x] = id;
             }
         }
         feed.begin(FeedBuffer.TAG_CHUNK_BIOMES, 12L + 4L * 256).putInt(chunk.x).putInt(chunk.z).putInts(biomeScratch, 256);
+    }
+
+    /**
+     * Whether the biome's grass colour is vanilla's swamp noise: its {@code getGrassColorAtPos}
+     * is the one {@code BiomeSwamp} declares (subclasses that override it are not). Rust ports
+     * that noise bit-exactly.
+     */
+    private static boolean usesSwampNoise(Biome biome) {
+        for (Class<?> c = biome.getClass(); c != null && c != Biome.class; c = c.getSuperclass()) {
+            for (String name : new String[] {"getGrassColorAtPos", "func_180627_b"}) {
+                try {
+                    c.getDeclaredMethod(name, BlockPos.class);
+                    return c == BiomeSwamp.class;
+                } catch (NoSuchMethodException ignored) {
+                    // keep looking up the hierarchy
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Resource reload (pack change, F3+T): textures, models, colour maps and tints may all have
+     * changed, so the mirror is rebuilt from scratch: reset, asset roots, and every loaded section.
+     */
+    void onResourcesReloaded() {
+        if (world == null) {
+            return;
+        }
+        long[] chunks = knownChunks.toLongArray();
+        resetMirror();
+        sendAssetRoots();
+        for (long chunk : chunks) {
+            int cx = ChunkPos.getX(chunk);
+            int cz = ChunkPos.getZ(chunk);
+            for (int cy = 0; cy < 16; cy++) {
+                dirty.add(key(cx, cy, cz));
+            }
+        }
+        RustVulkanMod.LOGGER.info("Resources reloaded; resending {} chunks to the native renderer", chunks.length);
     }
 
     /**

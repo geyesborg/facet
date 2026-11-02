@@ -18,6 +18,10 @@ use crate::Update;
 use crate::assets::Assets;
 use crate::atlas::Atlas;
 use crate::models::{self, BakedQuad, BlockModel, Dir, Models};
+use crate::noise;
+
+/// Biome flag: grass colour follows the swamp noise (`BiomeSwamp.getGrassColorAtPos`).
+const BIOME_SWAMP_NOISE: u32 = 1;
 
 pub const SECTION_VOLUME: usize = 16 * 16 * 16;
 
@@ -285,7 +289,7 @@ pub struct World {
     /// Biome id per column of each chunk, `z * 16 + x`.
     columns: HashMap<(i32, i32), Box<[u32; 256]>>,
     /// `[grass, foliage, water]` per biome id, `0xRRGGBB`.
-    biomes: HashMap<u32, [u32; 3]>,
+    biomes: HashMap<u32, ([u32; 3], u32)>,
     /// Real per-block colours of `TINT_CUSTOM` states, per section and cell.
     tints: HashMap<IVec3, HashMap<u16, u32>>,
     states: Vec<StateInfo>,
@@ -360,8 +364,8 @@ impl World {
                 self.tints.entry(pos).or_default().extend(cells);
                 dirty.insert(pos);
             }
-            Update::Biome(id, colors) => {
-                self.biomes.insert(id, colors);
+            Update::Biome(id, colors, biome_flags) => {
+                self.biomes.insert(id, (colors, biome_flags));
             }
             Update::ChunkBiomes(cx, cz, ids) => {
                 self.columns.insert((cx, cz), ids);
@@ -404,6 +408,9 @@ impl World {
                 self.columns.clear();
                 self.biomes.clear();
                 self.tints.clear();
+                // The next asset roots record reloads textures and models even if the paths
+                // are unchanged (a resource reload sends reset + roots again).
+                self.asset_roots.clear();
                 self.states.clear();
                 self.renders.clear();
                 dirty.clear();
@@ -500,10 +507,10 @@ impl World {
                     continue;
                 };
                 let id = ids[(bz.rem_euclid(16) * 16 + bx.rem_euclid(16)) as usize];
-                let Some(colors) = self.biomes.get(&id) else {
+                let Some((colors, biome_flags)) = self.biomes.get(&id) else {
                     continue;
                 };
-                let c = colors[kind];
+                let c = if kind == 0 && biome_flags & BIOME_SWAMP_NOISE != 0 { noise::swamp_grass(bx, bz) } else { colors[kind] };
                 sum = [sum[0] + (c >> 16 & 0xFF), sum[1] + (c >> 8 & 0xFF), sum[2] + (c & 0xFF)];
                 n += 1;
             }
@@ -731,8 +738,8 @@ mod tests {
         // No biome data yet: the default tint isn't used by the flat fallback (map colour is),
         // but biome_color reports nothing.
         assert_eq!(w.biome_color(8, 8, 0), None);
-        w.apply(Update::Biome(1, [0x000000, 0, 0]), &mut d, &mut r);
-        w.apply(Update::Biome(2, [0x909090, 0, 0]), &mut d, &mut r);
+        w.apply(Update::Biome(1, [0x000000, 0, 0], 0), &mut d, &mut r);
+        w.apply(Update::Biome(2, [0x909090, 0, 0], 0), &mut d, &mut r);
         let mut ids = Box::new([1u32; 256]);
         ids[0] = 2; // column (0, 0) is the other biome
         w.apply(Update::ChunkBiomes(0, 0, ids), &mut d, &mut r);
