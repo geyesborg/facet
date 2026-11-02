@@ -44,6 +44,14 @@ public final class NativeRender {
     private static final int ERR_NOT_RUNNING = 4;
 
     /** Must match {@code native/src/camera.rs}. */
+    /**
+     * Sky state appended to the camera block, as floats (see {@code native/src/camera.rs}):
+     * celestial angle; sky rgb; sunrise rgba (a = 0 when none); star brightness; rain strength;
+     * moon phase; cloud rgb; cloud time (ticks + partial); cloud height; eye height above the
+     * horizon; flags (1 = draw sky, 2 = clouds on, 4 = fancy clouds, 8 = coloured sky); the view
+     * entity's eye height (vanilla draws sky and clouds relative to the feet).
+     */
+    static final int SKY_FLOATS = 19;
     private static final StructLayout CAMERA_LAYOUT = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("seq"),
             MemoryLayout.paddingLayout(4),
@@ -58,7 +66,10 @@ public final class NativeRender {
             ValueLayout.JAVA_FLOAT.withName("fogGreen"),
             ValueLayout.JAVA_FLOAT.withName("fogBlue"),
             MemoryLayout.paddingLayout(4),
-            MemoryLayout.sequenceLayout(256, ValueLayout.JAVA_INT).withName("lightmap"));
+            MemoryLayout.sequenceLayout(256, ValueLayout.JAVA_INT).withName("lightmap"),
+            MemoryLayout.sequenceLayout(SKY_FLOATS, ValueLayout.JAVA_FLOAT).withName("sky"),
+            MemoryLayout.paddingLayout(4));
+    private static final long SKY_OFFSET = CAMERA_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("sky"));
     private static final long LIGHTMAP_OFFSET = CAMERA_LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement("lightmap"));
     private static final VarHandle CAM_SEQ = cameraField("seq");
     private static final VarHandle CAM_X = cameraField("x");
@@ -153,7 +164,7 @@ public final class NativeRender {
      * and its 256-entry lightmap ({@code EntityRenderer.lightmapColors}, copied as-is). Client thread only.
      */
     public static void camera(double x, double y, double z, float yaw, float pitch, float fov, float viewDistance,
-            float fogRed, float fogGreen, float fogBlue, int[] lightmap) {
+            float fogRed, float fogGreen, float fogBlue, int[] lightmap, float[] sky) {
         if (!ready) {
             return;
         }
@@ -171,6 +182,7 @@ public final class NativeRender {
         CAM_FOG_GREEN.setOpaque(camera, fogGreen);
         CAM_FOG_BLUE.setOpaque(camera, fogBlue);
         MemorySegment.copy(lightmap, 0, camera, ValueLayout.JAVA_INT, LIGHTMAP_OFFSET, 256);
+        MemorySegment.copy(sky, 0, camera, ValueLayout.JAVA_FLOAT, SKY_OFFSET, SKY_FLOATS);
         CAM_SEQ.setRelease(camera, seq + 2);
     }
 

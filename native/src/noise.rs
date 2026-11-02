@@ -16,13 +16,13 @@ pub fn swamp_grass(x: i32, z: i32) -> u32 {
 }
 
 /// `java.util.Random`.
-struct JavaRandom(i64);
+pub(crate) struct JavaRandom(i64);
 
 impl JavaRandom {
     const MULT: i64 = 0x5DEECE66D;
     const MASK: i64 = (1 << 48) - 1;
 
-    fn new(seed: i64) -> Self {
+    pub(crate) fn new(seed: i64) -> Self {
         Self((seed ^ Self::MULT) & Self::MASK)
     }
 
@@ -31,7 +31,11 @@ impl JavaRandom {
         (self.0 >> (48 - bits)) as i32
     }
 
-    fn next_double(&mut self) -> f64 {
+    pub(crate) fn next_float(&mut self) -> f32 {
+        self.next(24) as f32 / (1u32 << 24) as f32
+    }
+
+    pub(crate) fn next_double(&mut self) -> f64 {
         let hi = i64::from(self.next(26)) << 27;
         (hi + i64::from(self.next(27))) as f64 * (1.0 / (1u64 << 53) as f64)
     }

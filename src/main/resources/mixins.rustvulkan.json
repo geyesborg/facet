@@ -8,7 +8,8 @@
 		"BlockStateContainerAccessor"
 	],
 	"client": [
-		"EntityRendererAccessor"
+		"EntityRendererAccessor",
+		"RenderGlobalAccessor"
 	],
 	"injectors": {
 		"defaultRequire": 1

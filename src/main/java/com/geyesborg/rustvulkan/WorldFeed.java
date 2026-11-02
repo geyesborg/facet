@@ -10,6 +10,7 @@ import java.util.List;
 
 import com.geyesborg.rustvulkan.mixin.BlockStateContainerAccessor;
 import com.geyesborg.rustvulkan.mixin.EntityRendererAccessor;
+import com.geyesborg.rustvulkan.mixin.RenderGlobalAccessor;
 
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongArrays;
@@ -25,6 +26,7 @@ import net.minecraft.util.SoundCategory;
 import net.minecraft.util.SoundEvent;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.biome.Biome;
 import net.minecraft.world.biome.BiomeSwamp;
 import net.minecraft.world.IWorldEventListener;
@@ -168,7 +170,47 @@ public final class WorldFeed implements IWorldEventListener {
                 mc.gameSettings.fovSetting,
                 mc.gameSettings.renderDistanceChunks * 16f,
                 renderer.getRvFogRed(), renderer.getRvFogGreen(), renderer.getRvFogBlue(),
-                renderer.getRvLightmapColors());
+                renderer.getRvLightmapColors(),
+                skyState(mc, view, t));
+    }
+
+    private final float[] sky = new float[NativeRender.SKY_FLOATS];
+
+    /** What vanilla's renderSky / renderClouds read each frame, gathered for the Rust sky. */
+    private float[] skyState(Minecraft mc, Entity view, float t) {
+        float angle = world.getCelestialAngle(t);
+        Vec3d skyColor = world.getSkyColor(view, t);
+        float[] sunrise = world.provider.calcSunriseSunsetColors(angle, t);
+        Vec3d cloudColor = world.getCloudColour(t);
+        double eyeY = lerp(view.prevPosY, view.posY, t) + view.getEyeHeight();
+        boolean drawSky = world.provider.isSurfaceWorld() && world.provider.getSkyRenderer() == null;
+        int clouds = mc.gameSettings.shouldRenderClouds();
+        boolean cloudsOn = clouds != 0 && world.provider.isSurfaceWorld() && world.provider.getCloudRenderer() == null;
+        int flags = (drawSky ? 1 : 0) | (cloudsOn ? 2 : 0) | (clouds == 2 ? 4 : 0) | (world.provider.isSkyColored() ? 8 : 0);
+        float[] s = sky;
+        s[0] = angle;
+        s[1] = (float) skyColor.x;
+        s[2] = (float) skyColor.y;
+        s[3] = (float) skyColor.z;
+        s[4] = sunrise == null ? 0 : sunrise[0];
+        s[5] = sunrise == null ? 0 : sunrise[1];
+        s[6] = sunrise == null ? 0 : sunrise[2];
+        s[7] = sunrise == null ? 0 : sunrise[3];
+        s[8] = world.getStarBrightness(t);
+        s[9] = world.getRainStrength(t);
+        s[10] = world.getMoonPhase();
+        s[11] = (float) cloudColor.x;
+        s[12] = (float) cloudColor.y;
+        s[13] = (float) cloudColor.z;
+        // Vanilla's own counter. Clouds repeat every 2048 * 12 / 0.03 = 819200 ticks, so wrapping
+        // there keeps the float precise without moving them.
+        int ticks = ((RenderGlobalAccessor) mc.renderGlobal).getRvCloudTickCounter();
+        s[14] = (float) (Math.floorMod(ticks, 819_200) + t);
+        s[15] = world.provider.getCloudHeight();
+        s[16] = (float) (eyeY - world.getHorizon());
+        s[17] = flags;
+        s[18] = view.getEyeHeight();
+        return s;
     }
 
     private static double lerp(double from, double to, float t) {

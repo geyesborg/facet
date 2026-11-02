@@ -18,7 +18,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-use crate::atlas::Atlas;
+use crate::atlas::{Atlas, Image};
+use crate::sky::SkyRenderer;
 use crate::camera::CAMERA;
 use crate::world::{Vertex, World};
 use crate::{BATCHES, Camera, SHUTDOWN, Update, lock, protocol, set_error};
@@ -123,6 +124,7 @@ struct Gpu {
     lightmap: wgpu::Texture,
     lightmap_view: wgpu::TextureView,
     lightmap_sampler: wgpu::Sampler,
+    sky: SkyRenderer,
     /// `World` atlas version currently on the GPU; `None` until the first upload.
     atlas_version: Option<u64>,
 }
@@ -254,7 +256,7 @@ impl App {
         };
         let (atlas, version) = self.world.atlas();
         if gpu.atlas_version != Some(version) {
-            gpu.upload_atlas(atlas, version);
+            gpu.upload_atlas(atlas, self.world.environment(), version);
         }
         self.remesh(camera);
         let Some(gpu) = self.gpu.as_ref() else {
@@ -526,6 +528,7 @@ impl Gpu {
             cache: None,
         });
 
+        let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
         Ok(Self {
             window,
             surface,
@@ -541,12 +544,14 @@ impl Gpu {
             lightmap,
             lightmap_view,
             lightmap_sampler,
+            sky,
             atlas_version: None,
         })
     }
 
     /// Uploads a (re)built atlas and rebinds it.
-    fn upload_atlas(&mut self, atlas: &Atlas, version: u64) {
+    fn upload_atlas(&mut self, atlas: &Atlas, env: &[Option<Arc<Image>>; 3], version: u64) {
+        self.sky.set_textures(&self.device, &self.queue, env);
         let view = create_atlas_texture(&self.device, &self.queue, atlas.size, &atlas.levels);
         self.bind_group = create_bind_group(
             &self.device,
@@ -621,6 +626,7 @@ impl Gpu {
                 fog: [fr, fg, fb, camera.view_distance],
             }),
         );
+        let sky_frame = self.sky.prepare(&self.queue, camera, view_proj);
         let planes = frustum_planes(&view_proj);
         let max_distance = camera.view_distance + 16.0;
 
@@ -653,6 +659,9 @@ impl Gpu {
                 }),
                 ..Default::default()
             });
+            // renderWorldPass order: sky, terrain, then clouds (below y 128; above, after the
+            // translucent pass, which doesn't exist yet).
+            self.sky.draw_sky(&mut pass, &sky_frame);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
             for (pos, mesh) in meshes {
@@ -668,6 +677,7 @@ impl Gpu {
                 pass.draw_indexed(0..mesh.count, 0, 0..1);
                 drawn += 1;
             }
+            self.sky.draw_clouds(&mut pass, &sky_frame);
         }
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();

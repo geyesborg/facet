@@ -18,6 +18,7 @@ mod camera;
 mod models;
 mod noise;
 mod protocol;
+mod sky;
 mod renderer;
 mod world;
 
@@ -47,6 +48,7 @@ pub struct Camera {
     pub fog: [f32; 3],
     /// Vanilla's lightmap, `0xAARRGGBB`, index `sky * 16 + block`.
     pub lightmap: [u32; 256],
+    pub sky: camera::Sky,
 }
 
 /// One world-mirror change, applied by the render thread in order.

@@ -7,7 +7,8 @@
 //!
 //! Layout (1088 bytes, must match `NativeRender.CAMERA_LAYOUT`):
 //! `u32 seq, u32 pad, f64 x, f64 y, f64 z, f32 yaw, f32 pitch, f32 fov, f32 view_distance,
-//! f32 fog_r, fog_g, fog_b, u32 pad, u32 lightmap[256]`. The fog colour is vanilla's
+//! f32 fog_r, fog_g, fog_b, u32 pad, u32 lightmap[256], f32 sky[19], u32 pad` (sky layout in
+//! [`Sky`]). The fog colour is vanilla's
 //! (`EntityRenderer.fogColorRed/Green/Blue`, also its clear colour) and the lightmap is
 //! vanilla's `lightmapColors` (`0xAARRGGBB`, index `sky * 16 + block`), copied as-is.
 
@@ -31,9 +32,33 @@ pub struct SharedCamera {
     fog: [AtomicU32; 3],
     _pad2: u32,
     lightmap: [AtomicU32; 256],
+    sky: [AtomicU32; SKY_FLOATS],
+    _pad3: u32,
 }
 
-const _: () = assert!(size_of::<SharedCamera>() == 1088);
+const SKY_FLOATS: usize = 19;
+const _: () = assert!(size_of::<SharedCamera>() == 1168);
+
+/// What vanilla's `renderSky` / `renderClouds` read each frame (`NativeRender.SKY_FLOATS`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sky(pub [f32; SKY_FLOATS]);
+
+impl Sky {
+    pub fn celestial_angle(&self) -> f32 { self.0[0] }
+    pub fn sky_color(&self) -> [f32; 3] { [self.0[1], self.0[2], self.0[3]] }
+    /// `calcSunriseSunsetColors`, `None` outside sunrise/sunset.
+    pub fn sunrise(&self) -> Option<[f32; 4]> { (self.0[7] > 0.0).then(|| [self.0[4], self.0[5], self.0[6], self.0[7]]) }
+    pub fn star_brightness(&self) -> f32 { self.0[8] }
+    pub fn rain(&self) -> f32 { self.0[9] }
+    pub fn moon_phase(&self) -> u32 { self.0[10] as u32 }
+    pub fn cloud_color(&self) -> [f32; 3] { [self.0[11], self.0[12], self.0[13]] }
+    pub fn cloud_time(&self) -> f64 { f64::from(self.0[14]) }
+    pub fn cloud_height(&self) -> f32 { self.0[15] }
+    /// Eye height above `World.getHorizon` (below 0: the dark lower sky is drawn).
+    pub fn above_horizon(&self) -> f64 { f64::from(self.0[16]) }
+    pub fn flags(&self) -> u32 { self.0[17] as u32 }
+    pub fn eye_height(&self) -> f32 { self.0[18] }
+}
 
 impl SharedCamera {
     const fn new() -> Self {
@@ -51,6 +76,8 @@ impl SharedCamera {
             _pad2: 0,
             // Until Java's first frame: full brightness.
             lightmap: [const { AtomicU32::new(0xFFFF_FFFF) }; 256],
+            sky: [const { AtomicU32::new(0) }; SKY_FLOATS],
+            _pad3: 0,
         }
     }
 
@@ -75,6 +102,7 @@ impl SharedCamera {
                 view_distance: f(&self.view_distance),
                 fog: [f(&self.fog[0]), f(&self.fog[1]), f(&self.fog[2])],
                 lightmap: std::array::from_fn(|i| self.lightmap[i].load(Ordering::Relaxed)),
+                sky: Sky(std::array::from_fn(|i| f(&self.sky[i]))),
             };
             fence(Ordering::Acquire);
             if self.seq.load(Ordering::Relaxed) == before {
@@ -118,6 +146,7 @@ impl Default for Camera {
             view_distance: 192.0,
             fog: [0.62, 0.75, 1.0],
             lightmap: [0xFFFF_FFFF; 256],
+            sky: Sky::default(),
         }
     }
 }
@@ -135,6 +164,7 @@ mod tests {
         assert_eq!(offset_of!(SharedCamera, view_distance), 44);
         assert_eq!(offset_of!(SharedCamera, fog), 48);
         assert_eq!(offset_of!(SharedCamera, lightmap), 64);
+        assert_eq!(offset_of!(SharedCamera, sky), 1088);
     }
 
     #[test]
@@ -153,6 +183,7 @@ mod tests {
                         view_distance: i as f32,
                         fog: [i as f32; 3],
                         lightmap: [i; 256],
+                        sky: Sky::default(),
                     });
                 }
             });

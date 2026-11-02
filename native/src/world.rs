@@ -16,7 +16,7 @@ use glam::{IVec3, Vec3};
 
 use crate::Update;
 use crate::assets::Assets;
-use crate::atlas::Atlas;
+use crate::atlas::{Atlas, Image, decode_png};
 use crate::models::{self, BakedQuad, BlockModel, Dir, Models};
 use crate::noise;
 
@@ -318,6 +318,8 @@ pub struct World {
     asset_roots: Vec<String>,
     assets: Option<Assets>,
     atlas: Atlas,
+    /// `textures/environment/{sun, moon_phases, clouds}.png`, loaded with the atlas.
+    env: [Option<Arc<Image>>; 3],
     /// Bumped whenever the atlas is rebuilt, so the renderer re-uploads it.
     atlas_version: u64,
     models: Models,
@@ -337,6 +339,7 @@ impl Default for World {
             asset_roots: Vec::new(),
             assets: None,
             atlas: Atlas::empty(),
+            env: [None, None, None],
             atlas_version: 0,
             models: Models::default(),
         }
@@ -463,6 +466,10 @@ impl World {
         let started = std::time::Instant::now();
         let mut assets = Assets::open(&roots);
         self.atlas = Atlas::build(&mut assets);
+        self.env = ["sun", "moon_phases", "clouds"].map(|name| {
+            let path = format!("assets/minecraft/textures/environment/{name}.png");
+            assets.read(&path).and_then(|b| decode_png(&b).ok()).map(Arc::new)
+        });
         self.atlas_version += 1;
         self.models = Models::default();
         self.assets = Some(assets);
@@ -508,6 +515,11 @@ impl World {
 
     pub fn atlas(&self) -> (&Atlas, u64) {
         (&self.atlas, self.atlas_version)
+    }
+
+    /// Sun, moon phases and clouds textures (same version as the atlas).
+    pub fn environment(&self) -> &[Option<Arc<Image>>; 3] {
+        &self.env
     }
 
     /// Sections, defined states, and bytes of block data, for stats.

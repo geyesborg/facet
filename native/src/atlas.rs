@@ -31,10 +31,10 @@ impl Rect {
     }
 }
 
-struct Image {
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 pub struct Atlas {
@@ -150,7 +150,7 @@ fn texture_name(path: &str) -> Option<String> {
     tex.starts_with("blocks/").then(|| format!("{ns}:{tex}"))
 }
 
-fn decode_png(bytes: &[u8]) -> Result<Image, String> {
+pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
