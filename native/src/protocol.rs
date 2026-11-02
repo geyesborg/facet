@@ -56,6 +56,8 @@ pub const TAG_CHUNK_BIOMES: u32 = 12;
 pub const TAG_TINTS: u32 = 13;
 /// `i32 cx, cz; u32 n; (u32 column, u32 grass, u32 foliage)[n]`: real colours of position-dependent biomes.
 pub const TAG_COLUMN_COLORS: u32 = 14;
+/// `i32 cx, cy, cz; u32 has_sky; u8 block[2048]; u8 sky[2048]` (the game's nibble arrays).
+pub const TAG_SECTION_LIGHT: u32 = 15;
 
 /// Upper bound on state ids, so a corrupt record can't make the state table huge.
 pub const MAX_STATE_ID: u32 = 1 << 24;
@@ -166,6 +168,13 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
                     return Err(format!("{n} asset roots"));
                 }
                 Update::AssetRoots((0..n).map(|_| r.string()).collect::<Result<_, _>>()?)
+            }
+            TAG_SECTION_LIGHT => {
+                let pos = r.pos()?;
+                let _has_sky = r.u32()?;
+                let mut light = Box::new([0u8; 4096]);
+                light.copy_from_slice(r.take(4096)?);
+                Update::Light(pos, light)
             }
             TAG_COLUMN_COLORS => {
                 let (cx, cz) = (r.i32()?, r.i32()?);

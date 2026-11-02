@@ -52,6 +52,8 @@ pub enum Update {
     Section(IVec3, world::Blocks),
     /// Block coordinates, state id.
     SetBlock(IVec3, u32),
+    /// Section position; block light nibbles (2048 bytes) then sky light nibbles (2048 bytes).
+    Light(IVec3, Box<[u8; 4096]>),
     /// Section position; (cell, `0xRRGGBB`) real colours for `TINT_CUSTOM` states.
     Tints(IVec3, Vec<(u16, u32)>),
     /// Section position; (cell, state id) pairs replacing stored states with actual ones.

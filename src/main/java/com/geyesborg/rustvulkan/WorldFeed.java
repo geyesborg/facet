@@ -60,6 +60,9 @@ public final class WorldFeed implements IWorldEventListener {
     private final LongOpenHashSet dirty = new LongOpenHashSet();
     /** Sections Rust holds (sent at least once since the last reset); single-block changes go only to these. */
     private final LongOpenHashSet sent = new LongOpenHashSet();
+    /** Sections Rust holds whose light changed since the last tick. */
+    private final LongOpenHashSet lightDirty = new LongOpenHashSet();
+    private static final byte[] NO_LIGHT = new byte[2048];
     private final StateTable states = new StateTable();
     /** Chunks whose biome ids Rust holds, and biome ids Rust has colours for. */
     private final LongOpenHashSet biomeChunks = new LongOpenHashSet();
@@ -139,6 +142,9 @@ public final class WorldFeed implements IWorldEventListener {
         if (world != null && !dirty.isEmpty() && NativeRender.ready()) {
             queueDirtySections();
         }
+        if (world != null && !lightDirty.isEmpty() && NativeRender.ready()) {
+            queueLightChanges();
+        }
         feed.flush();
     }
 
@@ -167,6 +173,7 @@ public final class WorldFeed implements IWorldEventListener {
     private void resetMirror() {
         dirty.clear();
         sent.clear();
+        lightDirty.clear();
         biomeChunks.clear();
         definedBiomes.clear();
         dynamicBiomes.clear();
@@ -225,6 +232,7 @@ public final class WorldFeed implements IWorldEventListener {
             feed.begin(FeedBuffer.TAG_CLEAR_SECTION, 16).putInt(cx).putInt(cy).putInt(cz);
             return;
         }
+        queueLight(cx, cy, cz, storage);
         BlockStateContainer container = storage.getData();
         BlockStateContainerAccessor raw = (BlockStateContainerAccessor) container;
         int bits = raw.getRvBits();
@@ -512,7 +520,33 @@ public final class WorldFeed implements IWorldEventListener {
     }
 
     @Override
-    public void notifyLightSet(BlockPos pos) { }
+    public void notifyLightSet(BlockPos pos) {
+        if (pos.getY() >= 0 && pos.getY() <= 255) {
+            lightDirty.add(key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
+        }
+    }
+
+    /** Light-only resends for sections Rust holds that aren't waiting for a full send anyway. */
+    private void queueLightChanges() {
+        for (long k : lightDirty) {
+            if (sent.contains(k) && !dirty.contains(k)) {
+                Chunk chunk = world.getChunkProvider().getLoadedChunk(keyX(k), keyZ(k));
+                ExtendedBlockStorage storage = chunk == null ? null : chunk.getBlockStorageArray()[keyY(k)];
+                if (storage != Chunk.NULL_BLOCK_STORAGE) {
+                    queueLight(keyX(k), keyY(k), keyZ(k), storage);
+                }
+            }
+        }
+        lightDirty.clear();
+    }
+
+    /** Block and sky light of a section: the game's own nibble arrays, copied as-is (2 x 2048 bytes). */
+    private void queueLight(int cx, int cy, int cz, ExtendedBlockStorage storage) {
+        boolean sky = world.provider.hasSkyLight() && storage.getSkyLight() != null;
+        feed.begin(FeedBuffer.TAG_SECTION_LIGHT, 20L + 4096).putInt(cx).putInt(cy).putInt(cz).putInt(sky ? 1 : 0)
+                .putBytes(storage.getBlockLight().getData())
+                .putBytes(sky ? storage.getSkyLight().getData() : NO_LIGHT);
+    }
 
     @Override
     public void playSoundToAllNearExcept(EntityPlayer player, SoundEvent sound, SoundCategory category,

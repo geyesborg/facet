@@ -31,6 +31,7 @@ final class FeedBuffer {
     static final int TAG_CHUNK_BIOMES = 12;
     static final int TAG_TINTS = 13;
     static final int TAG_COLUMN_COLORS = 14;
+    static final int TAG_SECTION_LIGHT = 15;
 
     private static final ValueLayout.OfInt I32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfLong I64 = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
@@ -58,6 +59,13 @@ final class FeedBuffer {
         putInt(utf8.length);
         MemorySegment.copy(utf8, 0, buffer, ValueLayout.JAVA_BYTE, position, utf8.length);
         position += utf8.length;
+        return this;
+    }
+
+    /** Raw bytes, no length prefix. */
+    FeedBuffer putBytes(byte[] bytes) {
+        MemorySegment.copy(bytes, 0, buffer, ValueLayout.JAVA_BYTE, position, bytes.length);
+        position += bytes.length;
         return this;
     }
 

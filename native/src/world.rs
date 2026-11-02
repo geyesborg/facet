@@ -294,6 +294,8 @@ pub struct World {
     biomes: HashMap<u32, ([u32; 3], u32)>,
     /// Real per-block colours of `TINT_CUSTOM` states, per section and cell.
     tints: HashMap<IVec3, HashMap<u16, u32>>,
+    /// Per section: block light nibbles then sky light nibbles, `NibbleArray` layout.
+    light: HashMap<IVec3, Box<[u8; 4096]>>,
     /// Real `[grass, foliage]` per column for position-dependent biomes.
     column_colors: HashMap<(i32, i32), HashMap<u8, [u32; 2]>>,
     states: Vec<StateInfo>,
@@ -314,6 +316,7 @@ impl Default for World {
             columns: HashMap::new(),
             biomes: HashMap::new(),
             tints: HashMap::new(),
+            light: HashMap::new(),
             column_colors: HashMap::new(),
             states: Vec::new(),
             renders: Vec::new(),
@@ -365,6 +368,10 @@ impl World {
                     dirty.insert(pos);
                 }
             }
+            Update::Light(pos, light) => {
+                self.light.insert(pos, light);
+                mark_with_neighbours(pos, dirty);
+            }
             Update::Tints(pos, cells) => {
                 self.tints.entry(pos).or_default().extend(cells);
                 dirty.insert(pos);
@@ -388,6 +395,7 @@ impl World {
             Update::UnloadChunk(cx, cz) => {
                 self.columns.remove(&(cx, cz));
                 self.tints.retain(|p, _| p.x != cx || p.z != cz);
+                self.light.retain(|p, _| p.x != cx || p.z != cz);
                 self.column_colors.remove(&(cx, cz));
                 let gone: Vec<IVec3> = self.sections.keys().filter(|p| p.x == cx && p.z == cz).copied().collect();
                 for pos in gone {
@@ -420,6 +428,7 @@ impl World {
                 self.columns.clear();
                 self.biomes.clear();
                 self.tints.clear();
+                self.light.clear();
                 self.column_colors.clear();
                 // The next asset roots record reloads textures and models even if the paths
                 // are unchanged (a resource reload sends reset + roots again).
@@ -557,6 +566,18 @@ impl World {
         out
     }
 
+    /// Combined light level (max of block and sky, 0..15) at a position relative to `section`.
+    /// Sections without light data (air above the terrain) count as open sky.
+    fn light_at(&self, section: IVec3, p: IVec3) -> u8 {
+        let local = p.rem_euclid(IVec3::splat(16));
+        let Some(light) = self.light.get(&(section + p.div_euclid(IVec3::splat(16)))) else {
+            return 15;
+        };
+        let i = index(local.x, local.y, local.z);
+        let nibble = |base: usize| (light[base + i / 2] >> ((i & 1) * 4)) & 15;
+        nibble(0).max(nibble(2048))
+    }
+
     /// Builds the mesh for one section. Returns an empty mesh for missing/fully hidden sections.
     pub fn mesh(&self, pos: IVec3) -> Mesh {
         let mut mesh = Mesh::default();
@@ -603,7 +624,10 @@ impl World {
                                 continue;
                             }
                         }
-                        push_quad(&mut mesh, origin, quad, if quad.tinted { tint } else { WHITE }, cutout);
+                        // Flat lighting: the cell the face looks into (its own cell for inner quads).
+                        let lit = here + quad.cull.map_or(IVec3::ZERO, Dir::offset);
+                        let light = brightness(self.light_at(pos, lit));
+                        push_quad(&mut mesh, origin, quad, if quad.tinted { tint } else { WHITE }, cutout, light);
                     }
                 }
             }
@@ -620,8 +644,14 @@ fn mark_with_neighbours(pos: IVec3, dirty: &mut HashSet<IVec3>) {
 }
 
 /// Colour alpha carries the alpha-test switch: 255 cutout, 0 solid.
-fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32, cutout: bool) {
-    let channel = |shift: u32| (((tint >> shift) & 0xFF) as f32 * quad.shade) as u8;
+/// Vanilla's light table (`WorldProvider.generateLightBrightnessTable`, no gamma boost).
+fn brightness(level: u8) -> f32 {
+    let f = 1.0 - f32::from(level) / 15.0;
+    (1.0 - f) / (f * 3.0 + 1.0) * 0.95 + 0.05
+}
+
+fn push_quad(mesh: &mut Mesh, origin: Vec3, quad: &BakedQuad, tint: u32, cutout: bool, light: f32) {
+    let channel = |shift: u32| (((tint >> shift) & 0xFF) as f32 * quad.shade * light) as u8;
     let color = [channel(16), channel(8), channel(0), if cutout { 255 } else { 0 }];
     let base = mesh.vertices.len() as u32;
     for (p, uv) in quad.pos.iter().zip(quad.uv) {
@@ -787,6 +817,23 @@ mod tests {
         assert_eq!(w.tints[&IVec3::ZERO][&0], 0xFF0000);
         put(&mut w, IVec3::ZERO, &[(0, 0, 0, ODD)]);
         assert!(!w.tints.contains_key(&IVec3::ZERO), "a full resend drops stale tints");
+    }
+
+    #[test]
+    fn faces_take_the_light_of_the_cell_they_face() {
+        let mut w = world();
+        put(&mut w, IVec3::ZERO, &[(5, 5, 5, STONE)]);
+        let mut light = Box::new([0u8; 4096]);
+        // Sky light 15 above the block (5, 6, 5), everything else dark.
+        let above = index(5, 6, 5);
+        light[2048 + above / 2] = 15 << ((above & 1) * 4);
+        w.apply(Update::Light(IVec3::ZERO, light), &mut HashSet::new(), &mut Vec::new());
+        let mesh = w.mesh(IVec3::ZERO);
+        let top = mesh.vertices.iter().find(|v| v.pos[1] == 6.0).unwrap();
+        let side = mesh.vertices.iter().find(|v| v.pos[0] == 6.0).unwrap();
+        assert_eq!(top.color[0], 0x70, "lit top face at full brightness");
+        assert!(side.color[0] < 6, "dark side face down to the 5% ambient floor: {}", side.color[0]);
+        assert_eq!((brightness(0), brightness(15)), (0.05, 1.0));
     }
 
     #[test]
