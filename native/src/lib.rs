@@ -19,6 +19,7 @@ mod models;
 mod noise;
 mod protocol;
 mod sky;
+mod entities;
 mod renderer;
 mod world;
 

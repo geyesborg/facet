@@ -20,6 +20,7 @@ use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::atlas::{Atlas, Image};
 use crate::sky::SkyRenderer;
+use crate::entities::EntityRenderer;
 use crate::camera::CAMERA;
 use crate::world::{Vertex, World};
 use crate::{BATCHES, Camera, SHUTDOWN, Update, lock, protocol, set_error};
@@ -151,6 +152,7 @@ struct Gpu {
     lightmap_view: wgpu::TextureView,
     lightmap_sampler: wgpu::Sampler,
     sky: SkyRenderer,
+    entities: EntityRenderer,
     /// `World` atlas version currently on the GPU; `None` until the first upload.
     atlas_version: Option<u64>,
     atlas_texture: Option<wgpu::Texture>,
@@ -293,11 +295,11 @@ impl App {
         }
         gpu.animate(atlas, camera.sky.cloud_time().floor() as u64);
         self.remesh(camera);
-        let Some(gpu) = self.gpu.as_ref() else {
+        let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
         gpu.resort(&camera, &mut self.meshes);
-        self.stats.drawn = gpu.draw(&camera, &self.meshes);
+        self.stats.drawn = gpu.draw(&camera, &self.meshes, &self.entities);
         self.report();
     }
 
@@ -591,6 +593,7 @@ impl Gpu {
         );
 
         let sky = SkyRenderer::new(&device, &queue, config.format, DEPTH_FORMAT);
+        let entities = EntityRenderer::new(&device, &queue, config.format, DEPTH_FORMAT, &lightmap_view, &lightmap_sampler);
         Ok(Self {
             window,
             surface,
@@ -608,6 +611,7 @@ impl Gpu {
             lightmap_view,
             lightmap_sampler,
             sky,
+            entities,
             atlas_version: None,
             atlas_texture: None,
             animation_state: Vec::new(),
@@ -750,7 +754,7 @@ impl Gpu {
     }
 
     /// Draws one frame; returns how many section meshes survived culling.
-    fn draw(&self, camera: &Camera, meshes: &HashMap<IVec3, GpuMesh>) -> usize {
+    fn draw(&mut self, camera: &Camera, meshes: &HashMap<IVec3, GpuMesh>, captured: &Entities) -> usize {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -778,6 +782,8 @@ impl Gpu {
             }),
         );
         let sky_frame = self.sky.prepare(&self.queue, camera, view_proj);
+        let projection = projection_matrix(camera, aspect);
+        self.entities.prepare(&self.device, &self.queue, &captured.lists, &captured.frame, projection);
         let planes = frustum_planes(&view_proj);
         let max_distance = camera.view_distance + 16.0;
 
@@ -835,6 +841,8 @@ impl Gpu {
                 pass.draw_indexed(0..*count, 0, 0..1);
                 drawn += 1;
             }
+            // Entities (captured display lists) after the opaque terrain, like renderEntities.
+            self.entities.draw(&mut pass);
             // renderWorldPass: clouds before the translucent layer below y 128, after it above.
             let above_clouds = camera.pos.y >= 128.0;
             if !above_clouds {
@@ -946,10 +954,14 @@ fn create_depth(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> w
 }
 
 /// Minecraft camera → camera-relative view-projection (the eye sits at the origin).
-fn view_projection(camera: &Camera, aspect: f32) -> Mat4 {
+/// Projection alone (eye space is GL's: camera at the origin, -Z forward, y up).
+fn projection_matrix(camera: &Camera, aspect: f32) -> Mat4 {
     // wgpu clip space follows the DirectX convention (y up, depth 0..1), not raw Vulkan's.
-    let projection = rh::proj::directx::perspective_infinite_reverse(camera.fov.to_radians(), aspect, 0.05);
-    projection * rh::view::look_to_mat4(Vec3::ZERO, forward(camera.yaw, camera.pitch), Vec3::Y)
+    rh::proj::directx::perspective_infinite_reverse(camera.fov.to_radians(), aspect, 0.05)
+}
+
+fn view_projection(camera: &Camera, aspect: f32) -> Mat4 {
+    projection_matrix(camera, aspect) * rh::view::look_to_mat4(Vec3::ZERO, forward(camera.yaw, camera.pitch), Vec3::Y)
 }
 
 /// Minecraft yaw/pitch (degrees) → unit look direction. Yaw 0 faces +Z, 90 faces -X;
