@@ -60,6 +60,9 @@ pub const TAG_COLUMN_COLORS: u32 = 14;
 pub const TAG_SECTION_LIGHT: u32 = 15;
 /// Diagnostic: `i32 x, y, z`; the render thread logs its light matrix for that block.
 pub const TAG_PROBE: u32 = 16;
+pub const TAG_GL_LIST: u32 = 17;
+pub const TAG_FRAME: u32 = 18;
+pub const TAG_LIST_CALL: u32 = 19;
 
 /// Upper bound on state ids, so a corrupt record can't make the state table huge.
 pub const MAX_STATE_ID: u32 = 1 << 24;
@@ -172,6 +175,25 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Update>, String> {
                 Update::AssetRoots((0..n).map(|_| r.string()).collect::<Result<_, _>>()?)
             }
             TAG_PROBE => Update::Probe(r.pos()?),
+            TAG_FRAME => Update::FrameBegin(r.u32()?),
+            TAG_GL_LIST => {
+                let (id, mode, vertices, stride, n) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()? as usize);
+                let mut elements = Vec::with_capacity(n);
+                for _ in 0..n {
+                    elements.push(crate::GlElement { usage: r.u32()?, ty: r.u32()?, count: r.u32()?, offset: r.u32()? });
+                }
+                let len = r.u32()? as usize;
+                let bytes = r.take(len)?.to_vec();
+                Update::GlList(crate::GlList { id, mode, vertices, stride, elements, bytes })
+            }
+            TAG_LIST_CALL => {
+                let (list, texture) = (r.u32()?, r.u32()?);
+                let mut f = r.u32s(22)?.map(f32::from_bits);
+                let modelview: [f32; 16] = std::array::from_fn(|_| f.next().unwrap_or(0.0));
+                let color: [f32; 4] = std::array::from_fn(|_| f.next().unwrap_or(1.0));
+                let lightmap: [f32; 2] = std::array::from_fn(|_| f.next().unwrap_or(0.0));
+                Update::ListCall(crate::ListCall { list, texture, modelview, color, lightmap })
+            }
             TAG_SECTION_LIGHT => {
                 let pos = r.pos()?;
                 let _has_sky = r.u32()?;

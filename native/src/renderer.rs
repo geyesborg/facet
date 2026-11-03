@@ -106,6 +106,16 @@ struct Globals {
     fog: [f32; 4],
 }
 
+/// Captured entity rendering: compiled model-part lists and the latest frame's list calls.
+#[derive(Default)]
+struct Entities {
+    lists: HashMap<u32, crate::GlList>,
+    /// Calls of the frame being received.
+    pending: Vec<crate::ListCall>,
+    /// Calls of the last complete frame.
+    frame: Vec<crate::ListCall>,
+}
+
 struct GpuMesh {
     /// Solid and cutout layers (`None` when the section has none).
     opaque: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
@@ -171,6 +181,8 @@ struct FeedCounts {
     unloads: u32,
     resets: u32,
     asset_roots: usize,
+    /// Entity capture records (lists, frames, list calls) this period.
+    entity_records: u32,
 }
 
 impl FeedCounts {
@@ -184,6 +196,7 @@ impl FeedCounts {
             Update::Reset => self.resets += 1,
             Update::AssetRoots(roots) => self.asset_roots = roots.len(),
             Update::Biome(..) | Update::ChunkBiomes(..) | Update::ColumnColors(..) | Update::Tints(..) | Update::Light(..) | Update::Probe(..) => {}
+                Update::GlList(..) | Update::FrameBegin(..) | Update::ListCall(..) => self.entity_records += 1,
         }
     }
 }
@@ -193,6 +206,7 @@ struct App {
     gpu: Option<Gpu>,
     world: World,
     meshes: HashMap<IVec3, GpuMesh>,
+    entities: Entities,
     dirty: HashSet<IVec3>,
     stats: Stats,
     failed: bool,
@@ -298,7 +312,14 @@ impl App {
                             log::info!(target: "rustvulkan", "asset roots: {roots:?}");
                         }
                         self.stats.feed.count(&update);
-                        self.world.apply(update, &mut self.dirty, &mut removed);
+                        match update {
+                            Update::GlList(list) => {
+                                self.entities.lists.insert(list.id, list);
+                            }
+                            Update::FrameBegin(_) => self.entities.frame = std::mem::take(&mut self.entities.pending),
+                            Update::ListCall(call) => self.entities.pending.push(call),
+                            other => self.world.apply(other, &mut self.dirty, &mut removed),
+                        }
                     }
                 }
                 Err(err) => set_error(format!("dropped a malformed feed batch: {err}")),
@@ -369,8 +390,8 @@ impl App {
             );
             log::info!(
                 target: "rustvulkan",
-                "lightmap dark {:08X}, sky15 {:08X}, full {:08X}; fog {:.3?}",
-                self.stats.lightmap_probe[0], self.stats.lightmap_probe[1], self.stats.lightmap_probe[2], self.stats.fog
+                "entities: {} lists known, {} list calls in the last frame, +{} records",
+                self.entities.lists.len(), self.entities.frame.len(), f.entity_records
             );
             self.stats.feed_logged = Some(now);
         }

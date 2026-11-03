@@ -52,7 +52,39 @@ pub struct Camera {
 }
 
 /// One world-mirror change, applied by the render thread in order.
-#[derive(Debug)]
+/// One vertex attribute of a captured GL vertex format (`VertexFormatElement`).
+#[derive(Clone, Copy, Debug)]
+pub struct GlElement {
+    /// EnumUsage ordinal: 0 position, 1 normal, 2 color, 3 uv, 4 matrix, 5 blend weight, 6 padding.
+    pub usage: u32,
+    /// EnumType ordinal: 0 float, 1 ubyte, 2 byte, 3 ushort, 4 short, 5 uint, 6 int.
+    pub ty: u32,
+    pub count: u32,
+    pub offset: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct GlList {
+    pub id: u32,
+    /// GL draw mode (7 = quads).
+    pub mode: u32,
+    pub vertices: u32,
+    pub stride: u32,
+    pub elements: Vec<GlElement>,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ListCall {
+    pub list: u32,
+    pub texture: u32,
+    /// GL modelview (column-major), model space to eye space.
+    pub modelview: [f32; 16],
+    pub color: [f32; 4],
+    /// OpenGlHelper.lastBrightnessX/Y (block, sky lightmap coords).
+    pub lightmap: [f32; 2],
+}
+
 pub enum Update {
     /// Replaces a section; `Blocks::Uniform(0)` clears it.
     Section(IVec3, world::Blocks),
@@ -76,6 +108,12 @@ pub enum Update {
     AssetRoots(Vec<String>),
     /// Diagnostic: log the light matrix of the block at these coordinates.
     Probe(IVec3),
+    /// A compiled GL display list's geometry (entity model parts).
+    GlList(GlList),
+    /// Start of a rendered frame's entity draws.
+    FrameBegin(u32),
+    /// One display-list call with the GL state it ran under.
+    ListCall(ListCall),
     Reset,
 }
 

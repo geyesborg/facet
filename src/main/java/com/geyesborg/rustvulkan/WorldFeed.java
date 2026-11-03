@@ -66,6 +66,11 @@ public final class WorldFeed implements IWorldEventListener {
     /** Sections Rust holds whose light changed since the last tick. */
     private final LongOpenHashSet lightDirty = new LongOpenHashSet();
     private int probeTicks;
+
+    /** Shared with {@link EntityCapture}, which appends entity records to the same tick feed. */
+    FeedBuffer feed() {
+        return feed;
+    }
     private static final byte[] NO_LIGHT = new byte[2048];
     private final StateTable states = new StateTable();
     /** Chunks whose biome ids Rust holds, and biome ids Rust has colours for. */
@@ -143,6 +148,7 @@ public final class WorldFeed implements IWorldEventListener {
         }
         // Client ticks only begin after the splash screen is gone.
         NativeRender.start();
+        EntityCapture.arm();
         if (world != null && !dirty.isEmpty() && NativeRender.ready()) {
             queueDirtySections();
         }

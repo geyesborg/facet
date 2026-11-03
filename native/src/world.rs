@@ -413,6 +413,8 @@ impl World {
                 self.light.insert(pos, light);
                 mark_with_neighbours(pos, dirty);
             }
+            // Entity capture records are consumed by the renderer, never by the world mirror.
+            Update::GlList(..) | Update::FrameBegin(..) | Update::ListCall(..) => {}
             Update::Probe(block) => {
                 let (section, local) = (block.div_euclid(IVec3::splat(16)), block.rem_euclid(IVec3::splat(16)));
                 let id = self.id_at(section, local);

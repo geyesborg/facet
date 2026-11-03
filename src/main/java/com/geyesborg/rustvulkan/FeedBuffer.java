@@ -34,6 +34,12 @@ final class FeedBuffer {
     static final int TAG_SECTION_LIGHT = 15;
     /** Diagnostic: Rust logs its light matrix at a block position. */
     static final int TAG_PROBE = 16;
+    /** A compiled GL display list's geometry: list, mode, vertexCount, stride, elements, bytes. */
+    static final int TAG_GL_LIST = 17;
+    /** Start of a rendered frame's entity draws. */
+    static final int TAG_FRAME = 18;
+    /** One display-list call: list, texture, modelview[16], rgba, lightmap xy. */
+    static final int TAG_LIST_CALL = 19;
 
     private static final ValueLayout.OfInt I32 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
     private static final ValueLayout.OfLong I64 = ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);

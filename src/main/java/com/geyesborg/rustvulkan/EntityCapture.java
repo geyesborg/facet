@@ -25,6 +25,9 @@ public final class EntityCapture {
 
     /** Set while RenderGlobal.renderEntities / ParticleManager.renderParticles run. */
     private static boolean inEntityPass;
+    /** One frame per client tick is recorded (the feed flushes per tick; Rust uses the latest frame). */
+    private static boolean armed;
+    private static boolean recording;
     /** Display list being compiled by ModelRenderer (0 when none). */
     private static int compilingList;
 
@@ -33,16 +36,35 @@ public final class EntityCapture {
     private static int frameListCalls;
     private static int compiledLists;
     private static int frames;
+    private static FeedBuffer feed;
+    private static final java.nio.FloatBuffer MATRIX = org.lwjgl.BufferUtils.createFloatBuffer(16);
+    private static final java.nio.FloatBuffer COLOR = org.lwjgl.BufferUtils.createFloatBuffer(16);
+    private static final java.util.Set<Integer> SENT_LISTS = new java.util.HashSet<>();
 
     private EntityCapture() {
     }
 
+    static void attach(FeedBuffer target) {
+        feed = target;
+    }
+
+    /** Called once per client tick: the next rendered frame's entity pass is recorded. */
+    public static void arm() {
+        armed = true;
+    }
+
     public static void beginEntityPass() {
         inEntityPass = true;
+        recording = armed;
+        armed = false;
+        if (recording) {
+            frameMarker();
+        }
     }
 
     public static void endEntityPass() {
         inEntityPass = false;
+        recording = false;
     }
 
     public static void beginCompile(int list) {
@@ -57,7 +79,24 @@ public final class EntityCapture {
     /** Called at the head of {@code Tessellator.draw}. */
     public static void onDraw(BufferBuilder buffer) {
         if (compilingList != 0) {
-            // Box geometry for a model part; recorded once per list.
+            // Box geometry for a model part; recorded once per list and sent to Rust.
+            VertexFormat format = buffer.getVertexFormat();
+            if (feed != null && format != null && buffer.getVertexCount() > 0 && SENT_LISTS.add(compilingList)) {
+                int bytes = buffer.getVertexCount() * format.getSize();
+                byte[] data = new byte[bytes];
+                java.nio.ByteBuffer src = buffer.getByteBuffer().duplicate();
+                src.position(0);
+                src.get(data, 0, bytes);
+                int n = format.getElementCount();
+                feed.begin(FeedBuffer.TAG_GL_LIST, 24L + 16L * n + 4L + bytes)
+                        .putInt(compilingList).putInt(buffer.getDrawMode()).putInt(buffer.getVertexCount())
+                        .putInt(format.getSize()).putInt(n);
+                for (int i = 0; i < n; i++) {
+                    net.minecraft.client.renderer.vertex.VertexFormatElement e = format.getElement(i);
+                    feed.putInt(e.getUsage().ordinal()).putInt(e.getType().ordinal()).putInt(e.getElementCount()).putInt(format.getOffset(i));
+                }
+                feed.putInt(bytes).putBytes(data);
+            }
             return;
         }
         if (!inEntityPass) {
@@ -73,8 +112,33 @@ public final class EntityCapture {
 
     /** Called at the head of {@code GlStateManager.callList}. */
     public static void onCallList(int list) {
-        if (inEntityPass) {
-            frameListCalls++;
+        if (!inEntityPass || feed == null) {
+            return;
+        }
+        frameListCalls++;
+        if (!recording) {
+            return;
+        }
+        MATRIX.clear();
+        org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_MODELVIEW_MATRIX, MATRIX);
+        COLOR.clear();
+        org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_CURRENT_COLOR, COLOR);
+        int texture = org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL11.GL_TEXTURE_BINDING_2D);
+        feed.begin(FeedBuffer.TAG_LIST_CALL, 8L + 16L * 4 + 6L * 4).putInt(list).putInt(texture);
+        for (int i = 0; i < 16; i++) {
+            feed.putInt(Float.floatToRawIntBits(MATRIX.get(i)));
+        }
+        for (int i = 0; i < 4; i++) {
+            feed.putInt(Float.floatToRawIntBits(COLOR.get(i)));
+        }
+        feed.putInt(Float.floatToRawIntBits(net.minecraft.client.renderer.OpenGlHelper.lastBrightnessX))
+                .putInt(Float.floatToRawIntBits(net.minecraft.client.renderer.OpenGlHelper.lastBrightnessY));
+    }
+
+    /** Marks the start of a frame's entity draws (RenderGlobal.renderEntities head). */
+    static void frameMarker() {
+        if (feed != null) {
+            feed.begin(FeedBuffer.TAG_FRAME, 4).putInt(frames);
         }
     }
 
