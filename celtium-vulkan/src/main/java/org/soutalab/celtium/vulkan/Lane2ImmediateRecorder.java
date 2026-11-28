@@ -3043,6 +3043,54 @@ public final class Lane2ImmediateRecorder {
 
     long batchDiscardedSegments;
 
+    /**
+     * R-111 closed-buffer record attempts: how often a record call reached its Vulkan
+     * write while the frame's command buffer was not recording ({@code frameBufferOpen}
+     * false) - the in-process half of the {@code commandBuffer-recording} VUID family,
+     * whose validation messages carry neither the buffer handle nor the frame id, so the
+     * census could not separate never-begun from already-ended statically. Observation
+     * only, by design: the hooks count and remember the attempt, and the write itself
+     * still happens unconditionally; whether a recording-state guard belongs here is the
+     * Neon window's call, not this instrument's. The span-writer pair counts every named
+     * span, the by-name pair below only the two fixed-stage names the census bursts came
+     * from, and the two entry counters sit on the callers of the cull / HiZ record bodies
+     * (the bodies hold no coordinator and cannot read the frame state). Always on, no
+     * property: the hooks ride the permanent timestamp path and cost a comparison on a
+     * path that only stands when the buffer is closed.
+     */
+    long tsClosedBeginAttempts;
+
+    long tsClosedCloseAttempts;
+
+    long tsClosedCloseCullAttempts;
+
+    long tsClosedCloseHizAttempts;
+
+    long cullClosedAttempts;
+
+    long hizClosedAttempts;
+
+    /** The most recent closed attempt's tuple, overwritten per attempt (no ring). */
+    long tsClosedLastFrame;
+
+    int tsClosedLastSlot;
+
+    String tsClosedLastSite;
+
+    long tsClosedLastEpoch;
+
+    /** The second state tracker's reading at the last attempt: the two can disagree. */
+    boolean tsClosedLastCmdRecording;
+
+    /** Remembers one closed-buffer record attempt's tuple for the R-111 summary keys. */
+    void celtium$noteClosedRecordAttempt(String site) {
+        this.tsClosedLastFrame = this.frame.frameId;
+        this.tsClosedLastSlot = this.frame.frameSlot;
+        this.tsClosedLastSite = site;
+        this.tsClosedLastEpoch = this.recordingEpoch;
+        this.tsClosedLastCmdRecording = this.frame.commandState != null && this.frame.commandState.recording();
+    }
+
 
     /** What a batch pipeline key binds: one record-reading twin's handles, and its family shape. */
     private static final class BatchTwinBinding {
@@ -17143,6 +17191,10 @@ this.frame.frameBufferOpen = false;
             return -1;
         }
         int slot = this.timestampSlots++;
+        if (!this.frame.frameBufferOpen) {
+            this.tsClosedBeginAttempts++;
+            this.celtium$noteClosedRecordAttempt("begin");
+        }
         vkCmdWriteTimestamp(this.frame.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, this.frame.timestampPool,
                 this.frame.celtium$timestampPoolBase() + (slot * 2));
         return slot;
@@ -17153,6 +17205,15 @@ this.frame.frameBufferOpen = false;
     void celtium$closeNamedPassTimestamp(int slot, String name) {
         if (slot < 0) {
             return;
+        }
+        if (!this.frame.frameBufferOpen) {
+            this.tsClosedCloseAttempts++;
+            if ("S1_cull_lightgrid".equals(name)) {
+                this.tsClosedCloseCullAttempts++;
+            } else if ("S3_hiz".equals(name)) {
+                this.tsClosedCloseHizAttempts++;
+            }
+            this.celtium$noteClosedRecordAttempt(name != null ? name : "close");
         }
         vkCmdWriteTimestamp(this.frame.commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, this.frame.timestampPool,
                 this.frame.celtium$timestampPoolBase() + (slot * 2) + 1);

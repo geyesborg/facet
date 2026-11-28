@@ -1689,6 +1689,10 @@ public void setLastFrameReachedQueue(boolean reached) {
         // seats is gone (no barrier-bearing Lane 1 recording exists outside the two spans).
         int slot = this.funnel.celtium$beginNamedPassTimestamp();
         try {
+            if (!this.frameBufferOpen) {
+                this.funnel.hizClosedAttempts++;
+                this.funnel.celtium$noteClosedRecordAttempt("hiz");
+            }
             this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
         } finally {
             this.funnel.celtium$closeNamedPassTimestamp(slot, "S3_hiz");

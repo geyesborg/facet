@@ -280,6 +280,23 @@ final class BackendDiagnostics {
                 + " batchDroppedDraws=" + funnel.batchDroppedDraws
                 + " batchDiscardedSegments=" + funnel.batchDiscardedSegments
                 + " offerRefusals=" + funnel.offerRefusals
+                // R-111: record attempts against a non-recording buffer, counted in-process
+                // because the validation messages name neither the buffer nor the frame.
+                // The total is the span-writer pair only; the entry counters file beside it,
+                // and the last attempt's tuple (frame:slot:site:epoch) is the discrimination
+                // input for never-begun vs already-ended. "none" until the first attempt,
+                // rather than a zero tuple a reader could mistake for frame 0 evidence.
+                + " tsClosedAttempts=" + (funnel.tsClosedBeginAttempts + funnel.tsClosedCloseAttempts)
+                + " tsClosedBegin=" + funnel.tsClosedBeginAttempts
+                + " tsClosedClose=" + funnel.tsClosedCloseAttempts
+                + " tsClosedByName=cull:" + funnel.tsClosedCloseCullAttempts
+                        + ",hiz:" + funnel.tsClosedCloseHizAttempts
+                + " cullClosedAttempts=" + funnel.cullClosedAttempts
+                + " hizClosedAttempts=" + funnel.hizClosedAttempts
+                + " tsClosedLast=" + (funnel.tsClosedLastSite == null ? "none"
+                        : funnel.tsClosedLastFrame + ":" + funnel.tsClosedLastSlot + ":"
+                                + funnel.tsClosedLastSite + ":" + funnel.tsClosedLastEpoch)
+                + " tsClosedLastCmdRecording=" + funnel.tsClosedLastCmdRecording
                 + " frameArenaFallbackGroups=" + frame.submissionStatistics.frameArenaFallbackGroups()
                 + " frameSlots=" + frame.FRAME_SLOTS + " frameSlotReuseWaits=" + frame.scheduler.slotReuseWaits()
                 + " slotPolls=" + frame.scheduler.slotPolls() + " slotPollConfirms=" + frame.scheduler.slotPollConfirms()
