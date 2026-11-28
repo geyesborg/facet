@@ -47,7 +47,10 @@ def main() -> int:
         results.append(check(f"the line carries {field}", field in tick, True))
 
     # It must be inside the handler, after the early return, so it cannot fire when the fixture is disabled.
-    guard = tick.index("if (!enabled || finished")
+    # The guard's finished arm carries the resident-mode exception (leg resident Phase 1): a resident client
+    # must keep ticking after a job finishes so it can accept the next queued job, so `finished` alone no
+    # longer returns there. The disabled arm is unchanged, which is the half this check exists to protect.
+    guard = tick.index("if (!enabled || (finished && !celtium$residentMode)")
     emit = tick.index("CELTIUM_FIXTURE_TICK")
     results.append(check("it is after the enabled guard", guard < emit, True))
 
