@@ -1347,6 +1347,11 @@ public final class VulkanContext {
         return this.queueFamilyIndex;
     }
 
+    /** {@return the matched device's VkPhysicalDeviceType, or -1 before selection} */
+    public int deviceType() {
+        return this.deviceType;
+    }
+
     /** {@return the device's 2D image dimension limit (16384 when it has not been queried)}. */
     public int maxImageDimension2D() {
         return this.maxImageDimension2D > 0 ? this.maxImageDimension2D : 16384;

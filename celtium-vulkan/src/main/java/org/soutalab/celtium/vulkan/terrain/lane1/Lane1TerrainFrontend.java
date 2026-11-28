@@ -105,8 +105,25 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final int MAX_INDIRECT_COMMANDS = 16384;
     private static final long INDIRECT_BYTES = (long) MAX_INDIRECT_COMMANDS * 16L;
     private static final int FRAME_SLOTS = FrameSubmissionScheduler.FRAME_SLOTS;
-    private static final boolean GPU_CULL = Boolean.parseBoolean(System.getProperty("celtium.lane1.gpuCull", "true"));
-    private static final boolean HIZ = Boolean.parseBoolean(System.getProperty("celtium.lane1.hiZ", "true"));
+    /**
+     * K3 retreat (governing plan section 5.4, Gate G2-31): the trigger fired at the
+     * first remeasure on UHD 630 - the S1_cull_lightgrid + S3_hiz non-overlapping
+     * steady sum was about 1.11 ms against the 0.60 ms line - so on integrated GPUs
+     * the GPU cull dispatch and the Hi-Z build default off, and the frame is carried
+     * by the draw stage's CPU visible-set path (the fallback recordCullDispatch
+     * already disarms to when the dispatch cannot arm). An explicit
+     * celtium.lane1.gpuCull / celtium.lane1.hiZ property wins in either direction;
+     * every other device type (and an unreported type) keeps the historical on.
+     */
+    static boolean celtium$gpuFeatureDefault(String explicitValue, int deviceType) {
+        if (explicitValue != null) {
+            return Boolean.parseBoolean(explicitValue);
+        }
+        return deviceType != VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    }
+
+    private final boolean gpuCull;
+    private final boolean hiZ;
     private static final int COMMAND_STRIDE = 16;
     private static final long CULL_COMMAND_BYTES = 6L * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long COUNTER_BYTES = 8L * Integer.BYTES;
@@ -189,7 +206,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     public Lane1TerrainFrontend(VulkanContext context) {
         this.context = context;
-        this.computeQueue = (GPU_CULL || HIZ) && supportsCompute(context);
+        this.gpuCull = celtium$gpuFeatureDefault(System.getProperty("celtium.lane1.gpuCull"),
+                context.deviceType());
+        this.hiZ = celtium$gpuFeatureDefault(System.getProperty("celtium.lane1.hiZ"),
+                context.deviceType());
+        this.computeQueue = (this.gpuCull || this.hiZ) && supportsCompute(context);
         this.axisSpace = new VulkanSlabSpace(context, AXIS_SLAB_BYTES);
         this.generalSpace = new VulkanSlabSpace(context, GENERAL_SLAB_BYTES);
         this.auxSpace = new VulkanSlabSpace(context, AUX_SLAB_BYTES);
@@ -558,7 +579,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private boolean canCull() {
-        return GPU_CULL && computeQueue && context.drawIndirectCountEnabled() && context.multiDrawIndirectEnabled()
+        return this.gpuCull && computeQueue && context.drawIndirectCountEnabled() && context.multiDrawIndirectEnabled()
                 && context.drawIndirectFirstInstanceEnabled()
                 && Integer.compareUnsigned(context.maxDrawIndirectCount(), MAX_SECTIONS) >= 0;
     }
@@ -699,7 +720,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * depth writes. Call once per frame on the acquired scheduler slot.
      */
     public synchronized void recordHiZBuild(VkCommandBuffer commandBuffer, FrameImageTarget target, int frameSlot) {
-        if (!HIZ || !computeQueue || !(target instanceof GllessFrameTarget owned)
+        if (!this.hiZ || !computeQueue || !(target instanceof GllessFrameTarget owned)
                 || owned.width() <= 0 || owned.height() <= 0 || target.depthImage() == VK10.VK_NULL_HANDLE) {
             return;
         }
