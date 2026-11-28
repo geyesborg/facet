@@ -1,4 +1,4 @@
-package org.taumc.celeritas.core;
+package org.soutalab.celtium.core;
 
 import org.soutalab.celtium.glcompat.DisplayListManager;
 import org.soutalab.celtium.vulkan.VulkanModelQuadCapture;
