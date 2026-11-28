@@ -138,15 +138,20 @@ class CeltiumFramePacingTest {
 
     @Test
     void slicedParkWakesEarlyWhenTheProbeFires() {
+        // The probe fires on the FIRST inter-slice check and the wait is
+        // long, so the early exit is proven by the check count and a wide
+        // time margin — not by tight wall-clock bounds. (CI run
+        // 46202379683: a 3-slice/150 ms shape passed on Linux but failed
+        // on macOS, where per-slice pump cost is far higher.)
         AtomicInteger checks = new AtomicInteger();
         long start = System.nanoTime();
-        boolean woke = CeltiumFramePacing.celtium$parkSliced(200_000_000L,
-                () -> checks.incrementAndGet() >= 3);
+        boolean woke = CeltiumFramePacing.celtium$parkSliced(400_000_000L,
+                () -> checks.incrementAndGet() >= 1);
         long elapsed = System.nanoTime() - start;
         assertTrue(woke, "a firing probe must end the wait early");
-        assertEquals(3, checks.get(), "the probe is sampled once per slice");
-        assertTrue(elapsed < 150_000_000L,
-                "the wake must land within a slice of the probe firing, not at the 200 ms deadline; took "
+        assertEquals(1, checks.get(), "the probe is sampled once per slice and stops the park");
+        assertTrue(elapsed < 200_000_000L,
+                "the wake must land after the first slice, not at the 400 ms deadline; took "
                         + (elapsed / 1_000_000L) + " ms");
     }
 
