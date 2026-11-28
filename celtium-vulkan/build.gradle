@@ -149,6 +149,12 @@ dependencies {
     // the test task's unpack step flattens every lwjgl natives jar it finds into
     // org.lwjgl.librarypath. Test-only; nothing ships in the mod jar.
     testRuntimeOnly 'org.lwjgl:lwjgl-opengl:' + lwjglVersion + ':' + lwjglNativesClassifier
+    // Frame pacing (CeltiumFramePacingTest): merely linking the pacing class resolves the SDL
+    // binding it sleeps through, which is compileOnly above - the same test-scope shape as the
+    // shaderc and opengl bindings, natives included so the binding's initialiser finds its
+    // library. Test-only; nothing ships in the mod jar.
+    testImplementation 'org.lwjgl:lwjgl-sdl'
+    testRuntimeOnly 'org.lwjgl:lwjgl-sdl:' + lwjglVersion + ':' + lwjglNativesClassifier
     testImplementation 'com.google.code.gson:gson:2.10.1'
     testImplementation 'org.anarres:jcpp:1.4.14'
     testImplementation 'org.antlr:antlr4-runtime:4.13.2'
