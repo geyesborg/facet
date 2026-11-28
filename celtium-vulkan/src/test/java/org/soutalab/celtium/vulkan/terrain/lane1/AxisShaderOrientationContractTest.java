@@ -44,8 +44,10 @@ class AxisShaderOrientationContractTest {
                 "shaderc must be available in test runtime: " + ModShaderCompiler.unavailableReason());
         byte[] words = ModShaderCompiler.compile(Lane1Shaders.AXIS_VERTEX, true);
         assertTrue(words != null && words.length > 4, "the axis vertex shader compiles");
-        assertEquals(0x07, words[0] & 0xFF, "SPIR-V magic, first byte");
-        assertEquals(0x23, words[2] & 0xFF, "SPIR-V magic, third byte");
+        // Read the first word the way the frontend's own words() conversion does.
+        int magic = java.nio.ByteBuffer.wrap(words)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(0);
+        assertEquals(0x07230203, magic, "the compiled module carries the SPIR-V magic word");
     }
 
     @Test

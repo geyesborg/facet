@@ -156,9 +156,16 @@ public final class SectionMesher {
             long value = 0L;
             if (s >= 0 && s < WORDS) {
                 value = src[s] >>> bitShift;
-                if (bitShift != 0 && s + 1 < WORDS) {
-                    value |= src[s + 1] << (64 - bitShift);
-                }
+            }
+            // The carry word is guarded independently: at the low end of a negative
+            // shift the primary source word is one past the board (s == -1) while the
+            // carry source src[0] is in range. Nesting this term inside the primary
+            // guard dropped it, which read the bottom layer's DOWN neighbours as
+            // unoccluded and leaked its faces (caught by the D11-a A-4 buried-section
+            // contract; the bitShift != 0 condition stays - a long shift by 64 would
+            // alias to a shift by 0, not to zero).
+            if (bitShift != 0 && s + 1 >= 0 && s + 1 < WORDS) {
+                value |= src[s + 1] << (64 - bitShift);
             }
             dst[w] = value;
         }
