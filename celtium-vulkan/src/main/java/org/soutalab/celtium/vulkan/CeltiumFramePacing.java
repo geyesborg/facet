@@ -7,8 +7,12 @@ import org.lwjgl.sdl.SDLVideo;
  * The GL-less frame cap, applied at the point the game's own limiter used to sleep.
  * <p>
  * With VSync off the present mode is MAILBOX and the delivered rate is whatever a frame costs, so the interval jitters
- * with it - read as stutter at any average rate. VSync on (FIFO) already blocks in the presentation engine, so this cap
- * stands down there: sleeping on top of FIFO would only add a refresh interval of latency.
+ * with it - read as stutter at any average rate. VSync on (FIFO) already blocks in the presentation engine, so the
+ * regular pacing stands down there: sleeping on top of FIFO would only add a refresh interval of latency. The one
+ * exception is an engaged idle cap below the display's refresh rate (FP-2, ruling 4.3): FIFO delivers the refresh
+ * rate, never anything slower, so a cap the player explicitly asked for - an unfocused window held to 10-30 fps -
+ * would never bind at all unless this class sleeps toward it. Under FIFO the class therefore sleeps only toward
+ * an engaged cap that is slower than the refresh rate, and toward nothing else.
  * <p>
  * The call site matters. It used to run at the top of the present, i.e. before the frame was handed to the compositor,
  * which pushed every frame back by the sleep. The call runs right after {@code updateDisplay} inside the game loop -
@@ -29,9 +33,15 @@ import org.lwjgl.sdl.SDLVideo;
  * {@code min(player target, cap)}, so the cap can only ever slow a run, never speed one up, and input restores the
  * full rate on the next frame because the cap is recomputed from the last-input timestamp on every call. It is
  * <b>off unless the player turns it on</b> in the video settings: the headless fixture has neither focus nor input,
- * so a default-on cap would silently cap every validation and KPI leg. Under FIFO this class still does not sleep,
- * so the cap adds nothing there either. When the option is on, one {@code CELTIUM_IDLE_CAP} line is printed and the
- * validation report carries the state as its {@code idleCap} property, so a leg always names whether it ran capped.
+ * so a default-on cap would silently cap every validation and KPI leg. When the option is on, one
+ * {@code CELTIUM_IDLE_CAP} line is printed and the validation report carries the state as its {@code idleCap}
+ * property, so a leg always names whether it ran capped.
+ * <p>
+ * No wait is one long park (FP-3): a wait is slept in slices of at most {@link #MAX_PARK_SLICE_NANOS}, and a
+ * cap-driven wait carries a wake probe - focus regained for the unfocused branch, fresh input for the idle
+ * branch - that is re-checked between slices, so the return the cap was waiting out ends the sleep within one
+ * slice instead of at the end of a 100 ms park. A wake drops the pacing schedule, and the next call re-anchors
+ * against the live state.
  */
 public final class CeltiumFramePacing {
     private static final boolean ENABLED = !"false".equalsIgnoreCase(
@@ -54,10 +64,26 @@ public final class CeltiumFramePacing {
     private static boolean inputWatchFailed;
     private static volatile long lastInputNanos;
 
+    /**
+     * The longest single park inside one pace wait (FP-3): longer waits are slept in slices of at most
+     * this, so a wake probe armed for the wait is re-checked at least this often.
+     */
+    static final long MAX_PARK_SLICE_NANOS = 16_000_000L;
+
+    /** A return signal sampled between the slices of one wait; see {@link #celtium$parkSliced}. */
+    interface WakeProbe {
+        /** {@return whether the wait should end now, ahead of its deadline} */
+        boolean wakeRequested();
+    }
+
     private CeltiumFramePacing() {
     }
 
-    /** Tells the cap that the presentation engine paces the loop, so it must not sleep as well. */
+    /**
+     * Tells the cap that the presentation engine paces the loop. The regular pacing then stands down -
+     * FIFO already delivers the refresh rate - but an engaged idle cap slower than that rate still
+     * sleeps here (FP-2), because the presentation engine cannot deliver slower than refresh on its own.
+     */
     public static void setFifoPacing(boolean fifo) {
         fifoPacing = fifo;
     }
@@ -160,23 +186,89 @@ public final class CeltiumFramePacing {
      * only while an idle cap is engaged, and otherwise leaves the loop exactly as unpaced as the game left it.
      */
     public static void pace(int targetFps) {
-        if (!ENABLED || fifoPacing) {
+        if (!ENABLED) {
             return;
         }
-        if (idleCapEnabled) {
-            int cap = activeCapFps();
-            if (cap > 0) {
-                // min(player target, cap); a target of 0 asks for the refresh interval, which the cap
-                // replaces outright - it is a ceiling, and the refresh rate is above any sane cap. A negative
-                // target (the "max" limit) is no target at all, so the cap becomes the target outright.
-                targetFps = targetFps > 0 ? Math.min(targetFps, cap) : cap;
-            }
+        celtium$paceWithCap(targetFps, idleCapEnabled ? activeCapFps() : 0);
+    }
+
+    /**
+     * The pacing decision with the idle cap already evaluated, split from {@link #pace(int)} so the
+     * contract tests can drive the decision without an SDL window: {@code capFps} is the cap
+     * {@link #activeCapFps()} returned for this frame, or 0 when no cap applies.
+     * <p>
+     * The FIFO normalization (ruling 4.3) lives here: while the presentation engine paces the loop
+     * (FIFO), the wait is 0 - the WSI owns the rate - unless an engaged cap is the binding target
+     * and is slower than the display's refresh rate (FP-2). A cap that merely sits above a slower
+     * player target binds nothing and changes nothing under FIFO, exactly as without the cap.
+     */
+    static void celtium$paceWithCap(int targetFps, int capFps) {
+        boolean capDrives = false;
+        if (capFps > 0) {
+            // min(player target, cap); a target of 0 asks for the refresh interval, which the cap
+            // replaces outright - it is a ceiling, and the refresh rate is above any sane cap. A negative
+            // target (the "max" limit) is no target at all, so the cap becomes the target outright.
+            targetFps = targetFps > 0 ? Math.min(targetFps, capFps) : capFps;
+            capDrives = targetFps == capFps;
         }
-        if (targetFps < 0) {
+        if (fifoPacing) {
+            if (!capDrives || !celtium$capBindsUnderFifo(capFps, refreshIntervalNanos())) {
+                return;
+            }
+        } else if (targetFps < 0) {
             // No player target and no idle cap engaged: no sleep, and the schedule below is left untouched,
             // so a cap that engages later starts from the same clean state a first capped frame has always had.
             return;
         }
+        long interval;
+        if (targetFps > 0) {
+            if (targetFps != cachedTargetFps) {
+                cachedTargetFps = targetFps;
+                cachedTargetIntervalNanos = 1_000_000_000L / targetFps;
+            }
+            interval = cachedTargetIntervalNanos;
+        } else {
+            interval = refreshIntervalNanos();
+        }
+        long now = System.nanoTime();
+        if (nextFrameNanos == 0L || now - nextFrameNanos > interval * 4L) {
+            nextFrameNanos = now + interval;
+            return;
+        }
+        long wait = nextFrameNanos - now;
+        if (wait > 0L) {
+            WakeProbe probe = capDrives ? celtium$capWakeProbe() : null;
+            if (celtium$parkSliced(wait, probe)) {
+                // FP-3: the return the slices were watching for arrived mid-wait. The schedule was
+                // anchored to a cap that no longer applies; drop it, so the next call re-anchors
+                // against the live state instead of sleeping out the cap's remainder first.
+                nextFrameNanos = 0L;
+                return;
+            }
+        }
+        // Catch up rather than carry the overshoot: a coarse timer (Windows sleeps in ticks) can return late, and
+        // adding the interval to a target that is already in the past leaves every later frame late too, which is what
+        // makes a capped run burst to recover the lag instead of holding the rate.
+        now = System.nanoTime();
+        if (now > nextFrameNanos) {
+            nextFrameNanos = now + interval;
+        } else {
+            nextFrameNanos += interval;
+        }
+    }
+
+    /**
+     * {@return whether an engaged idle cap must still bind while the presentation engine paces the
+     * loop} (FP-2): only a cap slower than the display's refresh rate binds, because FIFO already
+     * delivers the refresh rate itself - a cap at or above it is satisfied by the WSI doing nothing.
+     * Pure, so the boundary is the one the contract tests pin.
+     */
+    static boolean celtium$capBindsUnderFifo(int capFps, long refreshIntervalNanos) {
+        return capFps > 0 && 1_000_000_000L / capFps > refreshIntervalNanos;
+    }
+
+    /** {@return the display's refresh interval}, queried once; the 60 Hz default stands when SDL has no answer. */
+    private static long refreshIntervalNanos() {
         if (!refreshQueried) {
             refreshQueried = true;
             try {
@@ -188,33 +280,72 @@ public final class CeltiumFramePacing {
                 // No SDL display query here: the 60 Hz default applies.
             }
         }
-        long interval;
-        if (targetFps > 0) {
-            if (targetFps != cachedTargetFps) {
-                cachedTargetFps = targetFps;
-                cachedTargetIntervalNanos = 1_000_000_000L / targetFps;
+        return intervalNanos;
+    }
+
+    /**
+     * Builds the wake probe for one cap-driven wait (FP-3). Which branch engaged the cap decides
+     * what "returned" means: the unfocused branch wakes when the window takes focus back, the idle
+     * branch when input arrives - its timestamp was stale by the delay when the cap engaged, so any
+     * change is the return. The branch is read once, at the wait's start.
+     */
+    private static WakeProbe celtium$capWakeProbe() {
+        if (windowUnfocused()) {
+            return () -> !windowUnfocused();
+        }
+        long inputAtStart = lastInputNanos;
+        return () -> lastInputNanos != inputAtStart;
+    }
+
+    /**
+     * Sleeps out {@code waitNanos} in slices of at most {@link #MAX_PARK_SLICE_NANOS} (FP-3). Between
+     * slices the SDL event queue is pumped - the input watch fires from the pump, so a returning
+     * keystroke lands in {@link #lastInputNanos} here rather than at the next frame - and
+     * {@code probe} is sampled.
+     *
+     * @return whether the probe ended the wait early; a null probe sleeps the wait out in full
+     */
+    static boolean celtium$parkSliced(long waitNanos, WakeProbe probe) {
+        long deadline = System.nanoTime() + waitNanos;
+        while (true) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0L) {
+                return false;
             }
-            interval = cachedTargetIntervalNanos;
-        } else {
-            interval = intervalNanos;
+            java.util.concurrent.locks.LockSupport.parkNanos(Math.min(remaining, MAX_PARK_SLICE_NANOS));
+            if (Thread.currentThread().isInterrupted()) {
+                return false;
+            }
+            if (probe == null) {
+                continue;
+            }
+            try {
+                org.lwjgl.sdl.SDLEvents.SDL_PumpEvents();
+            } catch (RuntimeException | LinkageError ignored) {
+                // No SDL event queue on this build: the probe's direct reads still apply.
+            }
+            if (probe.wakeRequested()) {
+                return true;
+            }
         }
-        long now = System.nanoTime();
-        if (nextFrameNanos == 0L || now - nextFrameNanos > interval * 4L) {
-            nextFrameNanos = now + interval;
-            return;
-        }
-        long wait = nextFrameNanos - now;
-        if (wait > 0L) {
-            java.util.concurrent.locks.LockSupport.parkNanos(wait);
-        }
-        // Catch up rather than carry the overshoot: a coarse timer (Windows sleeps in ticks) can return late, and
-        // adding the interval to a target that is already in the past leaves every later frame late too, which is what
-        // makes a capped run burst to recover the lag instead of holding the rate.
-        now = System.nanoTime();
-        if (now > nextFrameNanos) {
-            nextFrameNanos = now + interval;
-        } else {
-            nextFrameNanos += interval;
-        }
+    }
+
+    /**
+     * Test seam: restores the pacing schedule and the pushed configuration to their initial state,
+     * with the refresh interval pinned to the 60 Hz default, so a contract test's calls start from
+     * the same clean state a first frame has. Production code never calls this.
+     */
+    static void celtium$resetForTest() {
+        intervalNanos = 1_000_000_000L / 60L;
+        refreshQueried = true;
+        nextFrameNanos = 0L;
+        cachedTargetFps = Integer.MIN_VALUE;
+        cachedTargetIntervalNanos = 0L;
+        fifoPacing = false;
+        idleCapEnabled = false;
+        idleCapUnfocusedFps = 0;
+        idleCapIdleFps = 0;
+        idleCapDelayNanos = 0L;
+        lastInputNanos = 0L;
     }
 }
