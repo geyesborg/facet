@@ -416,22 +416,30 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final boolean[] CANONICAL_FLIP_V = {true, false, true, true, true, true};
     /** Corner positions are exact in FaceBakery output; this only absorbs float noise. */
     private static final float CANONICAL_POSITION_EPSILON = 1e-4f;
+    /**
+     * The UV tolerance fixed by the Neon A-1 orientation ruling (2026-11-29, section
+     * 3.2): twice FaceBakery's corner pull-in ({@code FaceBakery.storeVertexData}
+     * interpolates each corner's UV 0.1% toward the opposite corner - a deviation of at
+     * most 0.001 in sprite-normalised units, which alone already exceeded the pre-D11-a
+     * check's flat 1e-4 tolerance on every vanilla face) plus float32 atlas rounding
+     * (&lt; 1e-5), and still below a one-texel defect even on a 256px sprite
+     * (1/256 &asymp; 0.0039), so partial rectangles keep escaping to the general pool.
+     */
+    private static final float CANONICAL_EPSILON = 2e-3f;
 
     /**
      * Whether the quad is its facing's canonical full-sprite face: every corner on the
      * face plane at a unit-cube corner, and the corner's sprite-local UV equal to the
-     * standard assignment for that corner (see {@link #CANONICAL_FLIP_U}). The tolerance
-     * is half a texel of atlas shrink plus FaceBakery's own corner pull-in
-     * ({@code FaceBakery.storeVertexData} interpolates each corner's UV 0.1% toward the
-     * opposite corner - 0.001 in sprite-normalised units, which alone already exceeded
-     * the pre-D11-a check's flat 1e-4 tolerance on every vanilla face) - and stays well
-     * below the one-texel inset of the smallest partial rectangle this check must keep
-     * rejecting. A quad with no usable UV element counts as canonical (there is no
-     * partial UV to lose); a quad whose declared sprite is missing or degenerate does
-     * not (its UVs cannot be trusted to the cell path), and neither does a quad whose
-     * corner positions cannot be read (the correspondence cannot be verified).
+     * standard assignment for that corner (see {@link #CANONICAL_FLIP_U}) within
+     * {@link #CANONICAL_EPSILON}. The consumer side applies the matching per-face flip
+     * as a pure function of (axis, negativeFacing) - the classification and the shader
+     * are the two halves of one contract (Neon A-1 orientation ruling, 2026-11-29). A
+     * quad with no usable UV element counts as canonical (there is no partial UV to
+     * lose); a quad whose declared sprite is missing or degenerate does not (its UVs
+     * cannot be trusted to the cell path), and neither does a quad whose corner
+     * positions cannot be read (the correspondence cannot be verified).
      */
-    private static boolean hasCanonicalFullSpriteUv(BakedQuad quad, int dir) {
+    static boolean hasCanonicalFullSpriteUv(BakedQuad quad, int dir) {
         TextureAtlasSprite sprite = quad.getSprite();
         if (sprite == null) {
             return false;
@@ -453,8 +461,6 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
         float plane = TerrainDirs.NEGATIVE[dir] ? 0.0f : 1.0f;
-        float epsU = (sprite.getIconWidth() > 0 ? 0.5f / sprite.getIconWidth() : 0.03125f) + 0.002f;
-        float epsV = (sprite.getIconHeight() > 0 ? 0.5f / sprite.getIconHeight() : 0.03125f) + 0.002f;
         boolean[][] seen = new boolean[2][2];
         for (int c = 0; c < 4; c++) {
             if (Math.abs(pos[c * 3 + axis] - plane) > CANONICAL_POSITION_EPSILON) {
@@ -472,7 +478,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             float expectedV = CANONICAL_FLIP_V[dir] ? 1 - b : b;
             float localU = (uv[c * 2] - sprite.getMinU()) / du;
             float localV = (uv[c * 2 + 1] - sprite.getMinV()) / dv;
-            if (Math.abs(localU - expectedU) > epsU || Math.abs(localV - expectedV) > epsV) {
+            if (Math.abs(localU - expectedU) > CANONICAL_EPSILON
+                    || Math.abs(localV - expectedV) > CANONICAL_EPSILON) {
                 return false;
             }
         }

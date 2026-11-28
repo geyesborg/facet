@@ -14,8 +14,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Contracts for the D8-b instrument wiring (G2-30's added instruments and the G2-09 /
  * G2-31 readouts): the st* brackets sit on the terrain driver's real boundaries, the
- * setup-statistics line exists, every recorded pipeline barrier is counted, and the
- * K3 barrier span is registered at both of its seats. The seats live inside device-bound
+ * setup-statistics line exists (with the D11-a slab segment), every recorded pipeline
+ * barrier is counted, and the K3 spans are registered as two non-overlapping single
+ * spans since D11-a - S1_cull_lightgrid at the cull seat, S3_hiz at the HiZ seat, the
+ * outer lane1_barriers nest gone from both. The seats live inside device-bound
  * recording methods, so the wiring is pinned by source contracts in the shape
  * {@code DrawpathTerrainHealthContractTest} established.
  */
@@ -113,15 +115,31 @@ class Lane1SetupInstrumentsContractTest {
     }
 
     @Test
-    void barrierSpanIsRegisteredAtBothSeats() throws IOException {
-        // K3's third term: the cull seat and the HiZ seat each file one span under the
-        // shared name, and the readback sums a name's slots into the frame total.
-        assertEquals(1, count(read(ADAPTER), "\"lane1_barriers\""),
-                "the cull seat registers the barrier span once");
-        assertEquals(1, count(read(COORDINATOR), "\"lane1_barriers\""),
-                "the HiZ seat registers the barrier span once");
+    void k3SpansAreRegisteredWithoutTheBarrierNest() throws IOException {
+        // D11-a shape: S1 and S3 file as non-overlapping spans under their own names;
+        // the outer lane1_barriers nest that contained (and double-counted) them is gone.
+        assertEquals(1, count(read(ADAPTER), "\"S1_cull_lightgrid\""),
+                "the cull pass files under its own name as a standalone span");
+        assertEquals(1, count(read(COORDINATOR), "\"S3_hiz\""),
+                "the HiZ build files under its own name as a standalone span");
+        assertEquals(0, count(read(ADAPTER), "\"lane1_barriers\""),
+                "the barrier nest is gone from the cull seat");
+        assertEquals(0, count(read(COORDINATOR), "\"lane1_barriers\""),
+                "the barrier nest is gone from the HiZ seat");
         String frontend = read(FRONTEND);
         assertEquals(3, count(frontend, "BackendCallCounters.noteBarrier()"),
                 "the frontend counts its two cull barriers and the image-barrier helper");
+    }
+
+    @Test
+    void setupStatsLineCarriesTheSlabSegment() throws IOException {
+        String driver = read(DRIVER);
+        assertTrue(driver.contains("celtium$lane1SlabSummary()"),
+                "the driver appends the backend's slab segment to the drained line");
+        String frontend = read(FRONTEND);
+        for (String key : new String[]{"resident=", "axisUsedMB=", "generalUsedMB=",
+                "auxUsedMB=", "refusedAxis=", "refusedGeneral=", "refusedAux=", "refusedCap="}) {
+            assertTrue(frontend.contains(key), "the slab segment carries " + key);
+        }
     }
 }

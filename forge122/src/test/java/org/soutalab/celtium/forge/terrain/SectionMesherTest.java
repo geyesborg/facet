@@ -47,6 +47,8 @@ class SectionMesherTest {
             int quadTexture = 0;
             boolean[] generalFaces = new boolean[6];
             int[] quadUvs = null;
+            /** Per-quad cull facing (TerrainDirs index), parallel to quads; null = all -1. */
+            int[] quadCullFaces = null;
         }
 
         final Row[] rows = new Row[16];
@@ -167,6 +169,8 @@ class SectionMesherTest {
             int[] uvs = rows[state].quadUvs != null ? rows[state].quadUvs
                     : GeneralQuad.FULL_SPRITE_UV_PACKED;
             System.arraycopy(uvs, 0, out.uvPacked, 0, 4);
+            out.cullFace = rows[state].quadCullFaces != null
+                    ? rows[state].quadCullFaces[quadIndex] : -1;
         }
     }
 

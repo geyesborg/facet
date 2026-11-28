@@ -192,7 +192,22 @@ public final class Lane1Shaders {
                 float cellU = float(q.z & 255u);
                 float cellV = float((q.z >> 8) & 255u);
                 fragCell = vec2(cellU, cellV);
-                fragLocalUv = corner * vec2(float(extentU), float(extentV));
+                // Canonical UV orientation contract (Neon A-1 orientation ruling, 2026-11-29):
+                // PackedAxisQuad's canonical UV is vanilla FaceBakery's per-face standard
+                // assignment, and the (flipU, flipV) conversion is a consumer-side pure
+                // function of (axis, negativeFacing): DOWN (a, 1-b), UP (a, b),
+                // NORTH (1-a, 1-b), SOUTH (a, 1-b), WEST (a, 1-b), EAST (1-a, 1-b), where
+                // (a, b) is the geometric corner after the winding correction above (the
+                // correction moves position and UV together, so the UV value at each
+                // geometric corner is unchanged by it). uvCorner stays in {0, 1}^2, so
+                // greedy-merged quads tile per cell through the fragment stage's fract()
+                // exactly like single quads. Every future PackedAxisQuad consumer (the
+                // pack terrain transformer, a fixed-IA path) shares this same rule.
+                bool flipU = (axis == 0u && !negativeFacing) || (axis == 2u && negativeFacing);
+                bool flipV = (axis != 1u) || negativeFacing;
+                vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
+                                     flipV ? (1.0 - corner.y) : corner.y);
+                fragLocalUv = uvCorner * vec2(float(extentU), float(extentV));
                 float shade = float((q.z >> 24) & 255u) / 255.0;
                 vec3 tint = ((q.w & (1u << 24)) != 0u)
                         ? vec3(float(q.w & 255u), float((q.w >> 8) & 255u), float((q.w >> 16) & 255u)) / 255.0
