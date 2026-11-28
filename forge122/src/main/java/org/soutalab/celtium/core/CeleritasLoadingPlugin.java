@@ -1,8 +1,7 @@
-package org.taumc.celeritas.core;
+package org.soutalab.celtium.core;
 
 import net.minecraftforge.fml.relauncher.IFMLLoadingPlugin;
 import org.jetbrains.annotations.Nullable;
-import org.soutalab.celtium.core.CeltiumMixinErrorHandler;
 import zone.rong.mixinbooter.IEarlyMixinLoader;
 
 import java.util.Collections;
