@@ -6,6 +6,8 @@ import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.util.EnumFacing;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -172,5 +174,38 @@ class ForgeBlockFaceDataCanonicalUvTest {
                 {0.999f, 0.999f}, {0.999f, 0.001f}, {0.001f, 0.001f}, {0.001f, 0.999f}};
         assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
                 quad(sprite, TerrainDirs.SOUTH, halfTurn), TerrainDirs.SOUTH));
+    }
+
+    @Test
+    void threeQuarterTurnRotationEscapesToGeneral() {
+        TextureAtlasSprite sprite = sprite();
+        // The standard assignment rotated 270 degrees: each corner's (u, v) mapped by
+        // (u, v) -> (1 - v, u). Added by name under the D11-a conformance audit's
+        // finding low-1 - the 90- and 180-degree pins alone left this rotation unnamed
+        // even though the classifier's per-corner check rejects it by the same path.
+        float[][] threeQuarterTurn = {
+                {0.999f, 0.001f}, {0.001f, 0.001f}, {0.001f, 0.999f}, {0.999f, 0.999f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, threeQuarterTurn), TerrainDirs.SOUTH),
+                "a 270-degree rotated assignment escapes to the general pool");
+    }
+
+    @Test
+    void multiQuadFaceEscapesToGeneralAtTheFillRowGate() {
+        TextureAtlasSprite sprite = sprite();
+        // The routing invariant's fourth category (UV ruling section 5.3): the gate
+        // fillRow applies per face. One canonical quad routes to the axis path...
+        BakedQuad canonical = quad(sprite, TerrainDirs.SOUTH, FULL_LOCALS);
+        assertTrue(ForgeBlockFaceData.faceRoutesToAxis(
+                List.of(canonical), TerrainDirs.SOUTH),
+                "a single canonical quad face stays on the axis path");
+        // ...but a face baked as two quads escapes unconditionally, even when every
+        // quad is individually canonical - the packed axis form holds one face.
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxis(
+                List.of(canonical, canonical), TerrainDirs.SOUTH),
+                "a two-quad face escapes to the general pool");
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxis(
+                List.of(), TerrainDirs.SOUTH),
+                "an empty face routes nowhere");
     }
 }

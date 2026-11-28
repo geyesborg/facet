@@ -40,6 +40,9 @@ public final class WorldSectionSnapshot {
     private final int[] tintRgb = new int[VOLUME];
     private final boolean[] neighborBrightness = new boolean[VOLUME];
 
+    /** Set when a fill wrote a non-zero fluid; only then does the next fill clear {@code fluids}. */
+    private boolean fluidsWritten;
+
     public static int index(int x, int y, int z) {
         return x + SIZE * (z + SIZE * y);
     }
@@ -49,17 +52,23 @@ public final class WorldSectionSnapshot {
         return x >= 1 && x <= INNER && y >= 1 && y <= INNER && z >= 1 && z <= INNER;
     }
 
-    /** Begins a fill for a new section: records the coordinates and clears every array. */
+    /**
+     * Begins a fill for a new section: records the coordinates. The cell arrays are not
+     * pre-cleared (D11-b P1-4): the scanner's cell loop overwrites every one of the
+     * 5,832 cells of {@code states}, {@code blockLight}, {@code skyLight}, {@code tintRgb}
+     * and {@code neighborBrightness} on every fill, so clearing them first was 34,992
+     * wasted element writes per section. The one partial-write array is {@code fluids} -
+     * the scanner writes only the cells that hold a logged fluid - so it is cleared
+     * here, but only when the previous fill actually wrote a fluid into it.
+     */
     public void fill(int sectionX, int sectionY, int sectionZ) {
         this.sectionX = sectionX;
         this.sectionY = sectionY;
         this.sectionZ = sectionZ;
-        Arrays.fill(states, 0);
-        Arrays.fill(fluids, 0);
-        Arrays.fill(blockLight, (byte) 0);
-        Arrays.fill(skyLight, (byte) 0);
-        Arrays.fill(tintRgb, NO_TINT);
-        Arrays.fill(neighborBrightness, false);
+        if (fluidsWritten) {
+            Arrays.fill(fluids, 0);
+            fluidsWritten = false;
+        }
     }
 
     public int sectionX() {
@@ -83,6 +92,9 @@ public final class WorldSectionSnapshot {
 
     public void setFluid(int index, int fluidState) {
         fluids[index] = fluidState;
+        if (fluidState != 0) {
+            fluidsWritten = true;
+        }
     }
 
     public int stateAt(int index) {

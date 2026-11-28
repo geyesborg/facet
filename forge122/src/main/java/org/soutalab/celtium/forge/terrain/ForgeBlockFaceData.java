@@ -90,6 +90,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] faceCell;          // [state * 6 + dir]
     private final boolean[] faceTint;      // [state * 6 + dir]
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
+    private final boolean[] usesTint;      // per state, precomputed at build (D11-b P1-2)
+    private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
     private final int[] generalOffset;     // per state, into the quad pool
     private final int[] generalCount;
     private final float[] quadPositions;   // pool: 12 floats per quad
@@ -113,6 +115,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.faceCell = tables.faceCell;
         this.faceTint = tables.faceTint;
         this.faceGeneral = tables.faceGeneral;
+        this.usesTint = tables.usesTint;
+        this.neighborBrightness = tables.neighborBrightness;
         this.generalOffset = tables.generalOffset;
         this.generalCount = tables.generalCount;
         this.quadPositions = tables.quadPositions;
@@ -170,6 +174,27 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.quadCullFaces = new byte[cullFaces.size()];
         for (int i = 0; i < cullFaces.size(); i++) {
             tables.quadCullFaces[i] = cullFaces.get(i);
+        }
+        // D11-b P1-2: the scanner's two per-cell questions are answered once here, so the
+        // 5,832-cell loop reads flat arrays instead of re-scanning the six face rows and
+        // the general pool per cell (stateUsesTint) or making a virtual call per cell
+        // (IBlockState.useNeighborBrightness). The tint answer is exactly the old
+        // stateUsesTint scan over the finished rows; the brightness answer is the state's
+        // own, sampled once - the scanner asked it per cell and got the same value.
+        for (int id = 0; id < tables.size; id++) {
+            IBlockState state = states.get(id);
+            if (state == null) {
+                continue;
+            }
+            tables.neighborBrightness[id] = state.useNeighborBrightness();
+            boolean tint = false;
+            for (int dir = 0; dir < TerrainDirs.COUNT && !tint; dir++) {
+                tint = tables.faceTint[id * 6 + dir];
+            }
+            for (int q = 0; q < tables.generalCount[id] && !tint; q++) {
+                tint = tables.quadMeta[(tables.generalOffset[id] + q) * 3 + 2] != 0;
+            }
+            tables.usesTint[id] = tint;
         }
         return new ForgeBlockFaceData(sprites, tables);
     }
@@ -289,7 +314,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 if (quads.isEmpty()) {
                     continue;
                 }
-                if (quads.size() == 1 && hasCanonicalFullSpriteUv(quads.get(0), dir)) {
+                if (faceRoutesToAxis(quads, dir)) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
@@ -426,6 +451,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * (1/256 &asymp; 0.0039), so partial rectangles keep escaping to the general pool.
      */
     private static final float CANONICAL_EPSILON = 2e-3f;
+
+    /**
+     * The fillRow routing gate of the UV ruling's section 5.3 invariant: a face reaches
+     * the packed axis path only when it consists of exactly one quad and that quad is a
+     * canonical full-sprite face. A face with several quads - even individually canonical
+     * ones - always escapes to the general pool. Package-private so the routing contract
+     * test pins the gate itself, not just the classifier behind it (D11-a conformance
+     * audit, finding low-1: the multi-quad category had no test pin).
+     */
+    static boolean faceRoutesToAxis(List<BakedQuad> quads, int dir) {
+        return quads.size() == 1 && hasCanonicalFullSpriteUv(quads.get(0), dir);
+    }
 
     /**
      * Whether the quad is its facing's canonical full-sprite face: every corner on the
@@ -891,20 +928,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /** Whether any face or general quad of the state takes a tint (the scanner resolves colours only then). */
     public boolean stateUsesTint(int state) {
-        if (state < 0 || state >= stateCount) {
-            return false;
-        }
-        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
-            if (faceTint[state * 6 + dir]) {
-                return true;
-            }
-        }
-        for (int q = 0; q < generalCount[state]; q++) {
-            if (quadMeta[(generalOffset[state] + q) * 3 + 2] != 0) {
-                return true;
-            }
-        }
-        return false;
+        return state >= 0 && state < stateCount && usesTint[state];
+    }
+
+    /** Whether the state samples its render light from its neighbours (precomputed at build, D11-b P1-2). */
+    public boolean stateUseNeighborBrightness(int state) {
+        return state >= 0 && state < stateCount && neighborBrightness[state];
     }
 
     public int stateCount() {
@@ -926,6 +955,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int[] faceCell;
         boolean[] faceTint;
         boolean[] faceGeneral;
+        boolean[] usesTint;
+        boolean[] neighborBrightness;
         int[] generalOffset;
         int[] generalCount;
         float[] quadPositions;
@@ -947,6 +978,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             faceCell = new int[size * 6];
             faceTint = new boolean[size * 6];
             faceGeneral = new boolean[size * 6];
+            usesTint = new boolean[size];
+            neighborBrightness = new boolean[size];
             generalOffset = new int[size];
             generalCount = new int[size];
         }
