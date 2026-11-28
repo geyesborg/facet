@@ -410,6 +410,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // outside the S1 / S3 spans, so the shared outer name is gone.
             int cullSlot = this.funnel.celtium$beginNamedPassTimestamp();
             try {
+                if (!this.frameCoordinator.frameBufferOpen) {
+                    this.funnel.cullClosedAttempts++;
+                    this.funnel.celtium$noteClosedRecordAttempt("cull");
+                }
                 frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
             } finally {
                 this.funnel.celtium$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
