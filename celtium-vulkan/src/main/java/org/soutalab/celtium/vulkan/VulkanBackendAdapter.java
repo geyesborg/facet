@@ -285,6 +285,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     }
 
 
+    /** The SETUP_STATS line's slab segment; empty until the frontend starts. */
+    @Override
+    public String celtium$lane1SlabSummary() {
+        return this.lane1 == null ? "" : this.lane1.slabSummary();
+    }
+
     /** Lane 1 store/draw counters for the F3 panel and status reports; never starts the frontend. */
     public String celtium$lane1DiagnosticsSummary() {
         String base = this.lane1 == null ? "lane1 sections=0 (not started)" : this.lane1.diagnosticsSummary();
@@ -397,19 +403,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // consume (the CPU visible-set scan is the fallback the frontend keeps when the
             // dispatch does not arm). Bracketed by the stage's G0 timestamp pair (G2-30).
             this.lane1CullDispatchedFrame = this.frameCoordinator.frameId;
-            // K3's barrier term (G2-31): the frontend's barrier-bearing recording under one
-            // name - this seat's cull preparation and the HiZ seat's transitions file spans
-            // under the same name, and the readback sums a name's slots into its frame total.
-            int barrierSlot = this.funnel.celtium$beginNamedPassTimestamp();
+            // K3's terms (G2-31, D11-a shape): the cull preparation files as its own
+            // non-overlapping span. The pre-D11-a outer lane1_barriers span nested around
+            // this seat (and around the HiZ seat) double-counted the same recording in the
+            // frame budget's terrain column; no barrier-bearing Lane 1 recording exists
+            // outside the S1 / S3 spans, so the shared outer name is gone.
+            int cullSlot = this.funnel.celtium$beginNamedPassTimestamp();
             try {
-                int cullSlot = this.funnel.celtium$beginNamedPassTimestamp();
-                try {
-                    frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
-                } finally {
-                    this.funnel.celtium$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
-                }
+                frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
             } finally {
-                this.funnel.celtium$closeNamedPassTimestamp(barrierSlot, "lane1_barriers");
+                this.funnel.celtium$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
             }
         }
         this.funnel.celtium$preflushBeforeTerrain();

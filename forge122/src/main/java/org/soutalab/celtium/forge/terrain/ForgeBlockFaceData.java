@@ -95,6 +95,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final float[] quadPositions;   // pool: 12 floats per quad
     private final int[] quadMeta;          // pool: texture, normalPacked, tintFlag per quad
     private final int[] quadUvs;           // pool: 4 packed Q1.15 UV words per quad
+    private final byte[] quadCullFaces;    // pool: cull facing per quad (TerrainDirs index, -1 = none)
 
     private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables) {
         this.sprites = sprites;
@@ -117,6 +118,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadPositions = tables.quadPositions;
         this.quadMeta = tables.quadMeta;
         this.quadUvs = tables.quadUvs;
+        this.quadCullFaces = tables.quadCullFaces;
     }
 
     /** Builds the table from the live registries and the client's baked models. */
@@ -143,13 +145,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         List<Integer> uvs = new ArrayList<>();
         List<Float> atlasUvs = new ArrayList<>();
         List<Integer> needsCorrection = new ArrayList<>();
+        List<Byte> cullFaces = new ArrayList<>();
         for (int id = 0; id < tables.size; id++) {
             IBlockState state = states.get(id);
             if (state == null) {
                 tables.air[id] = true;
                 continue;
             }
-            fillRow(tables, sprites, id, state, positions, meta, uvs, atlasUvs, needsCorrection);
+            fillRow(tables, sprites, id, state, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces);
         }
         correctMisdeclaredSprites(sprites, meta, uvs, atlasUvs, needsCorrection);
         tables.quadPositions = new float[positions.size()];
@@ -163,6 +166,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.quadUvs = new int[uvs.size()];
         for (int i = 0; i < uvs.size(); i++) {
             tables.quadUvs[i] = uvs.get(i);
+        }
+        tables.quadCullFaces = new byte[cullFaces.size()];
+        for (int i = 0; i < cullFaces.size(); i++) {
+            tables.quadCullFaces[i] = cullFaces.get(i);
         }
         return new ForgeBlockFaceData(sprites, tables);
     }
@@ -213,7 +220,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
                                 List<Float> positions, List<Integer> meta, List<Integer> uvs,
-                                List<Float> atlasUvs, List<Integer> needsCorrection) {
+                                List<Float> atlasUvs, List<Integer> needsCorrection,
+                                List<Byte> cullFaces) {
         Block block = state.getBlock();
         Material material = state.getMaterial();
         t.air[id] = material == Material.AIR;
@@ -281,7 +289,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 if (quads.isEmpty()) {
                     continue;
                 }
-                if (quads.size() == 1 && hasCanonicalFullSpriteUv(quads.get(0))) {
+                if (quads.size() == 1 && hasCanonicalFullSpriteUv(quads.get(0), dir)) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
@@ -293,7 +301,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     // absorbed by the packed axis path; it escapes into the general pool.
                     t.faceGeneral[id * 6 + dir] = true;
                     for (BakedQuad quad : quads) {
-                        if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad)) {
+                        if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                                cullFaces, dir)) {
                             written++;
                         }
                     }
@@ -305,9 +314,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             return;
         }
-        // General geometry: the model's unculled quads plus every facing's quads.
+        // General geometry: the model's unculled quads plus every facing's quads. The
+        // per-quad cull facing rides along in lockstep (D11-a candidate A-2): -1 for the
+        // unculled list, the fetching facing's index for the per-facing lists, so the
+        // mesher can drop a quad the neighbour in that direction fully hides.
         List<BakedQuad> all = new ArrayList<>();
-        all.addAll(safeQuads(model, state, null));
+        List<Integer> allCull = new ArrayList<>();
+        for (BakedQuad quad : safeQuads(model, state, null)) {
+            all.add(quad);
+            allCull.add(-1);
+        }
         for (EnumFacing facing : EnumFacing.VALUES) {
             List<BakedQuad> quads = safeQuads(model, state, facing);
             if (!quads.isEmpty()) {
@@ -324,15 +340,20 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
                 t.faceTint[id * 6 + dir] = quad.getTintIndex() != -1;
             }
-            all.addAll(quads);
+            for (BakedQuad quad : quads) {
+                all.add(quad);
+                allCull.add(facing.getIndex());
+            }
         }
         t.generalOffset[id] = meta.size() / 3;
         int written = 0;
         boolean liquid = state.getMaterial().isLiquid();
         TextureAtlasSprite liquidStill = liquid ? fluidSprite(state, true) : null;
         TextureAtlasSprite liquidFlow = liquid ? fluidSprite(state, false) : null;
-        for (BakedQuad quad : all) {
-            if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad)) {
+        for (int qi = 0; qi < all.size(); qi++) {
+            BakedQuad quad = all.get(qi);
+            if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                    cullFaces, allCull.get(qi))) {
                 written++;
                 if (liquid && quad.getSprite() != null
                         && "missingno".equals(quad.getSprite().getIconName())) {
@@ -378,18 +399,39 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
     }
 
-    /** The canonical full-sprite corner assignment, in corner order: (0,0), (0,1), (1,1), (1,0). */
-    private static final float[] CANONICAL_U = {0.0f, 0.0f, 1.0f, 1.0f};
-    private static final float[] CANONICAL_V = {0.0f, 1.0f, 1.0f, 0.0f};
-    private static final float CANONICAL_EPSILON = 1e-4f;
+    /**
+     * The per-face flips of vanilla's standard full-sprite assignment, indexed by
+     * {@link TerrainDirs} direction. FaceBakery places a face's four corners through the
+     * per-facing vertex tables of {@code EnumFaceDirection} and assigns UVs from the
+     * face's UV rectangle in vertex order {@code (u1,v1), (u1,v2), (u2,v2), (u2,v1)}
+     * ({@code BlockFaceUV}); combined with the default rectangles of {@code BlockPart}
+     * (a full cube's faces all default to the full rect), the assignment expressed
+     * against the mesher's U/V axes runs U backwards on the NORTH and EAST faces and V
+     * backwards on every face but UP. That standard form is the only one the packed axis
+     * path may absorb (ruling section 5.3): a quad whose assignment differs from it (a
+     * partial rectangle, or a non-standard rotation / flip such as a sideways log's) is
+     * not canonical and stays in the general pool.
+     */
+    private static final boolean[] CANONICAL_FLIP_U = {false, false, true, false, false, true};
+    private static final boolean[] CANONICAL_FLIP_V = {true, false, true, true, true, true};
+    /** Corner positions are exact in FaceBakery output; this only absorbs float noise. */
+    private static final float CANONICAL_POSITION_EPSILON = 1e-4f;
 
     /**
-     * Whether the quad's UVs are exactly the canonical unrotated full-sprite assignment - the
-     * only UV shape the packed axis path may absorb (ruling section 5.3). A quad with no usable
-     * UV element counts as canonical (there is no partial UV to lose); a quad whose declared
-     * sprite is missing or degenerate does not (its UVs cannot be trusted to the cell path).
+     * Whether the quad is its facing's canonical full-sprite face: every corner on the
+     * face plane at a unit-cube corner, and the corner's sprite-local UV equal to the
+     * standard assignment for that corner (see {@link #CANONICAL_FLIP_U}). The tolerance
+     * is half a texel of atlas shrink plus FaceBakery's own corner pull-in
+     * ({@code FaceBakery.storeVertexData} interpolates each corner's UV 0.1% toward the
+     * opposite corner - 0.001 in sprite-normalised units, which alone already exceeded
+     * the pre-D11-a check's flat 1e-4 tolerance on every vanilla face) - and stays well
+     * below the one-texel inset of the smallest partial rectangle this check must keep
+     * rejecting. A quad with no usable UV element counts as canonical (there is no
+     * partial UV to lose); a quad whose declared sprite is missing or degenerate does
+     * not (its UVs cannot be trusted to the cell path), and neither does a quad whose
+     * corner positions cannot be read (the correspondence cannot be verified).
      */
-    private static boolean hasCanonicalFullSpriteUv(BakedQuad quad) {
+    private static boolean hasCanonicalFullSpriteUv(BakedQuad quad, int dir) {
         TextureAtlasSprite sprite = quad.getSprite();
         if (sprite == null) {
             return false;
@@ -403,13 +445,66 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (!extractAtlasUvs(quad, uv)) {
             return true;
         }
+        float[] pos = new float[12];
+        if (!extractPositions(quad, pos)) {
+            return false;
+        }
+        int axis = TerrainDirs.AXIS[dir];
+        int uAxis = TerrainDirs.uAxis(dir);
+        int vAxis = TerrainDirs.vAxis(dir);
+        float plane = TerrainDirs.NEGATIVE[dir] ? 0.0f : 1.0f;
+        float epsU = (sprite.getIconWidth() > 0 ? 0.5f / sprite.getIconWidth() : 0.03125f) + 0.002f;
+        float epsV = (sprite.getIconHeight() > 0 ? 0.5f / sprite.getIconHeight() : 0.03125f) + 0.002f;
+        boolean[][] seen = new boolean[2][2];
         for (int c = 0; c < 4; c++) {
-            float localU = (uv[c * 2] - sprite.getMinU()) / du;
-            float localV = (uv[c * 2 + 1] - sprite.getMinV()) / dv;
-            if (Math.abs(localU - CANONICAL_U[c]) > CANONICAL_EPSILON
-                    || Math.abs(localV - CANONICAL_V[c]) > CANONICAL_EPSILON) {
+            if (Math.abs(pos[c * 3 + axis] - plane) > CANONICAL_POSITION_EPSILON) {
                 return false;
             }
+            int a = Math.round(pos[c * 3 + uAxis]);
+            int b = Math.round(pos[c * 3 + vAxis]);
+            if (a < 0 || a > 1 || b < 0 || b > 1
+                    || Math.abs(pos[c * 3 + uAxis] - a) > CANONICAL_POSITION_EPSILON
+                    || Math.abs(pos[c * 3 + vAxis] - b) > CANONICAL_POSITION_EPSILON) {
+                return false;
+            }
+            seen[a][b] = true;
+            float expectedU = CANONICAL_FLIP_U[dir] ? 1 - a : a;
+            float expectedV = CANONICAL_FLIP_V[dir] ? 1 - b : b;
+            float localU = (uv[c * 2] - sprite.getMinU()) / du;
+            float localV = (uv[c * 2 + 1] - sprite.getMinV()) / dv;
+            if (Math.abs(localU - expectedU) > epsU || Math.abs(localV - expectedV) > epsV) {
+                return false;
+            }
+        }
+        return seen[0][0] && seen[0][1] && seen[1][0] && seen[1][1];
+    }
+
+    /**
+     * Reads the quad's four corner positions (12 floats: x, y, z per corner) from its
+     * vertex data, using the FLOAT {@code EnumUsage.POSITION} element. False when the
+     * format carries no such element or the vertex data is too short.
+     */
+    private static boolean extractPositions(BakedQuad quad, float[] out) {
+        int[] vertexData = quad.getVertexData();
+        VertexFormat format = quad.getFormat();
+        int positionOffset = -1;
+        int strideInts = format.getIntegerSize();
+        int elementByteOffset = 0;
+        for (VertexFormatElement element : format.getElements()) {
+            if (element.getUsage() == VertexFormatElement.EnumUsage.POSITION
+                    && element.getType() == VertexFormatElement.EnumType.FLOAT) {
+                positionOffset = elementByteOffset / 4;
+            }
+            elementByteOffset += element.getSize();
+        }
+        if (positionOffset < 0 || vertexData.length < strideInts * 4) {
+            return false;
+        }
+        for (int corner = 0; corner < 4; corner++) {
+            int base = corner * strideInts + positionOffset;
+            out[corner * 3] = Float.intBitsToFloat(vertexData[base]);
+            out[corner * 3 + 1] = Float.intBitsToFloat(vertexData[base + 1]);
+            out[corner * 3 + 2] = Float.intBitsToFloat(vertexData[base + 2]);
         }
         return true;
     }
@@ -614,7 +709,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      */
     private static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                       List<Float> atlasUvs, List<Integer> needsCorrection,
-                                      AtlasSpriteIndex sprites, BakedQuad quad) {
+                                      AtlasSpriteIndex sprites, BakedQuad quad,
+                                      List<Byte> cullFaces, int cullFace) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
         int positionOffset = -1;
@@ -696,6 +792,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 uvs.add(org.soutalab.celtium.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]);
             }
         }
+        cullFaces.add((byte) cullFace);
         return true;
     }
 
@@ -782,6 +879,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         out.usesTint = quadMeta[poolIndex * 3 + 2] != 0;
         out.noGreedyWhenPack = noGreedy[state];
         System.arraycopy(quadUvs, poolIndex * 4, out.uvPacked, 0, 4);
+        out.cullFace = quadCullFaces[poolIndex];
     }
 
     /** Whether any face or general quad of the state takes a tint (the scanner resolves colours only then). */
@@ -826,6 +924,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         float[] quadPositions;
         int[] quadMeta;
         int[] quadUvs;
+        byte[] quadCullFaces;
 
         void allocate() {
             air = new boolean[size];

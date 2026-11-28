@@ -103,5 +103,13 @@ public interface BlockFaceData {
         public boolean noGreedyWhenPack;
         /** 4 packed Q1.15 sprite-local UV words, one per corner ({@code GeneralQuad.packUv}). */
         public final int[] uvPacked = new int[4];
+        /**
+         * The {@link TerrainDirs} index of the facing this quad was baked for, or -1 when
+         * the quad carries no culling facing (unculled model geometry). The mesher drops
+         * the quad when the neighbouring cell in this direction occludes the opposite
+         * side (D11-a candidate A-2: a full cube's escaped faces and a non-cube model's
+         * per-facing quads otherwise emit all six sides of every buried cell).
+         */
+        public int cullFace = -1;
     }
 }

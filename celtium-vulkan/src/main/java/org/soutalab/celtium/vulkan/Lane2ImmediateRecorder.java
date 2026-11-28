@@ -17128,16 +17128,21 @@ this.frame.frameBufferOpen = false;
 
     /**
      * Opens a named native-route timed slot (G2-30's permanent G0 instruments on the fixed
-     * stages): the same slot discipline as the pack pair — the begin reserves the current slot
-     * index with a top-of-pipe write, the close in {@link #celtium$closeNamedPassTimestamp}
-     * registers the name and advances the count. Returns -1 when the pool is unusable, in which
-     * case the close is a no-op and nothing is registered.
+     * stages): the begin takes the slot index immediately (advancing the count before the
+     * top-of-pipe write), so a span opened inside another span never reuses the outer span's
+     * slot; the close in {@link #celtium$closeNamedPassTimestamp} only writes the pair's
+     * second half and registers the name. The pre-D11-a discipline (begin peeking the current
+     * index, close advancing it) made nested spans share one slot, and the inner close's
+     * registration overwrote the outer span's name while the outer close advanced the count
+     * past a slot nobody had opened (K3 census: S1_cull_lightgrid / S3_hiz vanished and
+     * ghost slots inflated the unavailable count). Returns -1 when the pool is unusable, in
+     * which case the close is a no-op and nothing is registered.
      */
     int celtium$beginNamedPassTimestamp() {
         if (this.frame.timestampPool == 0L || !this.frame.timestampsUsable || this.timestampSlots >= WINDOW_SLOT_BASE) {
             return -1;
         }
-        int slot = this.timestampSlots;
+        int slot = this.timestampSlots++;
         vkCmdWriteTimestamp(this.frame.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, this.frame.timestampPool,
                 this.frame.celtium$timestampPoolBase() + (slot * 2));
         return slot;
@@ -17154,7 +17159,6 @@ this.frame.frameBufferOpen = false;
         if (name != null) {
             this.frame.timestampPasses.put(Integer.valueOf(slot), name);
         }
-        this.timestampSlots++;
     }
 
 

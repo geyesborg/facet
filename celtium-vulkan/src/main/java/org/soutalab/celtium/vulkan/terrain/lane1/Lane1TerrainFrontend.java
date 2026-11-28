@@ -181,6 +181,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private int textureCellCount;
     private long frameId;
     private int refusedUploads;
+    /** Refusals at the resident-section cap, split out of {@link #refusedUploads} (D11-a). */
+    private int refusedCap;
 
     private record PipelineKey(long renderPass, int kindOrdinal, boolean general) {
     }
@@ -253,6 +255,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public synchronized void uploadSection(int x, int y, int z, SectionGeometry geometry, long timeline) {
         if (store.sectionCount() >= MAX_SECTIONS && !store.contains(x, y, z)) {
             refusedUploads++;
+            refusedCap++;
             return;
         }
         try {
@@ -268,6 +271,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public synchronized void uploadSectionRaw(int x, int y, int z, SectionGeometryRaw raw, long timeline) {
         if (store.sectionCount() >= MAX_SECTIONS && !store.contains(x, y, z)) {
             refusedUploads++;
+            refusedCap++;
             return;
         }
         try {
@@ -341,8 +345,33 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 + " generalUsed=" + store.generalUsedBytes()
                 + " auxUsed=" + store.auxUsedBytes()
                 + " refusedUploads=" + refusedUploads
+                + " refusedAxis=" + store.refusedAxis()
+                + " refusedGeneral=" + store.refusedGeneral()
+                + " refusedAux=" + store.refusedAux()
+                + " refusedCap=" + refusedCap
                 + " atlasCells=" + atlasCellsAcross
                 + " texCells=" + textureCellCount;
+    }
+
+    /**
+     * The slab segment the driver's {@code CELTIUM_LANE1_SETUP_STATS} line carries (D11-a
+     * instrument, redeliberation ruling A-1): resident count, per-slab occupancy in MB and
+     * the refusal split, read live at the line's drain so a refusal regime is visible in
+     * the same window that reports it.
+     */
+    public String slabSummary() {
+        return "resident=" + store.sectionCount()
+                + " axisUsedMB=" + mb(store.axisUsedBytes())
+                + " generalUsedMB=" + mb(store.generalUsedBytes())
+                + " auxUsedMB=" + mb(store.auxUsedBytes())
+                + " refusedAxis=" + store.refusedAxis()
+                + " refusedGeneral=" + store.refusedGeneral()
+                + " refusedAux=" + store.refusedAux()
+                + " refusedCap=" + refusedCap;
+    }
+
+    private static String mb(long bytes) {
+        return String.format(java.util.Locale.ROOT, "%.2f", bytes / 1_000_000.0);
     }
 
     // ------------------------------------------------------------------

@@ -1331,6 +1331,18 @@ public void setLastFrameReachedQueue(boolean reached) {
 
 
     /** The original timing update, called once per frame from the wrapper above. */
+    /**
+     * Whether a native pass name belongs to the frame budget's terrain GPU column (K1's
+     * T_gpu, D11-a definition): exactly the three Lane 1 main-layer passes, matching the
+     * sum {@code CELTIUM_PASS_GPU} reports for the same frame. The K3-side spans
+     * ({@code S1_cull_lightgrid}, {@code S3_hiz}) are compute / transition time, not draw
+     * time, and stay out.
+     */
+    static boolean celtium$countsTowardTerrainGpu(String passName) {
+        return "lane1_solid".equals(passName) || "lane1_cutout".equals(passName)
+                || "lane1_translucent".equals(passName);
+    }
+
     void updateTimingsBody() {
         if (this.timestampPool == 0 || !this.timestampsUsable) {
             return;
@@ -1380,20 +1392,27 @@ public void setLastFrameReachedQueue(boolean reached) {
                 if (end >= start) {
                     long passNanos = (long) ((end - start) * this.timestampPeriod);
                     String packName = snapshot.packPassNames.get(Integer.valueOf(slot));
+                    String passName = snapshot.passes.get(slot);
                     if (packName != null) {
                         // A pack stage's subpasses share one name: the stage's frame total is their sum,
                         // filed under the name once, beside the native passes' own entries.
                         framePackNanos.merge(packName, Long.valueOf(passNanos), Long::sum);
-                    } else if (snapshot.passes.get(slot) != null) {
+                    } else if (passName != null) {
                         // A native stage can record several slots under one name in a frame
                         // (segmented recording revisits a layer): the name's frame total is
                         // their sum, filed into the persistent map once, like the pack branch.
-                        frameNativeNanos.merge(snapshot.passes.get(slot), Long.valueOf(passNanos), Long::sum);
+                        frameNativeNanos.merge(passName, Long.valueOf(passNanos), Long::sum);
                     }
                     // The frame budget's terrain column is this frame's passes summed fresh from the readback:
                     // the maps above keep a pass's last measured value across frames, so summing them would file
-                    // stale durations for passes whose readback has not landed yet.
-                    terrainGpuNanos += passNanos;
+                    // stale durations for passes whose readback has not landed yet. The column's
+                    // definition (K1's T_gpu, D11-a) is the three Lane 1 main-layer passes on the
+                    // native route and the pack stages on the pack route; the K3-side spans
+                    // (S1_cull_lightgrid, S3_hiz) and unnamed slots stay out - the pre-D11-a sum
+                    // folded every measured slot in, double-counting the nested barrier span.
+                    if (packName != null || celtium$countsTowardTerrainGpu(passName)) {
+                        terrainGpuNanos += passNanos;
+                    }
                 }
             }
             if (!framePackNanos.isEmpty()) {
@@ -1665,18 +1684,14 @@ public void setLastFrameReachedQueue(boolean reached) {
                 || this.owner.lane1 == null) {
             return;
         }
-        // K3's barrier term (G2-31): the HiZ transitions file under the same name as the
-        // cull seat's span; the readback sums a name's slots into its frame total.
-        int barrierSlot = this.funnel.celtium$beginNamedPassTimestamp();
+        // K3's term (G2-31, D11-a shape): the HiZ build files as its own non-overlapping
+        // span, the cull seat's twin; the pre-D11-a outer lane1_barriers nest around both
+        // seats is gone (no barrier-bearing Lane 1 recording exists outside the two spans).
+        int slot = this.funnel.celtium$beginNamedPassTimestamp();
         try {
-            int slot = this.funnel.celtium$beginNamedPassTimestamp();
-            try {
-                this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
-            } finally {
-                this.funnel.celtium$closeNamedPassTimestamp(slot, "S3_hiz");
-            }
+            this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
         } finally {
-            this.funnel.celtium$closeNamedPassTimestamp(barrierSlot, "lane1_barriers");
+            this.funnel.celtium$closeNamedPassTimestamp(slot, "S3_hiz");
         }
     }
 

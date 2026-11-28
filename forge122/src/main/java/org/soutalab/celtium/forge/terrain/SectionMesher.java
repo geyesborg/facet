@@ -432,6 +432,17 @@ public final class SectionMesher {
                     int tint = snapshot.tintAt(i);
                     for (int q = 0; q < count; q++) {
                         data.readGeneralQuad(state, q, quadView);
+                        // Facing culling (D11-a candidate A-2): a quad baked for one facing
+                        // is dropped when the neighbouring cell in that direction occludes
+                        // the opposite side - the buried faces of full cubes that escaped
+                        // the axis path and of ordinary models, which the pre-D11-a emitter
+                        // wrote out unconditionally (six 80 B quads per buried cell).
+                        int cullFace = quadView.cullFace;
+                        if (cullFace >= 0 && cullFace < TerrainDirs.COUNT
+                                && data.occludes(snapshot.stateAt(i + WorldSectionSnapshot.offset(cullFace)),
+                                        TerrainDirs.opposite(cullFace))) {
+                            continue;
+                        }
                         int lightIndex = lightIndexForNormal(snapshot, i, quadView.normalPacked);
                         int sky = snapshot.skyLightAt(lightIndex);
                         int block = snapshot.blockLightAt(lightIndex);

@@ -17,6 +17,15 @@ public interface CeltiumBackend {
     }
 
     /**
+     * The Lane 1 slab segment (resident count, per-slab occupancy, refusal split) the
+     * driver's {@code CELTIUM_LANE1_SETUP_STATS} line carries (D11-a instrument); empty
+     * when the frontend is not started.
+     */
+    default String celtium$lane1SlabSummary() {
+        return "";
+    }
+
+    /**
      * Hands the Lane 1 frontend the sprite index-to-atlas-cell table (packed
      * {@code cellU | (cellV << 8)} per texture index) that the general stream's shaders resolve a
      * quad's texture index through. The forge driver pushes a fresh snapshot whenever its sprite

@@ -384,6 +384,13 @@ public final class CeltiumTerrainDriver {
             String line = setupStats.drainLine(ForgeSectionScanner.drainTintCells(),
                     ForgeSectionScanner.drainTintNanos());
             if (line != null) {
+                // The slab segment rides the same line (D11-a instrument): resident count,
+                // per-slab occupancy and the refusal split, read live at the drain.
+                CeltiumBackend backend = CeltiumBackends.current();
+                String slab = backend == null ? "" : backend.celtium$lane1SlabSummary();
+                if (!slab.isEmpty()) {
+                    line += " " + slab;
+                }
                 System.out.println("[Celtium] CELTIUM_LANE1_SETUP_STATS " + line);
             }
         }

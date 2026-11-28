@@ -94,6 +94,10 @@ public final class TerrainSectionStore {
     private final SlabRegion auxRegion;
     private final Map<Long, Resident> sections = new HashMap<>();
     private TerrainVertexRequirements requirements = TerrainVertexRequirements.NONE;
+    /** Upload refusals split by the region that could not fit (D11-a instrument). */
+    private long refusedAxis;
+    private long refusedGeneral;
+    private long refusedAux;
 
     /**
      * @param axisSpace    slab space for the 16 B axis quads
@@ -241,6 +245,18 @@ public final class TerrainSectionStore {
         long auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
         if ((axisBytes > 0L && axisOffset < 0L) || (generalBytes > 0L && generalOffset < 0L)
                 || (auxBytes > 0L && auxOffset < 0L)) {
+            // The refusal split by region (D11-a instrument): which slab actually turned
+            // the upload away - the aggregate frontend count cannot tell a general-slab
+            // exhaustion (the D10 regime) from an axis or auxiliary one.
+            if (axisBytes > 0L && axisOffset < 0L) {
+                refusedAxis++;
+            }
+            if (generalBytes > 0L && generalOffset < 0L) {
+                refusedGeneral++;
+            }
+            if (auxBytes > 0L && auxOffset < 0L) {
+                refusedAux++;
+            }
             if (axisBytes > 0L && axisOffset >= 0L) {
                 axisRegion.releaseDeferred(axisOffset, axisBytes, timelineValue);
             }
@@ -469,6 +485,21 @@ public final class TerrainSectionStore {
 
     public long auxUsedBytes() {
         return auxRegion.usedBytes();
+    }
+
+    /** Uploads the axis slab turned away (D11-a refusal split). */
+    public synchronized long refusedAxis() {
+        return refusedAxis;
+    }
+
+    /** Uploads the general slab turned away (D11-a refusal split). */
+    public synchronized long refusedGeneral() {
+        return refusedGeneral;
+    }
+
+    /** Uploads the auxiliary slab turned away (D11-a refusal split). */
+    public synchronized long refusedAux() {
+        return refusedAux;
     }
 
     public SlabSpace axisSpace() {
