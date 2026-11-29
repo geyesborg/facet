@@ -51,7 +51,7 @@ class CeltiumGllessSurfaceNoopTest {
     @Test
     void anInstancedDrawIsServedByTheConverterRouteNotCounted() throws IOException {
         String hint = Files.readString(findRepoFile(
-                "forge122/src/main/java/org/taumc/celeritas/core/CeltiumGllessHint.java"));
+                "forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java"));
         assertTrue(hint.contains("DirectGlCaptureEntry.drawArraysInstancedRoute(mode, first, count, instanceCount)"),
                 "the arrays form forwards to the capture entry's instanced route");
         assertTrue(hint.contains("DirectGlCaptureEntry.drawElementsInstancedRoute(mode, count, type, indices, instanceCount)"),
@@ -117,7 +117,7 @@ class CeltiumGllessSurfaceNoopTest {
     @Test
     void compileIsRoutedToTheProgramMachineNotCountedAsANoop() throws IOException {
         String transformer = Files.readString(findRepoFile(
-                "forge122/src/main/java/org/taumc/celeritas/core/CeltiumGllessNativeTransformer.java"));
+                "forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
         int setEnd = transformer.indexOf("));", setStart);
         assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
@@ -130,7 +130,7 @@ class CeltiumGllessSurfaceNoopTest {
                         "method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, \"glCompileShader\", \"(I)V\", false)"),
                 "the compile branch forwards the shader to the hint");
         String hint = Files.readString(findRepoFile(
-                "forge122/src/main/java/org/taumc/celeritas/core/CeltiumGllessHint.java"));
+                "forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java"));
         assertTrue(hint.contains("public static void glCompileShader(int shader)"),
                 "the hint carries the compile entry point");
         assertTrue(hint.contains("org.soutalab.celtium.glcompat.GLSMPrograms.glCompileShader(shader);"),
