@@ -5,7 +5,7 @@ import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
 
 /**
  * Makes Cleanroom's SDL window stop swapping a GL surface the GL-less renderer never owns.

@@ -2,8 +2,8 @@
   "required": true,
   "minVersion": "0.8",
   "refmap": "mixins.celeritas.refmap.json",
-  "plugin": "org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin",
-  "package": "org.taumc.celeritas.mixin",
+  "plugin": "org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin",
+  "package": "org.soutalab.celtium.forge.mixin",
   "compatibilityLevel": "JAVA_11",
   "client": [
     "core.SplashProgressMixin",

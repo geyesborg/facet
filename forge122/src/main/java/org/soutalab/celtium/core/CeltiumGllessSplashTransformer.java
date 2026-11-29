@@ -6,7 +6,7 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
 
 /**
  * Makes Forge's splash screen a no-op under the GL-less surface, by rewriting the class before it is defined.

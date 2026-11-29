@@ -16,7 +16,7 @@ import java.util.Map;
  * identically shaped accessor under {@code org.soutalab.celtium.forge.mixin} is Celeritas
  * code and inside the zero-code removal scope of v0.4.0 condition (6), so no new
  * dependency is wired to it. Registration is the Facet package root scan in the
- * mixin plugin (the same mechanism as {@code ShaderPackFrameMixin}); an unlisted
+ * mixin plugin; an unlisted
  * name falls to the essential mechanism group in the patch gate, so this accessor
  * is never filtered out.
  */

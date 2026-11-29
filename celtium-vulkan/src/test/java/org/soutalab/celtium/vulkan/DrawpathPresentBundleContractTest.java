@@ -35,7 +35,7 @@ class DrawpathPresentBundleContractTest {
     private static final String ADAPTER =
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanBackendAdapter.java";
     private static final String MIXIN_SOURCE =
-            "forge122/src/main/java/org/taumc/celeritas/mixin/core/MinecraftMixin.java";
+            "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.java";
 
     // DP-16: the borrow acquire's fatal verdicts are classified, kept and latched.
 

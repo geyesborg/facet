@@ -3,7 +3,7 @@ package org.soutalab.celtium.core;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.EntityRenderer;
 import org.soutalab.celtium.vulkan.LightmapIdSource;
-import org.taumc.celeritas.mixin.core.EntityRendererLightmapAccessor;
+import org.soutalab.celtium.forge.mixin.core.EntityRendererLightmapAccessor;
 
 /**
  * Installs the light map id source for the terrain backend.

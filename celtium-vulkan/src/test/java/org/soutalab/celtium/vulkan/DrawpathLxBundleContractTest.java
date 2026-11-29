@@ -34,9 +34,9 @@ class DrawpathLxBundleContractTest {
     private static final String COMPOSITOR =
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/NativeFramebufferCompositor.java";
     private static final String SHADER_GROUP_MIXIN =
-            "forge122/src/main/java/org/taumc/celeritas/mixin/core/ShaderGroupMixin.java";
+            "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/ShaderGroupMixin.java";
     private static final String FRAMEBUFFER_MIXIN =
-            "forge122/src/main/java/org/taumc/celeritas/mixin/core/FramebufferMixin.java";
+            "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/FramebufferMixin.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative));

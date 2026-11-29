@@ -3392,20 +3392,20 @@ public final class CeltiumGllessHint {
             boolean compat = config.getField("OPENGL_COMPAT_PROFILE").getBoolean(null);
             boolean wasLatched = org.soutalab.celtium.glcompat.capture.GlContextTerms.latched();
             org.soutalab.celtium.glcompat.capture.GlContextTerms.noteContextRequest(major, minor, compat);
-            org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.info(
+            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.info(
                     "CELTIUM_GL_CONTEXT_TERMS latched: requested={}.{} compat={} -> version={}",
                     Integer.valueOf(major), Integer.valueOf(minor), Boolean.valueOf(compat),
                     org.soutalab.celtium.glcompat.capture.GlContextTerms.versionString());
             if (!wasLatched && org.soutalab.celtium.glcompat.capture.GlContextTerms.latched() && compat) {
                 // A compatibility request resolves to the 3.0.0 floor by design; name the way out in the
                 // log so a mod dying on "requires OpenGL 3.3" is diagnosable from latest.log alone.
-                org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.info(
+                org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.info(
                         "CELTIUM_GL_CONTEXT_TERMS hint: this context is reported as OpenGL 3.0.0 because a "
                                 + "compatibility profile was requested; mods that require OpenGL 3.3 or higher "
                                 + "need a core-profile context request");
             }
         } catch (Throwable error) {
-            org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
+            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
                     "CELTIUM_GL_CONTEXT_TERMS latch failed, default terms stand: {}", error.toString());
         }
     }
@@ -3423,17 +3423,17 @@ public final class CeltiumGllessHint {
             String message = "[Celtium] this build requires CleanroomMC 0.7.11-alpha (SDL3, LWJGL 3.4.3); the host has no "
                     + "org.lwjgl.sdl.SDL, so it is the GLFW/lwjglx generation, where a GL-less window cannot exist. "
                     + "Use a 0.7.x instance or a build made for the older generation.";
-            org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.error(message);
+            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.error(message);
             throw new IllegalStateException(message);
         }
         try {
             Class.forName("org.lwjgl.glfw.GLFW").getMethod("glfwWindowHint", int.class, int.class)
                     .invoke(null, Integer.valueOf(0x00022001), Integer.valueOf(0));
-            org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.info(
+            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.info(
                     "CELTIUM_GLSTUB window hinted GLFW_NO_API before glfwCreateWindow (from the coremod transformer)");
         } catch (Throwable error) {
             // A failed hint must not stop the window: the run is then a hybrid, which the leg's own counters show.
-            org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
+            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
                     "CELTIUM_GLSTUB window hint failed in the transformer path: {}", error.toString());
         }
     }

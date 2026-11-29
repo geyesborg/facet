@@ -6,7 +6,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
 
 /**
  * Guards the window-layer GL entry points that sit outside the GL stub's package, so a call to one of them is

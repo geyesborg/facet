@@ -98,7 +98,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
     public List<String> getMixins() {
         List<Path> rootPaths = new ArrayList<>();
 
-        rootPaths.addAll(Stream.of("org.soutalab.celtium.forge.mixin", "org.soutalab.celtium.forge.mixin")
+        rootPaths.addAll(Stream.of("org.soutalab.celtium.forge.mixin")
                 .flatMap(str -> {
                     URL url = CeleritasVintageMixinPlugin.class.getResource("/" + str.replace('.', '/'));
                     if (url == null) {

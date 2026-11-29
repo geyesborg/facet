@@ -88,7 +88,7 @@ class PatchGateTest {
     void fullyQualifiedNamesAreGroupedByTheirRelativeName() {
         PatchLedger ledger = ledger(new Properties(), Map.of("celtium.patch.sky", "off"));
         List<String> discovered = List.of(
-                "org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin", "core.FontRendererMixin");
+                "org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin", "core.FontRendererMixin");
 
         assertEquals(List.of("core.FontRendererMixin"), PatchGate.register(discovered, ledger));
     }

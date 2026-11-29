@@ -61,7 +61,7 @@ class PatchGroupsTest {
 
     @Test
     void ofStripsThePackagePrefixAndFallsBackToMechanism() {
-        assertEquals("sky", PatchGroups.of("org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin"));
+        assertEquals("sky", PatchGroups.of("org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin"));
         assertEquals("mechanism", PatchGroups.of("core.NotInTheTableMixin"),
                 "an unlisted name falls to the group that is never skipped");
         assertEquals("mechanism", PatchGroups.of(null));

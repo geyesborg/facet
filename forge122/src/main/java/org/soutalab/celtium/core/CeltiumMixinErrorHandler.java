@@ -5,7 +5,7 @@ import org.soutalab.celtium.patch.PatchLedger;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
 import org.spongepowered.asm.mixin.extensibility.IMixinErrorHandler;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
-import org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
 
 /**
  * Records a failed celtium mixin into the patch ledger (item 356-C), so the next launch skips the failing
@@ -20,7 +20,7 @@ import org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin;
  * are there. Downgrading the failure to a warning would trade a crash that names its cause for a session
  * of silently half-patched rendering. The launch stops; it stops having repaired the next one.
  * <p>
- * Only celtium's own mixins ({@code org.taumc.celeritas.mixin.}) are recorded. Another mod's failure is
+ * Only celtium's own mixins ({@code org.soutalab.celtium.forge.mixin.}) are recorded. Another mod's failure is
  * passed through untouched - no record, no line - so this handler can never alter the outcome of a failure
  * that is not celtium's. The decisions themselves (which group, whether it may be quarantined at all, what
  * the line says) live in {@link PatchErrorRecorder} beside the ledger, where the offline suite pins them;

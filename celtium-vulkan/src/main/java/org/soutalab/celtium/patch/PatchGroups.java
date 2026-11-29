@@ -18,7 +18,7 @@ import java.util.Map;
  *   ({@code MixinApplicatorStandard.apply} rethrows for a required injector, and
  *   {@code TargetClassContext.applyMixins} stops), so a group is either entirely registered or entirely absent.
  *   Half a feature is worse than none of it.</li>
- *   <li><b>Keys are relative names below {@code org.taumc.celeritas.mixin}, never simple names.</b> Three simple
+ *   <li><b>Keys are relative names below {@code org.soutalab.celtium.forge.mixin}, never simple names.</b> Three simple
  *   names already collide - {@code RenderItemMixin}, {@code TextureUtilMixin}, {@code TextureAtlasSpriteMixin} -
  *   so a simple-name key would silently file one of each pair under the other's group.</li>
  * </ul>
@@ -42,7 +42,7 @@ import java.util.Map;
 public final class PatchGroups {
 
     /** Package-relative prefix of every name in this table. */
-    public static final String MIXIN_PACKAGE = "org.taumc.celeritas.mixin.";
+    public static final String MIXIN_PACKAGE = "org.soutalab.celtium.forge.mixin.";
 
     /** The fallback group: an unlisted name lands here, and this group is never quarantined. */
     public static final String MECHANISM = "mechanism";
