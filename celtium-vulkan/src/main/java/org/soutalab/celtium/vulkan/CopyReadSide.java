@@ -1328,6 +1328,12 @@ final class CopyReadSide {
                 // skipping with the reason recorded. A mirror this id already had stays in the field across a failed
                 // re-supply, because that image was established by an earlier one.
                 seatOwner.atlasTexture = image;
+                // The establishment readback's trigger (off unless -Dceltium.vulkan.atlasReadback):
+                // the establishment supply has run and the field now names the established mirror,
+                // which is the object whose view the terrain pass is handed - so the readback
+                // measures the sampled image in its established state, not an upload site.
+                AtlasEstablishmentReadback.onAtlasEstablished(image, atlasId,
+                        seatOwner.lane1 == null ? null : seatOwner.lane1.textureRectTableSnapshot());
                 // The terrain sampler asks the atlas for its GL name to read the game's GL_TEXTURE_MAX_LEVEL.
                 image.noteGlTextureName(atlasId);
                 funnel.atlasSourceGlId = atlasId;
