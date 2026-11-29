@@ -138,8 +138,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_TEX_PARAM_IV = 55;    // (target,pname,values) -> the same, from an array
     public static final int SEM_TEX_PARAM_I_DSA = 56; // (texture,pname,param) -> the same, texture named directly
     public static final int SEM_TEX_PARAM_IV_DSA = 57; // (texture,pname,values) -> the same, from an array
-    public static final int SEM_MULT_MATRIX = 58;     // (matrix) -> multiply the active matrix of the mirror
+    public static final int SEM_MULT_MATRIX = 58;     // (matrix) -> multiply the active tracked stack (the mirror's copies arrive through their mixins)
     public static final int SEM_MATRIX_MODE = 59;     // (mode) -> which stack glMultMatrix* multiplies
+    public static final int SEM_LOAD_MATRIX = 80;     // (matrix) -> replace the active tracked stack
+    public static final int SEM_MATRIX_XFORM = 81;    // (scalars) -> translate/rotate/scale/ortho/frustum on the active tracked stack
     public static final int SEM_BIND_FRAMEBUFFER = 28; // (target,name) -> framebuffer binding record
     public static final int SEM_CLEAR = 29;          // (mask) -> pending clear of the owned frame image
     public static final int SEM_CLEAR_COLOR = 30;    // (r,g,b,a) -> the colour glClear will use
@@ -897,7 +899,31 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case SEM_MULT_MATRIX:
                 noteMatrixMultiplyArrival(fn);
+                // The multiply itself lands on the GLSM tracked stack: this raw entry is
+                // the projection's only feeder (Project.gluPerspective ends in it), and
+                // the mirror's copy of the same operations arrives through the
+                // GluProjectionMixin / ForgeHooksClientMixin owners instead - one
+                // operation, one owner per state store.
+                if (c[0] != 0L) {
+                    if (fn.name.endsWith("d")) {
+                        GLSMMatrices.glMultMatrix(MemoryUtil.memDoubleBuffer(c[0], 16));
+                    } else {
+                        GLSMMatrices.glMultMatrix(MemoryUtil.memFloatBuffer(c[0], 16));
+                    }
+                    MATRIX_MULTIPLY_APPLIED.incrementAndGet();
+                }
                 return 0L;
+            case SEM_LOAD_MATRIX:
+                if (c[0] != 0L) {
+                    if (fn.name.endsWith("d")) {
+                        GLSMMatrices.glLoadMatrix(MemoryUtil.memDoubleBuffer(c[0], 16));
+                    } else {
+                        GLSMMatrices.glLoadMatrix(MemoryUtil.memFloatBuffer(c[0], 16));
+                    }
+                }
+                return 0L;
+            case SEM_MATRIX_XFORM:
+                return matrixTransform(fn, c);
             case SEM_MATRIX_MODE: {
                 final int mode = (int) c[0];
                 // Direct to the Lane 2 mirror (the forwarding record that used to sit
@@ -2179,6 +2205,22 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /** The matrix-multiply arrival note: the mirror hooks apply matrices; this counts the raw arrivals. */
+    /** The scalar matrix transforms, routed by name: each lands on the GLSM tracked stack's active matrix. */
+    private long matrixTransform(GlFn fn, long[] c) {
+        switch (fn.name) {
+            case "glTranslatef": GLSMMatrices.glTranslatef(f(c[0]), f(c[1]), f(c[2])); break;
+            case "glTranslated": GLSMMatrices.glTranslated(d(c[0]), d(c[1]), d(c[2])); break;
+            case "glRotatef": GLSMMatrices.glRotatef(f(c[0]), f(c[1]), f(c[2]), f(c[3])); break;
+            case "glRotated": GLSMMatrices.glRotated(d(c[0]), d(c[1]), d(c[2]), d(c[3])); break;
+            case "glScalef": GLSMMatrices.glScalef(f(c[0]), f(c[1]), f(c[2])); break;
+            case "glScaled": GLSMMatrices.glScaled(d(c[0]), d(c[1]), d(c[2])); break;
+            case "glOrtho": GLSMMatrices.glOrtho(d(c[0]), d(c[1]), d(c[2]), d(c[3]), d(c[4]), d(c[5])); break;
+            case "glFrustum": GLSMMatrices.glFrustum(d(c[0]), d(c[1]), d(c[2]), d(c[3]), d(c[4]), d(c[5])); break;
+            default: break;
+        }
+        return 0L;
+    }
+
     private void noteMatrixMultiplyArrival(GlFn fn) {
         MATRIX_MULTIPLY_ARRIVALS.incrementAndGet();
         if (MATRIX_MULTIPLY_ARRIVALS.get() <= 4L
