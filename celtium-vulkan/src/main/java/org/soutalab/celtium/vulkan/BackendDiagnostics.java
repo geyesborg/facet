@@ -349,6 +349,14 @@ final class BackendDiagnostics {
                         : funnel.tsClosedLastFrame + ":" + funnel.tsClosedLastSlot + ":"
                                 + funnel.tsClosedLastSite + ":" + funnel.tsClosedLastEpoch)
                 + " tsClosedLastCmdRecording=" + funnel.tsClosedLastCmdRecording
+                // R-111's fifth seat: the pack seat's own closed attempts, counted at
+                // its consumption point in the same tuple shape - the executor's seat
+                // was the one record seat the original four could not see (diagnosis
+                // PACK-ON-ABORT-DIAGNOSIS-2026-11-29 sections 5 and 7.3). "none"
+                // until the first attempt, as with tsClosedLast above.
+                + " packClosedAttempts=" + org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.packClosedAttempts()
+                + " packClosedLast=" + org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.packClosedLast()
+                + " packClosedLastCmdRecording=" + org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.packClosedLastCmdRecording()
                 + " frameArenaFallbackGroups=" + frame.submissionStatistics.frameArenaFallbackGroups()
                 + " frameSlots=" + frame.FRAME_SLOTS + " frameSlotReuseWaits=" + frame.scheduler.slotReuseWaits()
                 + " slotPolls=" + frame.scheduler.slotPolls() + " slotPollConfirms=" + frame.scheduler.slotPollConfirms()

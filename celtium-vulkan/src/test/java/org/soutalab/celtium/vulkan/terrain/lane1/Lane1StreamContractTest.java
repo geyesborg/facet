@@ -139,14 +139,14 @@ class Lane1StreamContractTest {
 
     @BeforeEach
     void closeSeatDefensively() {
-        ShaderPackRuntime.endNativeFrame();
+        ShaderPackRuntime.endNativeFrame(ShaderPackRuntime.SeatCloseReason.BOUNDARY);
     }
 
     @AfterEach
     void closeSeat() {
         // The seat is static state: leaking an open seat breaks every test in this JVM
         // that assumes no seat is open.
-        ShaderPackRuntime.endNativeFrame();
+        ShaderPackRuntime.endNativeFrame(ShaderPackRuntime.SeatCloseReason.BOUNDARY);
     }
 
     @Test
@@ -221,7 +221,7 @@ class Lane1StreamContractTest {
         assertEquals(1, ShaderPackRuntime.seatFrameSlot());
         assertTrue(ShaderPackRuntime.nativeFrameOpen());
 
-        ShaderPackRuntime.endNativeFrame();
+        ShaderPackRuntime.endNativeFrame(ShaderPackRuntime.SeatCloseReason.BOUNDARY);
         assertEquals(-1, ShaderPackRuntime.seatFrameSlot(),
                 "closing the seat returns the slot to its -1 sentinel");
         assertFalse(ShaderPackRuntime.nativeFrameOpen());

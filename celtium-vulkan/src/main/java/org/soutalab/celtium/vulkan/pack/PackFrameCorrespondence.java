@@ -32,6 +32,7 @@ public final class PackFrameCorrespondence {
 
     private static final int PENDING_CAP = 256;
     private static final Map<Long, String> PENDING = new LinkedHashMap<>();
+    private static final AtomicLong EXEC_STARTED = new AtomicLong();
     private static final AtomicLong PACK_FRAMES = new AtomicLong();
     private static final AtomicLong STAGE_BEGIN = new AtomicLong();
     private static final AtomicLong STAGE_SHADOW = new AtomicLong();
@@ -108,6 +109,23 @@ public final class PackFrameCorrespondence {
         }
     }
 
+    /**
+     * Notes one executor entry that passed the extent gate and reached the head of
+     * its recording: the started half of the started/completed pair whose completed
+     * half is {@link #packFrames()} (diagnosis PACK-ON-ABORT-DIAGNOSIS-2026-11-29
+     * section 7.3). The difference opens only for an execution that began recording
+     * and never completed it - the native-death shape the pair exists to separate
+     * from an executor that was never entered at all.
+     */
+    public static void noteExecStarted() {
+        EXEC_STARTED.incrementAndGet();
+    }
+
+    /** Executor entries that began recording (the VERIFY line's {@code packExecStarted}). */
+    public static long execStarted() {
+        return EXEC_STARTED.get();
+    }
+
     /** Pack frames executed (the VERIFY line's {@code packFrames}). */
     public static long packFrames() {
         return PACK_FRAMES.get();
@@ -130,7 +148,8 @@ public final class PackFrameCorrespondence {
 
     /** {@return the branch counters, for diagnostics summaries}. */
     public static String summary() {
-        return "packFrames=" + PACK_FRAMES.get()
+        return "packExecStarted=" + EXEC_STARTED.get()
+                + " packFrames=" + PACK_FRAMES.get()
                 + " begin=" + STAGE_BEGIN.get()
                 + " shadow=" + STAGE_SHADOW.get()
                 + " gbuffers=" + STAGE_GBUFFERS.get()

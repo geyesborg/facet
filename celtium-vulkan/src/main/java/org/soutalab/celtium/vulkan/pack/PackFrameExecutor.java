@@ -333,6 +333,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                     env.shadowDistance(), ctx.frameId());
         }
 
+        // The executor census' started half (diagnosis section 7.3): past the
+        // extent gate, at the head of the recording whose first command is the
+        // query-pool reset below. An execution counted here but never in
+        // packFrames began recording and did not complete it.
+        PackFrameCorrespondence.noteExecStarted();
         if (timestampPool != 0L) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 vkCmdResetQueryPool(cmd, timestampPool, slot * MAX_STAGE_QUERIES, MAX_STAGE_QUERIES);

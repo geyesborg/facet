@@ -12,7 +12,7 @@ package org.soutalab.celtium.vulkan.pack;
  * suppressed (and counted) so the pack's final output is what the frame presents.
  * The window closes at the world pass' return (through
  * {@link ShaderPackRuntime#endPackWindow()}) and on every native-frame exit path
- * (through {@link ShaderPackRuntime#endNativeFrame()}).
+ * (through {@link ShaderPackRuntime#endNativeFrame(ShaderPackRuntime.SeatCloseReason)}).
  */
 public interface PackFrameSink {
 
@@ -56,5 +56,25 @@ public interface PackFrameSink {
      * no-op.
      */
     default void settleCapture(long frameId, boolean packSucceeded) {
+    }
+
+    /**
+     * The seat-state read the pack seat's closed-attempt census consumes at the
+     * seated recording's point (R-111's fifth seat, diagnosis
+     * PACK-ON-ABORT-DIAGNOSIS-2026-11-29 section 7.3): whether the command buffer
+     * of the seat identified by {@code frameId} / {@code frameSlot} is recording
+     * in the sink's canonical tracker - the same tracker {@link #promote(long)}'s
+     * acceptance reads - and the sink's current frame id, the staleness
+     * comparison's other side. The read is observation only: it neither stops
+     * nor alters the recording it precedes. A sink that cannot read returns null
+     * (this default), and the census then counts the consumption without a
+     * closed-attempt judgement.
+     */
+    default SeatBufferRead seatBufferState(long frameId, int frameSlot) {
+        return null;
+    }
+
+    /** One seat-state reading: the raw recording truth and the reader's current frame id. */
+    record SeatBufferRead(boolean recording, long currentFrameId) {
     }
 }
