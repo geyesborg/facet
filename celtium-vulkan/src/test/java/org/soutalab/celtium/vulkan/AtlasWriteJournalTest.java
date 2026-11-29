@@ -122,6 +122,39 @@ class AtlasWriteJournalTest {
     }
 
     @Test
+    void poisonLevelsAreDirectBuffersThePatchSeatAccepts() {
+        // The patch seat (VulkanGlTexture.uploadPatchedLevels) copies from the
+        // buffer's native address and rejects heap buffers. The poison door once
+        // built its levels on the heap, so every attempt threw before a texel
+        // landed and the control silently never ran
+        // (XA-R125-DISCRIMINATOR-VERDICTS-2026-11-30, judgment 4). Pin the form:
+        // every level buffer handed to the seat is direct, flipped, and sized
+        // for its level's extent.
+        java.nio.ByteBuffer[] levels = AtlasWriteJournal.poisonLevels(0xFF00FF00, 5);
+        assertEquals(5, levels.length);
+        for (int level = 0; level < levels.length; level++) {
+            int extent = Math.max(1, 16 >> level);
+            assertTrue(levels[level].isDirect(), "level " + level + " must be a direct buffer");
+            assertEquals(0, levels[level].position(), "level " + level + " must be flipped");
+            assertEquals(extent * extent * 4, levels[level].remaining(), "level " + level + " size");
+        }
+    }
+
+    @Test
+    void poisonLevelsCarryTheCellColourInRgbaByteOrder() {
+        // AARRGGBB 0xFFFF8000 (orange) lands as R=0xFF, G=0x80, B=0x00, A=0xFF per
+        // texel - the byte order the upload seat copies verbatim.
+        java.nio.ByteBuffer level0 = AtlasWriteJournal.poisonLevels(0xFFFF8000, 1)[0];
+        assertEquals(16 * 16 * 4, level0.remaining());
+        for (int texel = 0; texel < 16 * 16; texel++) {
+            assertEquals((byte) 0xFF, level0.get(texel * 4), "texel " + texel + " R");
+            assertEquals((byte) 0x80, level0.get(texel * 4 + 1), "texel " + texel + " G");
+            assertEquals((byte) 0x00, level0.get(texel * 4 + 2), "texel " + texel + " B");
+            assertEquals((byte) 0xFF, level0.get(texel * 4 + 3), "texel " + texel + " A");
+        }
+    }
+
+    @Test
     void rearmingClearsThePreviousRun() {
         AtlasWriteJournal.celtium$watchTokenForTest(new Object(), 13);
         AtlasWriteJournal.celtium$recordForTest("copy", 0, 0, 512, 512, 0);
