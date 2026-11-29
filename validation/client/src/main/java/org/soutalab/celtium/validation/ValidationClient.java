@@ -7332,6 +7332,12 @@ public final class ValidationClient {
 
     @SubscribeEvent
     public void frame(TickEvent.RenderTickEvent event) {
+        // Resident sessions: a queued job's warm-window frame sampling rides on this head, because
+        // the gate below (finished stays true after the boot job) stops frame() proper for the rest
+        // of the session while the job's frames keep rendering.
+        if (celtium$residentMode && event.phase == TickEvent.Phase.END) {
+            celtium$residentSampleJobFrame();
+        }
         if (!enabled || finished) return;
         // Which halves of which events actually arrive, in the log. The 268-mod leg never called
         // celtium$completePendingDumps, and that call is on the END half of this handler - so either the event was not
@@ -13815,7 +13821,10 @@ public final class ValidationClient {
 
     // ---------------------------------------------------------------------------------------------
     // Resident sessions (LEG-PROTOCOL section 9; Neon ruling NEON-LEG-RESIDENT-DESIGN-2026-11-28,
-    // plan section 8.3 item 23). Phase 1: fixed form (a) diagnostic jobs only.
+    // plan section 8.3 item 23). Phase 1: fixed form (a) diagnostic jobs. Phase 2: fixed form (b)
+    // speed jobs (kind symmetry, job-relative warm-window frame sampling, carry-over audit metrics),
+    // pristine save restore after world-mutating jobs, and title-screen shader pack switching in
+    // form (a) sessions (a form (b) session's pack is pinned to its starting selection).
     //
     // One JVM (a Session) runs the boot-configured job exactly as a normal leg; finish() then files that
     // job as 0000-boot and the loop below idles at the title screen, taking further jobs from
@@ -13860,6 +13869,27 @@ public final class ValidationClient {
     private boolean celtium$residentJobPoseTeleported;
     private boolean celtium$residentJobScreenshotTaken;
     private boolean celtium$residentJobDumpRequested;
+    // Phase 2 state. The fixed form is derived once at init from the session-invariant knobs
+    // (vulkanValidation and presentReadback both off = speed_b, the FramePassTimings derivation).
+    private boolean celtium$residentSpeedForm;
+    private String celtium$residentJobKind;
+    private int celtium$residentJobWarmFrom = -1;
+    private int celtium$residentJobWarmTo = -1;
+    private final List<Double> celtium$residentJobFrameSamples = new ArrayList<Double>();
+    private long celtium$residentJobPrevFrameNanos;
+    /** The pack selection in effect ("" = packs off), tracked across title-screen switches. */
+    private String celtium$residentCurrentPack = "";
+    /** The selection the session started with: the pin a fixed-form (b) job may not move away from. */
+    private String celtium$residentSessionPack = "";
+    private boolean celtium$residentPackLoading;
+    private String celtium$residentJobPackSwitch = "";
+    private boolean celtium$residentJobPristineRestored;
+    private String celtium$residentJobSlot;
+    /** Golden (staged, untouched) copies of the saves, taken at init under resident-pristine/. */
+    private Path celtium$residentPristineDir;
+    private final java.util.Set<String> celtium$residentGoldenSlots = new java.util.HashSet<String>();
+    private final java.util.Set<String> celtium$residentDirtySlots = new java.util.HashSet<String>();
+    private long celtium$residentIdleSinceMs;
 
     /**
      * The resident loop's slice of the client tick. Returns true when the resident machinery owns this
@@ -13916,14 +13946,27 @@ public final class ValidationClient {
         if (celtium$residentSessionId == null) {
             celtium$residentSessionId = "harness-" + System.currentTimeMillis();
         }
+        celtium$residentSpeedForm = !HarnessConfig.bool("vulkanValidation", true)
+                && !HarnessConfig.bool("presentReadback", true);
+        celtium$residentSessionPack = celtium$residentReadPackSelection(mc);
+        celtium$residentCurrentPack = celtium$residentSessionPack;
+        celtium$residentTakeGoldenCopies(mc);
         celtium$residentBootStartSnapshot = celtium$residentSnapshot();
         celtium$residentBootConsoleStart = celtium$residentConsoleSize(mc);
         System.out.println("[Celtium] CELTIUM_RESIDENT_SESSION sessionId=" + celtium$residentSessionId
-                + " queue=" + celtium$residentQueueDir);
+                + " queue=" + celtium$residentQueueDir
+                + " fixedForm=" + (celtium$residentSpeedForm ? "speed_b" : "diag_a")
+                + " sessionPack=" + (celtium$residentSessionPack.isEmpty()
+                        ? "OFF" : celtium$residentSessionPack));
         celtium$residentHeartbeat(mc);
     }
 
     private String celtium$residentStateName(Minecraft mc) {
+        if (celtium$residentPackLoading) {
+            // A pack's first compile blocks the client thread; this state is what buys the
+            // supervisor's 180 s heartbeat staleness tolerance for exactly that window (design 4.2).
+            return "LOADING_SHADER_PACK";
+        }
         switch (celtium$residentState) {
             case RESIDENT_BOOT:
             case RESIDENT_JOB_LAUNCH:
@@ -13985,6 +14028,30 @@ public final class ValidationClient {
         snap.addProperty("worldFrames", Integer.valueOf(worldFrames));
         snap.addProperty("presentedFrames", Integer.valueOf(celtium$presentedFrameCount()));
         snap.addProperty("wallEpochMs", Long.valueOf(System.currentTimeMillis()));
+        // Carry-over audit metrics (design 3.2 condition 4): the GC counters are monotonic, so a
+        // job's delta falls out of the same snapshot difference as every other counter; heap use and
+        // host temperature are point values the job report reads from its two snapshots.
+        try {
+            long gcCount = 0L;
+            long gcTimeMs = 0L;
+            for (java.lang.management.GarbageCollectorMXBean bean
+                    : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+                if (bean.getCollectionCount() > 0L) {
+                    gcCount += bean.getCollectionCount();
+                }
+                if (bean.getCollectionTime() > 0L) {
+                    gcTimeMs += bean.getCollectionTime();
+                }
+            }
+            snap.addProperty("gcCount", Long.valueOf(gcCount));
+            snap.addProperty("gcTimeMs", Long.valueOf(gcTimeMs));
+            snap.addProperty("heapUsedBytes", Long.valueOf(
+                    java.lang.management.ManagementFactory.getMemoryMXBean()
+                            .getHeapMemoryUsage().getUsed()));
+        } catch (Throwable absent) {
+            snap.addProperty("auditMetrics", "absent: " + absent);
+        }
+        snap.addProperty("hostTempMilliC", Long.valueOf(celtium$residentHostTempMilliC()));
         try {
             Class<?> timing = Class.forName("org.taumc.celeritas.impl.profile.GameLoopTiming");
             snap.addProperty("gameTicks",
@@ -14131,6 +14198,241 @@ public final class ValidationClient {
                         .getBytes(StandardCharsets.UTF_8));
     }
 
+    /** The hottest readable thermal zone, in milli-degrees C, or -1 when the host exposes none. */
+    private static long celtium$residentHostTempMilliC() {
+        long hottest = -1L;
+        try {
+            Path thermal = java.nio.file.Paths.get("/sys/class/thermal");
+            if (Files.isDirectory(thermal)) {
+                java.util.stream.Stream<Path> zones = Files.list(thermal);
+                try {
+                    java.util.Iterator<Path> it = zones.iterator();
+                    while (it.hasNext()) {
+                        Path zone = it.next();
+                        if (!zone.getFileName().toString().startsWith("thermal_zone")) {
+                            continue;
+                        }
+                        try {
+                            long value = Long.parseLong(new String(Files.readAllBytes(
+                                    zone.resolve("temp")), StandardCharsets.UTF_8).trim());
+                            if (value > hottest) {
+                                hottest = value;
+                            }
+                        } catch (Throwable ignored) {
+                            // A zone without a readable temp file carries no temperature evidence.
+                        }
+                    }
+                } finally {
+                    zones.close();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Temperature is a best-effort audit field ("where readable"), never a job input.
+        }
+        return hottest;
+    }
+
+    private static long celtium$residentSnapLong(JsonObject snap, String key) {
+        try {
+            return snap != null && snap.has(key) ? snap.get(key).getAsLong() : -1L;
+        } catch (Throwable notANumber) {
+            return -1L;
+        }
+    }
+
+    /** The carry-over audit fields of one job (design 3.2 condition 4), from its two snapshots. */
+    private JsonObject celtium$residentAuditFields(JsonObject start, JsonObject end) {
+        JsonObject audit = new JsonObject();
+        audit.addProperty("jvmUptimeSec", Long.valueOf(
+                java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime() / 1000L));
+        audit.addProperty("gcCountDelta", Long.valueOf(celtium$residentSnapLong(end, "gcCount")
+                - celtium$residentSnapLong(start, "gcCount")));
+        audit.addProperty("gcTimeMsDelta", Long.valueOf(celtium$residentSnapLong(end, "gcTimeMs")
+                - celtium$residentSnapLong(start, "gcTimeMs")));
+        audit.addProperty("heapUsedBeforeMb", Long.valueOf(
+                celtium$residentSnapLong(start, "heapUsedBytes") / (1024L * 1024L)));
+        audit.addProperty("heapUsedAfterMb", Long.valueOf(
+                celtium$residentSnapLong(end, "heapUsedBytes") / (1024L * 1024L)));
+        audit.addProperty("hostTempMilliC",
+                Long.valueOf(celtium$residentSnapLong(end, "hostTempMilliC")));
+        return audit;
+    }
+
+    /**
+     * Pristine restore (design 2.4 rule 3): at session start - on the first tick, before the boot
+     * job's server can touch a save - copy every staged save aside under resident-pristine/. A job
+     * launch whose slot is dirty (the boot job or a mutatesWorld job played in it) or whose manifest
+     * forces rejoin_world restores the working save from this copy first.
+     */
+    private void celtium$residentTakeGoldenCopies(Minecraft mc) {
+        try {
+            Path saves = mc.gameDir.toPath().resolve("saves");
+            celtium$residentPristineDir = mc.gameDir.toPath().resolve("resident-pristine");
+            if (!Files.isDirectory(saves)) {
+                return;
+            }
+            java.io.File[] slots = saves.toFile().listFiles();
+            if (slots == null) {
+                return;
+            }
+            for (java.io.File slot : slots) {
+                if (!slot.isDirectory()) {
+                    continue;
+                }
+                Path target = celtium$residentPristineDir.resolve(slot.getName());
+                celtium$residentDeleteTree(target);
+                celtium$residentCopyTree(slot.toPath(), target, 0L);
+                celtium$residentGoldenSlots.add(slot.getName());
+            }
+            if (!celtium$residentGoldenSlots.isEmpty()) {
+                System.out.println("[Celtium] CELTIUM_RESIDENT_PRISTINE slots="
+                        + celtium$residentGoldenSlots);
+            }
+        } catch (Throwable error) {
+            System.out.println("[Celtium] CELTIUM_RESIDENT_ERROR taking pristine copies: " + error);
+        }
+    }
+
+    /** Restores one save slot from its golden copy. True when a restore actually happened. */
+    private boolean celtium$residentRestorePristine(Minecraft mc, String slot) {
+        if (slot == null || !celtium$residentGoldenSlots.contains(slot)) {
+            return false;
+        }
+        try {
+            Path working = mc.gameDir.toPath().resolve("saves").resolve(slot);
+            celtium$residentDeleteTree(working);
+            celtium$residentCopyTree(celtium$residentPristineDir.resolve(slot), working, 0L);
+            System.out.println("[Celtium] CELTIUM_RESIDENT_PRISTINE_RESTORED slot=" + slot);
+            return true;
+        } catch (Throwable error) {
+            System.out.println("[Celtium] CELTIUM_RESIDENT_ERROR restoring pristine slot=" + slot
+                    + ": " + error);
+            return false;
+        }
+    }
+
+    /** The persisted pack selection ("" = off), read reflectively from the engine's config seat. */
+    private String celtium$residentReadPackSelection(Minecraft mc) {
+        try {
+            Class<?> access = Class.forName("org.soutalab.celtium.forge.ui.ShaderPackAccess");
+            Object config = access.getMethod("config").invoke(null);
+            Object shaders = config.getClass().getField("shaders").get(config);
+            Object name = shaders.getClass().getField("shaderPack").get(shaders);
+            return name == null ? "" : name.toString();
+        } catch (Throwable absent) {
+            // No engine config seat in this JVM (a harness-only run): the session pack reads as off,
+            // and a job that asks for a pack fails at its switch with the reason on its record.
+            return "";
+        }
+    }
+
+    private static boolean celtium$residentManifestBool(JsonObject manifest, String key,
+            boolean fallback) {
+        try {
+            return manifest.has(key) ? manifest.get(key).getAsBoolean() : fallback;
+        } catch (Throwable notABoolean) {
+            return fallback;
+        }
+    }
+
+    /**
+     * The pack a job asks to run under, or null when the job does not speak about packs at all.
+     * "OFF" and "" both name packs-off; enableShaders=false also names packs-off, and
+     * enableShaders=true without a name names the session's configured selection.
+     */
+    private String celtium$residentJobPackTarget(JsonObject manifest) {
+        boolean speaks = false;
+        String target = null;
+        if (manifest.has("shaderPack") && !manifest.get("shaderPack").isJsonNull()) {
+            speaks = true;
+            target = manifest.get("shaderPack").getAsString();
+            if (target == null || "OFF".equalsIgnoreCase(target)) {
+                target = "";
+            }
+        }
+        if (manifest.has("enableShaders")) {
+            speaks = true;
+            if (!celtium$residentManifestBool(manifest, "enableShaders", true)) {
+                target = "";
+            } else if (target == null) {
+                target = celtium$residentSessionPack;
+            }
+        }
+        return speaks ? target : null;
+    }
+
+    /**
+     * Switches the active shader pack at the title screen through the engine's own selection seat
+     * (ShaderPackAccess.selectPack, reached reflectively so this harness keeps no compile-time seat
+     * in the forge module - the same reason the backend is called reflectively). The compile half of
+     * the switch blocks this thread, so the heartbeat is forced out under LOADING_SHADER_PACK first:
+     * that state is what buys the supervisor's 180 s staleness tolerance (design 4.2).
+     *
+     * @return null on success, an error description otherwise
+     */
+    private String celtium$residentSwitchPack(Minecraft mc, String target) {
+        celtium$residentPackLoading = true;
+        celtium$residentHeartbeatLastTick = -1000;
+        celtium$residentHeartbeat(mc);
+        long started = System.currentTimeMillis();
+        try {
+            Class<?> access = Class.forName("org.soutalab.celtium.forge.ui.ShaderPackAccess");
+            Object result = access.getMethod("selectPack", String.class).invoke(null, target);
+            if (!Boolean.TRUE.equals(result)) {
+                return "ShaderPackAccess.selectPack(" + target + ") returned " + result;
+            }
+            celtium$residentCurrentPack = target;
+            System.out.println("[Celtium] CELTIUM_RESIDENT_PACK job=" + celtium$residentJobId
+                    + " pack=" + (target.isEmpty() ? "OFF" : target)
+                    + " switchMs=" + (System.currentTimeMillis() - started));
+            return null;
+        } catch (Throwable error) {
+            return "pack switch to '" + target + "' failed: " + error;
+        } finally {
+            celtium$residentPackLoading = false;
+        }
+    }
+
+    /** Files a job the session refuses to run (kind or pack-pin contradiction) into failed/. */
+    private void celtium$residentRefuseJob(Path runningFile, String base, String text, String jobId,
+            String detail) throws java.io.IOException {
+        Path dir = celtium$residentQueueDir.resolve("failed").resolve(base);
+        Files.createDirectories(dir);
+        celtium$residentWriteAtomic(dir.resolve("job-manifest.json"),
+                text.getBytes(StandardCharsets.UTF_8));
+        JsonObject record = new JsonObject();
+        record.addProperty("jobId", jobId);
+        record.addProperty("sessionId", celtium$residentSessionId);
+        record.addProperty("failureKind", "VERDICT_REFUSAL");
+        record.addProperty("detail", detail);
+        record.addProperty("wallEpochMs", Long.valueOf(System.currentTimeMillis()));
+        celtium$residentWriteJson(dir.resolve("failure-record.json"), record);
+        Files.deleteIfExists(runningFile);
+        System.out.println("[Celtium] CELTIUM_RESIDENT_JOB_REFUSED job=" + jobId + " " + detail);
+    }
+
+    /**
+     * Per-frame sampling for a running job, called from frame()'s head: frame() proper is gated off
+     * for the whole session once the boot job finishes (finished stays true), but a job's warm window
+     * is defined on rendered frames, so the sampling cannot ride on it. The window is job-relative -
+     * warmFromJobTick..warmToJobTick of the job manifest, falling back to the session warm window.
+     */
+    private void celtium$residentSampleJobFrame() {
+        if (celtium$residentState != RESIDENT_JOB_RUN || celtium$residentJobWorldClientTick < 0) {
+            celtium$residentJobPrevFrameNanos = 0L;
+            return;
+        }
+        long now = System.nanoTime();
+        int jobTick = celtium$clientTicks - celtium$residentJobWorldClientTick;
+        if (celtium$residentJobPrevFrameNanos != 0L
+                && jobTick >= celtium$residentJobWarmFrom && jobTick < celtium$residentJobWarmTo
+                && celtium$residentJobFrameSamples.size() < 100000) {
+            celtium$residentJobFrameSamples.add(
+                    (now - celtium$residentJobPrevFrameNanos) / 1_000_000.0);
+        }
+        celtium$residentJobPrevFrameNanos = now;
+    }
+
     private static String celtium$residentSha256(Path file) {
         try {
             java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
@@ -14184,6 +14486,9 @@ public final class ValidationClient {
             manifest.addProperty("holdUntilTick", Integer.valueOf(celtium$holdUntilTick));
             manifest.addProperty("sessionJobIndex", Integer.valueOf(1));
             JsonObject delta = celtium$residentDelta(celtium$residentBootStartSnapshot, endSnapshot);
+            manifest.addProperty("fixedForm", celtium$residentSpeedForm ? "speed_b" : "diag_a");
+            manifest.add("audit",
+                    celtium$residentAuditFields(celtium$residentBootStartSnapshot, endSnapshot));
             if (failed && report.has("error")) {
                 manifest.addProperty("executionFailError", report.get("error").getAsString());
             }
@@ -14212,6 +14517,9 @@ public final class ValidationClient {
             System.out.println("[Celtium] CELTIUM_RESIDENT_ERROR filing boot job: " + error);
             error.printStackTrace();
         }
+        // The boot job played in the staged saves; every golden slot is dirty from here on, so the
+        // first queued job on a slot restores the staged state before it launches.
+        celtium$residentDirtySlots.addAll(celtium$residentGoldenSlots);
         if (tainted) {
             celtium$residentWriteTainted("boot", newVuids);
             mc.shutdown();
@@ -14258,6 +14566,14 @@ public final class ValidationClient {
     /** IDLE_TITLE: take the first pending job in name order, or consume the shutdown sentinel. */
     private void celtium$residentIdle(Minecraft mc) throws java.io.IOException {
         if (mc.world != null || !celtium$isTitleScreen(mc.currentScreen)) {
+            return;
+        }
+        // Cooldown window (design 3.2 condition 2): a session-invariant knob, staged per fixture
+        // (PC 10 s / agera 20 s for fixed-form (b) calibration sessions, 0 = no window). The wait is
+        // spent at the title screen, where the render load is minimal; System.gc() is never forced.
+        int cooldownSec = HarnessConfig.integer("residentCooldownSec", 0);
+        if (cooldownSec > 0 && celtium$residentIdleSinceMs > 0L
+                && System.currentTimeMillis() - celtium$residentIdleSinceMs < cooldownSec * 1000L) {
             return;
         }
         java.io.File[] listed = celtium$residentQueueDir.resolve("pending").toFile().listFiles();
@@ -14324,19 +14640,26 @@ public final class ValidationClient {
         }
         Path runningFile = celtium$residentQueueDir.resolve("running").resolve(next.getName());
         Files.move(next.toPath(), runningFile, StandardCopyOption.REPLACE_EXISTING);
-        if (!"diag".equals(kind)) {
-            // A job whose kind contradicts the session's fixed form is refused, never run (design 2.2).
-            Path dir = celtium$residentQueueDir.resolve("failed").resolve(base);
-            Files.createDirectories(dir);
-            celtium$residentWriteAtomic(dir.resolve("job-manifest.json"), text.getBytes(StandardCharsets.UTF_8));
-            JsonObject record = new JsonObject();
-            record.addProperty("jobId", jobId);
-            record.addProperty("sessionId", celtium$residentSessionId);
-            record.addProperty("failureKind", "VERDICT_REFUSAL");
-            record.addProperty("detail", "kind=" + kind + " in a fixed-form (a) diag session");
-            record.addProperty("wallEpochMs", Long.valueOf(System.currentTimeMillis()));
-            celtium$residentWriteJson(dir.resolve("failure-record.json"), record);
-            Files.deleteIfExists(runningFile);
+        // A job whose kind contradicts the session's fixed form is refused, never run (design 2.2).
+        // The check is symmetric: a diag session takes only diag jobs, a speed session only speed.
+        String expectedKind = celtium$residentSpeedForm ? "speed" : "diag";
+        if (!expectedKind.equals(kind)) {
+            celtium$residentRefuseJob(runningFile, base, text, jobId,
+                    "kind=" + kind + " in a fixed-form " + (celtium$residentSpeedForm
+                            ? "(b) speed" : "(a) diag") + " session");
+            return;
+        }
+        // A fixed-form (b) session's pack is pinned to the selection it started with: a job asking
+        // to move it is refused here, before any of its state is armed (design 3.2, pack section 2
+        // rule 2). Form (a) sessions switch at the title screen further below.
+        String packTarget = celtium$residentJobPackTarget(parsed);
+        if (celtium$residentSpeedForm && packTarget != null
+                && !packTarget.equals(celtium$residentSessionPack)) {
+            celtium$residentRefuseJob(runningFile, base, text, jobId,
+                    "shaderPack=" + (packTarget.isEmpty() ? "OFF" : packTarget)
+                            + " in a fixed-form (b) session pinned to pack="
+                            + (celtium$residentSessionPack.isEmpty()
+                                    ? "OFF" : celtium$residentSessionPack));
             return;
         }
         celtium$residentJobIndex = celtium$residentNextJobIndex++;
@@ -14353,6 +14676,28 @@ public final class ValidationClient {
         celtium$residentJobScreenshotTaken = false;
         celtium$residentJobDumpRequested = false;
         celtium$residentJobPose = celtium$residentManifestPose(parsed);
+        celtium$residentJobKind = kind;
+        celtium$residentJobWarmFrom = celtium$residentJobInt("warmFromJobTick", WARM_FROM_TICK);
+        celtium$residentJobWarmTo = celtium$residentJobInt("warmToJobTick", WARM_TO_TICK);
+        celtium$residentJobFrameSamples.clear();
+        celtium$residentJobPrevFrameNanos = 0L;
+        celtium$residentJobPristineRestored = false;
+        celtium$residentJobSlot = null;
+        // Shader pack switch (W2): fixed-form (a) only, here at the title screen, after this job's
+        // start snapshot and console offset are taken - so the compile's counters and log lines land
+        // inside this job's delta and console slice, where its verdict reads them.
+        celtium$residentJobPackSwitch = "";
+        if (!celtium$residentSpeedForm && packTarget != null
+                && !packTarget.equals(celtium$residentCurrentPack)) {
+            celtium$residentJobPackSwitch = (celtium$residentCurrentPack.isEmpty()
+                    ? "OFF" : celtium$residentCurrentPack) + " -> "
+                    + (packTarget.isEmpty() ? "OFF" : packTarget);
+            String switchError = celtium$residentSwitchPack(mc, packTarget);
+            if (switchError != null) {
+                celtium$residentFailCurrentJob(mc, "JOB_FAILED", switchError);
+                return;
+            }
+        }
         celtium$residentState = RESIDENT_JOB_LAUNCH;
         System.out.println("[Celtium] CELTIUM_RESIDENT_JOB_START job=" + jobId + " seq=" + base
                 + " sessionJobIndex=" + celtium$residentJobIndex);
@@ -14403,12 +14748,23 @@ public final class ValidationClient {
             case RESIDENT_JOB_QUIT:
                 if (mc.world == null && celtium$isTitleScreen(mc.currentScreen)) {
                     celtium$residentState = RESIDENT_IDLE;
+                    celtium$residentIdleSinceMs = System.currentTimeMillis();
                 }
                 return;
             case RESIDENT_JOB_LAUNCH:
                 mc.gameSettings.pauseOnLostFocus = false;
                 if (mc.world == null && celtium$isTitleScreen(mc.currentScreen)) {
                     String slot = celtium$residentJobString("saveSlot", null);
+                    celtium$residentJobSlot = slot;
+                    // Pristine restore: a manifest forcing rejoin_world, or a slot the boot job or
+                    // a mutatesWorld job already played in, restarts from the golden copy.
+                    boolean forceRejoin = "rejoin_world".equalsIgnoreCase(
+                            celtium$residentJobString("transitionPolicy", "auto"));
+                    if (slot != null && !slot.isEmpty()
+                            && (forceRejoin || celtium$residentDirtySlots.contains(slot))) {
+                        celtium$residentJobPristineRestored = celtium$residentRestorePristine(mc, slot);
+                        celtium$residentDirtySlots.remove(slot);
+                    }
                     if (slot != null && !slot.isEmpty()) {
                         mc.launchIntegratedServer(slot, slot, null);
                     } else {
@@ -14587,7 +14943,29 @@ public final class ValidationClient {
         jobReport.addProperty("seq", celtium$residentJobSeq);
         jobReport.addProperty("sessionId", celtium$residentSessionId);
         jobReport.addProperty("sessionJobIndex", Integer.valueOf(celtium$residentJobIndex));
-        jobReport.addProperty("kind", "diag");
+        jobReport.addProperty("kind", celtium$residentJobKind);
+        jobReport.addProperty("fixedForm", celtium$residentSpeedForm ? "speed_b" : "diag_a");
+        jobReport.add("audit",
+                celtium$residentAuditFields(celtium$residentJobStartSnapshot, endSnapshot));
+        if (!celtium$residentJobFrameSamples.isEmpty()) {
+            List<Double> sorted = new ArrayList<Double>(celtium$residentJobFrameSamples);
+            Collections.sort(sorted);
+            jobReport.addProperty("warmFromJobTick", Integer.valueOf(celtium$residentJobWarmFrom));
+            jobReport.addProperty("warmToJobTick", Integer.valueOf(celtium$residentJobWarmTo));
+            jobReport.addProperty("frameIntervalWarmSampleCount", Integer.valueOf(sorted.size()));
+            jobReport.addProperty("frameIntervalWarmP50Ms", Double.valueOf(percentile(sorted, 0.50)));
+            jobReport.addProperty("frameIntervalWarmP95Ms", Double.valueOf(percentile(sorted, 0.95)));
+            jobReport.addProperty("frameIntervalWarmP99Ms", Double.valueOf(percentile(sorted, 0.99)));
+        }
+        jobReport.addProperty("shaderPack",
+                celtium$residentCurrentPack.isEmpty() ? "OFF" : celtium$residentCurrentPack);
+        if (!celtium$residentJobPackSwitch.isEmpty()) {
+            jobReport.addProperty("packSwitch", celtium$residentJobPackSwitch);
+        }
+        jobReport.addProperty("transitionPolicy",
+                celtium$residentJobString("transitionPolicy", "auto"));
+        jobReport.addProperty("pristineRestored",
+                Boolean.valueOf(celtium$residentJobPristineRestored));
         jobReport.addProperty("status", "COMPLETED");
         jobReport.addProperty("jobWorldClientTick", Integer.valueOf(celtium$residentJobWorldClientTick));
         jobReport.addProperty("jobEndClientTick", Integer.valueOf(celtium$clientTicks));
@@ -14651,6 +15029,10 @@ public final class ValidationClient {
         System.out.println("[Celtium] CELTIUM_RESIDENT_JOB_DONE job=" + celtium$residentJobId
                 + " seq=" + celtium$residentJobSeq + " tainted=" + tainted
                 + " wallMs=" + (System.currentTimeMillis() - celtium$residentJobStartWallMs));
+        if (celtium$residentJobBool("mutatesWorld", true) && celtium$residentJobSlot != null) {
+            celtium$residentDirtySlots.add(celtium$residentJobSlot);
+        }
+        celtium$residentJobSlot = null;
         String doneJobId = celtium$residentJobId;
         celtium$residentJobId = null;
         celtium$residentRunningFile = null;
@@ -14688,6 +15070,11 @@ public final class ValidationClient {
         }
         System.out.println("[Celtium] CELTIUM_RESIDENT_JOB_FAILED job=" + celtium$residentJobId
                 + " seq=" + celtium$residentJobSeq + " kind=" + failureKind + " " + detail);
+        if (celtium$residentJobManifest != null && celtium$residentJobBool("mutatesWorld", true)
+                && celtium$residentJobSlot != null) {
+            celtium$residentDirtySlots.add(celtium$residentJobSlot);
+        }
+        celtium$residentJobSlot = null;
         celtium$residentJobId = null;
         celtium$residentRunningFile = null;
         celtium$residentJobWorldClientTick = -1;
