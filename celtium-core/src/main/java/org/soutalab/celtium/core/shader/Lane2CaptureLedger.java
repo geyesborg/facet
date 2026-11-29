@@ -1,0 +1,276 @@
+/*
+ * Built-in shader pack engine for Celtium (LGPL-3.0).
+ */
+package org.soutalab.celtium.core.shader;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The Lane 2 capture ledger: the pure accounting half of the Lane2Windows wiring
+ * (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29). During the world pass the frame's
+ * Lane 2 draw inputs are captured here with sequential input ids; at the pass' return
+ * the capture is sealed, and the pack windows consume each input exactly once - drawn
+ * into its program, or skipped under a named reason. Capture and real draws are counted
+ * as separate units, as the ruling's acceptance requires: a captured input is not a
+ * draw, and the readings keep the two apart per window and per kind.
+ *
+ * <p>The state machine is deliberately small and total: a session is OPEN (capturing),
+ * then SEALED (consumable), then CLOSED (settled). Capturing into a sealed session,
+ * consuming from an open one, consuming one input twice, or opening a session over an
+ * unsettled one are all refused and counted - they are the fault shapes the ruling's
+ * fault-injection acceptance names (early release, carry-over, unclosed scope), and the
+ * counters are how a leg proves they stayed at zero.
+ *
+ * <p>Program resolution is the catalog's own naming (the non-terrain catalog resolves
+ * each program id through its fallback chain at compile time, so the name asked for
+ * here is the name the catalog carries): the sky splits on whether the draw samples a
+ * texture (the dome and the horizon plane are {@code gbuffers_skybasic}; the sun, moon
+ * and stars are {@code gbuffers_skytextured}), entities and block entities split on the
+ * draw's translucency, and an input whose kind names no program is consumed as
+ * {@link SkipReason#UNCLASSIFIED} - counted, never guessed into a program.
+ */
+public final class Lane2CaptureLedger {
+
+    /** What a captured input is, as the capture seat classified it. */
+    public enum InputKind {
+        SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, OTHER
+    }
+
+    /** The window a kind belongs to in the main view. */
+    public enum Window {
+        SHADOW, SKY, ENTITIES, TRANSLUCENT_TAIL
+    }
+
+    /** Why an input was consumed without a draw. */
+    public enum SkipReason {
+        /** The pack does not define the input's program for this stage. */
+        NO_PROGRAM,
+        /** The captured layout or draw mode has no pack equivalent. */
+        ABI_UNSUPPORTED,
+        /** The kind names no program; counted rather than guessed. */
+        UNCLASSIFIED,
+        /** A shadow caster whose viewpoint cannot be supplied (kept for census use). */
+        VIEWPOINT_UNAVAILABLE
+    }
+
+    /** One captured input's identity: its sequential id and its classification facts. */
+    public record Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
+                        int formatId, int vertexCount, int drawMode) {
+
+        /** The window of the main view this input is consumed by. */
+        public Window window() {
+            return switch (kind) {
+                case SKY -> Window.SKY;
+                case ENTITY, BLOCK_ENTITY, TESR, MODEL -> Window.ENTITIES;
+                case PARTICLE, HAND, CLOUD, WEATHER -> Window.TRANSLUCENT_TAIL;
+                case OTHER -> Window.ENTITIES;
+            };
+        }
+
+        /** Whether this input's kind casts into the shadow window. */
+        public boolean castsShadow() {
+            return switch (kind) {
+                case ENTITY, BLOCK_ENTITY, TESR, MODEL -> true;
+                default -> false;
+            };
+        }
+
+        /**
+         * The non-terrain program this input draws under in the main view, or null when
+         * the kind names none (consumed as {@link SkipReason#UNCLASSIFIED}).
+         */
+        public String programName() {
+            return switch (kind) {
+                case SKY -> samplesTexture ? "gbuffers_skytextured" : "gbuffers_skybasic";
+                case ENTITY, MODEL -> translucent
+                        ? "gbuffers_entities_translucent" : "gbuffers_entities";
+                case BLOCK_ENTITY, TESR -> translucent
+                        ? "gbuffers_block_translucent" : "gbuffers_block";
+                case PARTICLE -> translucent
+                        ? "gbuffers_particles_translucent" : "gbuffers_particles";
+                case HAND -> "gbuffers_hand";
+                case CLOUD -> "gbuffers_clouds";
+                case WEATHER -> "gbuffers_weather";
+                case OTHER -> null;
+            };
+        }
+
+        /** The program shadow casters draw under in the shadow window. */
+        public static String shadowProgramName() {
+            return "shadow";
+        }
+    }
+
+    /** The session's lifecycle states. */
+    public enum State {
+        OPEN, SEALED, CLOSED
+    }
+
+    /** A point-in-time copy of the session's counters, for the verification summary. */
+    public record Counters(
+            long captured,
+            Map<InputKind, Long> capturedByKind,
+            long drawnMain,
+            long drawnShadow,
+            Map<SkipReason, Long> skippedMain,
+            Map<SkipReason, Long> skippedShadow,
+            long duplicateConsume,
+            long consumeBeforeSeal,
+            long unmatchedConsume,
+            long captureAfterSeal) {
+
+        /** Inputs captured but not yet consumed in the main view. */
+        public long unconsumedMain() {
+            long skipped = skippedMain.values().stream().mapToLong(Long::longValue).sum();
+            return captured - drawnMain - skipped;
+        }
+    }
+
+    private final List<Input> inputs = new ArrayList<>();
+    private boolean[] consumedMain;
+    private boolean[] consumedShadow;
+    private State state = State.OPEN;
+    private long nextId = 1L;
+
+    private long drawnMain;
+    private long drawnShadow;
+    private final EnumMap<SkipReason, Long> skippedMain = new EnumMap<>(SkipReason.class);
+    private final EnumMap<SkipReason, Long> skippedShadow = new EnumMap<>(SkipReason.class);
+    private long duplicateConsume;
+    private long consumeBeforeSeal;
+    private long unmatchedConsume;
+    private long captureAfterSeal;
+
+    /**
+     * @param capacityHint how many inputs a frame of this scene shape usually carries;
+     *                     the consumption marks start there and grow with the capture, so
+     *                     an unexpectedly large frame still accounts exactly
+     */
+    public Lane2CaptureLedger(int capacityHint) {
+        int capacity = Math.max(64, capacityHint);
+        this.consumedMain = new boolean[capacity];
+        this.consumedShadow = new boolean[capacity];
+    }
+
+    private void ensureMarkCapacity(int index) {
+        if (index < consumedMain.length) {
+            return;
+        }
+        int grown = Math.max(index + 1, consumedMain.length * 2);
+        consumedMain = java.util.Arrays.copyOf(consumedMain, grown);
+        consumedShadow = java.util.Arrays.copyOf(consumedShadow, grown);
+    }
+
+    public State state() {
+        return state;
+    }
+
+    /**
+     * Records one captured input and returns its id (sequential from 1 within the
+     * session). Returns -1 and counts the attempt when the session is no longer open -
+     * a capture landing after the seal belongs to no frame and must not join this one.
+     */
+    public long capture(InputKind kind, boolean translucent, boolean samplesTexture,
+                        int formatId, int vertexCount, int drawMode) {
+        if (state != State.OPEN) {
+            captureAfterSeal++;
+            return -1L;
+        }
+        long id = nextId++;
+        ensureMarkCapacity((int) (id - 1L));
+        inputs.add(new Input(id, kind, translucent, samplesTexture,
+                formatId, vertexCount, drawMode));
+        return id;
+    }
+
+    /** The captured inputs, in capture order (ids ascending). */
+    public List<Input> inputs() {
+        return List.copyOf(inputs);
+    }
+
+    /** Seals the capture: no more inputs; consumption may begin. Idempotent. */
+    public void seal() {
+        if (state == State.OPEN) {
+            state = State.SEALED;
+        }
+    }
+
+    /** Closes the session at settlement; consumption after this is unmatched by rule. */
+    public void close() {
+        state = State.CLOSED;
+    }
+
+    private boolean markConsumed(boolean[] marks, long id) {
+        if (state == State.OPEN) {
+            consumeBeforeSeal++;
+            return false;
+        }
+        if (state == State.CLOSED || id < 1L || id > inputs.size()) {
+            unmatchedConsume++;
+            return false;
+        }
+        int index = (int) (id - 1L);
+        if (marks[index]) {
+            duplicateConsume++;
+            return false;
+        }
+        marks[index] = true;
+        return true;
+    }
+
+    /** Consumes one input in the main view as drawn. */
+    public boolean consumeDrawnMain(long id) {
+        if (markConsumed(consumedMain, id)) {
+            drawnMain++;
+            return true;
+        }
+        return false;
+    }
+
+    /** Consumes one input in the main view as skipped under a named reason. */
+    public boolean consumeSkippedMain(long id, SkipReason reason) {
+        if (markConsumed(consumedMain, id)) {
+            skippedMain.merge(reason, 1L, Long::sum);
+            return true;
+        }
+        return false;
+    }
+
+    /** Consumes one input in the shadow window as drawn. */
+    public boolean consumeDrawnShadow(long id) {
+        if (markConsumed(consumedShadow, id)) {
+            drawnShadow++;
+            return true;
+        }
+        return false;
+    }
+
+    /** Consumes one input in the shadow window as skipped under a named reason. */
+    public boolean consumeSkippedShadow(long id, SkipReason reason) {
+        if (markConsumed(consumedShadow, id)) {
+            skippedShadow.merge(reason, 1L, Long::sum);
+            return true;
+        }
+        return false;
+    }
+
+    /** Whether an input was already consumed in the main view. */
+    public boolean consumedMain(long id) {
+        int index = (int) (id - 1L);
+        return index >= 0 && index < consumedMain.length && consumedMain[index];
+    }
+
+    /** The session's counters, copied. */
+    public Counters counters() {
+        EnumMap<InputKind, Long> byKind = new EnumMap<>(InputKind.class);
+        for (Input input : inputs) {
+            byKind.merge(input.kind(), 1L, Long::sum);
+        }
+        return new Counters(inputs.size(), Map.copyOf(byKind), drawnMain, drawnShadow,
+                Map.copyOf(skippedMain), Map.copyOf(skippedShadow),
+                duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal);
+    }
+}

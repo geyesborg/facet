@@ -105,7 +105,16 @@ public final class CeltiumPackCompiler {
             ProgramId.Hand,
             ProgramId.Water,
             ProgramId.Weather,
-            ProgramId.HandWater
+            ProgramId.HandWater,
+            // The Lane2Windows wiring (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29)
+            // draws captured casters and particles through dedicated programs: the
+            // shadow window's program and the particles pair join the catalog here.
+            // Each resolves through its own fallback chain (ParticlesTrans falls back
+            // to Particles, Shadow has none), and a pack that omits them simply has
+            // no entry - the window then consumes its inputs as counted skips.
+            ProgramId.Shadow,
+            ProgramId.Particles,
+            ProgramId.ParticlesTrans
     };
 
     private final PackSpirvCompiler spirvCompiler;
