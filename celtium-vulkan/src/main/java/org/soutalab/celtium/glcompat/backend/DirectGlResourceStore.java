@@ -55,9 +55,9 @@ final class DirectGlResourceStore {
     final Map<Integer, DirectGlRecords.Sampler> samplers = new HashMap<>();
     final Map<Integer, DirectGlRecords.Renderbuffer> renderbuffers = new HashMap<>();
     int activeTextureUnit;
-    final Map<Long, Integer> boundTextures = new HashMap<>(); // textureKey(unit, target) -> name
-    final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler name
-    final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer name
+    final Map<Long, Integer> boundTextures = new HashMap<>(); // (unit, target) -> texture id
+    final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler id
+    final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer id
     final Map<Long, Integer> boundIndexedBuffers = new HashMap<>(); // (target, index) -> buffer id
 
     DirectGlResourceStore(DirectGlRuntime shell) {

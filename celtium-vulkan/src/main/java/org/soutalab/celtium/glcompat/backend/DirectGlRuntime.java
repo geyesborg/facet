@@ -160,11 +160,7 @@ final class DirectGlRuntime {
     int logicOp = 0x1503; // GL_COPY
     final Map<Integer, Integer> pixelStore = new HashMap<>();
 
-    // Bindings.
-    final Map<Long, Integer> boundTextures = new HashMap<>(); // (unit, target) -> texture id
-    final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler id
-    final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer id
-    final Map<Long, Integer> boundIndexedBuffers = new HashMap<>(); // (target, index) -> buffer id
+    // Bindings. (Texture/sampler/buffer bindings live in DirectGlResourceStore.)
     int boundVertexArray;
     final float[][] genericAttribs = new float[16][4];
 
