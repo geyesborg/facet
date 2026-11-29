@@ -196,7 +196,12 @@ public final class LittleTilesTerrainAdapter {
                     ByteBuffer view = source.duplicate();
                     view.position(0);
                     view.get(bytes, 0, bytes.length);
-                    LittleTilesBlockConverter.append(ByteBuffer.wrap(bytes), vertices,
+                    // The vertex count is capped by the bytes actually copied: a cache
+                    // entry whose length and vertex count disagreed must degrade to
+                    // fewer quads, never to an exception inside the drain.
+                    int boundedVertices = Math.min(vertices,
+                            bytes.length / LittleTilesBlockConverter.VERTEX_BYTES);
+                    LittleTilesBlockConverter.append(ByteBuffer.wrap(bytes), boundedVertices,
                             facetLayer, 0.0f, 0.0f, 0.0f, sprites, out, stats);
                     if (PROBE) {
                         probeDump(te.getPos(), layer, length, vertices, ByteBuffer.wrap(bytes));
