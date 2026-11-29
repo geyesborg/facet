@@ -5,7 +5,7 @@ import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin;
 
 /**
  * Makes Cleanroom's SDL window stop swapping a GL surface the GL-less renderer never owns.
@@ -53,7 +53,7 @@ public class CeltiumGllessSdlSwapTransformer implements IClassTransformer {
             }, 0);
             return writer.toByteArray();
         } catch (Throwable error) {
-            CeleritasVintageMixinPlugin.LOGGER.error(
+            CeltiumMixinPlugin.LOGGER.error(
                     "GL-less SDL swap transformer failed for {}; the class keeps its original bytes", targetName, error);
             return basicClass;
         }

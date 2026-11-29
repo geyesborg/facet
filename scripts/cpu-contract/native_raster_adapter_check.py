@@ -42,9 +42,9 @@ def main():
         transformer_stub.parent.mkdir(parents=True)
         transformer_stub.write_text('package net.minecraft.launchwrapper; public interface IClassTransformer { '
                                     'byte[] transform(String name, String transformedName, byte[] bytes); }')
-        logger = work / 'org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java'
+        logger = work / 'org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java'
         logger.parent.mkdir(parents=True)
-        logger.write_text('package org.soutalab.celtium.forge.mixin; public final class CeleritasVintageMixinPlugin { '
+        logger.write_text('package org.soutalab.celtium.forge.mixin; public final class CeltiumMixinPlugin { '
                           'public static final Log LOGGER = new Log(); public static class Log { '
                           'public void info(String s, Object... a) {} '
                           'public void error(String s, Object... a) { throw new AssertionError(s); } } }')

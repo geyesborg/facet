@@ -6,7 +6,7 @@ import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin;
 
 /**
  * Makes Forge's splash screen a no-op under the GL-less surface, by rewriting the class before it is defined.
@@ -21,7 +21,7 @@ import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
  * reports recommend {@code enabled=false} in {@code config/splash.properties} - this is that, one step earlier.
  * {@code getMaxTextureSize} is answered by this transformer instead (see the method body): it has no
  * {@code enabled} guard and the atlas needs its answer, and the mixin that was meant to supply it
- * ({@code core.GLAllocationMixin}, shadowed in the mixin config - see {@code CeleritasVintageMixinPlugin})
+ * ({@code core.GLAllocationMixin}, shadowed in the mixin config - see {@code CeltiumMixinPlugin})
  * never applied either, so the answer is given here, where the stubbing above proves this transformer runs.
  * <p>
  * The replaced {@code start()} keeps one instruction from the original body, under a guard: the shared-context
@@ -119,7 +119,7 @@ public class CeltiumGllessSplashTransformer implements IClassTransformer {
             }, 0);
             return writer.toByteArray();
         } catch (Throwable error) {
-            CeleritasVintageMixinPlugin.LOGGER.error(
+            CeltiumMixinPlugin.LOGGER.error(
                     "GL-less splash transformer failed for {}; the class keeps its original bytes", targetName, error);
             return basicClass;
         }

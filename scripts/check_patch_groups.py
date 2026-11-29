@@ -24,7 +24,7 @@ Three properties are checked, from two inputs (the Java table and the mixin sour
    module the offline tests can reach (and the plugin's early path stays free of property reads, as the
    GL-less CPU contract already requires for its own reasons).
 
-Discovery mirrors the runtime rule in `CeleritasVintageMixinPlugin.getMixins()` at source level: a file below the
+Discovery mirrors the runtime rule in `CeltiumMixinPlugin.getMixins()` at source level: a file below the
 mixin package that carries an `@Mixin` annotation in code (comments and string literals do not count) is a mixin.
 Exit status is 0 when clean and 1 when a problem is reported, like `scripts/check_agent_docs.py`.
 """
@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TABLE = Path("celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java")
 MIXIN_DIR = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin")
 CONFIG_JSON = Path("forge122/src/main/resources/mixins.facet.json")
-PLUGIN = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java")
+PLUGIN = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java")
 SHADOW_ENTRIES = ("core.GLAllocationMixin", "core.SplashProgressMixin")
 PROPERTY_LITERAL = '"celtium.patch.'
 PACKAGE = "org.soutalab.celtium.forge.mixin."

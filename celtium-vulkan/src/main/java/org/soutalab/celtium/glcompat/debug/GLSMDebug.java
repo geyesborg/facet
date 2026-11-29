@@ -61,7 +61,7 @@ public final class GLSMDebug {
     public static boolean isEnabled() {
         final long now = System.nanoTime();
         if (now - lastOptionRefresh > OPTION_REFRESH_NS) {
-            cachedEnabled = readCeleritasDebugOption();
+            cachedEnabled = ENABLE_VERBOSE_DRAW_LOGS || ENABLE_GL_DEBUG_SYS_PROP;
             lastOptionRefresh = now;
         }
         return cachedEnabled;
@@ -289,22 +289,6 @@ public final class GLSMDebug {
 
     public static boolean shouldLogDrawDiagnostics() {
         return shouldLogWorldRender();
-    }
-
-    private static boolean readCeleritasDebugOption() {
-        try {
-            final Class<?> actinium = Class.forName("com.dhj.actinium.Actinium");
-            final Method options = actinium.getMethod("options");
-            final Object opts = options.invoke(null);
-            if (opts == null) return false;
-            final Field debugField = opts.getClass().getField("debug");
-            final Object debug = debugField.get(opts);
-            if (debug == null) return false;
-            final Field enabledField = debug.getClass().getField("enableActiniumGlDebug");
-            return enabledField.getBoolean(debug);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return false;
-        }
     }
 
     private static boolean shouldLogWorldRender() {

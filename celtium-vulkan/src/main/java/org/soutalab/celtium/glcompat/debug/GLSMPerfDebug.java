@@ -425,8 +425,6 @@ public final class GLSMPerfDebug {
         for (StackTraceElement element : stack) {
             String className = element.getClassName();
             if (className.startsWith("org.soutalab.celtium.glcompat.debug.")
-                || className.startsWith("com.dhj.actinium.render.")
-                || className.startsWith("com.dhj.actinium.mixin.vintage.core.")
                 || isBufferBuilderBridge(className, element.getMethodName())
                 || className.equals("java.lang.Thread")) {
                 continue;
@@ -452,8 +450,6 @@ public final class GLSMPerfDebug {
         for (StackTraceElement element : stack) {
             String className = element.getClassName();
             if (className.startsWith("org.soutalab.celtium.glcompat.")
-                || className.startsWith("com.dhj.actinium.render.")
-                || className.startsWith("com.dhj.actinium.mixin.vintage.core.")
                 || className.equals("java.lang.Thread")) {
                 continue;
             }
