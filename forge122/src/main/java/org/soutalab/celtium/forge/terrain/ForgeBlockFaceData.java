@@ -9,6 +9,8 @@ import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.color.BlockColors;
+import net.minecraft.client.renderer.color.IBlockColor;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.VertexFormat;
 import net.minecraft.client.renderer.vertex.VertexFormatElement;
@@ -16,8 +18,11 @@ import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
+import net.minecraftforge.registries.IRegistryDelegate;
+import org.soutalab.celtium.forge.mixin.terrain.BlockColorsAccessor;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The {@link BlockFaceData} table built from the game's own registries: one row per block state
@@ -92,6 +97,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
     private final boolean[] usesTint;      // per state, precomputed at build (D11-b P1-2)
     private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
+    private final boolean[] columnTintCacheable; // per state, precomputed at build (R-112, ruling Q11)
+    private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
     private final int[] generalOffset;     // per state, into the quad pool
     private final int[] generalCount;
     private final float[] quadPositions;   // pool: 12 floats per quad
@@ -117,6 +124,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.faceGeneral = tables.faceGeneral;
         this.usesTint = tables.usesTint;
         this.neighborBrightness = tables.neighborBrightness;
+        this.columnTintCacheable = tables.columnTintCacheable;
+        this.blockColorMapSize = tables.blockColorMapSize;
         this.generalOffset = tables.generalOffset;
         this.generalCount = tables.generalCount;
         this.quadPositions = tables.quadPositions;
@@ -125,24 +134,26 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadCullFaces = tables.quadCullFaces;
     }
 
-    /** Builds the table from the live registries and the client's baked models. */
-    public static ForgeBlockFaceData build(AtlasSpriteIndex sprites) {
-        Tables tables = new Tables();
+    /** Every registered block state by {@code Block.BLOCK_STATE_IDS} id (nulls in id gaps). */
+    private static List<IBlockState> statesById() {
         List<IBlockState> states = new ArrayList<>();
-        int maxId = -1;
         for (Block block : Block.REGISTRY) {
             for (IBlockState state : block.getBlockState().getValidStates()) {
                 int id = Block.BLOCK_STATE_IDS.get(state);
-                if (id > maxId) {
-                    maxId = id;
-                }
                 while (states.size() <= id) {
                     states.add(null);
                 }
                 states.set(id, state);
             }
         }
-        tables.size = maxId + 1;
+        return states;
+    }
+
+    /** Builds the table from the live registries and the client's baked models. */
+    public static ForgeBlockFaceData build(AtlasSpriteIndex sprites) {
+        Tables tables = new Tables();
+        List<IBlockState> states = statesById();
+        tables.size = states.size();
         tables.allocate();
         List<Float> positions = new ArrayList<>();
         List<Integer> meta = new ArrayList<>();
@@ -196,7 +207,82 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             tables.usesTint[id] = tint;
         }
+        // R-112 (Neon ruling Q11): in the same precompute pass, classify each state by
+        // whether its tint may be shared down a column. The classification reads the
+        // live handler registry once here; the scanner's cell loop then branches on
+        // this flat array alone (an O(1) read, no map lookup, no class test).
+        Map<IRegistryDelegate<Block>, IBlockColor> handlers = liveBlockColorMap();
+        tables.columnTintCacheable = computeColumnTintCacheable(states, handlers);
+        tables.blockColorMapSize = handlers == null ? -1 : handlers.size();
         return new ForgeBlockFaceData(sprites, tables);
+    }
+
+    /**
+     * The R-112 line (Neon ruling Q11-1), as a pure decision over one block's colour
+     * handler: a state's tint may be resolved once per column and shared by the
+     * column's other cells only when the handler cannot depend on the cell's own
+     * position. That holds when the block is not the flower pot (vanilla's one
+     * handler that reads the tile entity at the cell's position) and the handler is
+     * either absent (resolution falls back to the pure biome grass colour) or one
+     * of {@link BlockColors}' own registrations - its inner, anonymous or lambda
+     * classes, identified against {@code BlockColors.class.getName()} computed at
+     * runtime so the test holds in obfuscated and deobfuscated environments alike.
+     * Everything else - a handler class defined outside {@code BlockColors},
+     * including a mod's override registration on a vanilla block (Q11-2) - is
+     * custom and resolves per cell.
+     */
+    static boolean columnTintCacheableFor(boolean flowerPot, IBlockColor handler) {
+        if (flowerPot) {
+            return false;
+        }
+        if (handler == null) {
+            return true;
+        }
+        Class<?> handlerClass = handler.getClass();
+        return handlerClass.getEnclosingClass() == BlockColors.class
+                || handlerClass.getName().startsWith(BlockColors.class.getName() + "$");
+    }
+
+    /**
+     * The per-state classification of ruling Q11 over a handler registry snapshot.
+     * A {@code null} registry (it could not be read at all) classifies nothing as
+     * cacheable: a custom handler cannot be told apart from a vanilla one, so every
+     * state resolves per cell until the registry can be read.
+     */
+    static boolean[] computeColumnTintCacheable(List<IBlockState> states,
+                                                Map<IRegistryDelegate<Block>, IBlockColor> handlers) {
+        boolean[] out = new boolean[states.size()];
+        if (handlers == null) {
+            return out;
+        }
+        for (int id = 0; id < states.size(); id++) {
+            IBlockState state = states.get(id);
+            if (state == null) {
+                continue;
+            }
+            Block block = state.getBlock();
+            out[id] = columnTintCacheableFor(block == net.minecraft.init.Blocks.FLOWER_POT,
+                    handlers.get(block.delegate));
+        }
+        return out;
+    }
+
+    /**
+     * The client's live handler registry, through Facet's own accessor (ruling
+     * Q11-3). {@code null} when there is no client yet or the accessor is not
+     * applied (unit tests); callers treat an unread registry as "nothing is
+     * column-cacheable", never as "everything is".
+     */
+    private static Map<IRegistryDelegate<Block>, IBlockColor> liveBlockColorMap() {
+        try {
+            BlockColors colors = Minecraft.getMinecraft().getBlockColors();
+            if (colors == null) {
+                return null;
+            }
+            return ((BlockColorsAccessor) (Object) colors).getBlockColorMap();
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /**
@@ -931,6 +1017,35 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return state >= 0 && state < stateCount && usesTint[state];
     }
 
+    /**
+     * Whether the state's tint may be resolved once per column and shared by the
+     * column's other cells (R-112, ruling Q11-1). A false answer means the colour
+     * handler is custom (or the block is the flower pot) and every cell resolves
+     * its own colour.
+     */
+    public boolean stateUsesColumnTintCache(int state) {
+        return state >= 0 && state < stateCount && columnTintCacheable[state];
+    }
+
+    /**
+     * The safety valve of ruling Q11-3, called once at the head of every scanner
+     * fill: a mod that registers a colour handler after this table was built would
+     * otherwise be classified by a stale registry. The check is one map-size read
+     * per fill (O(1) per section, zero per cell); only when the size changed is
+     * the classification recomputed, in place.
+     */
+    public void refreshColumnTintCacheable() {
+        Map<IRegistryDelegate<Block>, IBlockColor> handlers = liveBlockColorMap();
+        int size = handlers == null ? -1 : handlers.size();
+        if (size == blockColorMapSize) {
+            return;
+        }
+        boolean[] fresh = computeColumnTintCacheable(statesById(), handlers);
+        System.arraycopy(fresh, 0, columnTintCacheable, 0,
+                Math.min(fresh.length, columnTintCacheable.length));
+        blockColorMapSize = size;
+    }
+
     /** Whether the state samples its render light from its neighbours (precomputed at build, D11-b P1-2). */
     public boolean stateUseNeighborBrightness(int state) {
         return state >= 0 && state < stateCount && neighborBrightness[state];
@@ -957,6 +1072,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] faceGeneral;
         boolean[] usesTint;
         boolean[] neighborBrightness;
+        boolean[] columnTintCacheable;
+        int blockColorMapSize;
         int[] generalOffset;
         int[] generalCount;
         float[] quadPositions;
