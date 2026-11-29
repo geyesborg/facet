@@ -161,11 +161,34 @@ public final class ShaderManager {
             }
         }
 
+        // The custom-program check the !active branch above already makes, on the active
+        // path too: while a program the game bound itself is the tracked active program,
+        // the draw belongs to that program, not to the FFP variant. Without this check a
+        // variant change committed the FFP program over a custom program's own draw; the
+        // !active branch routed the same draw to the compat uniform manager instead.
+        final int boundProgramId = GLStateManager.getActiveProgram();
+        if (boundProgramId != 0
+                && (currentProgram == null || boundProgramId != currentProgram.getProgramId())) {
+            CompatUniformManager.onUseProgram(boundProgramId);
+            notifyDrawObserver(hasColor, hasNormal, hasTexCoord, hasLightmap);
+            if (perfDebugEnabled) GLSMPerfDebug.end(GLSMPerfDebug.Stage.FFP_PREDRAW, perfStart);
+            return;
+        }
+
         final int fkLen = FragmentKey.packFromState(currentFKScratch);
         final int fragUnitMask = FragmentKey.unitMaskFromPacked(currentFKScratch, fkLen);
         final long vkPacked = VertexKey.packFromState(hasColor, hasNormal, hasTexCoord, hasLightmap, fragUnitMask);
         if (!isCurrentVariant(currentVertexKeyPacked, currentFKPacked, currentFKLen, vkPacked, currentFKScratch, fkLen)) {
             commitVariant(vkPacked, fkLen);
+        } else if (currentProgram != null && EXECUTOR.currentProgram() != currentProgram.getProgramId()) {
+            // The variant is unchanged, but the runtime store no longer names this FFP
+            // program: a game-side glUseProgram (a custom program bind, or the
+            // glUseProgram(0) that follows one) rewrote the store's current program, and
+            // nothing on this path re-issued ours - the draw assembler then resolved the
+            // foreign (or zero) program and dropped the draw at its head gate. Re-issue
+            // only on this mismatch, the shape updateVariant's else branch already has;
+            // an unchanged variant over an intact store issues nothing.
+            EXECUTOR.useProgram(currentProgram.getProgramId());
         }
         uploadUniforms();
         notifyDrawObserver(hasColor, hasNormal, hasTexCoord, hasLightmap);

@@ -49,6 +49,12 @@ final class DirectGlDrawAssembler {
     private long streamIndexCapacity;
     int droppedDraws;
 
+    /** Every assembler drop counts in the total and in the reason census together. */
+    private void noteDrop(DirectGlDropCensus.Reason reason) {
+        this.droppedDraws++;
+        DirectGlDropCensus.note(reason);
+    }
+
     DirectGlDrawAssembler(DirectGlRuntime shell) {
         this.shell = shell;
     }
@@ -349,7 +355,7 @@ final class DirectGlDrawAssembler {
                 assembleDraw(mode, 0, count, true, type, indexPtr, null, 1, base, 0);
             }
         } catch (RuntimeException failure) {
-            this.droppedDraws++;
+            noteDrop(DirectGlDropCensus.Reason.MULTIDRAW_UNREADABLE);
         }
     }
 
@@ -357,7 +363,7 @@ final class DirectGlDrawAssembler {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F); // GL_DRAW_INDIRECT_BUFFER
         DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
         if (buffer == null || buffer.shadow == null) {
-            this.droppedDraws++;
+            noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
         int step = stride == 0 ? 16 : stride;
@@ -378,7 +384,7 @@ final class DirectGlDrawAssembler {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F);
         DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
         if (buffer == null || buffer.shadow == null) {
-            this.droppedDraws++;
+            noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
         int step = stride == 0 ? 20 : stride;
@@ -425,20 +431,43 @@ final class DirectGlDrawAssembler {
                               long indexOffset, ByteBuffer clientIndices, int instanceCount,
                               int baseVertex, int firstInstance) {
         DirectGlRecords.Program program = this.shell.programStore.programs.get(this.shell.programStore.currentProgram);
-        if (program == null || !program.linked || program.failed || program.sinkHandle == 0L
-                || this.shell.sink() == null || count <= 0) {
-            this.droppedDraws++;
+        // The head gate, one check per drop reason: this is the seat a draw reaches when
+        // program resolution upstream named a program that cannot draw (a foreign or zero
+        // current program after a game-side glUseProgram, an FFP program the sink never
+        // compiled), and until the census these drops were a bare total no readout showed.
+        if (program == null) {
+            noteDrop(DirectGlDropCensus.Reason.NO_PROGRAM);
+            return;
+        }
+        if (!program.linked) {
+            noteDrop(DirectGlDropCensus.Reason.PROGRAM_NOT_LINKED);
+            return;
+        }
+        if (program.failed) {
+            noteDrop(DirectGlDropCensus.Reason.PROGRAM_FAILED);
+            return;
+        }
+        if (program.sinkHandle == 0L) {
+            noteDrop(DirectGlDropCensus.Reason.PROGRAM_NO_SINK_HANDLE);
+            return;
+        }
+        if (this.shell.sink() == null) {
+            noteDrop(DirectGlDropCensus.Reason.NO_SINK);
+            return;
+        }
+        if (count <= 0) {
+            noteDrop(DirectGlDropCensus.Reason.NONPOSITIVE_COUNT);
             return;
         }
         java.util.List<ResolvedAttrib> attribs = resolvedAttribs();
         if (attribs.isEmpty()) {
-            this.droppedDraws++;
+            noteDrop(DirectGlDropCensus.Reason.NO_ATTRIBS);
             return;
         }
         for (ResolvedAttrib attrib : attribs) {
             DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
             if (attrib.buffer() == 0 || buffer == null || buffer.shadow == null || !buffer.sinkCreated) {
-                this.droppedDraws++;
+                noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY);
                 return;
             }
         }
@@ -457,7 +486,7 @@ final class DirectGlDrawAssembler {
         if (indexed) {
             indexValues = readIndices(indexType, indexOffset, clientIndices, count);
             if (indexValues == null) {
-                this.droppedDraws++;
+                noteDrop(DirectGlDropCensus.Reason.INDICES_UNREADABLE);
                 return;
             }
             int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
@@ -472,7 +501,7 @@ final class DirectGlDrawAssembler {
             rangeCount = count;
         }
         if (rangeCount <= 0) {
-            this.droppedDraws++;
+            noteDrop(DirectGlDropCensus.Reason.EMPTY_RANGE);
             return;
         }
 
@@ -491,7 +520,7 @@ final class DirectGlDrawAssembler {
         } else {
             span = repack(attribs, canonicalStride, rangeStart, rangeCount);
             if (span == null) {
-                this.droppedDraws++;
+                noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED);
                 return;
             }
             drawFirstVertex = 0;
@@ -504,7 +533,7 @@ final class DirectGlDrawAssembler {
             if (mode == GL_QUADS) {
                 indexSpan = quadIndices(indexValues, canonical ? 0 : rangeStart);
                 if (indexSpan == null) {
-                    this.droppedDraws++;
+                    noteDrop(DirectGlDropCensus.Reason.QUAD_INDICES_FAILED);
                     return;
                 }
                 command = DrawCommand.drawIndexedInstanced(indexSpan.indexCount(), 0, 0,
@@ -520,7 +549,7 @@ final class DirectGlDrawAssembler {
             } else {
                 DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(currentVertexArray().elementBuffer);
                 if (element == null || !element.sinkCreated) {
-                    this.droppedDraws++;
+                    noteDrop(DirectGlDropCensus.Reason.ELEMENT_BUFFER_UNREADY);
                     return;
                 }
                 indexSpan = new IndexSpan(element.sinkId, indexOffset, count,
@@ -528,7 +557,7 @@ final class DirectGlDrawAssembler {
                                 : IndexSpan.IndexType.UINT16);
             }
             if (indexSpan == null) {
-                this.droppedDraws++;
+                noteDrop(DirectGlDropCensus.Reason.INDEX_SPAN_FAILED);
                 return;
             }
             command = DrawCommand.drawIndexedInstanced(count, 0, drawVertexOffset,
@@ -540,7 +569,7 @@ final class DirectGlDrawAssembler {
             }
             indexSpan = quadIndices(sequential, canonical ? 0 : rangeStart);
             if (indexSpan == null) {
-                this.droppedDraws++;
+                noteDrop(DirectGlDropCensus.Reason.QUAD_INDICES_FAILED);
                 return;
             }
             command = DrawCommand.drawIndexedInstanced(indexSpan.indexCount(), 0, 0,
@@ -563,7 +592,7 @@ final class DirectGlDrawAssembler {
                 for (int unit : program.samplerUnits) {
                     Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D));
                     if (texture != null && texture != 0 && fbo.textureAttachments.containsValue(texture)) {
-                        this.droppedDraws++;
+                        noteDrop(DirectGlDropCensus.Reason.FRAMEBUFFER_FEEDBACK);
                         DirectGlRefusalCensus.note(FEEDBACK, "draw samples its framebuffer attachment");
                         return;
                     }
@@ -581,7 +610,7 @@ final class DirectGlDrawAssembler {
             } else {
                 long sinkFbo = this.shell.framebufferController.ensureSinkFramebuffer(fboId);
                 if (sinkFbo == 0L) {
-                    this.droppedDraws++;
+                    noteDrop(DirectGlDropCensus.Reason.FRAMEBUFFER_UNREALIZED);
                     DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE, "draw framebuffer could not be realized");
                     return;
                 }

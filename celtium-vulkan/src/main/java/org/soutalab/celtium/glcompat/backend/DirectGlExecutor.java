@@ -79,6 +79,16 @@ public final class DirectGlExecutor {
         return this.runtime.droppedDraws();
     }
 
+    /**
+     * The program the runtime store currently names - the one the draw assembler will
+     * resolve against. Game-side glUseProgram writes here too (through GLSMPrograms),
+     * so this can differ from the program a caller last issued itself; the FFP layer
+     * compares against it before assuming its own program is still bound.
+     */
+    public int currentProgram() {
+        return this.runtime.programStore.currentProgram;
+    }
+
     /** Client-side texture staging buffers cached between uploads (supplier field, kept). */
 
     /** Persistent-buffer writes are tracked by the sink's own upload path; nothing to do here. */
