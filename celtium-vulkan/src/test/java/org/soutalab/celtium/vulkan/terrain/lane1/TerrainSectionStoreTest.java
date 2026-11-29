@@ -228,7 +228,7 @@ class TerrainSectionStoreTest {
             SectionDesc first = SectionDesc.readFrom(descriptors, 0);
             assertEquals(0, first.sectionX());
             assertEquals(32L, first.axisSlabOffset());
-            assertEquals(80L, first.generalSlabOffset());
+            assertEquals(84L, first.generalSlabOffset());
             assertEquals(5, SectionDesc.readFrom(descriptors, 48).sectionX());
             assertArrayEquals(new int[]{
                     0, 0, 0, 1,  0, 1, 1, 2,  1, 2, 3, 0,
