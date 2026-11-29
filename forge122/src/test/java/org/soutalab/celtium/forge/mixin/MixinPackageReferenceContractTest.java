@@ -54,13 +54,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <li>the hand-off interface of the crash is pinned by name: declared outside the
  * package, absent inside it;</li>
  * <li>the plain residents of the package are a closed set. {@code MixinClassValidator}
- * is referenced only by the plugin, whose own load is the framework's;
- * {@code CloudCellIndex} is referenced only from {@code @Unique} method bodies of
- * {@code ForgeCloudCellsMixin} - a method-body reference is not resolved when the merged
- * class is defined, and no load failure has been observed from it in real runs since the
- * S6-5b relocation put it in this package. It is recorded here as a known resident with
- * that evidence, not silently exempted: any further plain type fails this test, and
- * giving an existing one a supertype or an outside reference fails the pins above.</li>
+ * is referenced only by the plugin, whose own load is the framework's. When this test
+ * was written, {@code CloudCellIndex} was recorded here as a second known resident: it
+ * was referenced only from {@code @Unique} method bodies of {@code ForgeCloudCellsMixin}
+ * - a method-body reference is not resolved when the merged class is defined, and no
+ * load failure had been observed from it in real runs since the S6-5b relocation put it
+ * in this package. It has since been relocated out of the package to
+ * {@code org.soutalab.celtium.forge.util} (audit #35, item Mid-2) and is pinned by name
+ * below like the hand-off interface, so the closed set now holds the plugin's helper
+ * alone: any further plain type fails this test, and giving an existing one a supertype
+ * or an outside reference fails the pins above.</li>
  * </ul>
  */
 class MixinPackageReferenceContractTest {
@@ -90,7 +93,7 @@ class MixinPackageReferenceContractTest {
             Pattern.compile("org\\.soutalab\\.celtium\\.forge\\.mixin(?:\\.[\\w$]+)+");
 
     /** The plain residents the package is allowed to keep; see the class javadoc for each one's evidence. */
-    private static final Set<String> ALLOWED_PLAIN_TYPES = Set.of("MixinClassValidator", "CloudCellIndex");
+    private static final Set<String> ALLOWED_PLAIN_TYPES = Set.of("MixinClassValidator");
 
     @Test
     void noMixinDeclaresAPlainPackageSupertype() throws Exception {
@@ -167,6 +170,21 @@ class MixinPackageReferenceContractTest {
                 "RenderGlobalDriverHolder.java is missing from org.soutalab.celtium.forge.terrain");
         assertTrue(read(moved).contains("package org.soutalab.celtium.forge.terrain;"),
                 "RenderGlobalDriverHolder must be declared in org.soutalab.celtium.forge.terrain, "
+                        + "outside the defined mixin package");
+    }
+
+    @Test
+    void theCloudCellIndexLivesOutsideTheMixinPackage() throws Exception {
+        assertFalse(Files.exists(mixinRoot().resolve(Paths.get("core", "CloudCellIndex.java"))),
+                "CloudCellIndex is back inside the mixin package. It is a plain type, recorded "
+                        + "here as a known resident when this test was written and relocated to "
+                        + "org.soutalab.celtium.forge.util (audit #35, item Mid-2) so the package "
+                        + "keeps no plain resident beyond the plugin's own helper");
+        Path moved = mixinRoot().getParent().resolve(Paths.get("util", "CloudCellIndex.java"));
+        assertTrue(Files.isRegularFile(moved),
+                "CloudCellIndex.java is missing from org.soutalab.celtium.forge.util");
+        assertTrue(read(moved).contains("package org.soutalab.celtium.forge.util;"),
+                "CloudCellIndex must be declared in org.soutalab.celtium.forge.util, "
                         + "outside the defined mixin package");
     }
 
