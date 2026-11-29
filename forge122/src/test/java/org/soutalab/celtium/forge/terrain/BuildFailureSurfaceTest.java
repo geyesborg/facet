@@ -43,7 +43,7 @@ class BuildFailureSurfaceTest {
         assertTrue(lines.get(0).contains("first(3,4,5)"), lines.get(0));
         assertTrue(lines.get(1).contains("section=(3,4,5)"), lines.get(1));
         assertTrue(lines.get(1).contains("Index -324 out of bounds"), lines.get(1));
-        assertTrue(lines.get(1).contains("BuildFailureSurfaceTest"), lines.get(1),
+        assertTrue(lines.get(1).contains("BuildFailureSurfaceTest"),
                 "the stack head names the throwing frame: " + lines.get(1));
     }
 
@@ -88,7 +88,7 @@ class BuildFailureSurfaceTest {
                 new UnsupportedOperationException(), new IndexOutOfBoundsException(),
                 new ArrayIndexOutOfBoundsException(), new StringIndexOutOfBoundsException(),
                 new NegativeArraySizeException(), new ArrayStoreException(),
-                new BufferOverflowException(), new BufferUnderflowException(),
+                new java.nio.BufferOverflowException(), new java.nio.BufferUnderflowException(),
                 new java.util.NoSuchElementException(),
                 new java.util.ConcurrentModificationException(),
                 new java.util.EmptyStackException(),
