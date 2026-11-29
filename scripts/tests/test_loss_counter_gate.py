@@ -23,6 +23,19 @@ def verify_line(**overrides):
         "gpuStalled": "false",
         "swapPointExceptions": "0",
         "logLimitSuppressed": "0",
+        # The pack activation readings (ruling Q-A) ride every verification line;
+        # the healthy default is no pack selected.
+        "packSelected": "OFF",
+        "packState": "OFF",
+        "packActivations": "0",
+        "packCompileFailures": "0",
+        "packFrameFailures": "0",
+        "packRetries": "0",
+        "packFailedTerminal": "0",
+        "packFrames": "0",
+        "finalSkipped": "0",
+        "presentPack": "0",
+        "presentNormal": "0",
     }
     parts.update(overrides)
     body = " ".join(f"{name}={value}" for name, value in parts.items())
@@ -250,6 +263,75 @@ class FollowupWiringTest(unittest.TestCase):
         self.assertEqual(12, breakdown["fontRetainedRuns"])
         self.assertEqual(340, breakdown["fontRetainedQuads"])
         self.assertEqual(8, breakdown["legacyFontWindowSuppressed"])
+
+
+def pack_line(**overrides):
+    """A verification line whose selected pack is healthy, with one knob flipped."""
+    parts = {
+        "packSelected": "BSL_v10.1.8",
+        "packState": "ACTIVE",
+        "packActivations": "1",
+        "packCompileFailures": "0",
+        "packFrameFailures": "0",
+        "packRetries": "0",
+        "packFailedTerminal": "0",
+        "packFrames": "300",
+        "finalSkipped": "0",
+        "presentPack": "299",
+        "presentNormal": "1",
+    }
+    parts.update(overrides)
+    return verify_line(**parts)
+
+
+class PackActivationGateTest(unittest.TestCase):
+    def test_selected_active_pack_with_presents_passes(self):
+        problems, breakdown = loss_counter_gate.check(pack_line())
+        self.assertEqual([], problems)
+        self.assertEqual("BSL_v10.1.8", breakdown["packSelected"])
+        self.assertEqual("ACTIVE", breakdown["packState"])
+        self.assertEqual(299, breakdown["presentPack"])
+
+    def test_selected_pack_not_active_fails(self):
+        for state in ("BACKOFF", "FAILED", "COMPILE_FAILED", "OFF"):
+            with self.subTest(state=state):
+                problems, _ = loss_counter_gate.check(pack_line(packState=state))
+                self.assertTrue(any("packState=" in p for p in problems), problems)
+
+    def test_selected_pack_failures_fail_even_when_recovered(self):
+        cases = {
+            "packFrameFailures": "1",
+            "packCompileFailures": "1",
+            "packFailedTerminal": "1",
+        }
+        for key, value in cases.items():
+            with self.subTest(key=key):
+                problems, _ = loss_counter_gate.check(pack_line(**{key: value}))
+                self.assertTrue(any(f"{key}={value}" in p for p in problems), problems)
+
+    def test_selected_pack_that_never_presented_fails(self):
+        problems, _ = loss_counter_gate.check(pack_line(presentPack="0"))
+        self.assertTrue(any("presentPack=0" in p for p in problems))
+
+    def test_selected_pack_with_missing_readings_is_unproven(self):
+        line = verify_line()
+        for token in ("packState=OFF", "packFrameFailures=0", "presentPack=0"):
+            line = line.replace(token, "")
+        line = line.replace("packSelected=OFF", "packSelected=BSL_v10.1.8")
+        problems, _ = loss_counter_gate.check(line)
+        self.assertTrue(any("unproven" in p for p in problems), problems)
+
+    def test_line_without_pack_readings_is_unproven(self):
+        line = verify_line()
+        for token in ("packSelected=OFF ", "packState=OFF ", "packActivations=0 ",
+                      "packCompileFailures=0 ", "packFrameFailures=0 ", "packRetries=0 ",
+                      "packFailedTerminal=0 ", "packFrames=0 ", "finalSkipped=0 ",
+                      "presentPack=0 ", "presentNormal=0"):
+            line = line.replace(token, "")
+        problems, breakdown = loss_counter_gate.check(line)
+        self.assertTrue(any("packSelected" in p and "unproven" in p for p in problems),
+                        problems)
+        self.assertIsNone(breakdown["packSelected"])
 
 
 if __name__ == "__main__":

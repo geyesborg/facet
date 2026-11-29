@@ -357,6 +357,11 @@ final class BackendDiagnostics {
                 + " atlasRefreshFailures=" + funnel.atlasRefreshFailures
                 + " packTerrainRefused=" + funnel.packTerrainRefused
                 + " packTerrainSkippedRegions=" + funnel.packTerrainSkippedRegions
+                // The pack activation readings (Opus ruling Q-A): selection, state and the
+                // failure counters, beside the terrain route's pack counters above. Printed
+                // unconditionally - the calibration that "passed" with a dead pack is the
+                // failure this fragment exists to make impossible to repeat.
+                + " " + org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.verifySummary()
                 + " demonicaBridge=[" + "retired" + "]"
                 + " deviceWaitToken=" + frame.submissionStatistics.deviceWaitToken()
                 + " stalledGeometryDrops=" + frame.submissionStatistics.stalledGeometryDrops()

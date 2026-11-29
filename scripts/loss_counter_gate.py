@@ -33,7 +33,14 @@ What fails a leg:
   runs and quads dropped, boundary discards included), the pack terrain route's refusals
   and skipped regions, the off-target redirect count, and the older totalPostAcceptDrops
   aggregate (its immediateGroupsDiscarded member is not in the loss aggregate, so the
-  DP-01 merge reads both aggregates).
+  DP-01 merge reads both aggregates);
+- the pack activation readings (Opus ruling Q-A): when a pack is selected
+  (``packSelected`` is not OFF) the run fails unless the pack reached ACTIVE, recorded
+  no compile or frame failures and no terminal FAILED entry, and actually presented
+  (``presentPack`` nonzero). A selected pack whose readings are missing is unproven,
+  as is a verification line with no ``packSelected`` at all (a jar from before the
+  readings existed - the calibration that "passed" over a dead pack is the failure
+  this block exists to make unrepeatable).
 
 What makes the evidence unproven rather than failed: no verification line at all, a
 verification line without the aggregate (a jar from before the reader wiring), or the log
@@ -71,6 +78,11 @@ def _last_line(text: str, tag: str) -> str | None:
 def _key(line: str, name: str) -> int | None:
     match = re.search(r"(?:^|[\s,\[])" + re.escape(name) + r"=(-?\d+)", line)
     return int(match.group(1)) if match else None
+
+
+def _key_str(line: str, name: str) -> str | None:
+    match = re.search(r"(?:^|[\s,\[])" + re.escape(name) + r"=([^\s\]]+)", line)
+    return match.group(1) if match else None
 
 
 def _bracket_sum(line: str, name: str) -> int | None:
@@ -154,6 +166,48 @@ def check(text: str) -> tuple[list[str], dict]:
         problems.append("gpuStalled=true in the last CELTIUM_VERIFY line")
     else:
         breakdown["gpuStalled"] = False
+
+    # Pack activation (Opus ruling Q-A): the readings ride every verification line.
+    # Missing keys are unproven, never a pass - a jar from before the readings
+    # proves nothing about whether its selected pack ever drew a frame.
+    pack_selected = _key_str(verify, "packSelected")
+    if pack_selected is None:
+        problems.append("loss gate unproven: the CELTIUM_VERIFY line carries no packSelected "
+                        "(jar predates the pack activation readings)")
+        breakdown["packSelected"] = None
+    else:
+        breakdown["packSelected"] = pack_selected
+        pack_state = _key_str(verify, "packState")
+        if pack_state is not None:
+            breakdown["packState"] = pack_state
+        pack_counts = {}
+        for name in ("packActivations", "packCompileFailures", "packFrameFailures",
+                     "packRetries", "packFailedTerminal", "packFrames", "finalSkipped",
+                     "presentPack", "presentNormal"):
+            value = _key(verify, name)
+            pack_counts[name] = value
+            if value is not None:
+                breakdown[name] = value
+        if pack_selected != "OFF":
+            required = {"packState": pack_state,
+                        "packCompileFailures": pack_counts["packCompileFailures"],
+                        "packFrameFailures": pack_counts["packFrameFailures"],
+                        "packFailedTerminal": pack_counts["packFailedTerminal"],
+                        "presentPack": pack_counts["presentPack"]}
+            missing = [name for name, value in required.items() if value is None]
+            if missing:
+                problems.append(f"loss gate unproven: pack selected ({pack_selected}) but the "
+                                f"CELTIUM_VERIFY line lacks {', '.join(missing)}")
+            else:
+                if pack_state != "ACTIVE":
+                    problems.append(f"pack selected ({pack_selected}) but packState={pack_state} "
+                                    f"in the last CELTIUM_VERIFY line")
+                for name in ("packCompileFailures", "packFrameFailures", "packFailedTerminal"):
+                    if required[name] > 0:
+                        problems.append(f"{name}={required[name]} in the last CELTIUM_VERIFY line")
+                if required["presentPack"] == 0:
+                    problems.append(f"pack selected ({pack_selected}) but presentPack=0 "
+                                    f"in the last CELTIUM_VERIFY line")
 
     swap_exceptions = _key(verify, "swapPointExceptions")
     if swap_exceptions is not None:

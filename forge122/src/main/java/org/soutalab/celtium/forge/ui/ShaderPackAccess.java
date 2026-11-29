@@ -57,6 +57,11 @@ public final class ShaderPackAccess {
         CeltiumConfig cfg = config();
         cfg.shaders.shaderPack = packName == null ? "" : packName;
         cfg.save();
+        // An explicit selection on the screen - even of the pack already selected -
+        // invalidates the synced marker and forces a re-sync (ruling Q-A): this is
+        // one of the only three releases of a FAILED / COMPILE_FAILED pack, and the
+        // automatic per-frame sync must never perform it.
+        syncedSelection = null;
         return syncSelection();
     }
 

@@ -108,6 +108,26 @@ public final class PackFrameCorrespondence {
         }
     }
 
+    /** Pack frames executed (the VERIFY line's {@code packFrames}). */
+    public static long packFrames() {
+        return PACK_FRAMES.get();
+    }
+
+    /** Pack frames whose final stage was skipped (the VERIFY line's {@code finalSkipped}). */
+    public static long finalSkipped() {
+        return FINAL_SKIPPED.get();
+    }
+
+    /** Presents whose input was a pack frame's final output (the VERIFY line's {@code presentPack}). */
+    public static long presentPack() {
+        return PRESENT_PACK.get();
+    }
+
+    /** Presents whose input was the normal path (the VERIFY line's {@code presentNormal}). */
+    public static long presentNormal() {
+        return PRESENT_NORMAL.get();
+    }
+
     /** {@return the branch counters, for diagnostics summaries}. */
     public static String summary() {
         return "packFrames=" + PACK_FRAMES.get()

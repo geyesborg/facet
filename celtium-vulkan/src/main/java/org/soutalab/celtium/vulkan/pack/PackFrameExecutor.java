@@ -93,6 +93,14 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private int skippedComputePasses;
     private int skippedFinalPasses;
+    /**
+     * Rendering instances this executor has opened and not yet closed (ruling Q-A
+     * section 2): every begin/end in this class goes through the tracked helpers
+     * below, whose finally pairing returns the depth to 0 even when a stage throws -
+     * a failed frame must not leave a rendering instance open on the caller's command
+     * buffer. Readable through {@link #openRenderingDepth()}.
+     */
+    private int renderingDepth;
     private boolean sized;
     private int lastViewWidth;
     private int lastViewHeight;
@@ -244,6 +252,27 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     static String computeKey(String passName) {
         return "compute:" + passName;
+    }
+
+    // ------------------------------------------------------ rendering depth contract
+
+    private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
+                                  ActiveRenderTargets targets, float[][] clearColors) {
+        VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0);
+        renderingDepth++;
+    }
+
+    private void endRendering(VkCommandBuffer cmd) {
+        try {
+            VulkanDynamicRendering.endRendering(cmd);
+        } finally {
+            renderingDepth--;
+        }
+    }
+
+    /** Rendering instances currently open; 0 between frames, including after a failed one. */
+    public int openRenderingDepth() {
+        return renderingDepth;
     }
 
     // ------------------------------------------------------------------ frame entry
@@ -399,12 +428,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 (x, y, z, typeId) -> entities.add(
                         new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VulkanDynamicRendering.beginRendering(cmd, stack, targets, null, 1.0f, 0);
+            beginRendering(cmd, stack, targets, null);
             try {
                 env.lane2().drawShadow(cmd,
                         stageTarget("shadow", targets, slot), entities);
             } finally {
-                VulkanDynamicRendering.endRendering(cmd);
+                endRendering(cmd);
             }
         }
     }
@@ -453,7 +482,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private void runLane2Window(VkCommandBuffer cmd, ActiveRenderTargets targets,
                                 int slot, PackFrameEnvironment env, boolean entities) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VulkanDynamicRendering.beginRendering(cmd, stack, targets, null, 1.0f, 0);
+            beginRendering(cmd, stack, targets, null);
             try {
                 NonTerrainPackTarget target = stageTarget("gbuffers", targets, slot);
                 if (entities) {
@@ -462,7 +491,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     env.lane2().drawMainTranslucentTail(cmd, target);
                 }
             } finally {
-                VulkanDynamicRendering.endRendering(cmd);
+                endRendering(cmd);
             }
         }
     }
@@ -598,8 +627,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
         long pipeline = pipelines.graphicsPipeline(request);
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VulkanDynamicRendering.beginRendering(cmd, stack, targets,
-                    swapchain == null ? clearColorsOf(outputs) : null, 1.0f, 0);
+            beginRendering(cmd, stack, targets,
+                    swapchain == null ? clearColorsOf(outputs) : null);
             try {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
                 vkCmdBindVertexBuffers(cmd, 0,
@@ -607,7 +636,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env);
                 vkCmdDraw(cmd, 4, 1, 0, 0);
             } finally {
-                VulkanDynamicRendering.endRendering(cmd);
+                endRendering(cmd);
             }
         }
         if (flip) {
@@ -882,6 +911,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         return "pack executor: programs=" + programs.size()
                 + " skippedCompute=" + skippedComputePasses
                 + " skippedFinal=" + skippedFinalPasses
+                + " openRenderingDepth=" + renderingDepth
                 + " stageTimings=" + stageTimingsNanos.keySet()
                 + " correspondence=[" + PackFrameCorrespondence.summary() + "]";
     }
