@@ -406,6 +406,40 @@ public final class ModGlslTranslator {
             }
             offset += layout[1];
         }
+        // Iris-environment standard uniforms a program references but never declares: a pack
+        // program is written against the premise that the host declares the standard per-frame
+        // set for it (Complementary's gbuffers_basic line branch reads projectionMatrix and
+        // modelViewMatrix and declares neither anywhere in the pack). While GLSM stage 1 ran on
+        // the pack route, its shared per-frame header declared the full standard set as a side
+        // effect and masked the gap; the pack route no longer extracts (see translatePack), so
+        // the references reached shaderc undeclared and the whole pack failed to compile
+        // (PACK-CONFIRM7-LEG-VERDICTS-2026-11-30). Declare each referenced-but-undeclared
+        // standard name as a member of the program's own block instead: the declaration supply
+        // the premise assumes, in the one layout the plan declares. On the extracting route the
+        // injected members classify PER_FRAME and extract exactly as declared ones do, so both
+        // pack entries agree on the program's interface.
+        if (!direct) {
+            java.util.Set<String> declared = new java.util.HashSet<>();
+            for (UniformMember m : members) {
+                declared.add(m.name());
+            }
+            for (SamplerBinding s : samplers) {
+                declared.add(s.name());
+            }
+            for (Map.Entry<String, String> standard : GlsmPackState.PER_FRAME_MEMBERS.entrySet()) {
+                String name = standard.getKey();
+                if (declared.contains(name)) {
+                    continue;
+                }
+                Pattern reference = Pattern.compile("\\b" + Pattern.quote(name) + "\\b");
+                if (reference.matcher(vertex).find() || reference.matcher(fragment).find()) {
+                    int[] layout = std140(standard.getValue(), 0);
+                    offset = align(offset, layout[0]);
+                    members.add(new UniformMember(name, standard.getValue(), 0, offset, layout[1]));
+                    offset += layout[1];
+                }
+            }
+        }
         // A lowered gl_NormalScale carries a default of 1.0, the value GL presents when neither
         // GL_RESCALE_NORMAL nor GL_NORMALIZE is enabled: nothing in the stub records either enable, so
         // that is the only value a draw here can have. It travels in the defaults map, so a value a
