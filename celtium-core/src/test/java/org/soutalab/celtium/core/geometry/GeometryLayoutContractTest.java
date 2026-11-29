@@ -11,10 +11,11 @@ import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
 
 /**
- * The geometry contracts are byte sizes and bit layouts (design section 2.1): 16 B / 80 B / 48 B.
+ * The geometry contracts are byte sizes and bit layouts (design section 2.1): 16 B / 84 B / 48 B.
  * These tests pin them, because every later stage generates and consumes exactly these bits.
- * The general quad's 80 B form (64 B base + 16 B of per-corner Q1.15 sprite-local UV) is the
- * Neon UV ruling NEON-UV-RULING-2026-11-28.
+ * The general quad's 84 B form is the 64 B base + 16 B of per-corner Q1.15 sprite-local UV
+ * (Neon UV ruling NEON-UV-RULING-2026-11-28) + the 4 B baked shade word
+ * (GRASS-SHADE-ORIGIN-CHECK-2026-11-29 section 6).
  */
 class GeometryLayoutContractTest {
 
@@ -22,10 +23,11 @@ class GeometryLayoutContractTest {
     void layoutSizesMatchTheContract() {
         assertEquals(16L, PackedAxisQuad.BYTE_SIZE);
         assertEquals(16L, PackedAxisQuad.LAYOUT.byteSize());
-        assertEquals(80L, GeneralQuad.BYTE_SIZE);
-        assertEquals(80L, GeneralQuad.LAYOUT.byteSize());
-        assertEquals(0L, GeneralQuad.BYTE_SIZE % 16L);
+        assertEquals(84L, GeneralQuad.BYTE_SIZE);
+        assertEquals(84L, GeneralQuad.LAYOUT.byteSize());
+        assertEquals(0L, GeneralQuad.BYTE_SIZE % 4L);
         assertEquals(64L, GeneralQuad.UV_PACKED_OFFSET);
+        assertEquals(80L, GeneralQuad.SHADE_OFFSET);
         assertEquals(48L, SectionDesc.BYTE_SIZE);
         assertEquals(48L, SectionDesc.LAYOUT.byteSize());
     }
@@ -90,6 +92,28 @@ class GeometryLayoutContractTest {
             quad.writeTo(segment, 0L);
             assertEquals(quad, GeneralQuad.readFrom(segment, 0L));
         }
+    }
+
+    @Test
+    void generalQuadShadeWordRoundTrips() {
+        float[] positions = {0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f, 11f};
+        GeneralQuad quad = new GeneralQuad(positions, 7, 3, 0, 0,
+                GeneralQuad.FULL_SPRITE_UV_PACKED, 153);
+        assertEquals(153, quad.shade());
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment segment = arena.allocate(GeneralQuad.BYTE_SIZE);
+            quad.writeTo(segment, 0L);
+            // The shade word lands at offset 80 (word 20) and nowhere else.
+            assertEquals(153, segment.get(java.lang.foreign.ValueLayout.JAVA_INT,
+                    GeneralQuad.SHADE_OFFSET));
+            assertEquals(quad, GeneralQuad.readFrom(segment, 0L));
+        }
+        // The constructors that predate the shade word default to no shade.
+        assertEquals(GeneralQuad.NO_SHADE,
+                new GeneralQuad(positions, 7, 3, 0, 0).shade());
+        assertEquals(255, GeneralQuad.NO_SHADE);
+        assertThrows(IllegalArgumentException.class, () -> new GeneralQuad(
+                positions, 7, 3, 0, 0, GeneralQuad.FULL_SPRITE_UV_PACKED, 256));
     }
 
     @Test

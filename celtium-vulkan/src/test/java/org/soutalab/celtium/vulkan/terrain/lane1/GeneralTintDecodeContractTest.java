@@ -66,7 +66,7 @@ class GeneralTintDecodeContractTest {
 
     @Test
     void flagsRideAtRecordWord15() {
-        // GeneralQuad.writeTo places flags at byte offset 60 of the 80 B
+        // GeneralQuad.writeTo places flags at byte offset 60 of the 84 B
         // record; the shader's wordBase + 15 must be that same word.
         GeneralQuad quad = new GeneralQuad(new float[12], 0, 0, 0, packFlags(0x617B64));
         try (Arena arena = Arena.ofConfined()) {
@@ -75,8 +75,8 @@ class GeneralTintDecodeContractTest {
             assertEquals(0x647B6101,
                     segment.get(ValueLayout.JAVA_INT, 15L * Integer.BYTES),
                     "the flags word sits at word 15 of the record");
-            assertEquals(20L, GeneralQuad.BYTE_SIZE / Integer.BYTES,
-                    "the record is 20 words, so wordBase + 15 stays inside it");
+            assertEquals(21L, GeneralQuad.BYTE_SIZE / Integer.BYTES,
+                    "the record is 21 words, so wordBase + 15 stays inside it");
         }
     }
 

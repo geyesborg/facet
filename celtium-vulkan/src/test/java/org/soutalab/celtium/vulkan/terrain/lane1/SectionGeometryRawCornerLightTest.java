@@ -42,7 +42,7 @@ class SectionGeometryRawCornerLightTest {
             axisWords[layer] = new int[axisCounts[layer] * 4];
             axisAux[layer] = new short[axisCounts[layer]];
             generalPositions[layer] = new float[generalCounts[layer] * 12];
-            generalMeta[layer] = new int[generalCounts[layer] * 8];
+            generalMeta[layer] = new int[generalCounts[layer] * 9];
         }
         return new SectionGeometryRaw(axisWords, axisCounts, axisAux, false,
                 generalPositions, generalMeta, generalCounts, cornerLight);
@@ -128,15 +128,16 @@ class SectionGeometryRawCornerLightTest {
             List<GeneralQuad> quadsGeneral = geometry.generalLayer(layer);
             generalCounts[layer] = quadsGeneral.size();
             float[] positions = new float[quadsGeneral.size() * 12];
-            int[] meta = new int[quadsGeneral.size() * 8];
+            int[] meta = new int[quadsGeneral.size() * 9];
             for (int i = 0; i < quadsGeneral.size(); i++) {
                 GeneralQuad quad = quadsGeneral.get(i);
                 System.arraycopy(quad.positions(), 0, positions, i * 12, 12);
-                meta[i * 8] = quad.textureIndex();
-                meta[i * 8 + 1] = quad.lightWord();
-                meta[i * 8 + 2] = quad.normalPacked();
-                meta[i * 8 + 3] = quad.flags();
-                System.arraycopy(quad.uvPacked(), 0, meta, i * 8 + 4, 4);
+                meta[i * 9] = quad.textureIndex();
+                meta[i * 9 + 1] = quad.lightWord();
+                meta[i * 9 + 2] = quad.normalPacked();
+                meta[i * 9 + 3] = quad.flags();
+                System.arraycopy(quad.uvPacked(), 0, meta, i * 9 + 4, 4);
+                meta[i * 9 + 8] = quad.shade();
             }
             generalPositions[layer] = positions;
             generalMeta[layer] = meta;

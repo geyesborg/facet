@@ -12,9 +12,9 @@ import java.util.Objects;
  * Layout per layer (SOLID, CUTOUT, TRANSLUCENT): axis quads are {@code axisCounts[layer] * 4}
  * packed words in {@code axisWords[layer]} (the {@code PackedAxisQuad} word order); general
  * quads are {@code generalCounts[layer] * 12} position floats in
- * {@code generalPositions[layer]} plus {@code generalCounts[layer] * 8} meta words in
- * {@code generalMeta[layer]} ([textureIndex, lightWord, normalPacked, flags, uvPacked x4] -
- * exactly the 32 meta bytes of the 80 B slab layout, after the 48 position bytes). When
+ * {@code generalPositions[layer]} plus {@code generalCounts[layer] * 9} meta words in
+ * {@code generalMeta[layer]} ([textureIndex, lightWord, normalPacked, flags, uvPacked x4,
+ * shade] - exactly the 36 meta bytes of the 84 B slab layout, after the 48 position bytes). When
  * {@code auxEnabled} is set, {@code axisAux[layer]} holds one {@code mc_Entity} id per axis
  * quad of that layer. {@code cornerLight} is the per-corner light column in the store's
  * layout (every axis quad's two words in layer order, then every general quad's - the
@@ -62,7 +62,7 @@ public record SectionGeometryRaw(
             if (axisCounts[layer] < 0 || generalCounts[layer] < 0
                     || axisWords[layer].length < axisCounts[layer] * 4
                     || generalPositions[layer].length < generalCounts[layer] * 12
-                    || generalMeta[layer].length < generalCounts[layer] * 8
+                    || generalMeta[layer].length < generalCounts[layer] * 9
                     || (auxEnabled && axisAux[layer].length < axisCounts[layer])) {
                 throw new IllegalArgumentException("raw geometry layer " + layer
                         + " arrays are shorter than their counts");

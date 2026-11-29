@@ -228,7 +228,7 @@ class TerrainSectionStoreTest {
             SectionDesc first = SectionDesc.readFrom(descriptors, 0);
             assertEquals(0, first.sectionX());
             assertEquals(32L, first.axisSlabOffset());
-            assertEquals(80L, first.generalSlabOffset());
+            assertEquals(84L, first.generalSlabOffset());
             assertEquals(5, SectionDesc.readFrom(descriptors, 48).sectionX());
             assertArrayEquals(new int[]{
                     0, 0, 0, 1,  0, 1, 1, 2,  1, 2, 3, 0,
@@ -313,15 +313,16 @@ class TerrainSectionStoreTest {
             List<GeneralQuad> quadsGeneral = geometry.generalLayer(layer);
             generalCounts[layer] = quadsGeneral.size();
             float[] positions = new float[quadsGeneral.size() * 12];
-            int[] meta = new int[quadsGeneral.size() * 8];
+            int[] meta = new int[quadsGeneral.size() * 9];
             for (int i = 0; i < quadsGeneral.size(); i++) {
                 GeneralQuad quad = quadsGeneral.get(i);
                 System.arraycopy(quad.positions(), 0, positions, i * 12, 12);
-                meta[i * 8] = quad.textureIndex();
-                meta[i * 8 + 1] = quad.lightWord();
-                meta[i * 8 + 2] = quad.normalPacked();
-                meta[i * 8 + 3] = quad.flags();
-                System.arraycopy(quad.uvPacked(), 0, meta, i * 8 + 4, 4);
+                meta[i * 9] = quad.textureIndex();
+                meta[i * 9 + 1] = quad.lightWord();
+                meta[i * 9 + 2] = quad.normalPacked();
+                meta[i * 9 + 3] = quad.flags();
+                System.arraycopy(quad.uvPacked(), 0, meta, i * 9 + 4, 4);
+                meta[i * 9 + 8] = quad.shade();
             }
             generalPositions[layer] = positions;
             generalMeta[layer] = meta;

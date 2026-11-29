@@ -49,7 +49,7 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("emitCommand(layer * 2u, ranges[range + 1u],"));
         assertTrue(shader.contains("uint(d.axisOffset / 16u) + ranges[range], slot);"));
         assertTrue(shader.contains("emitCommand(layer * 2u + 1u, ranges[range + 3u],"));
-        assertTrue(shader.contains("uint(d.generalOffset / 80u) + ranges[range + 2u], slot);"));
+        assertTrue(shader.contains("uint(d.generalOffset / 84u) + ranges[range + 2u], slot);"));
     }
 
     private static final CameraPose ZERO = pose(0, 0, 0);

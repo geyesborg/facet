@@ -22,10 +22,13 @@ import org.soutalab.celtium.core.geometry.PackedAxisQuad;
  * because the pack animates those vertices per original quad.
  * <p>
  * {@link GeneralQuad} flags as produced here: bit 0 = tint present, bits 8..31 = the tint
- * colour {@code 0xRRGGBB}. General-quad UVs are the 80 B contract's per-corner Q1.15
+ * colour {@code 0xRRGGBB}. General-quad UVs are the 84 B contract's per-corner Q1.15
  * sprite-local UVs (Neon UV ruling NEON-UV-RULING-2026-11-28): baked-model quads carry their
  * real sub-rectangle / rotated UVs from the face table, and the synthetic fluid faces below
- * carry the canonical full-sprite assignment in corner order.
+ * carry the canonical full-sprite assignment in corner order. The record's shade word is
+ * the shade the face table captured from the baked quad's vertex colour (fluid faces,
+ * which have no baked quad, write their facing's {@link TerrainDirs#SHADE} value - the
+ * same value the pre-fix shader derived from their axis normals).
  * <p>
  * Per-corner smooth light (ledger R-107): alongside every quad the mesher emits two ints of
  * corner light - corner {@code c} at word {@code c >> 1}, bits {@code (c & 1) * 16}, holding
@@ -34,7 +37,7 @@ import org.soutalab.celtium.core.geometry.PackedAxisQuad;
  * branch added without the {@code >> 2}: the shader divides by 60 to recover the averaged
  * lightmap coordinate, and by 15 for the AO multiplier (the average of the four sampled
  * {@code getAmbientOcclusionLightValue}s, quantised to steps of 1/15 - exact for the vanilla
- * value set {0.2, 0.4, 0.6, 0.8, 1.0}). The 16 B / 80 B quad records are untouched: the column
+ * value set {0.2, 0.4, 0.6, 0.8, 1.0}). The 16 B / 84 B quad records are untouched: the column
  * rides the slab's auxiliary space (see {@link MeshBuffers#cornerLightColumn()}), and the pack
  * path, which reads the per-quad light out of the records as before, never sees it.
  * <p>
@@ -734,7 +737,7 @@ public final class SectionMesher {
                         // is dropped when the neighbouring cell in that direction occludes
                         // the opposite side - the buried faces of full cubes that escaped
                         // the axis path and of ordinary models, which the pre-D11-a emitter
-                        // wrote out unconditionally (six 80 B quads per buried cell).
+                        // wrote out unconditionally (six 84 B quads per buried cell).
                         // Same-material thinning (C-3) rides in the same test: liquid
                         // interiors and same-state breakables, which occludes() never sees.
                         int cullFace = quadView.cullFace;
@@ -750,8 +753,8 @@ public final class SectionMesher {
                         // and its corner fields sample around that same cell, while an
                         // internal quad (cullFace -1: cross plants, flowers, the
                         // null-facing pool) takes its own cell's light with flat corner
-                        // fields (dir -1; the directional difference is the shader's
-                        // generalShade). The pre-fix form derived the cell from the
+                        // fields (dir -1; the directional difference is the record's
+                        // baked shade word). The pre-fix form derived the cell from the
                         // quad normal's dominant axis instead, so a cross quad on a
                         // slope read the (sky=0, block=0) interior of the hill its
                         // diagonal normal pointed into and rendered pitch black.
@@ -778,6 +781,7 @@ public final class SectionMesher {
                                 data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
                         out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
                                 lightWord, quadView.normalPacked, flags, quadView.uvPacked,
+                                quadView.shade,
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16));
                         countPath(state, false);
@@ -866,7 +870,7 @@ public final class SectionMesher {
                         out.addGeneralQuad(layer, generalPositions, data.faceTexture(fluid, dir),
                                 lightWord, GeneralQuad.packNormal(
                                         TerrainDirs.DX[dir], TerrainDirs.DY[dir], TerrainDirs.DZ[dir]), flags,
-                                GeneralQuad.FULL_SPRITE_UV_PACKED,
+                                GeneralQuad.FULL_SPRITE_UV_PACKED, TerrainDirs.SHADE[dir],
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16));
                         countPath(fluid, false);

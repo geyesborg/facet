@@ -108,7 +108,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] generalOffset;     // per state, into the quad pool
     private final int[] generalCount;
     private final float[] quadPositions;   // pool: 12 floats per quad
-    private final int[] quadMeta;          // pool: texture, normalPacked, tintFlag per quad
+    private final int[] quadMeta;          // pool: texture, normalPacked, tintFlag, shade per quad
     private final int[] quadUvs;           // pool: 4 packed Q1.15 UV words per quad
     private final byte[] quadCullFaces;    // pool: cull facing per quad (TerrainDirs index, -1 = none)
 
@@ -214,7 +214,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 tint = tables.faceTint[id * 6 + dir];
             }
             for (int q = 0; q < tables.generalCount[id] && !tint; q++) {
-                tint = tables.quadMeta[(tables.generalOffset[id] + q) * 3 + 2] != 0;
+                tint = tables.quadMeta[(tables.generalOffset[id] + q) * 4 + 2] != 0;
             }
             tables.usesTint[id] = tint;
         }
@@ -359,7 +359,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             if (found == null) {
                 continue;
             }
-            meta.set(poolIndex * 3, sprites.indexFor(found));
+            meta.set(poolIndex * 4, sprites.indexFor(found));
             float du = found.getMaxU() - found.getMinU();
             float dv = found.getMaxV() - found.getMinV();
             for (int c = 0; c < 4; c++) {
@@ -487,7 +487,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return;
         }
         if (t.fullCube[id]) {
-            t.generalOffset[id] = meta.size() / 3;
+            t.generalOffset[id] = meta.size() / 4;
             int written = 0;
             for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
                 List<BakedQuad> quads = safeQuads(model, state, EnumFacing.VALUES[dir]);
@@ -550,7 +550,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 allCull.add(facing.getIndex());
             }
         }
-        t.generalOffset[id] = meta.size() / 3;
+        t.generalOffset[id] = meta.size() / 4;
         int written = 0;
         boolean liquid = state.getMaterial().isLiquid();
         TextureAtlasSprite liquidStill = liquid ? fluidSprite(state, true) : null;
@@ -567,12 +567,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     // so substitute the fluid's own sprite in the pool record: still
                     // for the horizontal faces, flowing for the sides. A model that
                     // offers a real sprite (a modded fluid's own model) keeps it.
-                    int normalPacked = meta.get(meta.size() - 2);
+                    int normalPacked = meta.get(meta.size() - 3);
                     float ny = org.soutalab.celtium.core.geometry.GeneralQuad
                             .unpackNormalComponent(normalPacked, 10);
                     TextureAtlasSprite sprite = Math.abs(ny) > 0.5f ? liquidStill : liquidFlow;
                     if (sprite != null) {
-                        meta.set(meta.size() - 3, sprites.indexFor(sprite));
+                        meta.set(meta.size() - 4, sprites.indexFor(sprite));
                     }
                 }
             }
@@ -929,7 +929,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * (ruling section 5.2). A quad whose sprite is missing/degenerate or does not contain its
      * own UV centroid is provisionally packed against what it declared and flagged for the
      * post-build correction ({@link #correctMisdeclaredSprites}); a quad with no usable UV
-     * element gets the canonical full-sprite UV.
+     * element gets the canonical full-sprite UV. The quad's directional shade is captured
+     * alongside ({@link #bakedShadeByte}).
      */
     private static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                       List<Float> atlasUvs, List<Integer> needsCorrection,
@@ -956,7 +957,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (positionOffset < 0 || vertexData.length < strideInts * 4) {
             return false;
         }
-        int poolIndex = meta.size() / 3;
+        int poolIndex = meta.size() / 4;
         for (int corner = 0; corner < 4; corner++) {
             int base = corner * strideInts + positionOffset;
             positions.add(Float.intBitsToFloat(vertexData[base]));
@@ -978,6 +979,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         meta.add(sprites.indexFor(quad.getSprite()));
         meta.add(normalPacked);
         meta.add(quad.getTintIndex() != -1 ? 1 : 0);
+        meta.add(bakedShadeByte(quad));
 
         float[] cornerUv = new float[8];
         boolean hasUv = extractAtlasUvs(quad, cornerUv);
@@ -1018,6 +1020,36 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         cullFaces.add((byte) cullFace);
         return true;
+    }
+
+    /**
+     * The directional shade byte of one baked quad (GRASS-SHADE-ORIGIN-CHECK-2026-11-29
+     * section 6): the red channel of corner 0's COLOR element - the grey FaceBakery baked
+     * from the model element's {@code shade} flag and its JSON facing (white, 255, for
+     * {@code shade: false} elements such as the cross model's, whose 45-degree geometric
+     * normals carry no directional shade in vanilla at all). FaceBakery writes one colour
+     * per face, so corner 0 speaks for the quad; a mod quad with per-corner colours keeps
+     * corner 0's, the same single value the record can carry. A quad whose vertex format
+     * has no COLOR element falls back to the vanilla per-facing table
+     * ({@link TerrainDirs#SHADE}) of its baked facing - the table FaceBakery itself uses -
+     * or to 255 when the quad has no facing either.
+     */
+    static int bakedShadeByte(BakedQuad quad) {
+        int[] vertexData = quad.getVertexData();
+        VertexFormat format = quad.getFormat();
+        int colorOffset = -1;
+        int elementByteOffset = 0;
+        for (VertexFormatElement element : format.getElements()) {
+            if (element.getUsage() == VertexFormatElement.EnumUsage.COLOR) {
+                colorOffset = elementByteOffset / 4;
+            }
+            elementByteOffset += element.getSize();
+        }
+        if (colorOffset >= 0 && vertexData.length > colorOffset) {
+            return (vertexData[colorOffset] >>> 16) & 0xFF;
+        }
+        EnumFacing face = quad.getFace();
+        return face == null ? 255 : TerrainDirs.SHADE[face.getIndex()];
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1123,9 +1155,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
         int poolIndex = generalOffset[state] + quadIndex;
         System.arraycopy(quadPositions, poolIndex * 12, out.positions, 0, 12);
-        out.textureIndex = quadMeta[poolIndex * 3];
-        out.normalPacked = quadMeta[poolIndex * 3 + 1];
-        out.usesTint = quadMeta[poolIndex * 3 + 2] != 0;
+        out.textureIndex = quadMeta[poolIndex * 4];
+        out.normalPacked = quadMeta[poolIndex * 4 + 1];
+        out.usesTint = quadMeta[poolIndex * 4 + 2] != 0;
+        out.shade = quadMeta[poolIndex * 4 + 3];
         out.noGreedyWhenPack = noGreedy[state];
         System.arraycopy(quadUvs, poolIndex * 4, out.uvPacked, 0, 4);
         out.cullFace = quadCullFaces[poolIndex];

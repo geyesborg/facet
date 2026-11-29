@@ -15,14 +15,14 @@ import java.util.Arrays;
  * Axis quads are stored as their four packed words. When the mesh ran with an auxiliary column
  * (a pack asked for {@code mc_Entity}), a parallel {@code short} per axis quad is stored in the
  * matching {@code aux} arrays; otherwise they stay empty. General quads are stored raw (12
- * position floats + texture/light/normal/flags + 4 packed UV words, the 80 B contract) and
- * materialise as {@link GeneralQuad} only on demand - the store writes them into slab segments
- * straight from these arrays.
+ * position floats + texture/light/normal/flags + 4 packed UV words + the baked shade word,
+ * the 84 B contract) and materialise as {@link GeneralQuad} only on demand - the store writes
+ * them into slab segments straight from these arrays.
  * <p>
  * Every quad of both kinds also carries its per-corner smooth light (R-107): two {@code int}s
  * holding the four corners' packed fields (corner {@code c} at word {@code c >> 1}, bits
  * {@code (c & 1) * 16}: sky sum 6 bits, block sum 6 bits, AO 4 bits - see
- * {@link SectionMesher}). The 16 B / 80 B quad records stay byte-identical; the corner light
+ * {@link SectionMesher}). The 16 B / 84 B quad records stay byte-identical; the corner light
  * travels in this parallel column and the store lays it into the slab's auxiliary space.
  */
 public final class MeshBuffers {
@@ -42,7 +42,7 @@ public final class MeshBuffers {
             axisAux[layer] = new short[256];
             axisLight[layer] = new int[256 * 2];
             generalPositions[layer] = new float[256 * 12];
-            generalMeta[layer] = new int[256 * 8];
+            generalMeta[layer] = new int[256 * 9];
             generalLight[layer] = new int[256 * 2];
         }
     }
@@ -79,7 +79,7 @@ public final class MeshBuffers {
     }
 
     public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
-                               int normalPacked, int flags, int[] uvPacked,
+                               int normalPacked, int flags, int[] uvPacked, int shade,
                                int cornerLight0, int cornerLight1) {
         int count = generalCounts[layer];
         if ((count + 1) * 12 > generalPositions[layer].length) {
@@ -88,12 +88,13 @@ public final class MeshBuffers {
             generalLight[layer] = Arrays.copyOf(generalLight[layer], generalLight[layer].length * 2);
         }
         System.arraycopy(positions, 0, generalPositions[layer], count * 12, 12);
-        int meta = count * 8;
+        int meta = count * 9;
         generalMeta[layer][meta] = textureIndex;
         generalMeta[layer][meta + 1] = lightWord;
         generalMeta[layer][meta + 2] = normalPacked;
         generalMeta[layer][meta + 3] = flags;
         System.arraycopy(uvPacked, 0, generalMeta[layer], meta + 4, 4);
+        generalMeta[layer][meta + 8] = shade;
         generalLight[layer][count * 2] = cornerLight0;
         generalLight[layer][count * 2 + 1] = cornerLight1;
         generalCounts[layer] = count + 1;
@@ -119,7 +120,7 @@ public final class MeshBuffers {
         return generalPositions[layer];
     }
 
-    /** One layer's general-quad meta words: {@code generalCount(layer) * 8} valid entries. */
+    /** One layer's general-quad meta words: {@code generalCount(layer) * 9} valid entries. */
     public int[] generalMeta(int layer) {
         return generalMeta[layer];
     }
@@ -163,11 +164,12 @@ public final class MeshBuffers {
     public GeneralQuad generalQuad(int layer, int i) {
         float[] positions = new float[12];
         System.arraycopy(generalPositions[layer], i * 12, positions, 0, 12);
-        int meta = i * 8;
+        int meta = i * 9;
         int[] m = generalMeta[layer];
         int[] uvPacked = new int[4];
         System.arraycopy(m, meta + 4, uvPacked, 0, 4);
-        return new GeneralQuad(positions, m[meta], m[meta + 1], m[meta + 2], m[meta + 3], uvPacked);
+        return new GeneralQuad(positions, m[meta], m[meta + 1], m[meta + 2], m[meta + 3], uvPacked,
+                m[meta + 8]);
     }
 
     /** One layer's axis quads as a list, in emission order - the store's input shape. */
