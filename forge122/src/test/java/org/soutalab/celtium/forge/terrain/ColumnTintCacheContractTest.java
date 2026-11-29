@@ -150,7 +150,7 @@ class ColumnTintCacheContractTest {
                 (world, p, state) -> 0x100000 + p.getY();
 
         ForgeSectionScanner.clearTintCache();
-        long[] stats = new long[2];
+        ForgeSectionScanner.TintStats stats = new ForgeSectionScanner.TintStats();
         pos.setPos(3, 4, 5);
         int low = ForgeSectionScanner.resolveTintedCell(false, column, stateId,
                 null, pos, grass, yDependent, stats);
@@ -159,13 +159,13 @@ class ColumnTintCacheContractTest {
                 null, pos, grass, yDependent, stats);
         assertEquals(0x100000 + 4, low);
         assertEquals(0x100000 + 9, high);
-        assertEquals(2, stats[1], "both cells resolved: nothing shared, nothing flattened");
+        assertEquals(2, stats.tintCells, "both cells resolved: nothing shared, nothing flattened");
 
         // The control: the column-cacheable path DOES share the first resolution
         // down the column - that sharing is exactly what the classification keeps
         // custom handlers away from.
         ForgeSectionScanner.clearTintCache();
-        long[] cacheStats = new long[2];
+        ForgeSectionScanner.TintStats cacheStats = new ForgeSectionScanner.TintStats();
         pos.setPos(3, 4, 5);
         int first = ForgeSectionScanner.resolveTintedCell(true, column, stateId,
                 null, pos, grass, yDependent, cacheStats);
@@ -173,6 +173,6 @@ class ColumnTintCacheContractTest {
         int shared = ForgeSectionScanner.resolveTintedCell(true, column, stateId,
                 null, pos, grass, yDependent, cacheStats);
         assertEquals(first, shared);
-        assertEquals(1, cacheStats[1], "one resolution served the whole column");
+        assertEquals(1, cacheStats.tintCells, "one resolution served the whole column");
     }
 }

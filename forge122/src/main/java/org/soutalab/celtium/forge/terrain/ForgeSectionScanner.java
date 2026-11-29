@@ -148,9 +148,7 @@ public final class ForgeSectionScanner {
             }
         }
         BlockPos.MutableBlockPos pos = POS;
-        // The fill's resolution accounting, in the shape resolveTintedCell accumulates:
-        // [0] = nanoseconds spent resolving, [1] = resolutions performed.
-        long[] tintStats = new long[2];
+        TintStats tintStats = new TintStats();
         int baseX = sectionX * 16 - 1;
         int baseY = sectionY * 16 - 1;
         int baseZ = sectionZ * 16 - 1;
@@ -243,8 +241,19 @@ public final class ForgeSectionScanner {
                 }
             }
         }
-        tintNanosTotal += tintStats[0];
-        tintCellsTotal += tintStats[1];
+        tintNanosTotal += tintStats.tintNanos;
+        tintCellsTotal += tintStats.tintCells;
+    }
+
+    /**
+     * The fill-local tint accounting {@link #resolveTintedCell} accumulates into:
+     * the nanoseconds spent resolving and the resolutions actually performed (the
+     * P1-1 reading of the tint instruments). One instance per fill, published into
+     * the drain totals at the end.
+     */
+    static final class TintStats {
+        long tintNanos;
+        long tintCells;
     }
 
     /** One cell's tint colour source; production passes {@link #resolveTint}. */
@@ -265,17 +274,17 @@ public final class ForgeSectionScanner {
      * custom colour handler, or the flower pot) resolves on its own for every cell
      * and never touches the scratch, because its colour may depend on the cell's
      * own position. Every resolution actually performed is timed and counted into
-     * {@code tintStats} ([0] = nanoseconds, [1] = resolutions) - the P1-1 reading
-     * of the tint instruments, unchanged for both paths.
+     * {@code tintStats} - the P1-1 reading of the tint instruments, unchanged for
+     * both paths.
      */
     static int resolveTintedCell(boolean columnCacheable, long columnIndex, int stateId,
                                  IBlockAccess world, BlockPos pos, IBlockState state,
-                                 TintSource source, long[] tintStats) {
+                                 TintSource source, TintStats tintStats) {
         if (!columnCacheable) {
             long tintStart = System.nanoTime();
             int tint = source.resolve(world, pos, state);
-            tintStats[0] += System.nanoTime() - tintStart;
-            tintStats[1]++;
+            tintStats.tintNanos += System.nanoTime() - tintStart;
+            tintStats.tintCells++;
             return tint;
         }
         long key = (columnIndex << 32) | (stateId & 0xFFFFFFFFL);
@@ -291,8 +300,8 @@ public final class ForgeSectionScanner {
         }
         long tintStart = System.nanoTime();
         int tint = source.resolve(world, pos, state);
-        tintStats[0] += System.nanoTime() - tintStart;
-        tintStats[1]++;
+        tintStats.tintNanos += System.nanoTime() - tintStart;
+        tintStats.tintCells++;
         if (TINT_CACHE_KEYS[slot] == TINT_CACHE_EMPTY) {
             TINT_CACHE_KEYS[slot] = key;
             TINT_CACHE_VALUES[slot] = tint;
