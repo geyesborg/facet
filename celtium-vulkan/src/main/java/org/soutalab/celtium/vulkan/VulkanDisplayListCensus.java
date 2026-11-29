@@ -30,6 +30,68 @@ public final class VulkanDisplayListCensus {
      */
     private static final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap REPLAYS =
             new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+
+    /**
+     * The always-on tier of this census: per-list replay and native-cancel counts in flat primitive arrays.
+     * <p>
+     * The full census is gated ({@link #enabled()}) because its per-replay work - synchronization, matrix and texture
+     * reads - was measured at 2.9% of the client thread on a tile-entity-heavy scene. That gate left the 2026-11-29
+     * entity/TE photo leg with no per-list replay record at all: the run proved capture complete (358 quads), every
+     * captured list meshed (60/60) and aggregate native draws clean (35,436 draws, 0 refusals), while the book, chest
+     * and sign never presented - and no record could say which lists were replayed or taken over, so the compile side
+     * and the replay side could not be joined. Two array increments per replay carry no such cost, so this tier never
+     * sleeps: any run, shipped configuration included, answers "was this list replayed, and did the native path draw
+     * it" through {@link #summary()} alone.
+     * <p>
+     * Written on the render thread (the {@code callList} hook), read by the summary on whatever thread prints it; the
+     * race is benign for a census - a count can lag a frame, never invent one. Non-positive ids are counted as
+     * unknown and ids at or beyond the array size as overflow rather than filed, the same identity rule as the gated
+     * tier: neither is an identity a draw can use.
+     */
+    private static final int FLAT_LIST_LIMIT = 1 << 16;
+    private static final int[] FLAT_REPLAYS = new int[FLAT_LIST_LIMIT];
+    private static final int[] FLAT_CANCELLED = new int[FLAT_LIST_LIMIT];
+    private static long flatTotal;
+    private static long flatUnknown;
+    private static long flatOverflow;
+
+    private static void countFlatReplay(int list) {
+        flatTotal++;
+        if (list <= 0) {
+            flatUnknown++;
+        } else if (list < FLAT_LIST_LIMIT) {
+            FLAT_REPLAYS[list]++;
+        } else {
+            flatOverflow++;
+        }
+    }
+
+    private static void countFlatCancelled(int list) {
+        if (list > 0 && list < FLAT_LIST_LIMIT) {
+            FLAT_CANCELLED[list]++;
+        }
+    }
+
+    /** {@return the always-on replay count of one list}. */
+    static int flatReplaysFor(int list) {
+        return list > 0 && list < FLAT_LIST_LIMIT ? FLAT_REPLAYS[list] : 0;
+    }
+
+    /** {@return the always-on native-cancel count of one list}. */
+    static int flatCancelledFor(int list) {
+        return list > 0 && list < FLAT_LIST_LIMIT ? FLAT_CANCELLED[list] : 0;
+    }
+
+    /** {@return replays the always-on tier counted under no list identity}. */
+    static long flatUnknownReplays() {
+        return flatUnknown;
+    }
+
+    /** {@return every replay the always-on tier has counted}. */
+    static long flatTotalReplays() {
+        return flatTotal;
+    }
+
     private static long total;
     private static int distinctLists;
     private static boolean reportedFirst;
@@ -288,6 +350,7 @@ public final class VulkanDisplayListCensus {
 
     /** Records one cancelled replay. */
     public static void cancelled(int list) {
+        countFlatCancelled(list);
         if (enabled()) {
             cancelledCensus(list);
         }
@@ -315,16 +378,21 @@ public final class VulkanDisplayListCensus {
     }
 
     /**
-     * Whether the per-replay census runs. It is diagnostic only (nothing draws from it), and it ran on every
+     * Whether the full per-replay census runs. It is diagnostic only (nothing draws from it), and it ran on every
      * {@code callList} - synchronized, boxing, two map lookups - which was 2.9% of the client thread on the qmagnet
      * scene. {@code -Dceltium.debug.displayListCensus=true} or periodic logs turn it on. Evaluated per call so
      * the settings screen's periodic-logs switch reaches it like every other periodic line.
+     * <p>
+     * The flat per-list counters beside it ({@link #countFlatReplay}) are not behind this gate: two array increments
+     * are not the cost this gate exists to avoid, and a census that sleeps through the run that exhibits the defect
+     * is how the 2026-11-29 photo leg ended with proof of capture and no proof of replay.
      */
     static boolean enabled() {
         return Boolean.getBoolean("celtium.debug.displayListCensus") || PeriodicLog.enabled();
     }
 
     public static void replay(int list) {
+        countFlatReplay(list);
         if (enabled()) {
             replayCensus(list);
         }
@@ -497,7 +565,9 @@ public final class VulkanDisplayListCensus {
     /** {@return the per-list counts, largest first, capped so the summary stays one line}. */
     public static synchronized String summary() {
         if (REPLAYS.isEmpty() && replaysWithUnknownList == 0) {
-            return "none";
+            // The gated tier slept through this run; the always-on tier still counted, and its join is the one a
+            // leg without the census switch gets. Only a run with no replays at all reports "none".
+            return flatTotal == 0 ? "none" : flatSummary();
         }
         java.util.List<it.unimi.dsi.fastutil.ints.Int2IntMap.Entry> entries =
                 new java.util.ArrayList<it.unimi.dsi.fastutil.ints.Int2IntMap.Entry>(REPLAYS.int2IntEntrySet());
@@ -544,5 +614,60 @@ public final class VulkanDisplayListCensus {
             text.append(" notDrawn[").append(notDrawn).append(']');
         }
         return text.length() == 0 ? "none" : text.toString();
+    }
+
+    /**
+     * {@return the always-on tier's summary, in the gated tier's shape so a reader needs one grammar}.
+     * <p>
+     * Each busy list is {@code list:replays/cancelled}: the pair is the join the gated tier's {@code notDrawn}
+     * computes, stated per list because a TESR part that is replayed thousands of times and cancelled none of them
+     * is a different finding from one cancelled every time. The not-drawn lists are annotated with their capture
+     * state from the quad capture, the same annotation the gated summary uses.
+     */
+    private static String flatSummary() {
+        java.util.List<int[]> busy = new java.util.ArrayList<int[]>();
+        for (int list = 1; list < FLAT_LIST_LIMIT; list++) {
+            if (FLAT_REPLAYS[list] > 0) {
+                busy.add(new int[] {list, FLAT_REPLAYS[list], FLAT_CANCELLED[list]});
+            }
+        }
+        busy.sort((a, b) -> b[1] - a[1]);
+        StringBuilder text = new StringBuilder("flat total=").append(flatTotal).append(" top[");
+        for (int i = 0; i < Math.min(busy.size(), 8); i++) {
+            if (i > 0) {
+                text.append(' ');
+            }
+            int[] entry = busy.get(i);
+            text.append(entry[0]).append(':').append(entry[1]).append('/').append(entry[2]);
+        }
+        if (busy.size() > 8) {
+            text.append(" +").append(busy.size() - 8).append(" more");
+        }
+        text.append(']');
+        StringBuilder notDrawn = new StringBuilder();
+        int shown = 0;
+        for (int[] entry : busy) {
+            int missing = entry[1] - entry[2];
+            if (missing <= 0) {
+                continue;
+            }
+            if (shown >= 8) {
+                notDrawn.append(" +more");
+                break;
+            }
+            shown++;
+            if (notDrawn.length() > 0) {
+                notDrawn.append(' ');
+            }
+            notDrawn.append(entry[0]).append(':').append(missing)
+                    .append('/').append(VulkanModelQuadCapture.quadsForList(entry[0]) > 0 ? "captured" : "uncaptured");
+        }
+        if (notDrawn.length() > 0) {
+            text.append(" notDrawn[").append(notDrawn).append(']');
+        }
+        if (flatUnknown > 0 || flatOverflow > 0) {
+            text.append(" unknown[list=").append(flatUnknown).append(" overflow=").append(flatOverflow).append(']');
+        }
+        return text.toString();
     }
 }
