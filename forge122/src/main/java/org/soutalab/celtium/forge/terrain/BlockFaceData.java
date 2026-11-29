@@ -36,6 +36,17 @@ public interface BlockFaceData {
      */
     boolean cullsSameState(int state);
 
+    /**
+     * The liquid material group of this state: 0 when the state is not a liquid, otherwise an
+     * id shared by exactly the states whose liquid material is the same material (1 = water,
+     * 2 = lava, 3 and above = other materials, one id per material). A face between two cells
+     * of the same group never renders - vanilla {@code BlockLiquid.shouldSideBeRendered}
+     * compares materials, not states, so still and flowing variants of one liquid (and
+     * different levels of it) thin each other. Distinct from {@link #cullsSameState}, which
+     * compares state identity and also covers non-liquid breakables.
+     */
+    int liquidMaterialGroup(int state);
+
     /** The layer bucket this state's faces belong to ({@link TerrainLayer} ordinal). */
     int layer(int state);
 
