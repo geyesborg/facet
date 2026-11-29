@@ -1,5 +1,6 @@
 package org.soutalab.celtium.validation;
 
+import org.soutalab.celtium.harness.CaptureEntityPolicy;
 import org.soutalab.celtium.harness.HarnessConfig;
 
 import com.google.gson.GsonBuilder;
@@ -1210,6 +1211,13 @@ public final class ValidationClient {
     private int celtium$entityHoldLines;
     /** Consecutive capture frames held off by non-player entities; the capture gives up waiting after 40. */
     private int celtium$entityHoldFrames;
+    /**
+     * Every entity the capture body itself removed, across all of its hold frames. Kept apart from
+     * {@code entitiesRemoved} (the per-tick sweep's count) so the report can tell "the world was
+     * empty" from "the capture emptied it" - the capture's own removals used to leave no trace in the
+     * report at all, and the census written after them read as the world's state.
+     */
+    private int celtium$captureRemovedEntities;
     /** Every completed picture of this run, by stage. */
     private final java.util.Map<String, PictureEvidence> celtium$evidence =
             new java.util.LinkedHashMap<String, PictureEvidence>();
@@ -2440,6 +2448,8 @@ public final class ValidationClient {
      */
     private boolean celtium$flyingSet;
     private boolean celtium$entitiesSpawned;
+    /** Ticks the tick-60 entity spawn waited for its chunks, mirroring the post-transfer gate's deferral count. */
+    private int celtium$entitySpawnDeferrals;
     private boolean celtium$dynamicLightSpawned;
     /**
      * Item 386's LOS wall (harness key {@code losWall=true}): one stone wall between the
@@ -3845,7 +3855,13 @@ public final class ValidationClient {
                 report.addProperty("gregtechStageBloomAllowed", celtium$gregtechBloomAllowed);
                 report.addProperty("gregtechStageBloomImageShader", celtium$gregtechBloomImageShader);
             }
-            if (worldTicks >= 60 && !celtium$entitiesSpawned && HarnessConfig.bool("keepEntities", false)) {
+            // The chunk check is the post-transfer gate's defence brought to this older gate:
+            // World.spawnEntity refuses a position whose chunk is not loaded, and the once flag used to
+            // be set before the spawns, so a refused set was never retried and the scene simply had no
+            // mobs in it. The gate now fires on the first tick the whole set can land, and the wait is
+            // counted and named by celtium$entitySceneChunksReady rather than silent.
+            if (worldTicks >= 60 && !celtium$entitiesSpawned && HarnessConfig.bool("keepEntities", false)
+                    && celtium$entitySceneChunksReady(mc)) {
                 celtium$entitiesSpawned = true;
                 String extraEntity = HarnessConfig.string("entityType", "");
                 if (!extraEntity.isEmpty()) {
@@ -3918,6 +3934,13 @@ public final class ValidationClient {
                 report.addProperty("entitySpawnPoseY", Double.valueOf(mc.player.posY));
                 report.addProperty("entitySpawnOnGround", Boolean.valueOf(
                         Math.abs(spawnSurface - mc.player.posY) <= 1.0D));
+                // The cast's size in the report, not only in the log line above: a leg whose evidence
+                // carries no game log must still be able to tell "spawned and later lost" from "never
+                // spawned", which is the first fork of every missing-entities verdict.
+                report.addProperty("entitySpawnedCount", Integer.valueOf(countNonPlayerEntities(mc)));
+                if (celtium$entitySpawnDeferrals > 0) {
+                    report.addProperty("entitySpawnDeferrals", Integer.valueOf(celtium$entitySpawnDeferrals));
+                }
             }
             if (worldTicks >= 60 && !celtium$effectPairSpawned
                     && HarnessConfig.bool("entityEffectPair", false)) {
@@ -5660,6 +5683,40 @@ public final class ValidationClient {
         return Math.abs(mc.player.posX - celtium$pose.x) < 1.0D
                 && Math.abs(mc.player.posY - celtium$pose.y) < 1.0D
                 && Math.abs(mc.player.posZ - celtium$pose.z) < 1.0D;
+    }
+
+    /**
+     * {@return whether every position the tick-60 entity scene writes to is in a loaded chunk}, counting
+     * and naming the wait while it is not.
+     * <p>
+     * The same refusal the post-transfer check below exists for: {@code World.spawnEntity} returns false -
+     * and adds nothing - when the position's chunk is not loaded, and this gate's once flag used to be set
+     * before the spawns, so a refused set was never retried. Asked on every tick until it holds, so the set
+     * lands atomically on the first tick it can; the deferral is printed on the first and every twentieth
+     * tick, because a wait that never ends is a scene with no mobs in it and must not read as a spawn that
+     * ran. The set covers the four mobs, the optional extra entity, the chest and sign blocks, the dropped
+     * item and the selection-outline stone.
+     */
+    private boolean celtium$entitySceneChunksReady(Minecraft mc) {
+        if (mc.player == null || mc.world == null) {
+            return false;
+        }
+        double[][] offsets = {{0.0D, -6.0D}, {-2.0D, -8.0D}, {0.0D, -10.0D}, {2.0D, -8.0D}, {-3.0D, -12.0D},
+                {-1.0D, -6.0D}, {1.0D, -7.0D}, {2.5D, -5.0D}, {0.0D, -3.0D}};
+        for (double[] offset : offsets) {
+            net.minecraft.util.math.BlockPos position = new net.minecraft.util.math.BlockPos(
+                    mc.player.posX + offset[0], mc.player.posY, mc.player.posZ + offset[1]);
+            if (!mc.world.isBlockLoaded(position)) {
+                celtium$entitySpawnDeferrals++;
+                if (celtium$entitySpawnDeferrals == 1 || celtium$entitySpawnDeferrals % 20 == 0) {
+                    System.out.println("[Celtium] CELTIUM_ENTITIES_SPAWN_DEFERRED tick=" + worldTicks
+                            + " deferrals=" + celtium$entitySpawnDeferrals
+                            + " unloaded=" + (int) position.getX() + "," + (int) position.getZ());
+                }
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -7879,21 +7936,28 @@ public final class ValidationClient {
                 // from that sweep but removed here left the capture photographing an empty scene after a
                 // bounded 40-frame wait (item 358 readiness, P1). The report names which flag kept them, so
                 // a leg can tell "kept by the entity-comparison flag" from "kept by the effect scene".
-                if (HarnessConfig.bool("captureEntities", false)
-                        || HarnessConfig.bool("entityEffectPair", false)) {
-                    StringBuilder keepReason = new StringBuilder();
-                    if (HarnessConfig.bool("captureEntities", false)) {
+                // keepEntities belongs to the same set, and its absence here was the same miss one flag
+                // later: the sweep exempts it, so the entity scene's cast survived every tick only to be
+                // removed by the capture itself, and the census written afterwards (always 0 for a scene
+                // outside this set) read as the world's state rather than the capture's own doing. The
+                // decision and the reason both come from CaptureEntityPolicy, the one place the set is
+                // defined, so this seat and the sweep cannot drift apart again.
+                boolean captureEntitiesFlag = HarnessConfig.bool("captureEntities", false);
+                boolean entityEffectPairFlag = HarnessConfig.bool("entityEffectPair", false);
+                boolean keepEntitiesFlag = HarnessConfig.bool("keepEntities", false);
+                if (CaptureEntityPolicy.keepsEntities(
+                        captureEntitiesFlag, entityEffectPairFlag, keepEntitiesFlag)) {
+                    if (captureEntitiesFlag) {
                         report.addProperty("captureEntitiesKept", true);
-                        keepReason.append("captureEntities");
                     }
-                    if (HarnessConfig.bool("entityEffectPair", false)) {
+                    if (entityEffectPairFlag) {
                         report.addProperty("effectPairKept", true);
-                        if (keepReason.length() > 0) {
-                            keepReason.append('+');
-                        }
-                        keepReason.append("entityEffectPair");
                     }
-                    report.addProperty("captureEntityKeepReason", keepReason.toString());
+                    if (keepEntitiesFlag) {
+                        report.addProperty("keepEntitiesKept", true);
+                    }
+                    report.addProperty("captureEntityKeepReason", CaptureEntityPolicy.keepReason(
+                            captureEntitiesFlag, entityEffectPairFlag, keepEntitiesFlag));
                     // What the crosshair actually hits at capture time: the selection box only draws when this is a
                     // block, so recording it settles whether the outline was supposed to be in the frame at all.
                     if (mc.objectMouseOver != null) {
@@ -7905,6 +7969,7 @@ public final class ValidationClient {
                     }
                 } else {
                     int removedNow = removeNonPlayerEntities(mc);
+                    celtium$captureRemovedEntities += removedNow;
                     if (removedNow > 0) {
                         // A pack that spawns entities every tick would otherwise hold the capture off forever with no
                         // trace: the capture body returns here and the run ends with no report. Bounded, and it names
@@ -7936,9 +8001,17 @@ public final class ValidationClient {
                                 "the world kept holding non-player entities; the capture proceeded after "
                                         + celtium$entityHoldFrames + " frames of removing them");
                     } else {
+                        // A hold that resolved still held the capture off, and the report says how long:
+                        // only the give-up path used to write this, so every resolved hold was invisible
+                        // and a waited-for capture read exactly like one that never waited.
+                        if (celtium$entityHoldFrames > 0) {
+                            report.addProperty("captureEntityHoldFrames",
+                                    Integer.valueOf(celtium$entityHoldFrames));
+                        }
                         celtium$entityHoldFrames = 0;
                     }
                 }
+                report.addProperty("captureRemovedEntities", Integer.valueOf(celtium$captureRemovedEntities));
                 report.addProperty("nonPlayerEntitiesRemoved", entitiesRemoved);
                 report.addProperty("captureWidth", mc.displayWidth);
                 report.addProperty("captureHeight", mc.displayHeight);
