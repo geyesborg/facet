@@ -81,6 +81,6 @@ class PatchGroupsTest {
     @Test
     void groupOrderIsTheTableOrder() {
 assertEquals(List.of("mechanism", "terrain_geometry", "entities", "textures", "model_phase_instrument",
-                "pack_phase_instrument", "hud_census_instrument", "text", "particles", "sky", "shaders", "tweaks"), PatchGroups.groups());
+                "hud_census_instrument", "text", "particles", "sky", "shaders", "tweaks"), PatchGroups.groups());
     }
 }

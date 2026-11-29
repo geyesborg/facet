@@ -235,14 +235,6 @@ public final class PatchGroups {
               "core.model.BlockModelShapesPhaseMixin",
               "features.textures.TextureMapStitchPhaseMixin"
         );
-        group("pack_phase_instrument", "pack phase instrument", false,
-              "the wpPackPrepare / wpPackBegin / wpShadowPhase census brackets (item 648) and their item 690 children (wpShadowMatrix / wpShadowFrustum / wpShadowTerrainSetup / wpShadowTargetPrep inside the shadow phase, wpBeginUniforms / wpBeginTargets inside the frame begin) stop; rendering itself is untouched because every injector is require=0 and read-only, and the mixins are @Pseudo so they are silently off without Demonica anyway",
-              "core.DemonicaPipelinePrepareTimingMixin",
-              "core.DemonicaPipelineBeginTimingMixin",
-              "core.DemonicaShadowPhaseTimingMixin",
-              "core.DemonicaShadowSetupTimingMixin",
-              "core.DemonicaPipelineBeginChildrenTimingMixin"
-        );
         group("hud_census_instrument", "hud census instrument", false,
               "the screen bracket stops, so the pass census no longer separates the screen section from the frame residual; rendering itself is untouched because every injector is require=0 and read-only",
               "core.GuiScreenDrawMixin",
@@ -272,7 +264,7 @@ public final class PatchGroups {
               "core.ShaderUniformAccessor"
         );
         group("tweaks", "speed and diagnostics", false,
-              "the light epoch, tick timing, the watch observation, the funnel summary print, the EnumFacing.getFacingFromVector replacement, the Demonica shadow frustum init cache (E7 remaining branch, itself behind -Dceltium.shadowFrustumInitCache default off) and the options screen override disappear; the drawn picture is expected to be unchanged, which makes this the first injection candidate",
+              "the light epoch, tick timing, the watch observation, the funnel summary print, the EnumFacing.getFacingFromVector replacement and the options screen override disappear; the drawn picture is expected to be unchanged, which makes this the first injection candidate",
               "core.WorldLightEpochMixin",
               "core.MinecraftTickTimingMixin",
               "core.MinecraftTickSplitMixin",
@@ -284,7 +276,6 @@ public final class PatchGroups {
               "core.MinecraftFunnelSummaryMixin",
               "core.IntegratedServerShutdownMixin",
               "core.crash.SplashProgressCallableMixin",
-              "core.DemonicaShadowFrustumInitCacheMixin",
               "core.MixinDirection",
               "features.options.MixinGuiOptions"
         );
