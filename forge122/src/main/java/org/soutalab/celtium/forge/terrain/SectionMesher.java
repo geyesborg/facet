@@ -659,10 +659,13 @@ public final class SectionMesher {
                         // the opposite side - the buried faces of full cubes that escaped
                         // the axis path and of ordinary models, which the pre-D11-a emitter
                         // wrote out unconditionally (six 80 B quads per buried cell).
+                        // Same-material thinning (C-3) rides in the same test: liquid
+                        // interiors and same-state breakables, which occludes() never sees.
                         int cullFace = quadView.cullFace;
                         if (cullFace >= 0 && cullFace < TerrainDirs.COUNT
-                                && data.occludes(snapshot.stateAt(i + WorldSectionSnapshot.offset(cullFace)),
-                                        TerrainDirs.opposite(cullFace))) {
+                                && generalQuadCulled(data, state,
+                                        snapshot.stateAt(i + WorldSectionSnapshot.offset(cullFace)),
+                                        cullFace)) {
                             continue;
                         }
                         int faceDir = dominantDir(quadView.normalPacked);
@@ -694,6 +697,34 @@ public final class SectionMesher {
                 }
             }
         }
+    }
+
+    /**
+     * Whether a general quad baked for {@code cullFace} is dropped against the neighbouring
+     * cell in that direction, following vanilla's {@code shouldSideBeRendered} split:
+     * <ul>
+     *   <li>a liquid's face against the same liquid material never renders (still/flowing
+     *       and level variants share one material group), at any facing including up;</li>
+     *   <li>a liquid's up face otherwise always renders - the surface sits below the cell
+     *       top, so it stays visible even under an opaque block;</li>
+     *   <li>a non-liquid face between two cells of a same-state-culling state (glass, ice
+     *       and the like that escaped the axis path) is dropped;</li>
+     *   <li>everything else falls to the A-2 occlusion test.</li>
+     * </ul>
+     */
+    private static boolean generalQuadCulled(BlockFaceData data, int state, int neighbor, int cullFace) {
+        int group = data.liquidMaterialGroup(state);
+        if (group != 0) {
+            if (data.liquidMaterialGroup(neighbor) == group) {
+                return true;
+            }
+            if (cullFace == TerrainDirs.UP) {
+                return false;
+            }
+        } else if (data.cullsSameState(state) && neighbor == state) {
+            return true;
+        }
+        return data.occludes(neighbor, TerrainDirs.opposite(cullFace));
     }
 
     /**

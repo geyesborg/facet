@@ -17,7 +17,9 @@ import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The {@link BlockFaceData} table built from the game's own registries: one row per block state
@@ -82,6 +84,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] occludes;      // [state * 6 + dir]
     private final boolean[] sideSolid;     // [state * 6 + dir]
     private final boolean[] cullsSame;
+    private final byte[] liquidGroup;      // per state: 0 = not a liquid, else material group
     private final byte[] layer;
     private final boolean[] leaves;
     private final boolean[] liquid;
@@ -111,6 +114,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.occludes = tables.occludes;
         this.sideSolid = tables.sideSolid;
         this.cullsSame = tables.cullsSame;
+        this.liquidGroup = tables.liquidGroup;
         this.layer = tables.layer;
         this.leaves = tables.leaves;
         this.liquid = tables.liquid;
@@ -300,6 +304,29 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return sideBlockRendering != null ? sideBlockRendering.booleanValue() : opaqueCube;
     }
 
+    /**
+     * The {@link BlockFaceData#liquidMaterialGroup} of a material: water and lava keep the
+     * fixed ids 1 and 2; any other liquid material takes the next free id, one per material
+     * instance, so distinct modded liquids never thin each other.
+     */
+    private static int liquidGroupOf(Tables t, Material material) {
+        if (material == Material.WATER) {
+            return 1;
+        }
+        if (material == Material.LAVA) {
+            return 2;
+        }
+        if (!material.isLiquid()) {
+            return 0;
+        }
+        Integer group = t.liquidGroups.get(material);
+        if (group == null) {
+            group = t.nextLiquidGroup++;
+            t.liquidGroups.put(material, group);
+        }
+        return group;
+    }
+
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
                                 List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                 List<Float> atlasUvs, List<Integer> needsCorrection,
@@ -326,6 +353,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         t.mcEntity[id] = (short) Block.getIdFromBlock(block);
         t.layer[id] = (byte) layerOf(state);
         t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid;
+        t.liquidGroup[id] = (byte) liquidGroupOf(t, material);
         t.noGreedy[id] = material == Material.LEAVES || material == Material.PLANTS
                 || material == Material.VINE || block instanceof BlockLiquid;
 
@@ -932,6 +960,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public int liquidMaterialGroup(int state) {
+        return state >= 0 && state < stateCount ? liquidGroup[state] : 0;
+    }
+
+    @Override
     public int layer(int state) {
         return state >= 0 && state < stateCount ? layer[state] : TerrainLayer.SOLID.ordinal();
     }
@@ -1034,6 +1067,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] occludes;
         boolean[] sideSolid;
         boolean[] cullsSame;
+        byte[] liquidGroup;
+        final Map<Material, Integer> liquidGroups = new IdentityHashMap<>();
+        int nextLiquidGroup = 3;
         byte[] layer;
         boolean[] leaves;
         boolean[] liquid;
@@ -1061,6 +1097,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             occludes = new boolean[size * 6];
             sideSolid = new boolean[size * 6];
             cullsSame = new boolean[size];
+            liquidGroup = new byte[size];
             layer = new byte[size];
             leaves = new boolean[size];
             liquid = new boolean[size];
