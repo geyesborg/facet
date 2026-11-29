@@ -17228,8 +17228,7 @@ this.frame.frameBufferOpen = false;
             // The defense guard (Q12-1, Q12-4; Q5-3 files the timestamp writers under the
             // same precondition, R-120): a named span never writes into a buffer that is
             // not recording. The attempt files on the closed counter and takes the
-            // pool-unusable shape - no write, no slot consumed, -1 returned - so the caller's
-            // close is the existing no-op and the slot discipline above is untouched.
+            // pool-unusable shape - no write, no slot consumed, -1 returned.
             this.tsClosedBeginAttempts++;
             this.celtium$noteClosedRecordAttempt("begin");
             return -1;
