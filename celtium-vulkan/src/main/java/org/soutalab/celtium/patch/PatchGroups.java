@@ -211,7 +211,6 @@ public final class PatchGroups {
               "core.EntityPlayerMPMixin",
               "core.EntityRendererFogGuardMixin",
               "features.options.MixinEntityRenderer",
-              "core.TileEntityEndPortalRendererMixin",
               "core.TileEntitySignRendererMixin",
               "features.render.tileentity.TileEntityRenderDispatcherMixin",
               "features.render.tileentity.piston.TileEntityPistonRendererMixin"

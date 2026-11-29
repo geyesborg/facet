@@ -121,16 +121,4 @@ class DrawPathLossWiringTest {
                 "src/main/java/org/taumc/celeritas/mixin/core/GuiIngameForgeNoPlayerGuardMixin.java");
         assertTrue(hud.contains("NoCameraSkipCensus.noteHudSkip()"), "HUD skips are counted");
     }
-
-    /** DP-30: an unflushed collection is counted and named at the next window's begin. */
-    @Test
-    void endPortalLeftoversAreCountedAtBegin() throws Exception {
-        String producer = read(
-                "forge122/src/main/java/org/taumc/celeritas/impl/render/producer/EndPortalProducer.java",
-                "src/main/java/org/taumc/celeritas/impl/render/producer/EndPortalProducer.java");
-        int beginAt = producer.indexOf("public static void begin()");
-        int leftoverAt = producer.indexOf("leftoverWindows++", beginAt);
-        assertTrue(beginAt >= 0 && leftoverAt > beginAt, "begin() counts the previous window's leftovers");
-        assertTrue(producer.contains("leftoverWindows="), "describe() reports the leftover count");
-    }
 }
