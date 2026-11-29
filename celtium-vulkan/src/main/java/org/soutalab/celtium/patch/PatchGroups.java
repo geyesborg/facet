@@ -194,9 +194,7 @@ public final class PatchGroups {
               "core.terrain.ChunkEntityMembershipMixin",
               "core.BufferBuilderAccessor",
               "core.EntityRendererLightmapAccessor",
-              "core.collections.ClassInheritanceMultiMapMixin",
-              "core.frustum.FrustumMixin",
-              "core.frustum.ClippingHelperImplMixin"
+              "core.collections.ClassInheritanceMultiMapMixin"
         );
         group("terrain_geometry", "terrain geometry", true,
               "model and quad capture stops and meshes fall back to the GL replay path, but the group also carries an interface that non-mixin code casts to (see the class javadoc), so removing it is a ClassCastException",
