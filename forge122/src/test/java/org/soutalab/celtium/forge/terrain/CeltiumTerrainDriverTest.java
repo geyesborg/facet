@@ -106,6 +106,22 @@ class CeltiumTerrainDriverTest {
     }
 
     @Test
+    void littleTilesCensusRidesTheCensusLineOnlyWithTheMod() throws Exception {
+        // COMPAT-LT-PATH-DISCRIM: the form A adapter's census is the probe-free
+        // reading of whether it consumed anything, so it rides this line - but
+        // only when LittleTiles is loaded. Without the mod (this test env) the
+        // fragment is empty and the line carries no LT keys at all.
+        CeltiumTerrainDriver driver = new CeltiumTerrainDriver();
+        String line = driver.censusLine();
+        assertFalse(line.contains("ltTracked"), line);
+        assertFalse(line.contains("ltQuads"), line);
+        String source = readMainSource(
+                "org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java");
+        assertTrue(source.contains("+ littleTiles.censusFragment();"),
+                "the census line carries the adapter census fragment");
+    }
+
+    @Test
     void drainSurfacesTheExceptionItDrops() throws Exception {
         // The wiring pin: the drain's exceptional branch hands the future's own
         // error to the surface (not a paraphrase), and the debug strings - the
