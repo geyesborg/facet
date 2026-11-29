@@ -89,6 +89,8 @@ final class DirectGlRecords {
         boolean uniformsDirty;
         int[] samplerUnits = new int[0];
         int uniformBlockBindingPoint = -1;
+        /** Guest binding points by uniform block index, as glUniformBlockBinding assigned them. */
+        final Map<Integer, Integer> uniformBlockBindingPoints = new HashMap<>();
     }
 
     static final class Attrib {
