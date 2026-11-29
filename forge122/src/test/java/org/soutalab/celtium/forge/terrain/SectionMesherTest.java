@@ -29,7 +29,10 @@ class SectionMesherTest {
     private static final int MODEL = 6;
     private static final int SWAY = 7;
     private static final int FLUID = 8;
-    private static final int WATER = 9;
+    // Row 9 belongs to SectionMesherFacingCullTest's ESCAPED state (it configures the
+    // row itself and relies on the defaults for the fields it does not set), so the
+    // liquid row takes the free end of the table.
+    private static final int WATER = 15;
 
     /** A configurable stub table. Defaults describe an opaque stone cube. */
     static final class Stub implements BlockFaceData {
@@ -559,6 +562,9 @@ class SectionMesherTest {
         // exactly as before this fix.
         WorldSectionSnapshot snap = snapshot();
         set(snap, 3, 4, 5, WATER);
+        // The scanner writes NO_TINT into every cell it fills; the snapshot's fill no
+        // longer resets the tint array, so the no-tint premise is stated explicitly.
+        snap.tintRgb()[WorldSectionSnapshot.index(4, 5, 6)] = WorldSectionSnapshot.NO_TINT;
         MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
         assertEquals(1, out.generalCount(TerrainLayer.TRANSLUCENT.ordinal()));
         assertEquals(0, out.generalQuad(TerrainLayer.TRANSLUCENT.ordinal(), 0).flags());
