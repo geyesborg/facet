@@ -106,13 +106,18 @@ class DirectGlMainTargetBracketContractTest {
     }
 
     @Test
-    void theBeginIsTheResumeConstructionAndHasExactlyTwoCallSites() throws IOException {
+    void theBeginIsTheResumeConstructionAndHasExactlyThreeCallSites() throws IOException {
         String source = sinkSource();
         String helper = methodBody(source, "private void beginMainRendering(", "\n    }");
         assertTrue(helper.contains("resumeMain(cmd, stack, main)"),
                 "the main begin reuses the resume's barrier-plus-LOAD construction");
         int calls = source.split("beginMainRendering\\(cmd, stack, main\\)", -1).length - 1;
-        assertEquals(2, calls, "exactly the draw and the clear open the main target");
+        // The third seat is the Lane 2 capture's held-draw emit (Sol ruling,
+        // SOL-LANE2WINDOWS-RULING-2026-11-29): a main-target draw held during the
+        // capture is emitted at the settle through the same bracket, so the count
+        // names the draw, the clear and the held emit - and nothing else.
+        assertEquals(3, calls,
+                "exactly the draw, the clear and the capture's held emit open the main target");
     }
 
     @Test
