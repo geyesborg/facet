@@ -6,8 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.celtium.glcompat.GLSMMatrices;
 import org.soutalab.celtium.glcompat.GLStateManager;
-import org.soutalab.celtium.glcompat.ffp.FfpMatrixDump;
-import org.soutalab.celtium.glcompat.ffp.ShaderManager;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -32,8 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * leg measured both tracked stacks identity on all 64 dump lines while the generation
  * gate faithfully uploaded them. These tests pin the repair: the table rows and their
  * signatures, the dispatch landing on the tracked stacks in the shape vanilla's camera
- * setup issues the calls, and - for the dump's frame clock - that ShaderManager.endFrame
- * advances it and the frame loop actually calls endFrame.
+ * setup issues the calls, and - for the dump's frame clock - that the frame loop calls
+ * ShaderManager.endFrame (the advance itself is pinned by ShaderManagerEndFrameClockTest,
+ * beside the dump's package-private test seams).
  */
 class MatrixEntryWiringTest {
     private static final int GL_MODELVIEW = 0x1700;
@@ -231,22 +230,6 @@ class MatrixEntryWiringTest {
     }
 
     // ------------------------------------------------------------ frame clock wiring
-
-    @Test
-    void shaderManagerEndFrameAdvancesTheDumpClock() {
-        FfpMatrixDump.resetForTest();
-        FfpMatrixDump.setEnabledForTest(true);
-        try {
-            assertEquals(0, FfpMatrixDump.frameForTest());
-            ShaderManager.endFrame();
-            assertEquals(1, FfpMatrixDump.frameForTest());
-            ShaderManager.endFrame();
-            assertEquals(2, FfpMatrixDump.frameForTest());
-        } finally {
-            FfpMatrixDump.setEnabledForTest(false);
-            FfpMatrixDump.resetForTest();
-        }
-    }
 
     @Test
     void frameLoopCallsShaderManagerEndFrame() throws IOException {
