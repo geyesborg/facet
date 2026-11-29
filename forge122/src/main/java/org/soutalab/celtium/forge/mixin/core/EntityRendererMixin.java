@@ -55,6 +55,14 @@ public abstract class EntityRendererMixin {
     private void celtium$frameEnd(float partialTicks, long finishTimeNano,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.celtium.vulkan.FramePassTimings.endFrame();
+        // The FFP layer's frame clocks advance from ShaderManager.endFrame, and this
+        // bracket is its caller: without the call the FfpMatrixDump window clock never
+        // leaves frame 0, so its Frame window could only ever match the process's
+        // first frame. A clock must never break the frame it counts.
+        try {
+            org.soutalab.celtium.glcompat.ffp.ShaderManager.endFrame();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Inject(method = "func_78471_a", at = @At("HEAD"), require = 0)
