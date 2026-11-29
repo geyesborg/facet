@@ -3048,20 +3048,21 @@ public final class Lane2ImmediateRecorder {
      * on the frame command buffer's recording state and found it not recording - the
      * in-process half of the {@code commandBuffer-recording} VUID family, whose validation
      * messages carry neither the buffer handle nor the frame id, so the census could not
-     * separate never-begun from already-ended statically. The Neon window ruled on the
-     * guard (Q12): the caller seats hold the main contract (they skip span and body
-     * together), and these hooks are the defense guard behind them - a firing counts and
-     * remembers the attempt and suppresses the write, so a contract violation surfaces on
-     * these counters instead of as a specification violation at the driver. The state the
-     * guards read is {@code commandState.recording()}, the canonical tracker (Q12-3); the
-     * coordinator's {@code frameBufferOpen} flag is the frame-level acceptance window and
-     * parts from the tracker on the abandon seats, so it is not the guards' source. The
-     * span-writer pair counts every named span, the by-name pair below only the two
-     * fixed-stage names the census bursts came from, and the two entry counters sit on
-     * the callers of the cull / HiZ record bodies (the bodies hold no coordinator and
-     * cannot read the frame state). Always on, no property: the hooks ride the permanent
-     * timestamp path and cost a comparison on a path that only stands when the buffer is
-     * closed.
+     * separate never-begun from already-ended statically. The window ruled on the guard
+     * (Q12, and Q5-3 for the S1 dispatch and the timestamp writers, filed as R-120): the
+     * caller seats hold the main contract (they skip span and body together), and these
+     * hooks are the defense guard behind them - a firing counts and remembers the attempt
+     * and suppresses the write, so a contract violation surfaces on these counters instead
+     * of as a specification violation at the driver. The state the guards read is
+     * {@code commandState.recording()}, the canonical tracker (Q12-3); the coordinator's
+     * {@code frameBufferOpen} flag is the frame-level acceptance window and parts from
+     * the tracker on the abandon seats, so it is not the guards' source. The span-writer
+     * pair counts every named span, the pack pair files on the same counters under its
+     * own site names, the by-name pair below only the two fixed-stage names the census
+     * bursts came from, and the two entry counters sit on the callers of the cull / HiZ
+     * record bodies (the bodies hold no coordinator and cannot read the frame state).
+     * Always on, no property: the hooks ride the permanent timestamp path and cost a
+     * comparison on a path that only stands when the buffer is closed.
      */
     long tsClosedBeginAttempts;
 
@@ -17152,10 +17153,22 @@ this.frame.frameBufferOpen = false;
      * readback's pass map stayed empty, the frame budget's terrain column filed zero and
      * {@code CELTIUM_PASS_GPU} never printed (shader-breakdown, 2026-11-27: both runs, 0 lines).
      *
-     * @return the armed slot, or -1 when the instrument is not collecting for this frame
+     * @return the armed slot, or -1 when the instrument is not collecting for this frame -
+     *         and likewise when the frame's buffer is not recording (the R-120 guard below),
+     *         in which case the attempt is counted on the closed counters instead of written
      */
     int celtium$beginPackPassTimestamp() {
         if (this.frame.timestampPool == 0L || !this.frame.timestampsUsable || this.timestampSlots >= WINDOW_SLOT_BASE) {
+            return -1;
+        }
+        if (!celtium$frameBufferRecording()) {
+            // The recording-state precondition (Q5-3, R-120), the named pair's defense form
+            // carried to the pack pair: a pack span never writes into a buffer that is not
+            // recording. The attempt files on the closed counter and takes the
+            // not-collecting shape - no write, -1 returned - and the peeked slot was never
+            // consumed, so the close is the existing no-op.
+            this.tsClosedBeginAttempts++;
+            this.celtium$noteClosedRecordAttempt("pack-begin");
             return -1;
         }
         int slot = this.timestampSlots;
@@ -17176,6 +17189,16 @@ this.frame.frameBufferOpen = false;
         if (slot < 0) {
             return;
         }
+        if (!celtium$frameBufferRecording()) {
+            // The R-120 guard, the named pair's close form carried to the pack pair: the
+            // begin wrote into a recording buffer and this close finds it ended. The pair
+            // is discarded unregistered and the slot count does not advance - the pack
+            // pair advances at close, so a discarded pair consumes no slot - and the
+            // attempt files on the closed counters instead of reaching the write.
+            this.tsClosedCloseAttempts++;
+            this.celtium$noteClosedRecordAttempt(shadowStage ? "pack-shadow" : "pack-gbuffers");
+            return;
+        }
         vkCmdWriteTimestamp(this.frame.commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, this.frame.timestampPool,
                 this.frame.celtium$timestampPoolBase() + (slot * 2) + 1);
         this.frame.timestampPackPassNames.put(Integer.valueOf(slot), shadowStage ? "shadow" : "gbuffers");
@@ -17194,16 +17217,17 @@ this.frame.frameBufferOpen = false;
      * past a slot nobody had opened (K3 census: S1_cull_lightgrid / S3_hiz vanished and
      * ghost slots inflated the unavailable count). Returns -1 when the pool is unusable, in
      * which case the close is a no-op and nothing is registered - and likewise when the
-     * frame's buffer is not recording (the R-111 guard below), in which case the attempt is
-     * counted on the closed counters instead of written.
+     * frame's buffer is not recording (the defense guard below), in which case the attempt
+     * is counted on the closed counters instead of written.
      */
     int celtium$beginNamedPassTimestamp() {
         if (this.frame.timestampPool == 0L || !this.frame.timestampsUsable || this.timestampSlots >= WINDOW_SLOT_BASE) {
             return -1;
         }
         if (!celtium$frameBufferRecording()) {
-            // The R-111 defense guard (Q12-1, Q12-4): a named span never writes into a buffer
-            // that is not recording. The attempt files on the closed counter and takes the
+            // The defense guard (Q12-1, Q12-4; Q5-3 files the timestamp writers under the
+            // same precondition, R-120): a named span never writes into a buffer that is
+            // not recording. The attempt files on the closed counter and takes the
             // pool-unusable shape - no write, no slot consumed, -1 returned - so the caller's
             // close is the existing no-op and the slot discipline above is untouched.
             this.tsClosedBeginAttempts++;
@@ -17223,7 +17247,7 @@ this.frame.frameBufferOpen = false;
             return;
         }
         if (!celtium$frameBufferRecording()) {
-            // The R-111 defense guard (Q12-4): the begin wrote into a recording buffer and
+            // The defense guard (Q12-4, R-120): the begin wrote into a recording buffer and
             // this close finds it ended. The pair is discarded unregistered, so the readback
             // never reads a half-written slot, and the attempt files on the closed counters
             // instead of reaching the write.
@@ -17246,9 +17270,9 @@ this.frame.frameBufferOpen = false;
 
     /**
      * Whether the frame's command buffer is genuinely recording - the canonical state every
-     * R-111 guard reads (Q12-3). The tracker mirrors the buffer's native begin/end 1:1; the
-     * coordinator's {@code frameBufferOpen} flag is the frame-level acceptance window and
-     * can part from the tracker on the abandon seats, so it is not the guards' source.
+     * recording-state guard reads (Q12-3). The tracker mirrors the buffer's native begin/end
+     * 1:1; the coordinator's {@code frameBufferOpen} flag is the frame-level acceptance window
+     * and can part from the tracker on the abandon seats, so it is not the guards' source.
      */
     boolean celtium$frameBufferRecording() {
         return this.frame.commandState != null && this.frame.commandState.recording();

@@ -424,13 +424,14 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // this seat (and around the HiZ seat) double-counted the same recording in the
             // frame budget's terrain column; no barrier-bearing Lane 1 recording exists
             // outside the S1 / S3 spans, so the shared outer name is gone.
-            // The R-111 main contract (Q12-2): the dispatch records into the frame's buffer,
-            // so a frame whose buffer is not recording - a startup transition frame that
-            // reaches this seat never-begun - skips the span and the body together and files
-            // the attempt on the entry counter. The frontend's indirect stays unarmed for
-            // the frame, which is the state its CPU visible-set fallback serves, so the
-            // layers still draw. The state read is commandState.recording(), the canonical
-            // tracker (Q12-3), not the coordinator's acceptance flag.
+            // The recording-state precondition (Q5-3, filed as R-120; the same main-contract
+            // form the window ruled for this seat in Q12-2): the dispatch records into the
+            // frame's buffer, so a frame whose buffer is not recording - a startup transition
+            // frame that reaches this seat never-begun - skips the span and the body together
+            // and files the attempt on the entry counter. The frontend's indirect stays
+            // unarmed for the frame, which is the state its CPU visible-set fallback serves,
+            // so the layers still draw. The state read is commandState.recording(), the
+            // canonical tracker (Q12-3), not the coordinator's acceptance flag.
             if (!this.frameCoordinator.commandState.recording()) {
                 this.funnel.cullClosedAttempts++;
                 this.funnel.celtium$noteClosedRecordAttempt("cull");

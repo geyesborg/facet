@@ -16,9 +16,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (the validation messages for the {@code commandBuffer-recording} family name neither
  * the buffer nor the frame, so the VUID census could not separate never-begun from
  * already-ended statically). The caller seats hold the main contract - they skip span
- * and body together - and the span-writer pair is the defense guard behind them: a
- * non-recording begin issues no {@code vkCmdWriteTimestamp}, consumes no slot and
- * returns -1; a non-recording close discards the pair unregistered. The state every
+ * and body together - and the span-writer pairs (named and pack) are the defense guard
+ * behind them: a non-recording begin issues no {@code vkCmdWriteTimestamp}, consumes
+ * no slot and returns -1; a non-recording close discards the pair unregistered. The
+ * pack pair carries the same form under the recording-state precondition the window
+ * ruled for the timestamp writers (Q5-3, filed as R-120). The state every
  * guard reads is {@code commandState.recording()}, the canonical tracker (Q12-3), and
  * the finish path's flag ordering is pinned so the tracker and the coordinator's
  * acceptance flag move together on a live frame. The seats are device-bound methods,
@@ -145,6 +147,35 @@ class ClosedBufferRecordAttemptInstrumentTest {
         String helper = methodBody(recorder, "boolean celtium$frameBufferRecording()");
         assertTrue(helper.contains("this.frame.commandState != null && this.frame.commandState.recording()"),
                 "the guard's canonical state is commandState.recording()");
+    }
+
+    @Test
+    @DisplayName("R-120: the pack writer pair guards in the same form - no write, no registration, no slot advance when not recording")
+    void packPairGuardForm() throws IOException {
+        String recorder = read(RECORDER);
+        String begin = methodBody(recorder, "int celtium$beginPackPassTimestamp()");
+        int beginGuard = begin.indexOf("if (!celtium$frameBufferRecording())");
+        int beginCount = begin.indexOf("this.tsClosedBeginAttempts++;");
+        int beginBail = begin.indexOf("return -1;", beginGuard);
+        int beginWrite = begin.indexOf("vkCmdWriteTimestamp(this.frame.commandBuffer");
+        assertTrue(beginGuard >= 0, "the pack begin reads the canonical recording state");
+        assertTrue(beginCount > beginGuard, "the pack begin counts the attempt inside the guard branch");
+        assertTrue(beginBail > beginCount, "the pack begin's guard branch returns the unusable handle");
+        assertTrue(beginWrite > beginBail, "the pack begin writes only on the recording path");
+
+        String close = methodBody(recorder, "void celtium$closePackPassTimestamp(int slot, boolean shadowStage)");
+        int closeGuard = close.indexOf("if (!celtium$frameBufferRecording())");
+        int closeCount = close.indexOf("this.tsClosedCloseAttempts++;");
+        int closeBail = close.indexOf("return;", closeGuard);
+        int closeWrite = close.indexOf("vkCmdWriteTimestamp(this.frame.commandBuffer");
+        int register = close.indexOf("this.frame.timestampPackPassNames.put(");
+        int advance = close.indexOf("this.timestampSlots++;");
+        assertTrue(closeGuard >= 0, "the pack close reads the canonical recording state");
+        assertTrue(closeCount > closeGuard, "the pack close counts the attempt inside the guard branch");
+        assertTrue(closeBail > closeCount, "the pack close's guard branch returns before the write");
+        assertTrue(closeWrite > closeBail, "the pack close writes only on the recording path");
+        assertTrue(register > closeWrite, "the pack name registers only after a written close");
+        assertTrue(advance > register, "the slot count advances only on the recording path (a discarded pair consumes no slot)");
     }
 
     @Test
