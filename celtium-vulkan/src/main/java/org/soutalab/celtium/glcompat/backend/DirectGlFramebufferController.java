@@ -53,8 +53,8 @@ final class DirectGlFramebufferController {
 
     public void clear(int mask) {
         int aspects = framebufferAspects(mask);
-        clearFramebuffer(aspects, this.shell.clearColor[0], this.shell.clearColor[1], this.shell.clearColor[2],
-                this.shell.clearColor[3], (float) this.shell.clearDepth, this.shell.clearStencil);
+        clearFramebuffer(aspects, this.shell.stateTracker.clearColor[0], this.shell.stateTracker.clearColor[1], this.shell.stateTracker.clearColor[2],
+                this.shell.stateTracker.clearColor[3], (float) this.shell.stateTracker.clearDepth, this.shell.stateTracker.clearStencil);
     }
 
     void clearBufferfv(int buffer, int drawBuffer, FloatBuffer values) {
@@ -84,13 +84,13 @@ final class DirectGlFramebufferController {
     }
 
     private void clearFramebuffer(int aspects, float r, float g, float b, float a, float depth, int stencil) {
-        if (!this.shell.depthMask) {
+        if (!this.shell.stateTracker.depthMask) {
             aspects &= ~DirectGlVulkanSink.DEPTH_ASPECT;
         }
-        if (this.shell.stencilWriteMask == 0) {
+        if (this.shell.stateTracker.stencilWriteMask == 0) {
             aspects &= ~DirectGlVulkanSink.STENCIL_ASPECT;
         }
-        if (!this.shell.colorMask[0] && !this.shell.colorMask[1] && !this.shell.colorMask[2] && !this.shell.colorMask[3]) {
+        if (!this.shell.stateTracker.colorMask[0] && !this.shell.stateTracker.colorMask[1] && !this.shell.stateTracker.colorMask[2] && !this.shell.stateTracker.colorMask[3]) {
             aspects &= ~DirectGlVulkanSink.COLOR_ASPECT;
         }
         if (this.shell.sink() == null || aspects == 0) {
@@ -100,8 +100,8 @@ final class DirectGlFramebufferController {
         long target = ensureSinkFramebuffer(drawFramebuffer);
         if (drawFramebuffer == 0 || target != 0) {
             this.shell.sink().framebufferOps().clearFramebuffer(target, new ClearSpec(aspects, r, g, b, a,
-                    Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.enabledCaps.contains(GL_SCISSOR_TEST),
-                    this.shell.scissor[0], this.shell.scissor[1], this.shell.scissor[2], this.shell.scissor[3]));
+                    Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.stateTracker.enabledCaps.contains(GL_SCISSOR_TEST),
+                    this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3]));
         }
     }
 
