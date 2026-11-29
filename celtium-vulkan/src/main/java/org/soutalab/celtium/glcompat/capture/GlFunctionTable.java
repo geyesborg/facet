@@ -232,6 +232,26 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glMultMatrixf", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MULT_MATRIX, A_PTR);
         DirectGlCaptureEntry.fn("glMultMatrixd", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MULT_MATRIX, A_PTR);
         DirectGlCaptureEntry.fn("glMatrixMode", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_MODE, A_INT);
+        // The remaining matrix entries, wired to the GLSM tracked stacks (glprobe seat C, branch (a)).
+        // These sat in the no-op list below, so of the calls that build the camera matrices only
+        // glMatrixMode, glLoadIdentity and the push/pop pair (forwarded by the no-op name router) ever
+        // reached the tracking: the gluPerspective multiply above was arrival-only and the
+        // translate/rotate sequence EntityRenderer's camera setup composes the model-view from was
+        // discarded at this entrance, leaving both tracked stacks at the identity the FFP upload then
+        // faithfully sent (measured by the seat-C discriminator leg: 64/64 dump lines identity on both
+        // stacks). The Lane 2 mirror is deliberately NOT written from here - GlStateManager-routed
+        // calls reach it through GlStateManagerMixin and the Project / ForgeHooksClient multiplies
+        // through their own mixins; one operation, one owner per state store.
+        DirectGlCaptureEntry.fn("glLoadMatrixf", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_LOAD_MATRIX, A_PTR);
+        DirectGlCaptureEntry.fn("glLoadMatrixd", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_LOAD_MATRIX, A_PTR);
+        DirectGlCaptureEntry.fn("glTranslatef", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_FLOAT, A_FLOAT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glTranslated", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_DOUBLE, A_DOUBLE, A_DOUBLE);
+        DirectGlCaptureEntry.fn("glRotatef", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_FLOAT, A_FLOAT, A_FLOAT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glRotated", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_DOUBLE, A_DOUBLE, A_DOUBLE, A_DOUBLE);
+        DirectGlCaptureEntry.fn("glScalef", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_FLOAT, A_FLOAT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glScaled", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_DOUBLE, A_DOUBLE, A_DOUBLE);
+        DirectGlCaptureEntry.fn("glOrtho", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_DOUBLE, A_DOUBLE, A_DOUBLE, A_DOUBLE, A_DOUBLE, A_DOUBLE);
+        DirectGlCaptureEntry.fn("glFrustum", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MATRIX_XFORM, A_DOUBLE, A_DOUBLE, A_DOUBLE, A_DOUBLE, A_DOUBLE, A_DOUBLE);
     }
 
     private static void registerStateAndDraws() {
@@ -381,9 +401,8 @@ public final class GlFunctionTable {
                 "glShadeModel", "glTexGeni", "glTexGenf", "glTexGeniv", "glTexGenfv", "glAlphaFunc", "glNormal3f",
                 "glNormal3b", "glNormal3fv", "glColor4f", "glColor3f", "glColor4ub", "glColor3ub", "glSecondaryColor3f",
                 "glTexCoord2f", "glMultiTexCoord2f", "glVertex3f",
-                "glLoadIdentity", "glLoadMatrixf", "glLoadMatrixd", "glPushMatrix",
-                "glPopMatrix", "glOrtho", "glFrustum", "glTranslatef", "glTranslated", "glRotatef", "glRotated",
-                "glScalef", "glScaled", "glGenerateMipmap", "glSamplerParameteri",
+                "glLoadIdentity", "glPushMatrix",
+                "glPopMatrix", "glGenerateMipmap", "glSamplerParameteri",
                 "glSamplerParameterf", "glSamplerParameteriv", "glSamplerParameterIiv", "glSamplerParameterIuiv",
                 "glAttachShader", "glDetachShader", "glBindAttribLocation", "glBindFragDataLocation",
                 "glLinkProgram", "glValidateProgram", "glShaderSource", "glCompileShader", "glUniform1i",
