@@ -30,7 +30,6 @@ import org.soutalab.celtium.core.glcompat.VertexBindingSpan;
 import org.soutalab.celtium.core.shader.SpirvModuleBundle;
 import org.soutalab.celtium.core.state.LightStateRegister;
 import org.soutalab.celtium.core.state.RenderStateKey;
-import org.soutalab.celtium.vulkan.DirectGlSinkExtensions;
 
 /**
  * Headless tests for the direct-GL converter's executor: object records, the fixed-function
@@ -69,8 +68,8 @@ final class DirectGlExecutorTest {
     private static final int GL_BLEND = 0x0BE2;
     private static final int GL_FRONT = 0x0404;
 
-    /** A recording fake implementing both the sink surface and the internal extensions. */
-    static final class FakeSink implements DirectGlVulkanSink, DirectGlSinkExtensions {
+    /** A recording fake implementing the sink surface. */
+    static final class FakeSink implements DirectGlVulkanSink {
         long nextTexture = 100;
         long nextBuffer = 200;
         long nextFramebuffer = 300;
@@ -206,6 +205,11 @@ final class DirectGlExecutorTest {
                 @Override
                 public void destroyProgram(long programHandle) {
                 }
+
+                @Override
+                public void registerProgramAttribs(long programHandle, AttribDesc[] attribs) {
+                    programAttribs.put(programHandle, attribs);
+                }
             };
         }
 
@@ -213,12 +217,6 @@ final class DirectGlExecutorTest {
         public void setExtendedFixedState(ExtendedFixedState state) {
             this.extendedStates.add(state);
         }
-
-        @Override
-        public void registerProgramAttribs(long programHandle, AttribDesc[] attribs) {
-            this.programAttribs.put(programHandle, attribs);
-        }
-
 
     }
 

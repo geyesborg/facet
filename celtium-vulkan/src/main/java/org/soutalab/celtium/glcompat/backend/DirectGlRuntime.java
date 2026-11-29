@@ -28,7 +28,6 @@ import org.soutalab.celtium.core.glcompat.VertexBindingSpan;
 import org.soutalab.celtium.core.state.LightStateRegister;
 import org.soutalab.celtium.core.state.RenderStateKey;
 import org.soutalab.celtium.glcompat.GLSMMatrices;
-import org.soutalab.celtium.vulkan.DirectGlSinkExtensions;
 import org.soutalab.celtium.vulkan.FramebufferBindings;
 
 /**
@@ -208,10 +207,6 @@ final class DirectGlRuntime {
         return this.sink;
     }
 
-    private DirectGlSinkExtensions ext() {
-        return this.sink instanceof DirectGlSinkExtensions extensions ? extensions : null;
-    }
-
     int droppedDraws() {
         return this.droppedDraws;
     }
@@ -306,11 +301,10 @@ final class DirectGlRuntime {
 
     /** Pushes the extended fixed state to the sink when it (or the dynamic rects) changed. */
     private void pushExtendedState() {
-        DirectGlSinkExtensions ext = ext();
-        if (ext == null) {
+        if (this.sink == null) {
             return;
         }
-        DirectGlSinkExtensions.ExtendedFixedState state = DirectGlSinkExtensions.ExtendedFixedState.of(
+        DirectGlVulkanSink.ExtendedFixedState state = DirectGlVulkanSink.ExtendedFixedState.of(
                 blendFactor(this.blendSrcRgb), blendFactor(this.blendDstRgb),
                 blendFactor(this.blendSrcAlpha), blendFactor(this.blendDstAlpha),
                 blendOp(this.blendEquationRgb), blendOp(this.blendEquationAlpha),
@@ -327,7 +321,7 @@ final class DirectGlRuntime {
                 ^ ((long) this.scissor[2] << 12) ^ Float.floatToIntBits(this.lineWidth);
         if (signature != this.lastPushedExtendedHash) {
             this.lastPushedExtendedHash = signature;
-            ext.setExtendedFixedState(state);
+            this.sink.setExtendedFixedState(state);
         }
     }
 
@@ -2507,11 +2501,8 @@ final class DirectGlRuntime {
             try {
                 rec.sinkHandle = this.sink.shaderOps().createProgram(compiled.bundle());
                 if (rec.sinkHandle == 0) throw new IllegalStateException("invalid converter program handle");
-                DirectGlSinkExtensions ext = ext();
-                if (ext != null) {
-                    ext.registerProgramAttribs(rec.sinkHandle, attribDescs(compiled));
-                    ext.registerProgramResources(rec.sinkHandle, compiled.samplers().size(), compiled.fragmentOutputs());
-                }
+                this.sink.shaderOps().registerProgramAttribs(rec.sinkHandle, attribDescs(compiled));
+                this.sink.shaderOps().registerProgramResources(rec.sinkHandle, compiled.samplers().size(), compiled.fragmentOutputs());
             } catch (RuntimeException | LinkageError failure) {
                 compiled = DirectGlShaderCompiler.refuse(PIPELINE_FAILED, failure.toString());
             }
@@ -2543,13 +2534,13 @@ final class DirectGlRuntime {
         }
     }
 
-    private static DirectGlSinkExtensions.AttribDesc[] attribDescs(
+    private static DirectGlVulkanSink.AttribDesc[] attribDescs(
             DirectGlShaderCompiler.CompiledProgram compiled) {
         var attributes = compiled.attributes();
-        DirectGlSinkExtensions.AttribDesc[] out = new DirectGlSinkExtensions.AttribDesc[attributes.size()];
+        DirectGlVulkanSink.AttribDesc[] out = new DirectGlVulkanSink.AttribDesc[attributes.size()];
         for (int i = 0; i < attributes.size(); i++) {
             var attribute = attributes.get(i);
-            out[i] = new DirectGlSinkExtensions.AttribDesc(attribute.location(),
+            out[i] = new DirectGlVulkanSink.AttribDesc(attribute.location(),
                     vkFormatFor(attribute.type()));
         }
         return out;
@@ -3649,8 +3640,7 @@ final class DirectGlRuntime {
                 renderTargetId = (int) sinkFbo;
             }
         }
-        DirectGlSinkExtensions extensions = ext();
-        if (extensions != null && program.samplerUnits.length > 0) {
+        if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
                 if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
@@ -3660,7 +3650,7 @@ final class DirectGlRuntime {
                     samplerTextures[i] = texture == 0 ? name : texture;
                 }
             }
-            extensions.setProgramSamplerTextures(program.sinkHandle, samplerTextures);
+            this.sink.shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
         }
         DirectGlDrawState state = new DirectGlDrawState(stateKey(), program.sinkHandle, topology,
                 renderTargetId);

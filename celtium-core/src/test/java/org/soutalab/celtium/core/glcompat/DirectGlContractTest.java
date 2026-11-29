@@ -80,6 +80,9 @@ class DirectGlContractTest {
 
             @Override
             public void destroyProgram(long handle) {}
+
+            @Override
+            public void registerProgramAttribs(long handle, DirectGlVulkanSink.AttribDesc[] attribs) {}
         }
         var sink = new ShaderSeat();
         byte[] block = new byte[32];
@@ -89,6 +92,61 @@ class DirectGlContractTest {
         assertEquals(42, sink.program);
         assertEquals(32, sink.snapshot.length);
         assertEquals(9, sink.snapshot[16]);
+    }
+
+    @Test
+    void programDeclarationsAndExtendedStateRideTheContract() {
+        // Stage 0 of the DirectGl split: the former side channel's operations are contract
+        // surface now. The two resource declarations stay default (a sink without sampler
+        // programs accepts and drops them); the attrib declaration is abstract.
+        class DeclarationSeat implements DirectGlVulkanSink.ShaderOps {
+            DirectGlVulkanSink.AttribDesc[] attribs;
+            int samplerCount = -1;
+            long[] samplerTextures;
+
+            @Override
+            public long createProgram(org.soutalab.celtium.core.shader.SpirvModuleBundle bundle) { return 7; }
+
+            @Override
+            public ComputeProgramHandle createComputeProgram(org.soutalab.celtium.core.shader.SpirvModuleBundle bundle) {
+                return ComputeProgramHandle.NONE;
+            }
+
+            @Override
+            public void destroyProgram(long handle) {}
+
+            @Override
+            public void registerProgramAttribs(long handle, DirectGlVulkanSink.AttribDesc[] declared) {
+                attribs = declared;
+            }
+
+            @Override
+            public void registerProgramResources(long handle, int samplers, int fragmentOutputs) {
+                samplerCount = samplers;
+            }
+
+            @Override
+            public void setProgramSamplerTextures(long handle, long[] textures) {
+                samplerTextures = textures;
+            }
+        }
+        var seat = new DeclarationSeat();
+        var declared = new DirectGlVulkanSink.AttribDesc[] {
+                new DirectGlVulkanSink.AttribDesc(0, 100), new DirectGlVulkanSink.AttribDesc(1, 103)};
+        seat.registerProgramAttribs(7, declared);
+        seat.registerProgramResources(7, 2, 1);
+        seat.setProgramSamplerTextures(7, new long[] {11L, 12L});
+        assertEquals(declared, seat.attribs);
+        assertEquals(2, seat.samplerCount);
+        assertEquals(12L, seat.samplerTextures[1]);
+
+        var state = DirectGlVulkanSink.ExtendedFixedState.of(
+                1, 0, 1, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 3, 3, 7, 0, -1, -1, 0, 0, 0,
+                true, 0.0f, 0.0f, 0, 0, 0, 0, 0, 0, 0, 0, 1.0f);
+        assertEquals(DirectGlVulkanSink.ExtendedFixedState.DEFAULT, state);
+        var moved = state.withDynamic(4, 5, 640, 480, 0, 0, 640, 480, 2.0f);
+        assertEquals(state.hash(), moved.hash());
+        assertEquals(640, moved.viewportWidth());
     }
 
     @Test

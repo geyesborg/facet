@@ -31,6 +31,14 @@ public interface DirectGlVulkanSink {
     /** Dispatches a converted compute program with the given workgroup counts. */
     void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ);
 
+    /**
+     * Pushes the converter's current extended fixed state (called when any field changes): the
+     * fixed-function parameters finer than the {@code RenderStateKey} - blend factors, depth and
+     * stencil functions, viewport and scissor rectangles. The sink folds them into its pipeline
+     * cache key and its per-draw dynamic state.
+     */
+    void setExtendedFixedState(ExtendedFixedState state);
+
     TextureOps textureOps();
 
     BufferOps bufferOps();
@@ -103,5 +111,100 @@ public interface DirectGlVulkanSink {
         default void uploadUniforms(long programHandle, MemorySegment values) {}
 
         void destroyProgram(long programHandle);
+
+        /** Declares a sink program's vertex attributes, in the converter's canonical packing. */
+        void registerProgramAttribs(long programHandle, AttribDesc[] attribs);
+
+        /** Supplies the linked shader's resource requirements before its first draw. */
+        default void registerProgramResources(long programHandle, int samplerCount, int fragmentOutputs) {}
+
+        /** Supplies resolved sink texture names in the linked program's sampler-binding order. */
+        default void setProgramSamplerTextures(long programHandle, long[] textures) {}
+    }
+
+    /** One vertex attribute of a converted program: its location and its Vulkan format. */
+    record AttribDesc(int location, int vkFormat) {
+    }
+
+    /**
+     * The fixed state the {@code RenderStateKey} does not pack: blend factors and equations,
+     * depth and stencil functions, polygon offset, logic op, front face, and the dynamic
+     * viewport/scissor/line-width values. {@code hash} folds every pipeline-relevant field; the
+     * dynamic values ride along for the record step but are excluded from the hash by the
+     * caller's convention (they are set per draw, not baked into pipelines).
+     * <p>
+     * The enum-valued fields carry Vulkan enum values as plain ints (the same opaque carrying
+     * this contract already uses for buffer usage flags and texture formats), so this core type
+     * stays free of any Vulkan binding dependency. The {@link #DEFAULT} constants below are the
+     * Vulkan values: blend factor ZERO = 0 / ONE = 1, blend op ADD = 0, compare op
+     * LESS_OR_EQUAL = 3 / ALWAYS = 7, logic op COPY = 3, stencil op KEEP = 0.
+     */
+    record ExtendedFixedState(
+            int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
+            int blendEquationRgb, int blendEquationAlpha,
+            float blendConstantR, float blendConstantG, float blendConstantB, float blendConstantA,
+            int depthFunc, int logicOp,
+            int stencilFunc, int stencilRef, int stencilFuncMask, int stencilWriteMask,
+            int stencilFail, int stencilDepthFail, int stencilPass,
+            boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
+            int viewportX, int viewportY, int viewportWidth, int viewportHeight,
+            int scissorX, int scissorY, int scissorWidth, int scissorHeight,
+            float lineWidth, long hash) {
+
+        /** GL's defaults, translated: ONE/ZERO blend, LESS depth, KEEP/KEEP/KEEP stencil. */
+        public static final ExtendedFixedState DEFAULT = of(
+                1, 0,
+                1, 0,
+                0, 0,
+                0.0f, 0.0f, 0.0f, 0.0f,
+                3,
+                3,
+                7, 0, 0xFFFFFFFF, 0xFFFFFFFF,
+                0, 0,
+                0,
+                true, 0.0f, 0.0f,
+                0, 0, 0, 0, 0, 0, 0, 0, 1.0f);
+
+        public static ExtendedFixedState of(
+                int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
+                int blendEquationRgb, int blendEquationAlpha,
+                float blendConstantR, float blendConstantG, float blendConstantB, float blendConstantA,
+                int depthFunc, int logicOp,
+                int stencilFunc, int stencilRef, int stencilFuncMask, int stencilWriteMask,
+                int stencilFail, int stencilDepthFail, int stencilPass,
+                boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
+                int viewportX, int viewportY, int viewportWidth, int viewportHeight,
+                int scissorX, int scissorY, int scissorWidth, int scissorHeight,
+                float lineWidth) {
+            long hash = 0x9E3779B97F4A7C15L;
+            int[] fields = {srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb, blendEquationAlpha,
+                    depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
+                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw ? 1 : 0,
+                    Float.floatToIntBits(polygonOffsetFactor), Float.floatToIntBits(polygonOffsetUnits),
+                    Float.floatToIntBits(blendConstantR), Float.floatToIntBits(blendConstantG),
+                    Float.floatToIntBits(blendConstantB), Float.floatToIntBits(blendConstantA)};
+            for (int field : fields) {
+                hash = (hash ^ field) * 0xBF58476D1CE4E5B9L;
+                hash ^= hash >>> 27;
+            }
+            return new ExtendedFixedState(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb,
+                    blendEquationAlpha, blendConstantR, blendConstantG, blendConstantB, blendConstantA,
+                    depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
+                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFactor,
+                    polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    scissorX, scissorY, scissorWidth, scissorHeight, lineWidth, hash);
+        }
+
+        /** A copy with only the dynamic viewport/scissor/line-width values replaced. */
+        public ExtendedFixedState withDynamic(int viewportX, int viewportY, int viewportWidth,
+                                              int viewportHeight, int scissorX, int scissorY,
+                                              int scissorWidth, int scissorHeight, float lineWidth) {
+            return new ExtendedFixedState(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb,
+                    blendEquationAlpha, blendConstantR, blendConstantG, blendConstantB, blendConstantA,
+                    depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
+                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFactor,
+                    polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    scissorX, scissorY, scissorWidth, scissorHeight, lineWidth, hash);
+        }
     }
 }
