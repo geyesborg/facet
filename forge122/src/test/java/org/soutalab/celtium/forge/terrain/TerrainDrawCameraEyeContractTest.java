@@ -33,19 +33,23 @@ class TerrainDrawCameraEyeContractTest {
     private static final String ADAPTER =
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanBackendAdapter.java";
 
+    // The eye height arrives as a float (Entity.getEyeHeight), so expectations carry a
+    // float-conversion tolerance rather than an exact decimal delta.
+    private static final double TOLERANCE = 1e-6;
+
     @Test
     void theDiscriminatorSceneYieldsTheEyePosition() {
         // The XA discriminator scene: feet at y=12, standing eye height 1.62. The selection
         // box (drawn through the matrices) fit the projection from eye y=13.62; the terrain
         // pose must be that same 13.62, not the feet 12.0 the arguments carry.
-        assertEquals(13.62, CeltiumTerrainDriver.interpolatedEyeY(12.0, 12.0, 0.5, 1.62f), 1e-9);
+        assertEquals(13.62, CeltiumTerrainDriver.interpolatedEyeY(12.0, 12.0, 0.5, 1.62f), TOLERANCE);
     }
 
     @Test
     void theEyeOffsetAppliesAfterInterpolation() {
-        assertEquals(10.0 + 1.62, CeltiumTerrainDriver.interpolatedEyeY(10.0, 14.0, 0.0, 1.62f), 1e-9);
-        assertEquals(11.0 + 1.62, CeltiumTerrainDriver.interpolatedEyeY(10.0, 14.0, 0.25, 1.62f), 1e-9);
-        assertEquals(14.0 + 1.62, CeltiumTerrainDriver.interpolatedEyeY(10.0, 14.0, 1.0, 1.62f), 1e-9);
+        assertEquals(10.0 + 1.62, CeltiumTerrainDriver.interpolatedEyeY(10.0, 14.0, 0.0, 1.62f), TOLERANCE);
+        assertEquals(11.0 + 1.62, CeltiumTerrainDriver.interpolatedEyeY(10.0, 14.0, 0.25, 1.62f), TOLERANCE);
+        assertEquals(14.0 + 1.62, CeltiumTerrainDriver.interpolatedEyeY(10.0, 14.0, 1.0, 1.62f), TOLERANCE);
     }
 
     @Test
