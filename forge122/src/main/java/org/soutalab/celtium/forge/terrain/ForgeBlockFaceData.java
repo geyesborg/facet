@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The {@link BlockFaceData} table built from the game's own registries: one row per block state
@@ -105,6 +106,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] usesTint;      // per state, precomputed at build (D11-b P1-2)
     private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
     private final boolean[] columnTintCacheable; // per state, precomputed at build (R-112, ruling Q11)
+    private static final AtomicLong BLOCK_COLOR_REGISTRATIONS = new AtomicLong();
+    private long blockColorRegistration;
     private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
     private final int[] generalOffset;     // per state, into the quad pool
     private final int[] generalCount;
@@ -138,6 +141,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.neighborBrightness = tables.neighborBrightness;
         this.columnTintCacheable = tables.columnTintCacheable;
         this.blockColorMapSize = tables.blockColorMapSize;
+        this.blockColorRegistration = tables.blockColorRegistration;
         this.generalOffset = tables.generalOffset;
         this.generalCount = tables.generalCount;
         this.quadPositions = tables.quadPositions;
@@ -224,6 +228,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // whether its tint may be shared down a column. The classification reads the
         // live handler registry once here; the scanner's cell loop then branches on
         // this flat array alone (an O(1) read, no map lookup, no class test).
+        tables.blockColorRegistration = BLOCK_COLOR_REGISTRATIONS.get();
         Map<IRegistryDelegate<Block>, IBlockColor> handlers = liveBlockColorMap();
         tables.columnTintCacheable = computeColumnTintCacheable(states, handlers);
         tables.blockColorMapSize = handlers == null ? -1 : handlers.size();
@@ -1203,20 +1208,27 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     /**
      * The safety valve of ruling Q11-3, called once at the head of every scanner
      * fill: a mod that registers a colour handler after this table was built would
-     * otherwise be classified by a stale registry. The check is one map-size read
-     * per fill (O(1) per section, zero per cell); only when the size changed is
-     * the classification recomputed, in place.
+     * otherwise be classified by a stale registry. Registration can replace a
+     * handler without changing the map size, so also check the registration epoch.
+     * Both checks run once per fill, outside the cell loop.
      */
     public void refreshColumnTintCacheable() {
+        long registration = BLOCK_COLOR_REGISTRATIONS.get();
         Map<IRegistryDelegate<Block>, IBlockColor> handlers = liveBlockColorMap();
         int size = handlers == null ? -1 : handlers.size();
-        if (size == blockColorMapSize) {
+        if (size == blockColorMapSize && registration == blockColorRegistration) {
             return;
         }
         boolean[] fresh = computeColumnTintCacheable(statesById(), handlers);
         System.arraycopy(fresh, 0, columnTintCacheable, 0,
                 Math.min(fresh.length, columnTintCacheable.length));
         blockColorMapSize = size;
+        blockColorRegistration = registration;
+    }
+
+    /** Called after BlockColors registers handlers, including replacements. */
+    public static void blockColorsRegistered() {
+        BLOCK_COLOR_REGISTRATIONS.incrementAndGet();
     }
 
     /** Whether the state samples its render light from its neighbours (precomputed at build, D11-b P1-2). */
@@ -1254,6 +1266,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] neighborBrightness;
         boolean[] columnTintCacheable;
         int blockColorMapSize;
+        long blockColorRegistration;
         int[] generalOffset;
         int[] generalCount;
         float[] quadPositions;

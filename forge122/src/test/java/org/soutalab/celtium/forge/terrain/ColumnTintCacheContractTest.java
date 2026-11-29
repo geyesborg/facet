@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -128,8 +130,10 @@ class ColumnTintCacheContractTest {
                 return 0x123456;
             }
         };
-        colors.registerBlockColorHandler(external, Blocks.GRASS);
         Map<IRegistryDelegate<Block>, IBlockColor> handlers = handlerMap(colors);
+        int originalSize = handlers.size();
+        colors.registerBlockColorHandler(external, Blocks.GRASS);
+        assertEquals(originalSize, handlers.size(), "an overwrite must invalidate without growing the map");
         assertSame(external, handlers.get(Blocks.GRASS.delegate));
         assertFalse(ForgeBlockFaceData.columnTintCacheableFor(false,
                 handlers.get(Blocks.GRASS.delegate)), "overridden grass");
@@ -137,6 +141,25 @@ class ColumnTintCacheContractTest {
         boolean[] cacheable = ForgeBlockFaceData.computeColumnTintCacheable(statesById(), handlers);
         assertFalse(cacheable[stateId(Blocks.GRASS)], "overridden grass states");
         assertTrue(cacheable[stateId(Blocks.LEAVES)], "untouched leaves keep the cache");
+    }
+
+    @Test
+    void scannerRefreshUsesTheRegistrationHookEvenWhenMapSizeIsUnchanged() throws Exception {
+        Path root = Path.of("").toAbsolutePath();
+        while (root != null && !Files.isDirectory(root.resolve("forge122/src/main"))) {
+            root = root.getParent();
+        }
+        assertNotNull(root, "repository root");
+        Path source = root.resolve("forge122/src/main/java/org/soutalab/celtium/forge");
+        String hook = Files.readString(source.resolve("mixin/terrain/BlockColorsRegistrationMixin.java"));
+        assertTrue(hook.contains("@Inject(method = \"registerBlockColorHandler\", at = @At(\"RETURN\"))"));
+        assertTrue(hook.contains("ForgeBlockFaceData.blockColorsRegistered();"));
+
+        String scanner = Files.readString(source.resolve("terrain/ForgeSectionScanner.java"));
+        assertTrue(scanner.contains("table.refreshColumnTintCacheable();"));
+        String table = Files.readString(source.resolve("terrain/ForgeBlockFaceData.java"));
+        assertTrue(table.contains("size == blockColorMapSize && registration == blockColorRegistration"));
+        assertTrue(table.contains("BLOCK_COLOR_REGISTRATIONS.incrementAndGet();"));
     }
 
     @Test

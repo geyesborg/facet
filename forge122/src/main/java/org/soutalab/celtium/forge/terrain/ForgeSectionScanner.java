@@ -93,8 +93,7 @@ public final class ForgeSectionScanner {
                             int sectionX, int sectionY, int sectionZ) {
         snapshot.fill(sectionX, sectionY, sectionZ);
         // R-112 safety valve (ruling Q11-3): pick up colour handlers registered
-        // after the table was built. One size read per fill; the classification is
-        // recomputed only when the registry actually changed.
+        // after the table was built, including replacements that preserve map size.
         table.refreshColumnTintCacheable();
         // Direct chunk-storage reads. The first version of this scanner asked the world for
         // every one of the 18^3 cells (getBlockState + getCombinedLight per cell, each a
