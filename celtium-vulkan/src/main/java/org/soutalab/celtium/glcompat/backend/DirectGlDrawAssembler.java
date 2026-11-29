@@ -47,7 +47,7 @@ final class DirectGlDrawAssembler {
     private long streamVertexCapacity;
     private long streamIndexSinkId;
     private long streamIndexCapacity;
-    private int droppedDraws;
+    int droppedDraws;
 
     DirectGlDrawAssembler(DirectGlRuntime shell) {
         this.shell = shell;
@@ -594,13 +594,13 @@ final class DirectGlDrawAssembler {
                 if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
                 Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
                 if (name != null) {
-                    long texture = sinkTextureId(name);
+                    long texture = this.shell.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;
                 }
             }
             this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
         }
-        DirectGlDrawState state = new DirectGlDrawState(stateKey(), program.sinkHandle, topology,
+        DirectGlDrawState state = new DirectGlDrawState(this.shell.stateKey(), program.sinkHandle, topology,
                 renderTargetId);
         this.shell.sink().submitDraw(state, span, indexSpan, command);
     }

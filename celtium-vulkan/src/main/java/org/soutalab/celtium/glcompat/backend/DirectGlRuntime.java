@@ -140,7 +140,7 @@ final class DirectGlRuntime {
 
 
     DirectGlRuntime() {
-        this.vertexArrays.put(0, new DirectGlRecords.VertexArray());
+        this.drawAssembler.vertexArrays.put(0, new DirectGlRecords.VertexArray());
     }
 
     // -- sink management ------------------------------------------------------
@@ -154,7 +154,7 @@ final class DirectGlRuntime {
     }
 
     int droppedDraws() {
-        return this.droppedDraws;
+        return this.drawAssembler.droppedDraws;
     }
 
     // -- register sync / state: DirectGlStateTracker (split stage 4) ---
