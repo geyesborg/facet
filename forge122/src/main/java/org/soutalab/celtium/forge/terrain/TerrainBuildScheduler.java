@@ -131,11 +131,6 @@ public final class TerrainBuildScheduler implements AutoCloseable {
         return meshPool;
     }
 
-    /** The mesher pool's thread count, as constructed. */
-    public int meshThreads() {
-        return meshThreads;
-    }
-
     @Override
     public void close() {
         meshPool.shutdown();
