@@ -1,4 +1,4 @@
-package org.taumc.celeritas.impl.render.producer;
+package org.soutalab.celtium.impl.render.producer;
 
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiUtilRenderComponents;

@@ -53,7 +53,7 @@ public @interface Inject{String[] method();At at();}""",
         "EntityCacheProbe.java": """import java.util.*;import java.lang.reflect.*;
 import net.minecraft.client.multiplayer.WorldClient;import net.minecraft.world.chunk.Chunk;import net.minecraft.entity.Entity;
 import net.minecraft.util.ClassInheritanceMultiMap;
-import org.taumc.celeritas.impl.render.entity.*;import org.taumc.celeritas.mixin.core.terrain.*;
+import org.soutalab.celtium.impl.render.entity.*;import org.taumc.celeritas.mixin.core.terrain.*;
 public class EntityCacheProbe {
  static class Provider implements ChunkProviderClientAccessor {
   Map<Long,Chunk> chunks=new LinkedHashMap<>();int walks;
@@ -133,11 +133,11 @@ public class EntityCacheProbe {
         # census). When a production file in this set grows a new dependency inside the entity
         # package, add the file here; a dependency outside it gets a stub above instead. This list
         # rotted once already - the check was wired nowhere, so nothing noticed (bughunt 09-04).
-        for name in ["org/taumc/celeritas/impl/render/entity/EntityGatherer.java",
-                     "org/taumc/celeritas/impl/render/entity/EntityMembershipEpoch.java",
-                     "org/taumc/celeritas/impl/render/entity/ChunkEntityCache.java",
-                     "org/taumc/celeritas/impl/render/entity/EntityBearingChunks.java",
-                     "org/taumc/celeritas/impl/render/entity/EntityGatherCensus.java",
+        for name in ["org/soutalab/celtium/impl/render/entity/EntityGatherer.java",
+                     "org/soutalab/celtium/impl/render/entity/EntityMembershipEpoch.java",
+                     "org/soutalab/celtium/impl/render/entity/ChunkEntityCache.java",
+                     "org/soutalab/celtium/impl/render/entity/EntityBearingChunks.java",
+                     "org/soutalab/celtium/impl/render/entity/EntityGatherCensus.java",
                      "org/taumc/celeritas/mixin/core/terrain/ChunkEntityMembershipMixin.java"]:
             stubs[name] = (FORGE / name).read_text()
         for name, text in stubs.items():

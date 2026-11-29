@@ -1,4 +1,4 @@
-package org.taumc.celeritas.impl.render.entity;
+package org.soutalab.celtium.impl.render.entity;
 
 /**
  * Counters for the per-chunk entity cache, and the audit that checks its one assumption.

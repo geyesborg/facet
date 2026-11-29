@@ -28,7 +28,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.taumc.celeritas.CeleritasVintage;
-import org.taumc.celeritas.impl.render.entity.EntityGatherer;
+import org.soutalab.celtium.impl.render.entity.EntityGatherer;
 import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
 
 import java.util.*;
