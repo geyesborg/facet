@@ -58,7 +58,7 @@ final class DirectGlResourceStore {
     final Map<Long, Integer> boundTextures = new HashMap<>(); // textureKey(unit, target) -> name
     final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler name
     final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer name
-    final Map<Integer, Integer> boundIndexedBuffers = new HashMap<>(); // target/index key -> name
+    final Map<Long, Integer> boundIndexedBuffers = new HashMap<>(); // (target, index) -> buffer id
 
     DirectGlResourceStore(DirectGlRuntime shell) {
         this.shell = shell;
@@ -772,7 +772,7 @@ final class DirectGlResourceStore {
             this.boundBuffers.put(target, buffer);
         }
         if (target == GL_ELEMENT_ARRAY_BUFFER) {
-            currentVertexArray().elementBuffer = buffer;
+            this.shell.currentVertexArray().elementBuffer = buffer;
         }
     }
 
@@ -1161,7 +1161,7 @@ final class DirectGlResourceStore {
         }
 
         private static final class ClientTextureStaging implements TextureStaging {
-            private final DirectGlExecutor owner;
+            private final DirectGlResourceStore owner;
             private final ByteBuffer buffer;
             private final int level;
             private final int x;
@@ -1170,7 +1170,7 @@ final class DirectGlResourceStore {
             private final int height;
             private boolean released;
     
-            ClientTextureStaging(DirectGlExecutor owner, ByteBuffer buffer, int level, int x, int y, int width, int height) {
+            ClientTextureStaging(DirectGlResourceStore owner, ByteBuffer buffer, int level, int x, int y, int width, int height) {
                 this.owner = owner;
                 this.buffer = buffer;
                 this.level = level;

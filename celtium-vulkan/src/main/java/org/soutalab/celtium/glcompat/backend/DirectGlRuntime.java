@@ -724,6 +724,110 @@ final class DirectGlRuntime {
 
     // -- textures / samplers / buffers: DirectGlResourceStore (split stage 3) ---
 
+    void bindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
+        this.resourceStore.bindImageTexture(unit, texture, level, layered, layer, access, format);
+    }
+
+    void clearBufferSubData(int target, int internalFormat, long offset, long size, int format, int type, ByteBuffer data) {
+        this.resourceStore.clearBufferSubData(target, internalFormat, offset, size, format, type, data);
+    }
+
+    void clearTexSubImage(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer data) {
+        this.resourceStore.clearTexSubImage(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, data);
+    }
+
+    void compressedTexImage2D(int target, int level, int internalFormat, int width, int height, int border, ByteBuffer pixels) {
+        this.resourceStore.compressedTexImage2D(target, level, internalFormat, width, height, border, pixels);
+    }
+
+    void compressedTexImage2D(int target, int level, int internalFormat, int width, int height, int border, int imageSize, long data) {
+        this.resourceStore.compressedTexImage2D(target, level, internalFormat, width, height, border, imageSize, data);
+    }
+
+    void compressedTexImage3D(int target, int level, int internalFormat, int width, int height, int depth, int border, ByteBuffer pixels) {
+        this.resourceStore.compressedTexImage3D(target, level, internalFormat, width, height, depth, border, pixels);
+    }
+
+    void compressedTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, ByteBuffer pixels) {
+        this.resourceStore.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
+    }
+
+    void compressedTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, ByteBuffer pixels) {
+        this.resourceStore.compressedTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
+    }
+
+    void copyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) {
+        this.resourceStore.copyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size);
+    }
+
+    void copyImageSubData(int srcName, int srcTarget, int srcLevel, int srcX, int srcY, int srcZ, int dstName, int dstTarget, int dstLevel, int dstX, int dstY, int dstZ, int srcWidth, int srcHeight, int srcDepth) {
+        this.resourceStore.copyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth);
+    }
+
+    void copyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
+        this.resourceStore.copyTexImage1D(target, level, internalFormat, x, y, width, border);
+    }
+
+    void copyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
+        this.resourceStore.copyTexImage2D(target, level, internalFormat, x, y, width, height, border);
+    }
+
+    void copyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
+        this.resourceStore.copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+    }
+
+    void copyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
+        this.resourceStore.copyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
+    }
+
+    void copyTextureSubImage2D(int texture, int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
+        this.resourceStore.copyTextureSubImage2D(texture, target, level, xoffset, yoffset, x, y, width, height);
+    }
+
+    void copyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
+        this.resourceStore.copyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height);
+    }
+
+    void texImage1D(int target, int level, int internalFormat, int width, int border, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.texImage1D(target, level, internalFormat, width, border, format, type, pixels);
+    }
+
+    void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, long pixelBufferOffset) {
+        this.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixelBufferOffset);
+    }
+
+    void texImage3D(int target, int level, int internalFormat, int width, int height, int depth, int border, int format, int type, IntBuffer pixels) {
+        this.resourceStore.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, pixels);
+    }
+
+    void texSubImage1D(int target, int level, int xoffset, int width, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.texSubImage1D(target, level, xoffset, width, format, type, pixels);
+    }
+
+    void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels) {
+        this.resourceStore.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+    }
+
+    void texSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
+    }
+
+    void textureImage2DEXT(int texture, int target, int level, int internalformat, int width, int height, int border, int format, int type, IntBuffer pixels) {
+        this.resourceStore.textureImage2DEXT(texture, target, level, internalformat, width, height, border, format, type, pixels);
+    }
+
+    void textureStorage3D(int texture, int levels, int internalFormat, int width, int height, int depth) {
+        this.resourceStore.textureStorage3D(texture, levels, internalFormat, width, height, depth);
+    }
+
+    void textureSubImage2D(int texture, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
+        this.resourceStore.textureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, pixels);
+    }
+
+    void textureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.textureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
+    }
+
     int genTextures() {
         return this.resourceStore.genTextures();
     }
