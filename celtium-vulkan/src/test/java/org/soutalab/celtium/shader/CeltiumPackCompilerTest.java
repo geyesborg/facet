@@ -432,7 +432,9 @@ class CeltiumPackCompilerTest {
         Files.createDirectories(shaders);
         String formattedFsh = """
                 #version 120
+                /*
                 const int colortex0Format = R11F_G11F_B10F;
+                */
                 #include "/common.glsl"
                 uniform sampler2D gtexture;
                 uniform float myDayFactor;
