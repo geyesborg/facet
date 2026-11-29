@@ -833,6 +833,21 @@ final class DirectGlResourceStore {
      * (measured: glprobe (b) seat A, a display-list scene's own VBO). The draw gate calls
      * this so the sync happens at the point of need instead.
      */
+    /** Whether a record exists at all for the buffer id (glprobe discriminator readout). */
+    public boolean hasBufferRecord(int buffer) {
+        return this.buffers.containsKey(buffer);
+    }
+
+    /**
+     * The buffer shadow's capacity, or -1 when there is no record or the record holds
+     * no shadow yet. Read-only: unlike {@link #ensureBufferInSink} this never syncs, so
+     * a diagnostic reading it observes the state as the draw gate found it.
+     */
+    public int bufferShadowCapacity(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        return rec == null || rec.shadow == null ? -1 : rec.shadow.capacity();
+    }
+
     public boolean ensureBufferInSink(int buffer) {
         DirectGlRecords.Buffer rec = this.buffers.get(buffer);
         if (rec == null || rec.shadow == null) {

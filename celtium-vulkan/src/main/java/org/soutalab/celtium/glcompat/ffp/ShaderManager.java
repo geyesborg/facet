@@ -384,6 +384,7 @@ public final class ShaderManager {
      */
     public static void endFrame() {
         FfpExtendedAttribs.endFrame();
+        FfpMatrixDump.noteFrameEnd();
     }
 
     public void destroy() {

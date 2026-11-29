@@ -18,7 +18,11 @@ import org.soutalab.celtium.glcompat.gtnh.client.renderer.vertex.DefaultVertexFo
 import org.soutalab.celtium.glcompat.gtnh.client.renderer.vertex.VertexFlags;
 import org.soutalab.celtium.glcompat.gtnh.client.renderer.vertex.VertexFormat;
 import org.soutalab.celtium.glcompat.GLStateManager;
+import org.soutalab.celtium.glcompat.backend.GlProbeDiscriminatorLog;
+import org.soutalab.celtium.glcompat.gtnh.client.opengl.GLCaps;
 import org.soutalab.celtium.glcompat.streaming.LineQuads;
+
+import static org.soutalab.celtium.glcompat.backend.DirectGlExecutor.EXECUTOR;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.lwjgl.opengl.GL11;
 
@@ -109,6 +113,7 @@ public final class DisplayListVBOBuilder {
             }
             MergedBuffer bigBuffer = mergeAndDelete(allBuffers);
             vbo.allocate(bigBuffer.buffer, start);
+            noteCompileForDiscriminator(vbo);
             if (lineDraws != null && !lineDraws.isEmpty()) {
                 attachLineQuads(vbos, format, bigBuffer.buffer, lineDraws);
             }
@@ -144,7 +149,24 @@ public final class DisplayListVBOBuilder {
             quadStart += corners;
         }
         quadVao.getVBO().allocate(quads, quadVertices);
+        noteCompileForDiscriminator(quadVao.getVBO());
         memFree(quads);
+    }
+
+    /**
+     * The glprobe seat-A discriminator's compile observation: the id this VBO was
+     * allocated under, the allocate branch it was constructed for, and the resource
+     * store's record / shadow state for that id read immediately after the allocate -
+     * the reading that splits "the data calls never reached the store" from "the
+     * playback VAO names a different id". A no-op unless the log is armed.
+     */
+    private static void noteCompileForDiscriminator(IVertexBuffer vbo) {
+        if (!GlProbeDiscriminatorLog.enabled()) {
+            return;
+        }
+        int id = vbo.getId();
+        GlProbeDiscriminatorLog.noteListCompile(id, GLCaps.bufferStorageSupported(),
+                EXECUTOR.hasBufferRecord(id), EXECUTOR.bufferShadowCapacity(id));
     }
 
     private static MergedBuffer mergeAndDelete(List<ByteBuffer> buffers) {

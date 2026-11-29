@@ -89,6 +89,16 @@ public final class DirectGlExecutor {
         return this.runtime.programStore.currentProgram;
     }
 
+    /** Whether the resource store holds a record for the buffer id (glprobe discriminator readout). */
+    public boolean hasBufferRecord(int buffer) {
+        return this.runtime.resourceStore.hasBufferRecord(buffer);
+    }
+
+    /** The buffer shadow's capacity, or -1 for no record / no shadow (glprobe discriminator readout). */
+    public int bufferShadowCapacity(int buffer) {
+        return this.runtime.resourceStore.bufferShadowCapacity(buffer);
+    }
+
     /** Client-side texture staging buffers cached between uploads (supplier field, kept). */
 
     /** Persistent-buffer writes are tracked by the sink's own upload path; nothing to do here. */
