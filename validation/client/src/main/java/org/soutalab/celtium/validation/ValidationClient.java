@@ -10896,12 +10896,60 @@ public final class ValidationClient {
         return true;
     }
 
+    /** The sidebar's own scroll offset, read from the screen's field; 0 when it has none. */
+    private static int celtium$tourSidebarScroll(Object screen) {
+        Object value = celtium$fieldValue(screen, new String[] {"sidebarScrollOffset"});
+        return value instanceof Number ? ((Number) value).intValue() : 0;
+    }
+
+    /**
+     * Scrolls the sidebar's item list the way a user's wheel would leave it: the least
+     * offset that presents the target item whole inside the list region (above the foot
+     * band), written to the screen's own sidebar scroll field; the draw pass clamps it
+     * to the real maximum. On a screen tall enough for every section the offset stays
+     * where it was (0 on a fresh screen) and nothing changes.
+     */
+    private static void celtium$tourScrollSidebarTo(Object screen, int index) throws Exception {
+        Object pagesValue = celtium$fieldValue(screen, new String[] {"pages"});
+        Object topValue = celtium$tourInvoke(screen, "panelTop");
+        Object heightValue = celtium$tourInvoke(screen, "panelHeight");
+        if (!(pagesValue instanceof java.util.List) || !(topValue instanceof Number)
+                || !(heightValue instanceof Number)) {
+            return;
+        }
+        int pageCount = ((java.util.List<?>) pagesValue).size();
+        int top = ((Number) topValue).intValue();
+        int panelH = ((Number) heightValue).intValue();
+        int listTop = top + 6;
+        int listBottom = top + panelH - 28 - 26;
+        int maxScroll = Math.max(0, pageCount * 24 - (listBottom - listTop));
+        int itemTop = top + 6 + index * 24;
+        int scroll = celtium$tourSidebarScroll(screen);
+        if (itemTop - scroll < listTop) {
+            scroll = itemTop - listTop;
+        } else if (itemTop - scroll + 24 > listBottom) {
+            scroll = itemTop + 24 - listBottom;
+        }
+        scroll = Math.max(0, Math.min(maxScroll, scroll));
+        for (Class<?> type = screen.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+                java.lang.reflect.Field field = type.getDeclaredField("sidebarScrollOffset");
+                field.setAccessible(true);
+                field.setInt(screen, scroll);
+                return;
+            } catch (NoSuchFieldException missing) {
+                // keep walking up
+            }
+        }
+    }
+
     /**
      * The sidebar rect for one page index, recomputed with the screen's own rule (panel
      * min(600, screenWidth - 16) wide and centred, sidebar 132 wide, items 24 high starting at
-     * panelTop + 6) so the click lands where the screen drew the section entry. The panel top is
-     * read from the screen itself (its own panelTop()), because the panel height depends on the
-     * active page's content and cannot be recomputed from the outside.
+     * panelTop + 6, shifted by the list's own scroll offset) so the click lands where the
+     * screen drew the section entry. The panel top is read from the screen itself (its own
+     * panelTop()), because the panel height depends on the active page's content and cannot
+     * be recomputed from the outside.
      */
     private static int[] celtium$tourSidebarRect(Object screen, int index) {
         Object pagesValue = celtium$fieldValue(screen, new String[] {"pages"});
@@ -10920,10 +10968,11 @@ public final class ValidationClient {
         int panelWidth = Math.min(600, Math.max(240, screenWidth - 16));
         int left = (screenWidth - panelWidth) / 2;
         int top = ((Number) topValue).intValue();
-        return new int[] {left, top + 6 + index * 24, 132, 24};
+        return new int[] {left, top + 6 + index * 24 - celtium$tourSidebarScroll(screen), 132, 24};
     }
 
     private static boolean celtium$tourClickSidebar(Object screen, int index) throws Exception {
+        celtium$tourScrollSidebarTo(screen, index);
         int[] rect = celtium$tourSidebarRect(screen, index);
         if (rect == null) {
             return false;
