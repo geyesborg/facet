@@ -617,14 +617,14 @@ public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.
         if (this.frameBufferOpen || this.commandState.recording() || this.gpuStalled
                 || this.funnel.targetRegistry.replacementInProgress()
                 || !this.owner.ensureFrameTarget()
-                || !(this.funnel.frameTarget instanceof GllessFrameTarget target)) {
+                || !(this.funnel.frameTarget instanceof GllessFrameTarget)) {
             return;
         }
-        target.beginFrame();
+        // Open the command buffer and its pack seat. The draw windows still own
+        // the target's beginFrame/endFrame bookkeeping.
         try {
             beginFrame(false);
         } catch (RuntimeException | LinkageError error) {
-            target.abandonFrame("pack frame begin failed");
             this.reports.record("pack frame begin failed: " + error);
         }
     }

@@ -171,6 +171,8 @@ class PackWindowWiringCensusTest {
         assertTrue(bootstrap.contains("this.frameBufferOpen"));
         assertTrue(bootstrap.contains("this.owner.ensureFrameTarget()"));
         assertTrue(bootstrap.contains("beginFrame(false)"));
+        assertFalse(bootstrap.contains(".beginFrame("),
+                "the early command-buffer seat must leave target bookkeeping to the draw windows");
     }
 
     @Test

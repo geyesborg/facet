@@ -106,8 +106,8 @@ public final class ShaderPackAccess {
      * The world pass' head (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the
      * selection sync, the frame-state feeding from the live world - the camera
      * matrices are sampled here, right after this pass' camera setup - and the
-     * opening of the Lane 2 capture. Nothing is recorded at the head; the frame's
-     * template stays FIXED_FOUR_STAGE and the pass renders into the capture.
+     * opening of the Lane 2 capture. The head opens the native command buffer
+     * when needed; pack draws wait for RETURN while the world draws into the capture.
      */
     public static void onWorldPassBegin(float partialTicks) {
         Minecraft mc = Minecraft.getMinecraft();
