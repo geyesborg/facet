@@ -202,9 +202,9 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
-| `celtium.fontAtlas` | `System.getProperty` | [CeltiumFontAtlas.java:50](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontAtlas.java#L50>) |
+| `celtium.fontAtlas` | `DebugProps.bool` | [CeltiumFontAtlas.java:49](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontAtlas.java#L49>) |
 | `celtium.fontAtlas.dump` | `System.getProperty` | [CeltiumFontAtlas.java:47](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontAtlas.java#L47>) |
-| `celtium.fontAtlas.gray` | `System.getProperty` | [CeltiumFontAtlas.java:54](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontAtlas.java#L54>) |
+| `celtium.fontAtlas.gray` | `DebugProps.bool` | [CeltiumFontAtlas.java:52](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontAtlas.java#L52>) |
 
 <a id="group-celtium-fontGlyph"></a>
 ## `celtium.fontGlyph.*`
@@ -433,7 +433,7 @@
 | `celtium.vulkan.flushEntryCensus` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:4309](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4309>) |
 | `celtium.vulkan.flushReasonCensus` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:12481](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L12481>) |
 | `celtium.vulkan.fogCaptureLog` | `Integer.getInteger` | [Lane2ImmediateRecorder.java:4996](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4996>) |
-| `celtium.vulkan.fontAtlasAggregation` | `System.getProperty` | [FontBatch.java:420](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FontBatch.java#L420>) |
+| `celtium.vulkan.fontAtlasAggregation` | `DebugProps.bool` | [FontBatch.java:420](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FontBatch.java#L420>) |
 | `celtium.vulkan.fontDrawStateBoundary` | `System.getProperty` | [Lane2ImmediateRecorder.java:4628](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4628>) |
 | `celtium.vulkan.forceAcquireOutOfDate` | `DebugProps.bool` | [VulkanSwapchain.java:457](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L457>) |
 | `celtium.vulkan.forceNoTerrainCulling` | `DebugProps.bool` | [TerrainStatisticsReport.java:90](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TerrainStatisticsReport.java#L90>) |

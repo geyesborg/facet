@@ -46,12 +46,10 @@ public final class CeltiumFontAtlas {
     private static final boolean MIRROR_FONT_ATLAS = DebugProps.bool("celtium.debug.mirrorFontAtlas");
     private static final String ATLAS_DUMP = System.getProperty("celtium.fontAtlas.dump");
     /** Property switch: the atlas is the default path; {@code =false} restores the per-page path for A/B work. */
-    private static final boolean ENABLED = Boolean
-            .parseBoolean(System.getProperty("celtium.fontAtlas", "true"));
+    private static final boolean ENABLED = DebugProps.bool("celtium.fontAtlas", true);
 
     /** Property switch: {@code =false} keeps the atlas as ARGB (item 523 A/B and rollback). */
-    private static final boolean GRAY_ATLAS = Boolean
-            .parseBoolean(System.getProperty("celtium.fontAtlas.gray", "true"));
+    private static final boolean GRAY_ATLAS = DebugProps.bool("celtium.fontAtlas.gray", true);
 
     /** The unicode page edge length this build measured from the resources (vanilla ships 256). */
     private static int unicodeDim = 256;

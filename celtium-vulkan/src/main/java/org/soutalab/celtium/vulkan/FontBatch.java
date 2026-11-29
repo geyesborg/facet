@@ -416,8 +416,8 @@ public final class FontBatch {
      */
     private long atlasAggregatedSegments;
     /** Property switch for the atlas aggregation: {@code =false} restores the per-page run keying for A/B work. */
-    private static final boolean ATLAS_AGGREGATION = Boolean
-            .parseBoolean(System.getProperty("celtium.vulkan.fontAtlasAggregation", "true"));
+    private static final boolean ATLAS_AGGREGATION =
+            DebugProps.bool("celtium.vulkan.fontAtlasAggregation", true);
     private long appendNanos;
     /**
      * Degenerate separator vertices inserted between glyphs of a strip run (see {@link #celtium$fontAppend}): the

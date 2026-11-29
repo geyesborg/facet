@@ -21,17 +21,20 @@ SCAN_DIRS = (
     "celtium-core/src/main",
 )
 
-# Whitespace-collapsed spellings of the retired celtium boolean reads.
-FORBIDDEN = (
-    'Boolean.getBoolean( "celtium.',
-    'Boolean.parseBoolean( System.getProperty( "celtium.',
-    '"true".equalsIgnoreCase( System.getProperty( "celtium.',
-    'Boolean.getBoolean( VulkanContext.SWAPCHAIN_PROPERTY )',
-    'Boolean.getBoolean( SWAPCHAIN_PROPERTY )',
-    'Boolean.getBoolean( VulkanContext.HIDE_FD_EXTENSIONS_PROPERTY )',
-    'Boolean.getBoolean( CENSUS_PROPERTY )',
-    'Boolean.getBoolean( PROPERTY )',
-)
+# Retired celtium boolean reads, as regexes over whitespace-collapsed source.
+# The \s* around the dots matters: the tree wraps calls as "Boolean\n.parseBoolean",
+# which collapses to "Boolean .parseBoolean" and a plain substring pin misses it
+# (three font-atlas switches survived the first migration pass exactly that way).
+FORBIDDEN = tuple(re.compile(pattern) for pattern in (
+    r'Boolean\s*\.\s*getBoolean\(\s*"celtium\.',
+    r'Boolean\s*\.\s*parseBoolean\(\s*System\s*\.\s*getProperty\(\s*"celtium\.',
+    r'"true"\s*\.\s*equalsIgnoreCase\(\s*System\s*\.\s*getProperty\(\s*"celtium\.',
+    r'Boolean\s*\.\s*getBoolean\(\s*VulkanContext\s*\.\s*SWAPCHAIN_PROPERTY\s*\)',
+    r'Boolean\s*\.\s*getBoolean\(\s*SWAPCHAIN_PROPERTY\s*\)',
+    r'Boolean\s*\.\s*getBoolean\(\s*VulkanContext\s*\.\s*HIDE_FD_EXTENSIONS_PROPERTY\s*\)',
+    r'Boolean\s*\.\s*getBoolean\(\s*CENSUS_PROPERTY\s*\)',
+    r'Boolean\s*\.\s*getBoolean\(\s*PROPERTY\s*\)',
+))
 
 
 def collapsed_java_sources():
@@ -47,9 +50,10 @@ class DebugFlagParseTests(unittest.TestCase):
     def test_no_retired_boolean_parse_remains_for_celtium_switches(self):
         offenders = []
         for rel, text in collapsed_java_sources():
-            for needle in FORBIDDEN:
-                if needle in text:
-                    offenders.append(f"{rel}: {needle}")
+            for pattern in FORBIDDEN:
+                match = pattern.search(text)
+                if match:
+                    offenders.append(f"{rel}: {match.group()}")
         self.assertEqual(offenders, [])
 
     def test_shared_helper_carries_the_grammar(self):
