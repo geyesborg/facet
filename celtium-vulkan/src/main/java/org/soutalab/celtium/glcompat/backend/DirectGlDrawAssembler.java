@@ -465,8 +465,10 @@ final class DirectGlDrawAssembler {
             return;
         }
         for (ResolvedAttrib attrib : attribs) {
-            DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
-            if (attrib.buffer() == 0 || buffer == null || buffer.shadow == null || !buffer.sinkCreated) {
+            // Readiness goes through the store's lazy sync: a buffer whose data arrived
+            // while no sink was connected holds a shadow but no sink buffer, and the gate
+            // is where that sync is owed (glprobe (b) seat A).
+            if (attrib.buffer() == 0 || !this.shell.resourceStore.ensureBufferInSink(attrib.buffer())) {
                 noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY);
                 return;
             }
@@ -548,7 +550,7 @@ final class DirectGlDrawAssembler {
                 indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
             } else {
                 DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(currentVertexArray().elementBuffer);
-                if (element == null || !element.sinkCreated) {
+                if (element == null || !this.shell.resourceStore.ensureBufferInSink(currentVertexArray().elementBuffer)) {
                     noteDrop(DirectGlDropCensus.Reason.ELEMENT_BUFFER_UNREADY);
                     return;
                 }

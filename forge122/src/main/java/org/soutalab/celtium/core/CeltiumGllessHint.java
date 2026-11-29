@@ -297,6 +297,17 @@ public final class CeltiumGllessHint {
         org.soutalab.celtium.glcompat.GLSMPrograms.glAttachShader(program, shader);
     }
 
+    /**
+     * {@code glCreateProgram}: a fresh program name from the converter's program machine
+     * (via GLSMPrograms), not from the stub's name generator. A generated name has no record
+     * in the program store, so the routed attach/link calls that follow it silently land on
+     * nothing and a draw binding the program is dropped as having no program (measured:
+     * glprobe (b), one drop per frame on the bound id).
+     */
+    public static int glCreateProgram() {
+        return org.soutalab.celtium.glcompat.GLSMPrograms.glCreateProgram();
+    }
+
     public static void glLinkProgram(int program) {
         org.soutalab.celtium.glcompat.GLSMPrograms.glLinkProgram(program);
     }

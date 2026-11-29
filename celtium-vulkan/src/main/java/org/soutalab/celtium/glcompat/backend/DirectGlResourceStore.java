@@ -824,6 +824,26 @@ final class DirectGlResourceStore {
         syncBufferToSink(rec);
     }
 
+    /**
+     * {@return whether the buffer is ready to be read by a draw}: it has a shadow and a sink
+     * buffer. A record can hold a shadow without a sink buffer when its data arrived while no
+     * sink was connected (the creation only happens inside the data path's sync), and until
+     * now nothing re-synced it - the grow path of a later sub-data write was the only second
+     * chance, so a buffer uploaded in a sink-less window stayed unready for every draw
+     * (measured: glprobe (b) seat A, a display-list scene's own VBO). The draw gate calls
+     * this so the sync happens at the point of need instead.
+     */
+    public boolean ensureBufferInSink(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        if (rec == null || rec.shadow == null) {
+            return false;
+        }
+        if (!rec.sinkCreated) {
+            syncBufferToSink(rec);
+        }
+        return rec.sinkCreated;
+    }
+
     private void syncBufferToSink(DirectGlRecords.Buffer rec) {
         if (this.shell.sink() == null || rec.shadow == null) {
             return;
