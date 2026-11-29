@@ -1885,4 +1885,208 @@ class ModGlslTranslatorTest {
         assertFalse(memberNames.contains("projectionMatrix"),
                 "the direct route keeps the mod's own declaration contract");
     }
+
+    /**
+     * Colored Lux's terrain pair in the shape the GLSM transformer hands over: its per-stage
+     * TexCoord injection follows each stage's own usage indices, so the lightmap coordinate
+     * (index 1) is declared only by the fragment stage, while the vertex stage declares the
+     * matching multi-texcoord attribute it computes that coordinate from. Desktop GL links
+     * this pair; the lowering used to refuse it as stricter than the driver.
+     */
+    private static final String LUX_TERRAIN_VERTEX = """
+            #version 330
+            layout(location = 0) in vec3 position;
+            layout(location = 2) in vec4 actinium_MultiTexCoord0;
+            layout(location = 3) in vec4 actinium_MultiTexCoord1;
+            out vec4 actinium_TexCoord0;
+            void main() {
+                actinium_TexCoord0 = actinium_MultiTexCoord0;
+                gl_Position = vec4(position, 1.0);
+            }
+            """;
+
+    private static final String LUX_TERRAIN_FRAGMENT = """
+            #version 330
+            in vec4 actinium_TexCoord0;
+            in vec4 actinium_TexCoord1;
+            layout(location = 0) out vec4 fragColor;
+            void main() {
+                fragColor = vec4(actinium_TexCoord0.st, actinium_TexCoord1.st);
+            }
+            """;
+
+    @Test
+    void synthesizesAFragmentOnlyTexCoordFromTheMatchingAttribute() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(
+                LUX_TERRAIN_VERTEX, LUX_TERRAIN_FRAGMENT);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of("actinium_TexCoord0", "actinium_TexCoord1"), result.varyings());
+        assertTrue(result.vertex().contains("actinium_TexCoord1 = actinium_MultiTexCoord1;"),
+                "the synthesized output is fed from the attribute the source computes it from:\n"
+                        + result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void zeroFillsAFragmentOnlyVaryingWithNoAttributeCounterpart() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                attribute vec4 pos;
+                void main() { gl_Position = pos; }
+                """, """
+                #version 120
+                varying vec3 tint;
+                void main() { gl_FragColor = vec4(tint, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of("tint"), result.varyings());
+        assertTrue(result.vertex().contains("tint = vec3(0.0);"),
+                "the synthesized output is zero-filled:\n" + result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void refusesAFragmentOnlyVaryingOfStructType() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                attribute vec4 pos;
+                void main() { gl_Position = pos; }
+                """, """
+                #version 120
+                struct Light { vec4 color; float intensity; };
+                varying Light light;
+                void main() { gl_FragColor = light.color * light.intensity; }
+                """);
+        assertNotNull(result.failure());
+        assertTrue(result.failure().contains("light") && result.failure().contains("cannot be synthesized"),
+                () -> "the refusal names the varying and why: " + result.failure());
+    }
+
+    /**
+     * Lux's light buffer in the shape HammerLib generates it: a named std140 block with no
+     * layout binding anywhere, its member an array of the source's own struct, read through an
+     * accessor. Desktop GL binds such a block at point 0 until the program rebinds it;
+     * shaderc refuses it unassigned, which is where this pair used to die.
+     */
+    private static final String LUX_LIGHT_FRAGMENT = """
+            #version 120
+            struct Light {
+                vec4 color;
+                vec3 position;
+                float intensity;
+            };
+            layout(std140) uniform lightBuffer0
+            {
+             Light lights0[2];
+            };
+            uniform sampler2D tex;
+            vec4 lightSum() { return lights0[0].color + lights0[1].color; }
+            void main() { gl_FragColor = texture2D(tex, vec2(0.0)) + lightSum(); }
+            """;
+
+    @Test
+    void assignsABindingToABlockThatDeclaresNone() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                attribute vec4 pos;
+                void main() { gl_Position = pos; }
+                """, LUX_LIGHT_FRAGMENT);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.BlockBinding("lightBuffer0", "uniform", 0, 1, false)),
+                result.blocks());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 1, std140) uniform lightBuffer0"),
+                "the block keeps its place in the body and gains the assigned pair:\n" + result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void refusesAnExplicitBlockBindingThatCollidesWithThePackedBlock() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                attribute vec4 pos;
+                void main() { gl_Position = pos; }
+                """, """
+                #version 120
+                layout(binding = 0) uniform Other { vec4 tint; };
+                void main() { gl_FragColor = tint; }
+                """);
+        assertNotNull(result.failure());
+        assertTrue(result.failure().contains("Other") && result.failure().contains("binding 0"),
+                () -> "the refusal names the block and the pair: " + result.failure());
+    }
+
+    @Test
+    void keepsAnExplicitBlockBindingThatCollidesWithNothing() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                attribute vec4 pos;
+                void main() { gl_Position = pos; }
+                """, """
+                #version 120
+                layout(std140, binding = 3) uniform Other { vec4 tint; };
+                void main() { gl_FragColor = tint; }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.BlockBinding("Other", "uniform", 0, 3, true)),
+                result.blocks());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 3, std140) uniform Other"),
+                "the spelled pair is kept:\n" + result.fragment());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void givesABlockDeclaredInBothStagesOneBinding() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec4 pos;
+                layout(std140) uniform Shared { vec4 tint; };
+                varying vec4 v;
+                void main() { v = tint; gl_Position = pos; }
+                """, """
+                #version 120
+                uniform Shared { vec4 tint; };
+                varying vec4 v;
+                void main() { gl_FragColor = v + tint; }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.BlockBinding("Shared", "uniform", 0, 0, false)),
+                result.blocks());
+        assertTrue(result.vertex().contains("layout(set = 0, binding = 0, std140) uniform Shared"),
+                "the vertex declaration carries the pair:\n" + result.vertex());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 0, std140) uniform Shared"),
+                "the fragment declaration gains the same pair and the default standard:\n"
+                        + result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void refusesABlockWhoseMembersDisagreeAcrossStages() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec4 pos;
+                uniform Shared { vec4 tint; };
+                void main() { gl_Position = pos + tint; }
+                """, """
+                #version 120
+                uniform Shared { vec4 tint; float extra; };
+                void main() { gl_FragColor = tint + vec4(extra); }
+                """);
+        assertNotNull(result.failure());
+        assertTrue(result.failure().contains("Shared") && result.failure().contains("different members"),
+                () -> "the refusal names the block and the disagreement: " + result.failure());
+    }
+
+    @Test
+    void packTranslationWithoutBlocksReportsNoBlocks() {
+        ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(QUAD_VERTEX, COMBINE_FRAGMENT);
+        assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
+        assertEquals(List.of(), pack.blocks(),
+                "a program with no blocks gains none: the pack route's output is unchanged");
+        assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
+    }
 }

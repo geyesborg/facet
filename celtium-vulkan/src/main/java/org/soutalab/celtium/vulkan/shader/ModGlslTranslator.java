@@ -83,12 +83,20 @@ public final class ModGlslTranslator {
     /** A vertex input and the location it was given. */
     public record Attribute(String name, String type, int location) { }
 
+    /**
+     * A uniform or buffer block the source declares as a block (not as loose uniforms): the
+     * descriptor set and binding its declaration carries in the lowered text, and whether the
+     * source spelled that pair itself ({@code explicit}) or the lowering assigned the desktop-GL
+     * default the source left open.
+     */
+    public record BlockBinding(String name, String storage, int set, int binding, boolean explicit) { }
+
     /** The lowered program, or why it could not be lowered. */
     public record Result(String vertex, String fragment, List<Attribute> attributes, List<UniformMember> uniforms,
                          int uniformBlockSize, List<SamplerBinding> samplers, List<ImageBinding> images, List<String> varyings,
                          int fragOutputCount, boolean uniformsViaBuffer, Map<String, float[]> uniformDefaults,
                          String failure, String regionOffsetMember, List<String> sharedPerFrameMembers,
-                         List<UniformMember> extractedUniforms) {
+                         List<UniformMember> extractedUniforms, List<BlockBinding> blocks) {
         public boolean ok() {
             return this.failure == null;
         }
@@ -273,7 +281,7 @@ public final class ModGlslTranslator {
             return translateOrThrow(vertexSource, fragmentSource, direct, extractShared);
         } catch (IllegalArgumentException outside) {
             return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
-                    Map.of(), outside.getMessage(), null, List.of(), List.of());
+                    Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of());
         }
     }
 
@@ -615,14 +623,52 @@ public final class ModGlslTranslator {
             }
         }
         Map<String, Declaration> fragmentVaryings = new LinkedHashMap<>();
+        List<Declaration> synthesizedVaryings = new ArrayList<>();
         for (Declaration d : fragmentDecls) {
             if ("varying".equals(d.qualifier)) {
                 if (!vertexVaryings.containsKey(d.name)) {
-                    throw new IllegalArgumentException("fragment varying " + d.name + " has no vertex output");
+                    // A varying only the fragment stage declares. Desktop GL links this shape: the
+                    // vertex stage simply never writes the input, and the fragment stage reads an
+                    // undefined-but-harmless value. The per-stage transformers upstream are not
+                    // symmetric here - the GLSM transformer injects its actinium_TexCoordN
+                    // declarations from each stage's own usage indices, so an index only the
+                    // fragment stage reads (Colored Lux's lightmap coordinate, index 1) arrives
+                    // with no vertex output even though the vertex stage's source computed it.
+                    // Refusing made this lowering stricter than the driver it replaces, so the
+                    // missing output is synthesized instead, in the fixed-function passthrough's
+                    // own shape: where the vertex stage declares the matching multi-texcoord
+                    // attribute the output is fed from it (the value the source's own assignment
+                    // would have produced), and everywhere else it is zero-filled, the defined
+                    // form of "never written". A type with no zero value (a struct) keeps the
+                    // refusal: there is no honest constant to synthesize.
+                    Declaration synthesized = synthesizeVertexOutput(d, vertexAttributes);
+                    vertexVaryings.put(d.name, synthesized);
+                    varyings.add(d.name);
+                    synthesizedVaryings.add(synthesized);
                 }
                 fragmentVaryings.put(d.name, d);
             }
         }
+
+        // Uniform and buffer blocks declared as blocks (Lux's light buffer is the measured
+        // shape: `layout(std140) uniform lightBuffer0 { ... };` with no binding anywhere).
+        // Desktop GL gives such a block binding point 0 until the program assigns one at
+        // runtime with glUniformBlockBinding; shaderc has no such default and refuses the
+        // unassigned block outright, so a source in the desktop language's regular form died
+        // here. The blocks keep their place in the body text (their members reference the
+        // source's own struct types, declared in the body in source order) and gain a
+        // deterministic (set, binding) in their layout instead: a pair the source spelled is
+        // kept, a missing one is assigned the first set-0 binding this lowering does not
+        // itself own, in first-appearance order. The runtime half of the contract - the
+        // guest's glUniformBlockBinding remapping its own binding points onto these - is the
+        // program store's block table (Result.blocks).
+        List<BlockBinding> blocks = new ArrayList<>();
+        boolean stage1Headers = glsmRegionMember != null || !glsmSharedPerFrame.isEmpty();
+        String[] blockStages = assignBlockBindings(vertex, fragment, direct, samplers.size(), images.size(),
+                uniformsViaBuffer && (!members.isEmpty() || stage1Headers),
+                glsmRegionMember != null, !glsmSharedPerFrame.isEmpty(), blocks);
+        vertex = blockStages[0];
+        fragment = blockStages[1];
 
         StringBuilder common = new StringBuilder();
         if (!members.isEmpty()) {
@@ -832,6 +878,7 @@ public final class ModGlslTranslator {
         vs.append(vertex).append("\nvoid main() {\n")
                 .append(glsmFragmentRegion ? "    celtium_v_regionOffset = celtium_regionOffset();\n" : "")
                 .append("    celtium_user_main();\n")
+                .append(synthesizedAssignments(synthesizedVaryings, vertexAttributes))
                 // GL's clip depth is [-1, 1], Vulkan's [0, 1]. y is not flipped: like every other pass here the image
                 // keeps GL's row order (Lane2ImmediateRecorder.remapClipDepth remaps depth only).
                 .append("    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n}\n");
@@ -842,7 +889,451 @@ public final class ModGlslTranslator {
                 Collections.unmodifiableList(varyings), fragOutputCount, uniformsViaBuffer,
                 Collections.unmodifiableMap(uniformDefaults), null, glsmRegionMember,
                 Collections.unmodifiableList(glsmSharedPerFrame),
-                Collections.unmodifiableList(glsmExtracted));
+                Collections.unmodifiableList(glsmExtracted),
+                Collections.unmodifiableList(blocks));
+    }
+
+    // -- synthesized vertex outputs for fragment-only varyings ----------------------------------
+
+    private static final Pattern SYNTHESIZED_TEXCOORD = Pattern.compile("^(actinium|celtium)_TexCoord(\\d+)$");
+
+    /**
+     * The vertex output a fragment-only varying is synthesized from: the fragment declaration's own
+     * shape under the vertex qualifier, so the cross-stage consistency checks below compare it
+     * against the declaration it was copied from and pass by construction. Two shapes keep the
+     * refusal instead: a name the vertex stage already declares as an attribute (the synthesized
+     * output would collide with it in the emitted stage), and a type with no zero value.
+     */
+    private static Declaration synthesizeVertexOutput(Declaration fragmentDecl,
+                                                      Map<String, Declaration> vertexAttributes) {
+        if (vertexAttributes.containsKey(fragmentDecl.name)) {
+            throw new IllegalArgumentException("fragment varying " + fragmentDecl.name + " has no vertex output"
+                    + " and the vertex stage declares an attribute of the same name");
+        }
+        if (zeroValue(fragmentDecl.type) == null) {
+            throw new IllegalArgumentException("fragment varying " + fragmentDecl.name + " has no vertex output"
+                    + " and a value of type " + fragmentDecl.type + " cannot be synthesized");
+        }
+        return new Declaration("varying", fragmentDecl.type, fragmentDecl.name, fragmentDecl.arrayLength,
+                fragmentDecl.explicitLocation, fragmentDecl.interpolation, null);
+    }
+
+    /**
+     * The wrapper-main assignments for the synthesized outputs, in synthesis order: fed from the
+     * matching multi-texcoord attribute where the vertex stage declares one of the same type (the
+     * fixed-function passthrough's own feed shape), zero-filled everywhere else.
+     */
+    private static String synthesizedAssignments(List<Declaration> synthesized,
+                                                 Map<String, Declaration> vertexAttributes) {
+        if (synthesized.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (Declaration d : synthesized) {
+            String feed = null;
+            Matcher texCoord = SYNTHESIZED_TEXCOORD.matcher(d.name);
+            if (d.arrayLength == 0 && texCoord.matches()) {
+                Declaration attribute = vertexAttributes.get(
+                        texCoord.group(1) + "_MultiTexCoord" + texCoord.group(2));
+                if (attribute != null && attribute.type.equals(d.type)) {
+                    feed = attribute.name;
+                }
+            }
+            if (feed != null) {
+                out.append("    ").append(d.name).append(" = ").append(feed).append(";\n");
+            } else if (d.arrayLength > 0) {
+                for (int i = 0; i < d.arrayLength; i++) {
+                    out.append("    ").append(d.name).append('[').append(i).append("] = ")
+                            .append(zeroValue(d.type)).append(";\n");
+                }
+            } else {
+                out.append("    ").append(d.name).append(" = ").append(zeroValue(d.type)).append(";\n");
+            }
+        }
+        return out.toString();
+    }
+
+    /** The constant zero of a synthesizable varying type, or null for a type with no zero (a struct). */
+    private static String zeroValue(String type) {
+        return switch (type) {
+            case "float", "double" -> "0.0";
+            case "int" -> "0";
+            case "uint" -> "0u";
+            case "bool" -> "false";
+            case "vec2", "vec3", "vec4", "dvec2", "dvec3", "dvec4" -> type + "(0.0)";
+            case "ivec2", "ivec3", "ivec4" -> type + "(0)";
+            case "uvec2", "uvec3", "uvec4" -> type + "(0)";
+            case "bvec2", "bvec3", "bvec4" -> type + "(false)";
+            case "mat2", "mat3", "mat4", "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4",
+                    "mat4x2", "mat4x3", "mat4x4" -> type + "(0.0)";
+            default -> null;
+        };
+    }
+
+    // -- uniform/buffer block binding assignment --------------------------------------------------
+
+    /**
+     * A block declaration's head: an optional layout, optional memory qualifiers, the storage
+     * word, the block name and the opening brace. Group 1 is the layout's inside (null when the
+     * declaration carries no layout), group 2 the storage word, group 3 the block name. Anonymous
+     * blocks (no name before the brace) do not match and keep the refusal they get today: GL
+     * itself cannot address one by name either, so there is no runtime contract to honour.
+     */
+    private static final Pattern BLOCK_HEAD = Pattern.compile(
+            "(?<![\\w.])(?:layout\\s*\\(([^)]*)\\)\\s*)?"
+                    + "(?:(?:readonly|writeonly|coherent|volatile|restrict)\\s+)*"
+                    + "(uniform|buffer)\\s+(\\w+)\\s*\\{");
+    /** What may follow a block's closing brace: an optional instance name (optionally arrayed) and the semicolon. */
+    private static final Pattern BLOCK_TAIL = Pattern.compile(
+            "\\s*(?:\\w+\\s*(?:\\[\\s*\\d*\\s*\\])?\\s*)?;");
+    private static final Pattern LAYOUT_SET = Pattern.compile("\\bset\\s*=\\s*(\\d+)");
+    private static final Pattern LAYOUT_BINDING = Pattern.compile("\\bbinding\\s*=\\s*(\\d+)");
+    private static final Pattern LAYOUT_PAIR_TOKEN = Pattern.compile("^(?:set|binding)\\s*=.*$");
+
+    /** One block declaration found in one stage's body text, with the spans the rewrite needs. */
+    private static final class BlockDecl {
+        final String name;
+        final String storage;
+        final String members;
+        final String layoutText;
+        final int layoutStart;
+        final int layoutEnd;
+        final int headStart;
+
+        BlockDecl(String name, String storage, String members, String layoutText,
+                  int layoutStart, int layoutEnd, int headStart) {
+            this.name = name;
+            this.storage = storage;
+            this.members = members;
+            this.layoutText = layoutText;
+            this.layoutStart = layoutStart;
+            this.layoutEnd = layoutEnd;
+            this.headStart = headStart;
+        }
+    }
+
+    /** One block name merged across the stages that declare it, with its resolved descriptor pair. */
+    private static final class MergedBlock {
+        final String name;
+        final String storage;
+        final String membersNormalized;
+        BlockDecl vertexDecl;
+        BlockDecl fragmentDecl;
+        Integer specifiedSet;
+        Integer specifiedBinding;
+        int set;
+        int binding;
+        boolean explicit;
+
+        MergedBlock(BlockDecl first) {
+            this.name = first.name;
+            this.storage = first.storage;
+            this.membersNormalized = normalizeBlockMembers(first.members);
+        }
+    }
+
+    private static long descriptorPair(int set, int binding) {
+        return ((long) set << 32) | (binding & 0xFFFFFFFFL);
+    }
+
+    /**
+     * Gives every named uniform/buffer block in the two stage bodies a deterministic descriptor
+     * pair and rewrites the declarations' layouts to carry it, in place. Returns the rewritten
+     * stage bodies and appends the resolved table to {@code out}, in first-appearance order
+     * (vertex stage first). A pair the source spelled (in either stage) is kept and must not
+     * collide with a pair this lowering owns - the packed uniform block, the samplers and images,
+     * the GLSM stage-1 headers - or with another block's pair; a block declared in both stages
+     * must agree on storage and member text, the same agreement GL's link step demands.
+     */
+    private static String[] assignBlockBindings(String vertex, String fragment, boolean direct,
+                                                int samplerCount, int imageCount, boolean packedBlockReserved,
+                                                boolean regionReserved, boolean perFrameReserved,
+                                                List<BlockBinding> out) {
+        List<BlockDecl> vertexBlocks = scanBlocks(vertex, "vertex");
+        List<BlockDecl> fragmentBlocks = scanBlocks(fragment, "fragment");
+        if (vertexBlocks.isEmpty() && fragmentBlocks.isEmpty()) {
+            return new String[] {vertex, fragment};
+        }
+        Map<String, MergedBlock> merged = new LinkedHashMap<>();
+        for (BlockDecl decl : vertexBlocks) {
+            MergedBlock block = merged.computeIfAbsent(decl.name, name -> new MergedBlock(decl));
+            if (block.vertexDecl != null) {
+                throw new IllegalArgumentException(
+                        "block " + decl.name + " is declared twice in the vertex stage");
+            }
+            mergeBlock(block, decl);
+            block.vertexDecl = decl;
+        }
+        for (BlockDecl decl : fragmentBlocks) {
+            MergedBlock block = merged.computeIfAbsent(decl.name, name -> new MergedBlock(decl));
+            if (block.fragmentDecl != null) {
+                throw new IllegalArgumentException(
+                        "block " + decl.name + " is declared twice in the fragment stage");
+            }
+            mergeBlock(block, decl);
+            block.fragmentDecl = decl;
+        }
+        java.util.Set<Long> used = new java.util.HashSet<>();
+        if (direct) {
+            // The direct route's pipeline layout owns set 0 binding 0 for the packed block
+            // unconditionally, and its samplers and images live in set 1, samplers first.
+            used.add(descriptorPair(0, 0));
+            for (int i = 0; i < samplerCount + imageCount; i++) {
+                used.add(descriptorPair(1, i));
+            }
+        } else {
+            for (int i = 0; i < samplerCount + imageCount; i++) {
+                used.add(descriptorPair(0, i));
+            }
+            if (packedBlockReserved) {
+                used.add(descriptorPair(0, samplerCount + imageCount));
+            }
+            if (regionReserved) {
+                used.add(descriptorPair(0, samplerCount + imageCount + 1));
+            }
+            if (perFrameReserved) {
+                used.add(descriptorPair(0, samplerCount + imageCount + 2));
+            }
+        }
+        for (MergedBlock block : merged.values()) {
+            block.explicit = block.specifiedSet != null || block.specifiedBinding != null;
+            if (!block.explicit) {
+                continue;
+            }
+            block.set = block.specifiedSet == null ? 0 : block.specifiedSet;
+            block.binding = block.specifiedBinding == null ? 0 : block.specifiedBinding;
+            if (!used.add(descriptorPair(block.set, block.binding))) {
+                throw new IllegalArgumentException("block " + block.name + " declares set " + block.set
+                        + ", binding " + block.binding + ", which another part of the lowered program owns");
+            }
+        }
+        for (MergedBlock block : merged.values()) {
+            if (!block.explicit) {
+                int binding = 0;
+                while (used.contains(descriptorPair(0, binding))) {
+                    binding++;
+                }
+                block.set = 0;
+                block.binding = binding;
+                used.add(descriptorPair(0, binding));
+            }
+            out.add(new BlockBinding(block.name, block.storage, block.set, block.binding, block.explicit));
+        }
+        return new String[] {rewriteBlocks(vertex, vertexBlocks, merged),
+                rewriteBlocks(fragment, fragmentBlocks, merged)};
+    }
+
+    private static void mergeBlock(MergedBlock block, BlockDecl decl) {
+        if (!block.storage.equals(decl.storage)) {
+            throw new IllegalArgumentException("block " + decl.name + " is declared as " + block.storage
+                    + " in one stage and " + decl.storage + " in the other");
+        }
+        if (!block.membersNormalized.equals(normalizeBlockMembers(decl.members))) {
+            throw new IllegalArgumentException(
+                    "block " + decl.name + " is declared with different members across the stages");
+        }
+        if (decl.layoutText == null) {
+            return;
+        }
+        Matcher set = LAYOUT_SET.matcher(decl.layoutText);
+        if (set.find()) {
+            int value = Integer.parseInt(set.group(1));
+            if (block.specifiedSet != null && block.specifiedSet != value) {
+                throw new IllegalArgumentException("block " + decl.name + " declares set " + block.specifiedSet
+                        + " in one stage and " + value + " in the other");
+            }
+            block.specifiedSet = value;
+        }
+        Matcher binding = LAYOUT_BINDING.matcher(decl.layoutText);
+        if (binding.find()) {
+            int value = Integer.parseInt(binding.group(1));
+            if (block.specifiedBinding != null && block.specifiedBinding != value) {
+                throw new IllegalArgumentException("block " + decl.name + " declares binding "
+                        + block.specifiedBinding + " in one stage and " + value + " in the other");
+            }
+            block.specifiedBinding = value;
+        }
+    }
+
+    private static List<BlockDecl> scanBlocks(String source, String stage) {
+        List<BlockDecl> out = new ArrayList<>();
+        List<int[]> commentSpans = commentSpans(source);
+        Matcher m = BLOCK_HEAD.matcher(source);
+        int from = 0;
+        while (from < source.length()) {
+            m.region(from, source.length());
+            if (!m.find()) {
+                break;
+            }
+            if (onPreprocessorLine(source, m.start()) || insideSpans(commentSpans, m.start())) {
+                from = m.end();
+                continue;
+            }
+            String name = m.group(3);
+            int open = m.end() - 1;
+            int close = matchBrace(source, open);
+            if (close < 0) {
+                throw new IllegalArgumentException(
+                        "block " + name + " in the " + stage + " stage has no closing brace");
+            }
+            Matcher tail = BLOCK_TAIL.matcher(source);
+            tail.region(close + 1, source.length());
+            if (!tail.lookingAt()) {
+                throw new IllegalArgumentException("block " + name + " in the " + stage
+                        + " stage is not closed by an instance name or a semicolon");
+            }
+            int layoutStart = -1;
+            int layoutEnd = -1;
+            if (m.group(1) != null) {
+                layoutStart = m.start();
+                layoutEnd = m.end(1) + 1;
+            }
+            out.add(new BlockDecl(name, m.group(2), source.substring(open + 1, close), m.group(1),
+                    layoutStart, layoutEnd, m.start()));
+            from = tail.end();
+        }
+        return out;
+    }
+
+    /** The [start, end) spans of the source's comments and string literals, in order. */
+    private static List<int[]> commentSpans(String source) {
+        List<int[]> spans = new ArrayList<>();
+        int i = 0;
+        int n = source.length();
+        while (i < n) {
+            char c = source.charAt(i);
+            if (c == '/' && i + 1 < n && source.charAt(i + 1) == '/') {
+                int eol = source.indexOf('\n', i + 2);
+                int end = eol < 0 ? n : eol;
+                spans.add(new int[] {i, end});
+                i = end;
+            } else if (c == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+                int close = source.indexOf("*/", i + 2);
+                int end = close < 0 ? n : close + 2;
+                spans.add(new int[] {i, end});
+                i = end;
+            } else if (c == '"') {
+                int j = i + 1;
+                while (j < n && source.charAt(j) != '"') {
+                    if (source.charAt(j) == '\\') {
+                        j++;
+                    }
+                    j++;
+                }
+                int end = Math.min(n, j + 1);
+                spans.add(new int[] {i, end});
+                i = end;
+            } else {
+                i++;
+            }
+        }
+        return spans;
+    }
+
+    private static boolean insideSpans(List<int[]> spans, int offset) {
+        for (int[] span : spans) {
+            if (offset >= span[0] && offset < span[1]) {
+                return true;
+            }
+            if (span[0] > offset) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** The offset of the brace closing the one at {@code open}, skipping comments and string literals; -1 if none. */
+    private static int matchBrace(String source, int open) {
+        int depth = 0;
+        int i = open;
+        int n = source.length();
+        while (i < n) {
+            char c = source.charAt(i);
+            if (c == '/' && i + 1 < n && source.charAt(i + 1) == '/') {
+                int eol = source.indexOf('\n', i + 2);
+                i = eol < 0 ? n : eol + 1;
+                continue;
+            }
+            if (c == '/' && i + 1 < n && source.charAt(i + 1) == '*') {
+                int end = source.indexOf("*/", i + 2);
+                if (end < 0) {
+                    return -1;
+                }
+                i = end + 2;
+                continue;
+            }
+            if (c == '"') {
+                i++;
+                while (i < n && source.charAt(i) != '"') {
+                    if (source.charAt(i) == '\\') {
+                        i++;
+                    }
+                    i++;
+                }
+                i++;
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /** Member text with comments stripped and whitespace collapsed: the cross-stage agreement form. */
+    private static String normalizeBlockMembers(String members) {
+        String withoutComments = members.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " ");
+        return withoutComments.replaceAll("\\s+", " ").trim();
+    }
+
+    /**
+     * Rewrites one stage's block layouts to the merged pairs. The declaration stays where the
+     * source put it; only its layout token changes (or is inserted at the head). A declaration
+     * whose layout names no memory layout standard gains the storage's default (std140 for a
+     * uniform block, std430 for a buffer block): the pair alone is what shaderc demands, and a
+     * standard the source never chose must not be invented beyond that default.
+     */
+    private static String rewriteBlocks(String source, List<BlockDecl> decls, Map<String, MergedBlock> merged) {
+        if (decls.isEmpty()) {
+            return source;
+        }
+        StringBuilder out = new StringBuilder(source);
+        for (int i = decls.size() - 1; i >= 0; i--) {
+            BlockDecl decl = decls.get(i);
+            MergedBlock block = merged.get(decl.name);
+            List<String> tokens = new ArrayList<>();
+            boolean hasStandard = false;
+            if (decl.layoutText != null) {
+                for (String token : decl.layoutText.split(",")) {
+                    String trimmed = token.trim();
+                    if (trimmed.isEmpty() || LAYOUT_PAIR_TOKEN.matcher(trimmed).matches()) {
+                        continue;
+                    }
+                    if (trimmed.equals("std140") || trimmed.equals("std430")
+                            || trimmed.equals("shared") || trimmed.equals("packed")) {
+                        hasStandard = true;
+                    }
+                    tokens.add(trimmed);
+                }
+            }
+            if (!hasStandard) {
+                tokens.add("uniform".equals(decl.storage) ? "std140" : "std430");
+            }
+            String layout = "layout(set = " + block.set + ", binding = " + block.binding
+                    + ", " + String.join(", ", tokens) + ")";
+            if (decl.layoutStart >= 0) {
+                out.replace(decl.layoutStart, decl.layoutEnd, layout);
+            } else {
+                out.insert(decl.headStart, layout + " ");
+            }
+        }
+        return out.toString();
     }
 
     /**
