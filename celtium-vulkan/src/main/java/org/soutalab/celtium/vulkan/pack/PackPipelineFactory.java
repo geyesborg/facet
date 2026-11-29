@@ -420,29 +420,39 @@ final class PackPipelineFactory implements AutoCloseable {
         }
     }
 
-    private static int vertexFormat(SpirvReflection.InterfaceVariable attribute) {
+    static int vertexFormat(SpirvReflection.InterfaceVariable attribute) {
         int width = Math.max(1, Math.min(attribute.vectorWidth(), 4));
-        if (attribute.floatingPoint()) {
-            return switch (width) {
+        // The format's scalar class must match the shader input's declared type:
+        // an unsigned integer input assembled as SINT is exactly the mismatch
+        // VUID-08733 reports (Location 6, Q9-4). Anything that is neither float
+        // nor a reflected unsigned int keeps the historical signed reading.
+        return switch (attribute.scalarKind()) {
+            case FLOAT -> switch (width) {
                 case 1 -> VK_FORMAT_R32_SFLOAT;
                 case 2 -> VK_FORMAT_R32G32_SFLOAT;
                 case 3 -> VK_FORMAT_R32G32B32_SFLOAT;
                 default -> VK_FORMAT_R32G32B32A32_SFLOAT;
             };
-        }
-        return switch (width) {
-            case 1 -> VK_FORMAT_R32_SINT;
-            case 2 -> VK_FORMAT_R32G32_SINT;
-            case 3 -> VK_FORMAT_R32G32B32_SINT;
-            default -> VK_FORMAT_R32G32B32A32_SINT;
+            case UNSIGNED_INT -> switch (width) {
+                case 1 -> VK_FORMAT_R32_UINT;
+                case 2 -> VK_FORMAT_R32G32_UINT;
+                case 3 -> VK_FORMAT_R32G32B32_UINT;
+                default -> VK_FORMAT_R32G32B32A32_UINT;
+            };
+            case SIGNED_INT, OTHER -> switch (width) {
+                case 1 -> VK_FORMAT_R32_SINT;
+                case 2 -> VK_FORMAT_R32G32_SINT;
+                case 3 -> VK_FORMAT_R32G32B32_SINT;
+                default -> VK_FORMAT_R32G32B32A32_SINT;
+            };
         };
     }
 
     private static int formatSize(int format) {
         return switch (format) {
-            case VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_SINT -> 4;
-            case VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32_SINT -> 8;
-            case VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32_SINT -> 12;
+            case VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_UINT -> 4;
+            case VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32_UINT -> 8;
+            case VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R32G32B32_UINT -> 12;
             default -> 16;
         };
     }

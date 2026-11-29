@@ -63,19 +63,35 @@ public final class SpirvReflection {
                                      int pointeeTypeId) {
     }
 
-    /** One reflected stage interface variable (vertex input / fragment output). */
-    public record InterfaceVariable(String name, int location, int vectorWidth, boolean floatingPoint) {
+    /** The scalar flavour of a reflected interface variable's component type. */
+    public enum ScalarKind {
+        FLOAT, SIGNED_INT, UNSIGNED_INT, OTHER
+    }
+
+    /**
+     * One reflected stage interface variable (vertex input / fragment output). The
+     * scalar kind keeps the OpTypeInt signedness operand, so an input declared
+     * {@code uint32} is distinguishable from {@code int32} at format assembly time
+     * (the Location 6 seat, Q9-4); the bit width is not kept here - the full read
+     * is {@link InputDetail}.
+     */
+    public record InterfaceVariable(String name, int location, int vectorWidth, ScalarKind scalarKind) {
+
+        /** Whether the component type is floating point. */
+        public boolean floatingPoint() {
+            return scalarKind == ScalarKind.FLOAT;
+        }
     }
 
     /**
      * One entry-point input variable with its scalar type read in full: the record the
-     * pipeline-creation log (Q9-5) and the Location 6 identification (Q9-4) read. Unlike
-     * {@link InterfaceVariable}, which collapses an integer type to "not floating point",
-     * this keeps the OpTypeInt width and signedness operands, so a vertex input declared
-     * {@code uint32} is distinguishable from the {@code int32} the format assembly may
-     * have assumed. {@code scalarKind} is {@code 'f'} (float), {@code 's'} (signed int),
-     * {@code 'u'} (unsigned int) or {@code '?'} (anything else); {@code signedness} is the
-     * raw OpTypeInt operand for integers (0 unsigned, 1 signed) and -1 otherwise.
+     * pipeline-creation log (Q9-5) and the Location 6 identification (Q9-4) read.
+     * {@link InterfaceVariable} keeps the signedness but not the width; this record
+     * keeps both, so a vertex input declared {@code uint32} can be named with its
+     * width next to the format the assembly picked for it. {@code scalarKind} is
+     * {@code 'f'} (float), {@code 's'} (signed int), {@code 'u'} (unsigned int) or
+     * {@code '?'} (anything else); {@code signedness} is the raw OpTypeInt operand
+     * for integers (0 unsigned, 1 signed) and -1 otherwise.
      */
     public record InputDetail(String name, int location, int vectorWidth, char scalarKind,
                               int bitWidth, int signedness) {
@@ -121,6 +137,7 @@ public final class SpirvReflection {
         Map<Integer, Map<Integer, Integer>> memberOffsets = new LinkedHashMap<>();
         Map<Integer, Integer> imageSampled = new LinkedHashMap<>();
         Map<Integer, Integer> typeKinds = new LinkedHashMap<>();
+        Map<Integer, Integer> intSignedness = new LinkedHashMap<>();
         Map<Integer, int[]> vectorTypes = new LinkedHashMap<>();
         Map<Integer, Integer> pointerPointee = new LinkedHashMap<>();
         Map<Integer, Integer> arrayElement = new LinkedHashMap<>();
@@ -165,7 +182,11 @@ public final class SpirvReflection {
                     arrayElement.put(words[i + 1], words[i + 2]);
                 }
                 case OP_TYPE_STRUCT -> typeKinds.put(words[i + 1], OP_TYPE_STRUCT);
-                case OP_TYPE_INT -> typeKinds.put(words[i + 1], OP_TYPE_INT);
+                case OP_TYPE_INT -> {
+                    typeKinds.put(words[i + 1], OP_TYPE_INT);
+                    // OpTypeInt operands: width, signedness (0 unsigned, 1 signed).
+                    intSignedness.put(words[i + 1], wordCount >= 4 ? words[i + 3] : 1);
+                }
                 case 23 -> { // OpTypeVector: id, componentType, count
                     vectorTypes.put(words[i + 1], new int[]{words[i + 3], words[i + 2]});
                 }
@@ -224,10 +245,20 @@ public final class SpirvReflection {
                 int baseType = unwrap(pointee, arrayElement);
                 int[] vector = vectorTypes.get(baseType);
                 int width = vector != null ? vector[0] : 1;
-                boolean floating = vector != null
-                        ? typeKinds.getOrDefault(vector[1], -1) == OP_TYPE_FLOAT
-                        : typeKinds.getOrDefault(baseType, -1) == OP_TYPE_FLOAT;
-                InterfaceVariable variable = new InterfaceVariable(name, deco[0], width, floating);
+                int scalarType = vector != null ? vector[1] : baseType;
+                int scalarOpcode = typeKinds.getOrDefault(scalarType, -1);
+                ScalarKind scalarKind;
+                if (scalarOpcode == OP_TYPE_FLOAT) {
+                    scalarKind = ScalarKind.FLOAT;
+                } else if (scalarOpcode == OP_TYPE_INT) {
+                    // An unread signedness operand keeps the signed reading the
+                    // format assembly historically assumed for every integer.
+                    scalarKind = intSignedness.getOrDefault(scalarType, 1) == 0
+                            ? ScalarKind.UNSIGNED_INT : ScalarKind.SIGNED_INT;
+                } else {
+                    scalarKind = ScalarKind.OTHER;
+                }
+                InterfaceVariable variable = new InterfaceVariable(name, deco[0], width, scalarKind);
                 if (storage == STORAGE_INPUT) {
                     inputs.add(variable);
                 } else {
