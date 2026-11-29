@@ -92,6 +92,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final long AUX_SLAB_BYTES = 32L * 1024L * 1024L;
     private static final int MAX_SECTIONS = 32768;
     private static final long DESC_BYTES = (long) MAX_SECTIONS * 48L;
+    /**
+     * The rasterizer front face for every Lane 1 pipeline. The axis stream winds
+     * counter-clockwise seen from a quad's outward side in OpenGL terms (the vertex
+     * stage mirrors corner U by word0 bit 20 to make it so), the frame transform
+     * chain flips Y nowhere (the projection only remaps depth, the viewport is
+     * positive-height), and Vulkan's framebuffer Y axis runs the other way from
+     * OpenGL's window coordinates - so GL's counter-clockwise front faces are
+     * Vulkan's clockwise ones. This is the same mapping {@code VulkanCullState}
+     * encodes for the immediate path, verified against real GL in
+     * docs/evidence/cull-face-2026-11-03.md. Declaring the OpenGL value here
+     * marks every outward terrain face as back-facing and culls it (the inside-out
+     * terrain of 2026-11-29); {@code Lane1FrontFaceContractTest} pins this value
+     * together with the shader's winding arithmetic.
+     */
+    public static final int FRONT_FACE = VK10.VK_FRONT_FACE_CLOCKWISE;
     /** DrawPush byte offsets: mat4 0, camera section 64, grid origin 80, metadata 96, camera fraction 112. */
     private static final int PUSH_BYTES = 128;
     /** FogBlock: vec4 fogColor (0) + vec3 camera (16) + start (28) + end (32) + density (36) + mode (40) + cutoff (44). */
@@ -1238,10 +1253,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .polygonMode(VK10.VK_POLYGON_MODE_FILL)
                     // Axis stream: back-face culling is on - the vertex stage mirrors the
                     // corner U by word0 bit 20 (negativeFacing), so every packed quad winds
-                    // CCW from its outward side (transmission item 14). The general stream
-                    // carries arbitrary model geometry and stays double-sided.
+                    // CCW from its outward side (transmission item 14). That CCW is OpenGL's:
+                    // the framebuffer test needs FRONT_FACE (VK_FRONT_FACE_CLOCKWISE).
+                    // The general stream carries arbitrary model geometry and stays
+                    // double-sided.
                     .cullMode(general ? VK10.VK_CULL_MODE_NONE : VK10.VK_CULL_MODE_BACK_BIT)
-                    .frontFace(VK10.VK_FRONT_FACE_COUNTER_CLOCKWISE)
+                    .frontFace(FRONT_FACE)
                     .lineWidth(1.0f);
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo
                     .calloc(stack)
