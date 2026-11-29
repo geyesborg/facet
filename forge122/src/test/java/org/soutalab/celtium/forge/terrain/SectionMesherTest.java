@@ -49,6 +49,8 @@ class SectionMesherTest {
             int[] quadUvs = null;
             /** Per-quad cull facing (TerrainDirs index), parallel to quads; null = all -1. */
             int[] quadCullFaces = null;
+            /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
+            int[] quadNormals = null;
         }
 
         final Row[] rows = new Row[16];
@@ -162,7 +164,9 @@ class SectionMesherTest {
         @Override
         public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
             System.arraycopy(rows[state].quads[quadIndex], 0, out.positions, 0, 12);
-            out.normalPacked = GeneralQuad.packNormal(0, 1, 0);
+            out.normalPacked = rows[state].quadNormals != null
+                    ? rows[state].quadNormals[quadIndex]
+                    : GeneralQuad.packNormal(0, 1, 0);
             out.textureIndex = rows[state].quadTexture;
             out.usesTint = false;
             out.noGreedyWhenPack = rows[state].noGreedy;

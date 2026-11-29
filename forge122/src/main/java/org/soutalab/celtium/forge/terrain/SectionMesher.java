@@ -450,7 +450,17 @@ public final class SectionMesher {
                                         TerrainDirs.opposite(cullFace))) {
                             continue;
                         }
-                        int lightIndex = lightIndexForNormal(snapshot, i, quadView.normalPacked);
+                        // Light sampling (L-1a): a quad baked for a facing takes the
+                        // light of the cell that facing points into - the vanilla
+                        // BlockModelRenderer rule - while an internal quad (cullFace
+                        // -1: cross plants, flowers, the null-facing pool) takes its
+                        // own cell's light. The pre-fix form derived the cell from
+                        // the quad normal's dominant axis instead, so a cross quad
+                        // on a slope read the (sky=0, block=0) interior of the hill
+                        // its diagonal normal pointed into and rendered pitch black.
+                        int lightIndex = cullFace >= 0 && cullFace < TerrainDirs.COUNT
+                                ? i + WorldSectionSnapshot.offset(cullFace)
+                                : i;
                         int sky = snapshot.skyLightAt(lightIndex);
                         int block = snapshot.blockLightAt(lightIndex);
                         int lightWord = (sky * 17) | ((block * 17) << 8);
@@ -469,28 +479,6 @@ public final class SectionMesher {
                 }
             }
         }
-    }
-
-    /** The cell whose light a general quad takes: the neighbour its normal points into. */
-    private static int lightIndexForNormal(WorldSectionSnapshot snapshot, int index, int normalPacked) {
-        float nx = GeneralQuad.unpackNormalComponent(normalPacked, 0);
-        float ny = GeneralQuad.unpackNormalComponent(normalPacked, 10);
-        float nz = GeneralQuad.unpackNormalComponent(normalPacked, 20);
-        float ax = Math.abs(nx);
-        float ay = Math.abs(ny);
-        float az = Math.abs(nz);
-        int dir;
-        if (ax >= ay && ax >= az) {
-            if (ax < 0.01f) {
-                return index;
-            }
-            dir = nx > 0 ? TerrainDirs.EAST : TerrainDirs.WEST;
-        } else if (ay >= az) {
-            dir = ny > 0 ? TerrainDirs.UP : TerrainDirs.DOWN;
-        } else {
-            dir = nz > 0 ? TerrainDirs.SOUTH : TerrainDirs.NORTH;
-        }
-        return index + WorldSectionSnapshot.offset(dir);
     }
 
     /**
