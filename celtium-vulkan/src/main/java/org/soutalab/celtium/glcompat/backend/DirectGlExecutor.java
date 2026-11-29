@@ -81,7 +81,6 @@ public final class DirectGlExecutor {
     }
 
     /** Client-side texture staging buffers cached between uploads (supplier field, kept). */
-    private final ByteBuffer[] clientStagingCache = new ByteBuffer[16];
 
     /** Preferred tear-free vsync mode, latched by {@link #setVSyncPreference}. */
     private VSyncMode preferredTearFreeMode;
@@ -1215,42 +1214,22 @@ public final class DirectGlExecutor {
     // -- Default-body methods carried from the supplier class (native conversion) --
 
     public void abandonTextureStaging(TextureStaging staging) {
-            recycleClientStaging(claimStaging(staging).buffer);
-        }
+        this.runtime.resourceStore.abandonTextureStaging(staging);
+    }
 
     public void beginQuery(int target, int id) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
 
     public TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) {
-            final int size = Math.multiplyExact(Math.multiplyExact(width, height), 4);
-            ByteBuffer buffer = null;
-            for (int i = 0; i < clientStagingCache.length; i++) {
-                final ByteBuffer cached = clientStagingCache[i];
-                if (cached != null && cached.capacity() == size) {
-                    clientStagingCache[i] = null;
-                    buffer = cached;
-                    break;
-                }
-            }
-            if (buffer == null) buffer = MemoryUtilities.memAlloc(size);
-            buffer.clear();
-            return new ClientTextureStaging(this, buffer, level, x, y, width, height);
-        }
+        return this.runtime.resourceStore.beginTextureStaging(level, x, y, width, height);
+    }
 
     public void bindFragDataLocation(int program, int colorNumber, CharSequence name) {
         this.runtime.bindFragDataLocation(program, colorNumber, name);
     }
 
     public boolean commitTextureStaging(TextureStaging staging) {
-            final ClientTextureStaging client = claimStaging(staging);
-            final ByteBuffer upload = client.buffer;
-            try {
-                upload.clear();
-                texSubImage2D(GL11.GL_TEXTURE_2D, client.level, client.x, client.y, client.width, client.height, GL12.GL_BGRA, stagingBgraPixelType(), upload);
-            } finally {
-                recycleClientStaging(upload);
-            }
-            return true;
-        }
+        return this.runtime.resourceStore.commitTextureStaging(staging);
+    }
 
     public void copyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
         this.runtime.copyTexImage1D(target, level, internalFormat, x, y, width, border);
@@ -1469,11 +1448,8 @@ public final class DirectGlExecutor {
     }
 
     public void trimTextureStaging() {
-            for (int i = 0; i < clientStagingCache.length; i++) {
-                MemoryUtilities.memFree(clientStagingCache[i]);
-                clientStagingCache[i] = null;
-            }
-        }
+        this.runtime.resourceStore.trimTextureStaging();
+    }
 
     public void uniform1fv(int location, FloatBuffer values) {
         this.runtime.uniform1fv(location, values);
@@ -1568,82 +1544,10 @@ public final class DirectGlExecutor {
             }
         }
 
-        private static final class ClientTextureStaging implements TextureStaging {
-            private final DirectGlExecutor owner;
-            private final ByteBuffer buffer;
-            private final int level;
-            private final int x;
-            private final int y;
-            private final int width;
-            private final int height;
-            private boolean released;
-    
-            ClientTextureStaging(DirectGlExecutor owner, ByteBuffer buffer, int level, int x, int y, int width, int height) {
-                this.owner = owner;
-                this.buffer = buffer;
-                this.level = level;
-                this.x = x;
-                this.y = y;
-                this.width = width;
-                this.height = height;
-            }
-    
-            @Override
-            public ByteBuffer buffer() {
-                return buffer;
-            }
-    
-            @Override
-            public boolean bgra() {
-                return true;
-            }
-    
-            @Override
-            public int level() {
-                return level;
-            }
-    
-            @Override
-            public String toString() {
-                return "client staging block level " + level + " at (" + x + ", " + y + ") " + width + "x" + height;
-            }
-        }
 
     // -- Overloads and staging helpers carried from the supplier class --
 
-       private ClientTextureStaging claimStaging(TextureStaging staging) {
-            if (!(staging instanceof ClientTextureStaging client)) {
-                throw new IllegalArgumentException("Texture staging block is not backed by client memory: " + staging);
-            }
-            if (client.owner != this) {
-                throw new IllegalArgumentException("Texture staging block belongs to another render backend: " + staging);
-            }
-            if (client.released) {
-                throw new IllegalStateException("Texture staging block was already released: " + staging);
-            }
-            client.released = true;
-            return client;
-        }
 
-       private void recycleClientStaging(ByteBuffer buffer) {
-            int victim = -1;
-            for (int i = 0; i < clientStagingCache.length; i++) {
-                final ByteBuffer cached = clientStagingCache[i];
-                if (cached == null) {
-                    clientStagingCache[i] = buffer;
-                    return;
-                }
-                if (cached.capacity() < buffer.capacity() && (victim < 0 || cached.capacity() < clientStagingCache[victim].capacity())) {
-                    victim = i;
-                }
-            }
-            if (victim < 0) {
-                MemoryUtilities.memFree(buffer);
-                return;
-            }
-            MemoryUtilities.memFree(clientStagingCache[victim]);
-            clientStagingCache[victim] = buffer;
-        }
 
        public void drawBuffers(int[] bufs) { drawBuffers(IntBuffer.wrap(bufs)); }
 
@@ -1689,9 +1593,6 @@ public final class DirectGlExecutor {
             public long gpuWaitNanos;
         }
 
-    protected int stagingBgraPixelType() {
-        return GL12.GL_UNSIGNED_INT_8_8_8_8_REV;
-    }
 
     // -- Array/buffer convenience overloads (LWJGL3 call shapes the front uses) --
 

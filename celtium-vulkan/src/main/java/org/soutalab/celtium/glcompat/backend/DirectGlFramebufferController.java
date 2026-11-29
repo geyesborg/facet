@@ -275,14 +275,14 @@ final class DirectGlFramebufferController {
     private void updateFramebufferExtent(DirectGlRecords.Framebuffer rec) {
         int width = Integer.MAX_VALUE, height = Integer.MAX_VALUE;
         for (int textureId : rec.textureAttachments.values()) {
-            DirectGlRecords.Texture texture = this.shell.textures.get(textureId);
+            DirectGlRecords.Texture texture = this.shell.resourceStore.textures.get(textureId);
             if (texture != null) {
                 width = Math.min(width, texture.width);
                 height = Math.min(height, texture.height);
             }
         }
         for (int rbId : rec.renderbufferAttachments.values()) {
-            DirectGlRecords.Renderbuffer rb = this.shell.renderbuffers.get(rbId);
+            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(rbId);
             if (rb != null) {
                 width = Math.min(width, rb.width);
                 height = Math.min(height, rb.height);
@@ -425,13 +425,13 @@ final class DirectGlFramebufferController {
     }
 
     public int genRenderbuffers() {
-        int id = this.shell.nextRenderbuffer++;
-        this.shell.renderbuffers.put(id, new DirectGlRecords.Renderbuffer());
+        int id = this.shell.resourceStore.nextRenderbuffer++;
+        this.shell.resourceStore.renderbuffers.put(id, new DirectGlRecords.Renderbuffer());
         return id;
     }
 
     public void deleteRenderbuffers(int renderbuffer) {
-        DirectGlRecords.Renderbuffer rec = this.shell.renderbuffers.remove(renderbuffer);
+        DirectGlRecords.Renderbuffer rec = this.shell.resourceStore.renderbuffers.remove(renderbuffer);
         if (rec != null) {
             for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
                 if (fbo.renderbufferAttachments.values().removeIf(id -> id == renderbuffer)) {
@@ -448,7 +448,7 @@ final class DirectGlFramebufferController {
     }
 
     public boolean isRenderbuffer(int renderbuffer) {
-        return this.shell.renderbuffers.containsKey(renderbuffer);
+        return this.shell.resourceStore.renderbuffers.containsKey(renderbuffer);
     }
 
     public void bindRenderbuffer(int target, int renderbuffer) {
@@ -461,7 +461,7 @@ final class DirectGlFramebufferController {
 
     public void renderbufferStorageMultisample(int target, int samples, int internalformat,
                                                int width, int height) {
-        DirectGlRecords.Renderbuffer rec = this.shell.renderbuffers.get(this.boundRenderbuffer);
+        DirectGlRecords.Renderbuffer rec = this.shell.resourceStore.renderbuffers.get(this.boundRenderbuffer);
         if (rec == null) {
             return;
         }
@@ -508,7 +508,7 @@ final class DirectGlFramebufferController {
             }
         }
         for (Map.Entry<Integer, Integer> entry : rec.renderbufferAttachments.entrySet()) {
-            DirectGlRecords.Renderbuffer rb = this.shell.renderbuffers.get(entry.getValue());
+            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(entry.getValue());
             if (rb == null) {
                 continue;
             }
@@ -531,7 +531,7 @@ final class DirectGlFramebufferController {
 
     /** The sink texture id for a GL texture name, creating the sink texture if it has storage. */
     long sinkTextureId(int textureId) {
-        DirectGlRecords.Texture rec = this.shell.textures.get(textureId);
+        DirectGlRecords.Texture rec = this.shell.resourceStore.textures.get(textureId);
         if (rec == null) {
             return 0L;
         }
