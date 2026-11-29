@@ -1,6 +1,5 @@
 package org.soutalab.celtium.glcompat.backend;
 
-import java.util.function.Predicate;
 
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
@@ -67,12 +66,12 @@ public final class DirectGlExecutor {
 
     /** Register -> converter sync, called by {@code DirectGlDispatcher.enterLane3}. */
     public void syncFromRegister(LightStateRegister register) {
-        this.runtime.syncFromRegister(register);
+        this.runtime.stateTracker.syncFromRegister(register);
     }
 
     /** Converter -> register sync, called by {@code DirectGlDispatcher.exitLane3}. */
     public void syncToRegister(LightStateRegister register) {
-        this.runtime.syncToRegister(register);
+        this.runtime.stateTracker.syncToRegister(register);
     }
 
     /** Draws the converter dropped before the sink (no program / no sink / bad state). */
@@ -81,16 +80,6 @@ public final class DirectGlExecutor {
     }
 
     /** Client-side texture staging buffers cached between uploads (supplier field, kept). */
-    private final ByteBuffer[] clientStagingCache = new ByteBuffer[16];
-
-    /** Preferred tear-free vsync mode, latched by {@link #setVSyncPreference}. */
-    private VSyncMode preferredTearFreeMode;
-    private boolean vsyncHonored = true;
-    private long displayGeneration;
-
-    protected final void bumpDisplayGeneration() { displayGeneration++; }
-    private VSyncMode effectiveVSyncMode = VSyncMode.ON;
-    private final GateRecorder gateRecorder = new GateRecorder();
 
     /** Persistent-buffer writes are tracked by the sink's own upload path; nothing to do here. */
     public void onPersistentBufferWrite(int glId, long offset, long size) {
@@ -137,147 +126,147 @@ public final class DirectGlExecutor {
     }
 
     public void enable(int cap) {
-        this.runtime.enable(cap);
+        this.runtime.stateTracker.enable(cap);
     }
 
     public void enablei(int cap, int index) {
-        this.runtime.enablei(cap, index);
+        this.runtime.stateTracker.enablei(cap, index);
     }
 
     public void disable(int cap) {
-        this.runtime.disable(cap);
+        this.runtime.stateTracker.disable(cap);
     }
 
     public void disablei(int cap, int index) {
-        this.runtime.disablei(cap, index);
+        this.runtime.stateTracker.disablei(cap, index);
     }
 
     public void blendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
-        this.runtime.blendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha);
+        this.runtime.stateTracker.blendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha);
     }
 
     public void blendFunc(int sfactor, int dfactor) {
-        this.runtime.blendFunc(sfactor, dfactor);
+        this.runtime.stateTracker.blendFunc(sfactor, dfactor);
     }
 
     public void blendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
-        this.runtime.blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+        this.runtime.stateTracker.blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
     }
 
     public void blendEquation(int mode) {
-        this.runtime.blendEquation(mode);
+        this.runtime.stateTracker.blendEquation(mode);
     }
 
     public void blendEquationSeparate(int modeRGB, int modeAlpha) {
-        this.runtime.blendEquationSeparate(modeRGB, modeAlpha);
+        this.runtime.stateTracker.blendEquationSeparate(modeRGB, modeAlpha);
     }
 
     public void blendColor(float red, float green, float blue, float alpha) {
-        this.runtime.blendColor(red, green, blue, alpha);
+        this.runtime.stateTracker.blendColor(red, green, blue, alpha);
     }
 
     public void depthFunc(int func) {
-        this.runtime.depthFunc(func);
+        this.runtime.stateTracker.depthFunc(func);
     }
 
     public void depthMask(boolean flag) {
-        this.runtime.depthMask(flag);
+        this.runtime.stateTracker.depthMask(flag);
     }
 
     public void colorMask(boolean red, boolean green, boolean blue, boolean alpha) {
-        this.runtime.colorMask(red, green, blue, alpha);
+        this.runtime.stateTracker.colorMask(red, green, blue, alpha);
     }
 
     public void cullFace(int mode) {
-        this.runtime.cullFace(mode);
+        this.runtime.stateTracker.cullFace(mode);
     }
 
     public void frontFace(int mode) {
-        this.runtime.frontFace(mode);
+        this.runtime.stateTracker.frontFace(mode);
     }
 
     public void polygonMode(int face, int mode) {
-        this.runtime.polygonMode(face, mode);
+        this.runtime.stateTracker.polygonMode(face, mode);
     }
 
     public void polygonOffset(float factor, float units) {
-        this.runtime.polygonOffset(factor, units);
+        this.runtime.stateTracker.polygonOffset(factor, units);
     }
 
     public void stencilFunc(int func, int ref, int mask) {
-        this.runtime.stencilFunc(func, ref, mask);
+        this.runtime.stateTracker.stencilFunc(func, ref, mask);
     }
 
     public void stencilOp(int sfail, int dpfail, int dppass) {
-        this.runtime.stencilOp(sfail, dpfail, dppass);
+        this.runtime.stateTracker.stencilOp(sfail, dpfail, dppass);
     }
 
     public void stencilMask(int mask) {
-        this.runtime.stencilMask(mask);
+        this.runtime.stateTracker.stencilMask(mask);
     }
 
     public void stencilFuncSeparate(int face, int func, int ref, int mask) {
-        this.runtime.stencilFuncSeparate(face, func, ref, mask);
+        this.runtime.stateTracker.stencilFuncSeparate(face, func, ref, mask);
     }
 
     public void stencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
-        this.runtime.stencilOpSeparate(face, sfail, dpfail, dppass);
+        this.runtime.stateTracker.stencilOpSeparate(face, sfail, dpfail, dppass);
     }
 
     public void stencilMaskSeparate(int face, int mask) {
-        this.runtime.stencilMaskSeparate(face, mask);
+        this.runtime.stateTracker.stencilMaskSeparate(face, mask);
     }
 
     public void viewport(int x, int y, int width, int height) {
-        this.runtime.viewport(x, y, width, height);
+        this.runtime.stateTracker.viewport(x, y, width, height);
     }
 
     public void depthRange(double nearVal, double farVal) {
-        this.runtime.depthRange(nearVal, farVal);
+        this.runtime.stateTracker.depthRange(nearVal, farVal);
     }
 
     public void scissor(int x, int y, int width, int height) {
-        this.runtime.scissor(x, y, width, height);
+        this.runtime.stateTracker.scissor(x, y, width, height);
     }
 
     public void clearColor(float red, float green, float blue, float alpha) {
-        this.runtime.clearColor(red, green, blue, alpha);
+        this.runtime.stateTracker.clearColor(red, green, blue, alpha);
     }
 
     public void clearDepth(double depth) {
-        this.runtime.clearDepth(depth);
+        this.runtime.stateTracker.clearDepth(depth);
     }
 
     public void clearStencil(int s) {
-        this.runtime.clearStencil(s);
+        this.runtime.stateTracker.clearStencil(s);
     }
 
     public void clear(int mask) {
-        this.runtime.clear(mask);
+        this.runtime.framebufferController.clear(mask);
     }
 
     public void clearBufferfv(int buffer, int drawBuffer, FloatBuffer values) {
-        this.runtime.clearBufferfv(buffer, drawBuffer, values);
+        this.runtime.framebufferController.clearBufferfv(buffer, drawBuffer, values);
     }
 
     public void clearBufferiv(int buffer, int drawBuffer, IntBuffer values) {
-        this.runtime.clearBufferiv(buffer, drawBuffer, values);
+        this.runtime.framebufferController.clearBufferiv(buffer, drawBuffer, values);
     }
 
     public void clearBufferfi(int buffer, int drawBuffer, float depth, int stencil) {
-        this.runtime.clearBufferfi(buffer, drawBuffer, depth, stencil);
+        this.runtime.framebufferController.clearBufferfi(buffer, drawBuffer, depth, stencil);
     }
 
     public void lineWidth(float width) {
-        this.runtime.lineWidth(width);
+        this.runtime.stateTracker.lineWidth(width);
     }
 
     public void pointSize(float size) {
-        this.runtime.pointSize(size);
+        this.runtime.stateTracker.pointSize(size);
     }
 
     public void logicOp(int opcode) {
-        this.runtime.logicOp(opcode);
+        this.runtime.stateTracker.logicOp(opcode);
     }
 
     public void hint(int target, int mode) {
@@ -285,43 +274,43 @@ public final class DirectGlExecutor {
     }
 
     public void drawArrays(int mode, int first, int count) {
-        this.runtime.drawArrays(mode, first, count);
+        this.runtime.drawAssembler.drawArrays(mode, first, count);
     }
 
     public void drawElements(int mode, int count, int type, long indices) {
-        this.runtime.drawElements(mode, count, type, indices);
+        this.runtime.drawAssembler.drawElements(mode, count, type, indices);
     }
 
     public void multiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) {
-        this.runtime.multiDrawElementsIndirect(mode, type, indirect, drawcount, stride);
+        this.runtime.drawAssembler.multiDrawElementsIndirect(mode, type, indirect, drawcount, stride);
     }
 
     public void multiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
-        this.runtime.multiDrawArraysIndirect(mode, indirect, drawcount, stride);
+        this.runtime.drawAssembler.multiDrawArraysIndirect(mode, indirect, drawcount, stride);
     }
 
     public void copyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) {
-        this.runtime.copyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size);
+        this.runtime.resourceStore.copyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size);
     }
 
     public void drawElementsInstanced(int mode, int count, int type, long indices, int primcount) {
-        this.runtime.drawElementsInstanced(mode, count, type, indices, primcount);
+        this.runtime.drawAssembler.drawElementsInstanced(mode, count, type, indices, primcount);
     }
 
     public void drawElementsBaseVertex(int mode, int count, int type, long indices, int baseVertex) {
-        this.runtime.drawElementsBaseVertex(mode, count, type, indices, baseVertex);
+        this.runtime.drawAssembler.drawElementsBaseVertex(mode, count, type, indices, baseVertex);
     }
 
     public void multiDrawElementsBaseVertex(int mode, long pCount, int type, long pIndices, int drawcount, long pBaseVertex) {
-        this.runtime.multiDrawElementsBaseVertex(mode, pCount, type, pIndices, drawcount, pBaseVertex);
+        this.runtime.drawAssembler.multiDrawElementsBaseVertex(mode, pCount, type, pIndices, drawcount, pBaseVertex);
     }
 
     public void multiDrawArrays(int mode, IntBuffer firsts, IntBuffer counts) {
-        this.runtime.multiDrawArrays(mode, firsts, counts);
+        this.runtime.drawAssembler.multiDrawArrays(mode, firsts, counts);
     }
 
     public void primitiveRestartIndex(int index) {
-        this.runtime.primitiveRestartIndex(index);
+        this.runtime.drawAssembler.primitiveRestartIndex(index);
     }
 
     public void pointParameterf(int pname, float param) {
@@ -333,575 +322,575 @@ public final class DirectGlExecutor {
     }
 
     public void drawBuffer(int mode) {
-        this.runtime.drawBuffer(mode);
+        this.runtime.framebufferController.drawBuffer(mode);
     }
 
     public void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
-        this.runtime.dispatchCompute(numGroupsX, numGroupsY, numGroupsZ);
+        this.runtime.drawAssembler.dispatchCompute(numGroupsX, numGroupsY, numGroupsZ);
     }
 
     public void dispatchComputeIndirect(long offset) {
-        this.runtime.dispatchComputeIndirect(offset);
+        this.runtime.drawAssembler.dispatchComputeIndirect(offset);
     }
 
     public int genTextures() {
-        return this.runtime.genTextures();
+        return this.runtime.resourceStore.genTextures();
     }
 
     public void genTextures(IntBuffer textures) {
-        this.runtime.genTextures(textures);
+        this.runtime.resourceStore.genTextures(textures);
     }
 
     public void deleteTextures(int texture) {
-        this.runtime.deleteTextures(texture);
+        this.runtime.resourceStore.deleteTextures(texture);
     }
 
     public void bindTexture(int target, int texture) {
-        this.runtime.bindTexture(target, texture);
+        this.runtime.resourceStore.bindTexture(target, texture);
     }
 
     public void activeTexture(int texture) {
-        this.runtime.activeTexture(texture);
+        this.runtime.resourceStore.activeTexture(texture);
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
-        this.runtime.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+        this.runtime.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, DoubleBuffer pixels) {
-        this.runtime.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+        this.runtime.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, FloatBuffer pixels) {
-        this.runtime.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+        this.runtime.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, IntBuffer pixels) {
-        this.runtime.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+        this.runtime.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, long pixelBufferOffset) {
-        this.runtime.texImage2D(target, level, internalFormat, width, height, border, format, type, pixelBufferOffset);
+        this.runtime.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixelBufferOffset);
     }
 
     public void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
-        this.runtime.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+        this.runtime.resourceStore.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
     }
 
     public void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
-        this.runtime.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+        this.runtime.resourceStore.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
     }
 
     public void copyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
-        this.runtime.copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+        this.runtime.resourceStore.copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
     }
 
     public void compressedTexImage2D(int target, int level, int internalFormat, int width, int height, int border, ByteBuffer pixels) {
-        this.runtime.compressedTexImage2D(target, level, internalFormat, width, height, border, pixels);
+        this.runtime.resourceStore.compressedTexImage2D(target, level, internalFormat, width, height, border, pixels);
     }
 
     public void compressedTexImage2D(int target, int level, int internalFormat, int width, int height, int border, int imageSize, long data) {
-        this.runtime.compressedTexImage2D(target, level, internalFormat, width, height, border, imageSize, data);
+        this.runtime.resourceStore.compressedTexImage2D(target, level, internalFormat, width, height, border, imageSize, data);
     }
 
     public void compressedTexImage3D(int target, int level, int internalFormat, int width, int height, int depth, int border, ByteBuffer pixels) {
-        this.runtime.compressedTexImage3D(target, level, internalFormat, width, height, depth, border, pixels);
+        this.runtime.resourceStore.compressedTexImage3D(target, level, internalFormat, width, height, depth, border, pixels);
     }
 
     public void compressedTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, ByteBuffer pixels) {
-        this.runtime.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
+        this.runtime.resourceStore.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
     }
 
     public void getCompressedTexImage(int target, int level, ByteBuffer pixels) {
-        this.runtime.getCompressedTexImage(target, level, pixels);
+        this.runtime.resourceStore.getCompressedTexImage(target, level, pixels);
     }
 
     public void texParameteri(int target, int pname, int param) {
-        this.runtime.texParameteri(target, pname, param);
+        this.runtime.resourceStore.texParameteri(target, pname, param);
     }
 
     public void texParameterf(int target, int pname, float param) {
-        this.runtime.texParameterf(target, pname, param);
+        this.runtime.resourceStore.texParameterf(target, pname, param);
     }
 
     public void texParameteriv(int target, int pname, IntBuffer params) {
-        this.runtime.texParameteriv(target, pname, params);
+        this.runtime.resourceStore.texParameteriv(target, pname, params);
     }
 
     public void texParameterfv(int target, int pname, FloatBuffer params) {
-        this.runtime.texParameterfv(target, pname, params);
+        this.runtime.resourceStore.texParameterfv(target, pname, params);
     }
 
     public int getTexParameteri(int target, int pname) {
-        return this.runtime.getTexParameteri(target, pname);
+        return this.runtime.resourceStore.getTexParameteri(target, pname);
     }
 
     public float getTexParameterf(int target, int pname) {
-        return this.runtime.getTexParameterf(target, pname);
+        return this.runtime.resourceStore.getTexParameterf(target, pname);
     }
 
     public int getTexLevelParameteri(int target, int level, int pname) {
-        return this.runtime.getTexLevelParameteri(target, level, pname);
+        return this.runtime.resourceStore.getTexLevelParameteri(target, level, pname);
     }
 
     public void generateMipmap(int target) {
-        this.runtime.generateMipmap(target);
+        this.runtime.resourceStore.generateMipmap(target);
     }
 
     public void pixelStorei(int pname, int param) {
-        this.runtime.pixelStorei(pname, param);
+        this.runtime.stateTracker.pixelStorei(pname, param);
     }
 
     public int genSamplers() {
-        return this.runtime.genSamplers();
+        return this.runtime.resourceStore.genSamplers();
     }
 
     public void deleteSamplers(int sampler) {
-        this.runtime.deleteSamplers(sampler);
+        this.runtime.resourceStore.deleteSamplers(sampler);
     }
 
     public void bindSampler(int unit, int sampler) {
-        this.runtime.bindSampler(unit, sampler);
+        this.runtime.resourceStore.bindSampler(unit, sampler);
     }
 
     public void samplerParameteri(int sampler, int pname, int param) {
-        this.runtime.samplerParameteri(sampler, pname, param);
+        this.runtime.resourceStore.samplerParameteri(sampler, pname, param);
     }
 
     public void samplerParameterf(int sampler, int pname, float param) {
-        this.runtime.samplerParameterf(sampler, pname, param);
+        this.runtime.resourceStore.samplerParameterf(sampler, pname, param);
     }
 
     public int genFramebuffers() {
-        return this.runtime.genFramebuffers();
+        return this.runtime.framebufferController.genFramebuffers();
     }
 
     public void deleteFramebuffers(int framebuffer) {
-        this.runtime.deleteFramebuffers(framebuffer);
+        this.runtime.framebufferController.deleteFramebuffers(framebuffer);
     }
 
     public void bindFramebuffer(int target, int framebuffer) {
-        this.runtime.bindFramebuffer(target, framebuffer);
+        this.runtime.framebufferController.bindFramebuffer(target, framebuffer);
     }
 
     public void framebufferTexture2D(int target, int attachment, int textarget, int texture, int level) {
-        this.runtime.framebufferTexture2D(target, attachment, textarget, texture, level);
+        this.runtime.framebufferController.framebufferTexture2D(target, attachment, textarget, texture, level);
     }
 
     public void framebufferTexture(int target, int attachment, int texture, int level) {
-        this.runtime.framebufferTexture(target, attachment, texture, level);
+        this.runtime.framebufferController.framebufferTexture(target, attachment, texture, level);
     }
 
     public int genRenderbuffers() {
-        return this.runtime.genRenderbuffers();
+        return this.runtime.framebufferController.genRenderbuffers();
     }
 
     public void deleteRenderbuffers(int renderbuffer) {
-        this.runtime.deleteRenderbuffers(renderbuffer);
+        this.runtime.framebufferController.deleteRenderbuffers(renderbuffer);
     }
 
     public void bindRenderbuffer(int target, int renderbuffer) {
-        this.runtime.bindRenderbuffer(target, renderbuffer);
+        this.runtime.framebufferController.bindRenderbuffer(target, renderbuffer);
     }
 
     public void renderbufferStorage(int target, int internalformat, int width, int height) {
-        this.runtime.renderbufferStorage(target, internalformat, width, height);
+        this.runtime.framebufferController.renderbufferStorage(target, internalformat, width, height);
     }
 
     public void renderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) {
-        this.runtime.renderbufferStorageMultisample(target, samples, internalformat, width, height);
+        this.runtime.framebufferController.renderbufferStorageMultisample(target, samples, internalformat, width, height);
     }
 
     public void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {
-        this.runtime.framebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+        this.runtime.framebufferController.framebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
     }
 
     public int checkFramebufferStatus(int target) {
-        return this.runtime.checkFramebufferStatus(target);
+        return this.runtime.framebufferController.checkFramebufferStatus(target);
     }
 
     public void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
-        this.runtime.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+        this.runtime.framebufferController.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
     }
 
     public void drawBuffers(int buffer) {
-        this.runtime.drawBuffers(buffer);
+        this.runtime.framebufferController.drawBuffers(buffer);
     }
 
     public void drawBuffers(IntBuffer bufs) {
-        this.runtime.drawBuffers(bufs);
+        this.runtime.framebufferController.drawBuffers(bufs);
     }
 
     public void readBuffer(int mode) {
-        this.runtime.readBuffer(mode);
+        this.runtime.framebufferController.readBuffer(mode);
     }
 
     public void readPixels(int x, int y, int width, int height, int format, int type, ByteBuffer pixels) {
-        this.runtime.readPixels(x, y, width, height, format, type, pixels);
+        this.runtime.framebufferController.readPixels(x, y, width, height, format, type, pixels);
     }
 
     public void readPixels(int x, int y, int width, int height, int format, int type, FloatBuffer pixels) {
-        this.runtime.readPixels(x, y, width, height, format, type, pixels);
+        this.runtime.framebufferController.readPixels(x, y, width, height, format, type, pixels);
     }
 
     public void readPixels(int x, int y, int width, int height, int format, int type, IntBuffer pixels) {
-        this.runtime.readPixels(x, y, width, height, format, type, pixels);
+        this.runtime.framebufferController.readPixels(x, y, width, height, format, type, pixels);
     }
 
     public void getTexImage(int target, int level, int format, int type, ByteBuffer pixels) {
-        this.runtime.getTexImage(target, level, format, type, pixels);
+        this.runtime.resourceStore.getTexImage(target, level, format, type, pixels);
     }
 
     public void getTexImage(int target, int level, int format, int type, IntBuffer pixels) {
-        this.runtime.getTexImage(target, level, format, type, pixels);
+        this.runtime.resourceStore.getTexImage(target, level, format, type, pixels);
     }
 
     public void getTexImage(int target, int level, int format, int type, long pixelBufferOffset) {
-        this.runtime.getTexImage(target, level, format, type, pixelBufferOffset);
+        this.runtime.resourceStore.getTexImage(target, level, format, type, pixelBufferOffset);
     }
 
     public int getFramebufferAttachmentParameteri(int target, int attachment, int pname) {
-        return this.runtime.getFramebufferAttachmentParameteri(target, attachment, pname);
+        return this.runtime.framebufferController.getFramebufferAttachmentParameteri(target, attachment, pname);
     }
 
     public int createShader(int type) {
-        return this.runtime.createShader(type);
+        return this.runtime.programStore.createShader(type);
     }
 
     public void deleteShader(int shader) {
-        this.runtime.deleteShader(shader);
+        this.runtime.programStore.deleteShader(shader);
     }
 
     public void shaderSource(int shader, CharSequence source) {
-        this.runtime.shaderSource(shader, source);
+        this.runtime.programStore.shaderSource(shader, source);
     }
 
     public void compileShader(int shader) {
-        this.runtime.compileShader(shader);
+        this.runtime.programStore.compileShader(shader);
     }
 
     public int createProgram() {
-        return this.runtime.createProgram();
+        return this.runtime.programStore.createProgram();
     }
 
     public void deleteProgram(int program) {
-        this.runtime.deleteProgram(program);
+        this.runtime.programStore.deleteProgram(program);
     }
 
     public void attachShader(int program, int shader) {
-        this.runtime.attachShader(program, shader);
+        this.runtime.programStore.attachShader(program, shader);
     }
 
     public void detachShader(int program, int shader) {
-        this.runtime.detachShader(program, shader);
+        this.runtime.programStore.detachShader(program, shader);
     }
 
     public void linkProgram(int program) {
-        this.runtime.linkProgram(program);
+        this.runtime.programStore.linkProgram(program);
     }
 
     public void useProgram(int program) {
-        this.runtime.useProgram(program);
+        this.runtime.programStore.useProgram(program);
     }
 
     public String getShaderInfoLog(int shader, int maxLength) {
-        return this.runtime.getShaderInfoLog(shader, maxLength);
+        return this.runtime.programStore.getShaderInfoLog(shader, maxLength);
     }
 
     public void getShaderInfoLog(int shader, IntBuffer length, ByteBuffer infoLog) {
-        this.runtime.getShaderInfoLog(shader, length, infoLog);
+        this.runtime.programStore.getShaderInfoLog(shader, length, infoLog);
     }
 
     public String getProgramInfoLog(int program, int maxLength) {
-        return this.runtime.getProgramInfoLog(program, maxLength);
+        return this.runtime.programStore.getProgramInfoLog(program, maxLength);
     }
 
     public void getProgramInfoLog(int program, IntBuffer length, ByteBuffer infoLog) {
-        this.runtime.getProgramInfoLog(program, length, infoLog);
+        this.runtime.programStore.getProgramInfoLog(program, length, infoLog);
     }
 
     public int getShaderi(int shader, int pname) {
-        return this.runtime.getShaderi(shader, pname);
+        return this.runtime.programStore.getShaderi(shader, pname);
     }
 
     public int getProgrami(int program, int pname) {
-        return this.runtime.getProgrami(program, pname);
+        return this.runtime.programStore.getProgrami(program, pname);
     }
 
     public void getProgramiv(int program, int pname, IntBuffer params) {
-        this.runtime.getProgramiv(program, pname, params);
+        this.runtime.programStore.getProgramiv(program, pname, params);
     }
 
     public String getActiveUniform(int program, int index, int maxLength, IntBuffer sizeType) {
-        return this.runtime.getActiveUniform(program, index, maxLength, sizeType);
+        return this.runtime.programStore.getActiveUniform(program, index, maxLength, sizeType);
     }
 
     public void getActiveUniform(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) {
-        this.runtime.getActiveUniform(program, index, length, size, type, name);
+        this.runtime.programStore.getActiveUniform(program, index, length, size, type, name);
     }
 
     public void getActiveAttrib(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) {
-        this.runtime.getActiveAttrib(program, index, length, size, type, name);
+        this.runtime.programStore.getActiveAttrib(program, index, length, size, type, name);
     }
 
     public String getActiveAttrib(int program, int index, int maxLength, IntBuffer sizeType) {
-        return this.runtime.getActiveAttrib(program, index, maxLength, sizeType);
+        return this.runtime.programStore.getActiveAttrib(program, index, maxLength, sizeType);
     }
 
     public void bindAttribLocation(int program, int index, CharSequence name) {
-        this.runtime.bindAttribLocation(program, index, name);
+        this.runtime.programStore.bindAttribLocation(program, index, name);
     }
 
     public int getAttribLocation(int program, CharSequence name) {
-        return this.runtime.getAttribLocation(program, name);
+        return this.runtime.programStore.getAttribLocation(program, name);
     }
 
     public int getAttribLocation(int program, ByteBuffer name) {
-        return this.runtime.getAttribLocation(program, name);
+        return this.runtime.programStore.getAttribLocation(program, name);
     }
 
     public int getUniformLocation(int program, CharSequence name) {
-        return this.runtime.getUniformLocation(program, name);
+        return this.runtime.programStore.getUniformLocation(program, name);
     }
 
     public int getUniformLocation(int program, ByteBuffer name) {
-        return this.runtime.getUniformLocation(program, name);
+        return this.runtime.programStore.getUniformLocation(program, name);
     }
 
     public void getShaderSource(int shader, IntBuffer length, ByteBuffer source) {
-        this.runtime.getShaderSource(shader, length, source);
+        this.runtime.programStore.getShaderSource(shader, length, source);
     }
 
     public void uniform1i(int location, int v0) {
-        this.runtime.uniform1i(location, v0);
+        this.runtime.programStore.uniform1i(location, v0);
     }
 
     public void uniform1ui(int location, int v0) {
-        this.runtime.uniform1ui(location, v0);
+        this.runtime.programStore.uniform1ui(location, v0);
     }
 
     public void uniform2ui(int location, int v0, int v1) {
-        this.runtime.uniform2ui(location, v0, v1);
+        this.runtime.programStore.uniform2ui(location, v0, v1);
     }
 
     public void uniform3ui(int location, int v0, int v1, int v2) {
-        this.runtime.uniform3ui(location, v0, v1, v2);
+        this.runtime.programStore.uniform3ui(location, v0, v1, v2);
     }
 
     public void uniform4ui(int location, int v0, int v1, int v2, int v3) {
-        this.runtime.uniform4ui(location, v0, v1, v2, v3);
+        this.runtime.programStore.uniform4ui(location, v0, v1, v2, v3);
     }
 
     public void uniform1d(int location, double v0) {
-        this.runtime.uniform1d(location, v0);
+        this.runtime.programStore.uniform1d(location, v0);
     }
 
     public void uniform1f(int location, float v0) {
-        this.runtime.uniform1f(location, v0);
+        this.runtime.programStore.uniform1f(location, v0);
     }
 
     public void uniform2f(int location, float v0, float v1) {
-        this.runtime.uniform2f(location, v0, v1);
+        this.runtime.programStore.uniform2f(location, v0, v1);
     }
 
     public void uniform2i(int location, int v0, int v1) {
-        this.runtime.uniform2i(location, v0, v1);
+        this.runtime.programStore.uniform2i(location, v0, v1);
     }
 
     public void uniform3f(int location, float v0, float v1, float v2) {
-        this.runtime.uniform3f(location, v0, v1, v2);
+        this.runtime.programStore.uniform3f(location, v0, v1, v2);
     }
 
     public void uniform3i(int location, int v0, int v1, int v2) {
-        this.runtime.uniform3i(location, v0, v1, v2);
+        this.runtime.programStore.uniform3i(location, v0, v1, v2);
     }
 
     public void uniform4f(int location, float v0, float v1, float v2, float v3) {
-        this.runtime.uniform4f(location, v0, v1, v2, v3);
+        this.runtime.programStore.uniform4f(location, v0, v1, v2, v3);
     }
 
     public void uniform4i(int location, int v0, int v1, int v2, int v3) {
-        this.runtime.uniform4i(location, v0, v1, v2, v3);
+        this.runtime.programStore.uniform4i(location, v0, v1, v2, v3);
     }
 
     public void uniform3(int location, FloatBuffer value) {
-        this.runtime.uniform3(location, value);
+        this.runtime.programStore.uniform3(location, value);
     }
 
     public void uniform4(int location, FloatBuffer value) {
-        this.runtime.uniform4(location, value);
+        this.runtime.programStore.uniform4(location, value);
     }
 
     public void uniformMatrix3(int location, boolean transpose, FloatBuffer value) {
-        this.runtime.uniformMatrix3(location, transpose, value);
+        this.runtime.programStore.uniformMatrix3(location, transpose, value);
     }
 
     public void uniformMatrix4(int location, boolean transpose, FloatBuffer value) {
-        this.runtime.uniformMatrix4(location, transpose, value);
+        this.runtime.programStore.uniformMatrix4(location, transpose, value);
     }
 
     public void vertexAttrib2f(int index, float v0, float v1) {
-        this.runtime.vertexAttrib2f(index, v0, v1);
+        this.runtime.drawAssembler.vertexAttrib2f(index, v0, v1);
     }
 
     public void vertexAttrib3f(int index, float v0, float v1, float v2) {
-        this.runtime.vertexAttrib3f(index, v0, v1, v2);
+        this.runtime.drawAssembler.vertexAttrib3f(index, v0, v1, v2);
     }
 
     public void vertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
-        this.runtime.vertexAttrib4f(index, v0, v1, v2, v3);
+        this.runtime.drawAssembler.vertexAttrib4f(index, v0, v1, v2, v3);
     }
 
     public int genBuffers() {
-        return this.runtime.genBuffers();
+        return this.runtime.resourceStore.genBuffers();
     }
 
     public void deleteBuffers(int buffer) {
-        this.runtime.deleteBuffers(buffer);
+        this.runtime.resourceStore.deleteBuffers(buffer);
     }
 
     public void deleteBuffers(IntBuffer buffers) {
-        this.runtime.deleteBuffers(buffers);
+        this.runtime.resourceStore.deleteBuffers(buffers);
     }
 
     public void bindBuffer(int target, int buffer) {
-        this.runtime.bindBuffer(target, buffer);
+        this.runtime.resourceStore.bindBuffer(target, buffer);
     }
 
     public void bindBufferBase(int target, int index, int buffer) {
-        this.runtime.bindBufferBase(target, index, buffer);
+        this.runtime.resourceStore.bindBufferBase(target, index, buffer);
     }
 
     public void bindBufferRange(int target, int index, int buffer, long offset, long size) {
-        this.runtime.bindBufferRange(target, index, buffer, offset, size);
+        this.runtime.resourceStore.bindBufferRange(target, index, buffer, offset, size);
     }
 
     public int getUniformBlockIndex(int program, CharSequence name) {
-        return this.runtime.getUniformBlockIndex(program, name);
+        return this.runtime.programStore.getUniformBlockIndex(program, name);
     }
 
     public void uniformBlockBinding(int program, int blockIndex, int binding) {
-        this.runtime.uniformBlockBinding(program, blockIndex, binding);
+        this.runtime.programStore.uniformBlockBinding(program, blockIndex, binding);
     }
 
     public int getIndexedBufferBinding(int target, int index) {
-        return this.runtime.getIndexedBufferBinding(target, index);
+        return this.runtime.resourceStore.getIndexedBufferBinding(target, index);
     }
 
     public void bufferData(int target, long size, int usage) {
-        this.runtime.bufferData(target, size, usage);
+        this.runtime.resourceStore.bufferData(target, size, usage);
     }
 
     public void bufferData(int target, ByteBuffer data, int usage) {
-        this.runtime.bufferData(target, data, usage);
+        this.runtime.resourceStore.bufferData(target, data, usage);
     }
 
     public void bufferData(int target, FloatBuffer data, int usage) {
-        this.runtime.bufferData(target, data, usage);
+        this.runtime.resourceStore.bufferData(target, data, usage);
     }
 
     public void bufferData(int target, ShortBuffer data, int usage) {
-        this.runtime.bufferData(target, data, usage);
+        this.runtime.resourceStore.bufferData(target, data, usage);
     }
 
     public void bufferData(int target, IntBuffer data, int usage) {
-        this.runtime.bufferData(target, data, usage);
+        this.runtime.resourceStore.bufferData(target, data, usage);
     }
 
     public void bufferData(int target, DoubleBuffer data, int usage) {
-        this.runtime.bufferData(target, data, usage);
+        this.runtime.resourceStore.bufferData(target, data, usage);
     }
 
     public void bufferData(int target, int[] data, int usage) {
-        this.runtime.bufferData(target, data, usage);
+        this.runtime.resourceStore.bufferData(target, data, usage);
     }
 
     public void bufferData(int target, float[] data, int usage) {
-        this.runtime.bufferData(target, data, usage);
+        this.runtime.resourceStore.bufferData(target, data, usage);
     }
 
     public void bufferSubData(int target, long offset, ByteBuffer data) {
-        this.runtime.bufferSubData(target, offset, data);
+        this.runtime.resourceStore.bufferSubData(target, offset, data);
     }
 
     public void bufferSubData(int target, long offset, ShortBuffer data) {
-        this.runtime.bufferSubData(target, offset, data);
+        this.runtime.resourceStore.bufferSubData(target, offset, data);
     }
 
     public void bufferSubData(int target, long offset, IntBuffer data) {
-        this.runtime.bufferSubData(target, offset, data);
+        this.runtime.resourceStore.bufferSubData(target, offset, data);
     }
 
     public void bufferSubData(int target, long offset, FloatBuffer data) {
-        this.runtime.bufferSubData(target, offset, data);
+        this.runtime.resourceStore.bufferSubData(target, offset, data);
     }
 
     public void bufferSubData(int target, long offset, DoubleBuffer data) {
-        this.runtime.bufferSubData(target, offset, data);
+        this.runtime.resourceStore.bufferSubData(target, offset, data);
     }
 
     public ByteBuffer mapBuffer(int target, int access) {
-        return this.runtime.mapBuffer(target, access);
+        return this.runtime.resourceStore.mapBuffer(target, access);
     }
 
     public ByteBuffer mapBuffer(int target, int access, long length, ByteBuffer old_buffer) {
-        return this.runtime.mapBuffer(target, access, length, old_buffer);
+        return this.runtime.resourceStore.mapBuffer(target, access, length, old_buffer);
     }
 
     public boolean unmapBuffer(int target) {
-        return this.runtime.unmapBuffer(target);
+        return this.runtime.resourceStore.unmapBuffer(target);
     }
 
     public void bufferStorage(int target, ByteBuffer data, int flags) {
-        this.runtime.bufferStorage(target, data, flags);
+        this.runtime.resourceStore.bufferStorage(target, data, flags);
     }
 
     public void bufferStorage(int target, long size, int flags) {
-        this.runtime.bufferStorage(target, size, flags);
+        this.runtime.resourceStore.bufferStorage(target, size, flags);
     }
 
     public void getBufferSubData(int target, long offset, ByteBuffer data) {
-        this.runtime.getBufferSubData(target, offset, data);
+        this.runtime.resourceStore.getBufferSubData(target, offset, data);
     }
 
     public void getBufferSubData(int target, long offset, ShortBuffer data) {
-        this.runtime.getBufferSubData(target, offset, data);
+        this.runtime.resourceStore.getBufferSubData(target, offset, data);
     }
 
     public void getBufferSubData(int target, long offset, IntBuffer data) {
-        this.runtime.getBufferSubData(target, offset, data);
+        this.runtime.resourceStore.getBufferSubData(target, offset, data);
     }
 
     public void getBufferSubData(int target, long offset, FloatBuffer data) {
-        this.runtime.getBufferSubData(target, offset, data);
+        this.runtime.resourceStore.getBufferSubData(target, offset, data);
     }
 
     public void getBufferSubData(int target, long offset, DoubleBuffer data) {
-        this.runtime.getBufferSubData(target, offset, data);
+        this.runtime.resourceStore.getBufferSubData(target, offset, data);
     }
 
     public int getBufferParameteri(int target, int pname) {
-        return this.runtime.getBufferParameteri(target, pname);
+        return this.runtime.resourceStore.getBufferParameteri(target, pname);
     }
 
     public boolean isBuffer(int buffer) {
-        return this.runtime.isBuffer(buffer);
+        return this.runtime.resourceStore.isBuffer(buffer);
     }
 
     public boolean isTexture(int texture) {
-        return this.runtime.isTexture(texture);
+        return this.runtime.resourceStore.isTexture(texture);
     }
 
     public boolean isFramebuffer(int framebuffer) {
-        return this.runtime.isFramebuffer(framebuffer);
+        return this.runtime.framebufferController.isFramebuffer(framebuffer);
     }
 
     public boolean isRenderbuffer(int renderbuffer) {
-        return this.runtime.isRenderbuffer(renderbuffer);
+        return this.runtime.framebufferController.isRenderbuffer(renderbuffer);
     }
 
     public boolean isSampler(int sampler) {
-        return this.runtime.isSampler(sampler);
+        return this.runtime.resourceStore.isSampler(sampler);
     }
 
     public boolean isQuery(int query) {
@@ -909,15 +898,15 @@ public final class DirectGlExecutor {
     }
 
     public ByteBuffer mapBufferRange(int target, long offset, long length, int access) {
-        return this.runtime.mapBufferRange(target, offset, length, access);
+        return this.runtime.resourceStore.mapBufferRange(target, offset, length, access);
     }
 
     public void flushMappedBufferRange(int target, long offset, long length) {
-        this.runtime.flushMappedBufferRange(target, offset, length);
+        this.runtime.resourceStore.flushMappedBufferRange(target, offset, length);
     }
 
     public int genVertexArrays() {
-        return this.runtime.genVertexArrays();
+        return this.runtime.drawAssembler.genVertexArrays();
     }
 
     public long getContextHandle() {
@@ -925,347 +914,327 @@ public final class DirectGlExecutor {
     }
 
     public void deleteVertexArrays(int array) {
-        this.runtime.deleteVertexArrays(array);
+        this.runtime.drawAssembler.deleteVertexArrays(array);
     }
 
     public void bindVertexArray(int array) {
-        this.runtime.bindVertexArray(array);
+        this.runtime.drawAssembler.bindVertexArray(array);
     }
 
     public void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long pointer) {
-        this.runtime.vertexAttribPointer(index, size, type, normalized, stride, pointer);
+        this.runtime.drawAssembler.vertexAttribPointer(index, size, type, normalized, stride, pointer);
     }
 
     public void vertexAttribIPointer(int index, int size, int type, int stride, long pointer) {
-        this.runtime.vertexAttribIPointer(index, size, type, stride, pointer);
+        this.runtime.drawAssembler.vertexAttribIPointer(index, size, type, stride, pointer);
     }
 
     public void enableVertexAttribArray(int index) {
-        this.runtime.enableVertexAttribArray(index);
+        this.runtime.drawAssembler.enableVertexAttribArray(index);
     }
 
     public void disableVertexAttribArray(int index) {
-        this.runtime.disableVertexAttribArray(index);
+        this.runtime.drawAssembler.disableVertexAttribArray(index);
     }
 
     public void getVertexAttribi(int index, int pname, IntBuffer params) {
-        this.runtime.getVertexAttribi(index, pname, params);
+        this.runtime.drawAssembler.getVertexAttribi(index, pname, params);
     }
 
     public void vertexAttribDivisor(int index, int divisor) {
-        this.runtime.vertexAttribDivisor(index, divisor);
+        this.runtime.drawAssembler.vertexAttribDivisor(index, divisor);
     }
 
     public void bindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
-        this.runtime.bindVertexBuffer(bindingindex, buffer, offset, stride);
+        this.runtime.drawAssembler.bindVertexBuffer(bindingindex, buffer, offset, stride);
     }
 
     public void vertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) {
-        this.runtime.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset);
+        this.runtime.drawAssembler.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset);
     }
 
     public void vertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) {
-        this.runtime.vertexAttribIFormat(attribindex, size, type, relativeoffset);
+        this.runtime.drawAssembler.vertexAttribIFormat(attribindex, size, type, relativeoffset);
     }
 
     public void vertexAttribBinding(int attribindex, int bindingindex) {
-        this.runtime.vertexAttribBinding(attribindex, bindingindex);
+        this.runtime.drawAssembler.vertexAttribBinding(attribindex, bindingindex);
     }
 
     public int createTextures(int target) {
-        return this.runtime.createTextures(target);
+        return this.runtime.resourceStore.createTextures(target);
     }
 
     public void bindTextureUnit(int unit, int texture) {
-        this.runtime.bindTextureUnit(unit, texture);
+        this.runtime.resourceStore.bindTextureUnit(unit, texture);
     }
 
     public void textureParameteri(int texture, int target, int pname, int param) {
-        this.runtime.textureParameteri(texture, target, pname, param);
+        this.runtime.resourceStore.textureParameteri(texture, target, pname, param);
     }
 
     public void textureParameterf(int texture, int target, int pname, float param) {
-        this.runtime.textureParameterf(texture, target, pname, param);
+        this.runtime.resourceStore.textureParameterf(texture, target, pname, param);
     }
 
     public void textureParameteriv(int texture, int target, int pname, IntBuffer params) {
-        this.runtime.textureParameteriv(texture, target, pname, params);
+        this.runtime.resourceStore.textureParameteriv(texture, target, pname, params);
     }
 
     public void texStorage1D(int target, int levels, int internalFormat, int width) {
-        this.runtime.texStorage1D(target, levels, internalFormat, width);
+        this.runtime.resourceStore.texStorage1D(target, levels, internalFormat, width);
     }
 
     public void texStorage2D(int target, int levels, int internalFormat, int width, int height) {
-        this.runtime.texStorage2D(target, levels, internalFormat, width, height);
+        this.runtime.resourceStore.texStorage2D(target, levels, internalFormat, width, height);
     }
 
     public void texStorage3D(int target, int levels, int internalFormat, int width, int height, int depth) {
-        this.runtime.texStorage3D(target, levels, internalFormat, width, height, depth);
+        this.runtime.resourceStore.texStorage3D(target, levels, internalFormat, width, height, depth);
     }
 
     public void textureStorage1D(int texture, int levels, int internalFormat, int width) {
-        this.runtime.textureStorage1D(texture, levels, internalFormat, width);
+        this.runtime.resourceStore.textureStorage1D(texture, levels, internalFormat, width);
     }
 
     public void textureStorage2D(int texture, int levels, int internalFormat, int width, int height) {
-        this.runtime.textureStorage2D(texture, levels, internalFormat, width, height);
+        this.runtime.resourceStore.textureStorage2D(texture, levels, internalFormat, width, height);
     }
 
     public void textureStorage3D(int texture, int levels, int internalFormat, int width, int height, int depth) {
-        this.runtime.textureStorage3D(texture, levels, internalFormat, width, height, depth);
+        this.runtime.resourceStore.textureStorage3D(texture, levels, internalFormat, width, height, depth);
     }
 
     public void generateTextureMipmap(int texture) {
-        this.runtime.generateTextureMipmap(texture);
+        this.runtime.resourceStore.generateTextureMipmap(texture);
     }
 
     public void textureImage2DEXT(int texture, int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
-        this.runtime.textureImage2DEXT(texture, target, level, internalformat, width, height, border, format, type, pixels);
+        this.runtime.resourceStore.textureImage2DEXT(texture, target, level, internalformat, width, height, border, format, type, pixels);
     }
 
     public void textureImage2DEXT(int texture, int target, int level, int internalformat, int width, int height, int border, int format, int type, IntBuffer pixels) {
-        this.runtime.textureImage2DEXT(texture, target, level, internalformat, width, height, border, format, type, pixels);
+        this.runtime.resourceStore.textureImage2DEXT(texture, target, level, internalformat, width, height, border, format, type, pixels);
     }
 
     public void textureSubImage2D(int texture, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
-        this.runtime.textureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, pixels);
+        this.runtime.resourceStore.textureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, pixels);
     }
 
     public void textureSubImage2D(int texture, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
-        this.runtime.textureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, pixels);
+        this.runtime.resourceStore.textureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, pixels);
     }
 
     public int createFramebuffers() {
-        return this.runtime.createFramebuffers();
+        return this.runtime.framebufferController.createFramebuffers();
     }
 
     public void namedFramebufferTexture(int framebuffer, int attachment, int texture, int level) {
-        this.runtime.namedFramebufferTexture(framebuffer, attachment, texture, level);
+        this.runtime.framebufferController.namedFramebufferTexture(framebuffer, attachment, texture, level);
     }
 
     public void namedFramebufferReadBuffer(int framebuffer, int mode) {
-        this.runtime.namedFramebufferReadBuffer(framebuffer, mode);
+        this.runtime.framebufferController.namedFramebufferReadBuffer(framebuffer, mode);
     }
 
     public void namedFramebufferDrawBuffers(int framebuffer, IntBuffer bufs) {
-        this.runtime.namedFramebufferDrawBuffers(framebuffer, bufs);
+        this.runtime.framebufferController.namedFramebufferDrawBuffers(framebuffer, bufs);
     }
 
     public void blitNamedFramebuffer(int readFramebuffer, int drawFramebuffer, int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
-        this.runtime.blitNamedFramebuffer(readFramebuffer, drawFramebuffer, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+        this.runtime.framebufferController.blitNamedFramebuffer(readFramebuffer, drawFramebuffer, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
     }
 
     public int createBuffers() {
-        return this.runtime.createBuffers();
+        return this.runtime.resourceStore.createBuffers();
     }
 
     public void namedBufferData(int buffer, ByteBuffer data, int usage) {
-        this.runtime.namedBufferData(buffer, data, usage);
+        this.runtime.resourceStore.namedBufferData(buffer, data, usage);
     }
 
     public void namedBufferData(int buffer, FloatBuffer data, int usage) {
-        this.runtime.namedBufferData(buffer, data, usage);
+        this.runtime.resourceStore.namedBufferData(buffer, data, usage);
     }
 
     public void namedBufferData(int buffer, long size, int usage) {
-        this.runtime.namedBufferData(buffer, size, usage);
+        this.runtime.resourceStore.namedBufferData(buffer, size, usage);
     }
 
     public void namedBufferSubData(int buffer, long offset, ByteBuffer data) {
-        this.runtime.namedBufferSubData(buffer, offset, data);
+        this.runtime.resourceStore.namedBufferSubData(buffer, offset, data);
     }
 
     public void copyTextureSubImage2D(int texture, int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
-        this.runtime.copyTextureSubImage2D(texture, target, level, xoffset, yoffset, x, y, width, height);
+        this.runtime.resourceStore.copyTextureSubImage2D(texture, target, level, xoffset, yoffset, x, y, width, height);
     }
 
     public int getTextureParameteri(int texture, int target, int pname) {
-        return this.runtime.getTextureParameteri(texture, target, pname);
+        return this.runtime.resourceStore.getTextureParameteri(texture, target, pname);
     }
 
     public float getTextureParameterf(int texture, int target, int pname) {
-        return this.runtime.getTextureParameterf(texture, target, pname);
+        return this.runtime.resourceStore.getTextureParameterf(texture, target, pname);
     }
 
     public int getTextureLevelParameteri(int texture, int level, int pname) {
-        return this.runtime.getTextureLevelParameteri(texture, level, pname);
+        return this.runtime.resourceStore.getTextureLevelParameteri(texture, level, pname);
     }
 
     public void textureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
-        this.runtime.textureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
+        this.runtime.resourceStore.textureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
     }
 
     public void compressedTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, ByteBuffer pixels) {
-        this.runtime.compressedTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
+        this.runtime.resourceStore.compressedTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
     }
 
     public void copyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
-        this.runtime.copyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height);
+        this.runtime.resourceStore.copyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height);
     }
 
     public void clearTexSubImage(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer data) {
-        this.runtime.clearTexSubImage(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, data);
+        this.runtime.resourceStore.clearTexSubImage(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, data);
     }
 
     public void textureParameterfv(int texture, int target, int pname, FloatBuffer params) {
-        this.runtime.textureParameterfv(texture, target, pname, params);
+        this.runtime.resourceStore.textureParameterfv(texture, target, pname, params);
     }
 
     public void texParameterIiv(int target, int pname, IntBuffer params) {
-        this.runtime.texParameterIiv(target, pname, params);
+        this.runtime.resourceStore.texParameterIiv(target, pname, params);
     }
 
     public void texParameterIuiv(int target, int pname, IntBuffer params) {
-        this.runtime.texParameterIuiv(target, pname, params);
+        this.runtime.resourceStore.texParameterIuiv(target, pname, params);
     }
 
     public void textureParameterIiv(int texture, int target, int pname, IntBuffer params) {
-        this.runtime.textureParameterIiv(texture, target, pname, params);
+        this.runtime.resourceStore.textureParameterIiv(texture, target, pname, params);
     }
 
     public void textureParameterIuiv(int texture, int target, int pname, IntBuffer params) {
-        this.runtime.textureParameterIuiv(texture, target, pname, params);
+        this.runtime.resourceStore.textureParameterIuiv(texture, target, pname, params);
     }
 
     public void getTextureImage(int texture, int level, int format, int type, ByteBuffer pixels) {
-        this.runtime.getTextureImage(texture, level, format, type, pixels);
+        this.runtime.resourceStore.getTextureImage(texture, level, format, type, pixels);
     }
 
     public void getCompressedTextureImage(int texture, int level, ByteBuffer pixels) {
-        this.runtime.getCompressedTextureImage(texture, level, pixels);
+        this.runtime.resourceStore.getCompressedTextureImage(texture, level, pixels);
     }
 
     public int getInteger(int pname) {
-        return this.runtime.getInteger(pname);
+        return this.runtime.stateTracker.getInteger(pname);
     }
 
     public void getInteger(int pname, IntBuffer params) {
-        this.runtime.getInteger(pname, params);
+        this.runtime.stateTracker.getInteger(pname, params);
     }
 
     public int getIntegerIndexed(int pname, int index) {
-        return this.runtime.getIntegerIndexed(pname, index);
+        return this.runtime.stateTracker.getIntegerIndexed(pname, index);
     }
 
     public float getFloat(int pname) {
-        return this.runtime.getFloat(pname);
+        return this.runtime.stateTracker.getFloat(pname);
     }
 
     public void getFloat(int pname, FloatBuffer params) {
-        this.runtime.getFloat(pname, params);
+        this.runtime.stateTracker.getFloat(pname, params);
     }
 
     public boolean getBoolean(int pname) {
-        return this.runtime.getBoolean(pname);
+        return this.runtime.stateTracker.getBoolean(pname);
     }
 
     public void getBoolean(int pname, ByteBuffer params) {
-        this.runtime.getBoolean(pname, params);
+        this.runtime.stateTracker.getBoolean(pname, params);
     }
 
     public String getString(int pname) {
-        return this.runtime.getString(pname);
+        return this.runtime.stateTracker.getString(pname);
     }
 
     public String getStringi(int name, int index) {
-        return this.runtime.getStringi(name, index);
+        return this.runtime.stateTracker.getStringi(name, index);
     }
 
     public int getError() {
-        return this.runtime.getError();
+        return this.runtime.stateTracker.getError();
     }
 
     public long fenceSync(int condition, int flags) {
-        return this.runtime.fenceSync(condition, flags);
+        return this.runtime.stateTracker.fenceSync(condition, flags);
     }
 
     public int clientWaitSync(long sync, int flags, long timeout) {
-        return this.runtime.clientWaitSync(sync, flags, timeout);
+        return this.runtime.stateTracker.clientWaitSync(sync, flags, timeout);
     }
 
     public void deleteSync(long sync) {
-        this.runtime.deleteSync(sync);
+        this.runtime.stateTracker.deleteSync(sync);
     }
 
     public void clearBufferSubData(int target, int internalFormat, long offset, long size, int format, int type, ByteBuffer data) {
-        this.runtime.clearBufferSubData(target, internalFormat, offset, size, format, type, data);
+        this.runtime.resourceStore.clearBufferSubData(target, internalFormat, offset, size, format, type, data);
     }
 
     public void clearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) {
-        this.runtime.clearBufferData(target, internalformat, format, type, data);
+        this.runtime.resourceStore.clearBufferData(target, internalformat, format, type, data);
     }
 
     public void clearTexImage(int texture, int level, int format, int type) {
-        this.runtime.clearTexImage(texture, level, format, type);
+        this.runtime.resourceStore.clearTexImage(texture, level, format, type);
     }
 
     public void bindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
-        this.runtime.bindImageTexture(unit, texture, level, layered, layer, access, format);
+        this.runtime.resourceStore.bindImageTexture(unit, texture, level, layered, layer, access, format);
     }
 
     public void memoryBarrier(int barriers) {
-        this.runtime.memoryBarrier(barriers);
+        this.runtime.stateTracker.memoryBarrier(barriers);
     }
 
     public void copyImageSubData(int srcName, int srcTarget, int srcLevel, int srcX, int srcY, int srcZ, int dstName, int dstTarget, int dstLevel, int dstX, int dstY, int dstZ, int srcWidth, int srcHeight, int srcDepth) {
-        this.runtime.copyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth);
+        this.runtime.resourceStore.copyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth);
     }
 
     // -- Default-body methods carried from the supplier class (native conversion) --
 
     public void abandonTextureStaging(TextureStaging staging) {
-            recycleClientStaging(claimStaging(staging).buffer);
-        }
+        this.runtime.resourceStore.abandonTextureStaging(staging);
+    }
 
     public void beginQuery(int target, int id) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
 
     public TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) {
-            final int size = Math.multiplyExact(Math.multiplyExact(width, height), 4);
-            ByteBuffer buffer = null;
-            for (int i = 0; i < clientStagingCache.length; i++) {
-                final ByteBuffer cached = clientStagingCache[i];
-                if (cached != null && cached.capacity() == size) {
-                    clientStagingCache[i] = null;
-                    buffer = cached;
-                    break;
-                }
-            }
-            if (buffer == null) buffer = MemoryUtilities.memAlloc(size);
-            buffer.clear();
-            return new ClientTextureStaging(this, buffer, level, x, y, width, height);
-        }
+        return this.runtime.resourceStore.beginTextureStaging(level, x, y, width, height);
+    }
 
     public void bindFragDataLocation(int program, int colorNumber, CharSequence name) {
-        this.runtime.bindFragDataLocation(program, colorNumber, name);
+        this.runtime.programStore.bindFragDataLocation(program, colorNumber, name);
     }
 
     public boolean commitTextureStaging(TextureStaging staging) {
-            final ClientTextureStaging client = claimStaging(staging);
-            final ByteBuffer upload = client.buffer;
-            try {
-                upload.clear();
-                texSubImage2D(GL11.GL_TEXTURE_2D, client.level, client.x, client.y, client.width, client.height, GL12.GL_BGRA, stagingBgraPixelType(), upload);
-            } finally {
-                recycleClientStaging(upload);
-            }
-            return true;
-        }
+        return this.runtime.resourceStore.commitTextureStaging(staging);
+    }
 
     public void copyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
-        this.runtime.copyTexImage1D(target, level, internalFormat, x, y, width, border);
+        this.runtime.resourceStore.copyTexImage1D(target, level, internalFormat, x, y, width, border);
     }
 
     public void copyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
-        this.runtime.copyTexImage2D(target, level, internalFormat, x, y, width, height, border);
+        this.runtime.resourceStore.copyTexImage2D(target, level, internalFormat, x, y, width, height, border);
     }
 
     public void copyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
-        this.runtime.copyTexSubImage1D(target, level, xoffset, x, y, width);
+        this.runtime.resourceStore.copyTexSubImage1D(target, level, xoffset, x, y, width);
     }
 
     public void copyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
-        this.runtime.copyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
+        this.runtime.resourceStore.copyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
     }
 
     public void debugMessageCallback(GLDebugMessageListener listener, long userParam) {}
@@ -1324,14 +1293,12 @@ public final class DirectGlExecutor {
 
     public void getDouble(int pname, DoubleBuffer params) { if (params.remaining() > 0) params.put(params.position(), getDouble(pname)); }
 
-    public final VSyncMode getEffectiveVSyncMode() { return effectiveVSyncMode; }
-
     public long getInteger64Indexed(int pname, int index) { return getIntegerIndexed(pname, index); }
 
     public String getObjectLabel(int identifier, int name) { return ""; }
 
     public void getProgramBinary(int program, IntBuffer length, IntBuffer binaryFormat, ByteBuffer binary) {
-        this.runtime.getProgramBinary(program, length, binaryFormat, binary);
+        this.runtime.programStore.getProgramBinary(program, length, binaryFormat, binary);
     }
 
     public int getQueryObjecti(int id, int pname) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
@@ -1347,11 +1314,11 @@ public final class DirectGlExecutor {
     public int getSynci(long sync, int pname, IntBuffer length) { throw new UnsupportedOperationException("sync objects unsupported"); }
 
     public void getUniformfv(int program, int location, FloatBuffer params) {
-        this.runtime.getUniformfv(program, location, params);
+        this.runtime.programStore.getUniformfv(program, location, params);
     }
 
     public void getUniformiv(int program, int location, IntBuffer params) {
-        this.runtime.getUniformiv(program, location, params);
+        this.runtime.programStore.getUniformiv(program, location, params);
     }
 
     public boolean handleMakeCurrent(Object drawable) { return false; }
@@ -1371,13 +1338,13 @@ public final class DirectGlExecutor {
         }
 
     public boolean isProgram(int obj) {
-        return this.runtime.isProgram(obj);
+        return this.runtime.programStore.isProgram(obj);
     }
 
     public boolean isSDLGPU() { return false; }
 
     public boolean isShader(int obj) {
-        return this.runtime.isShader(obj);
+        return this.runtime.programStore.isShader(obj);
     }
 
     public boolean isVertexArray(int array) {
@@ -1399,16 +1366,12 @@ public final class DirectGlExecutor {
 
     public void popDebugGroup() {}
 
-    public final VSyncMode preferredTearFreeMode() {
-            return resolveTearFreeMode(preferredTearFreeMode, this::supportsVSyncMode);
-        }
-
     public void programBinary(int program, int binaryFormat, ByteBuffer binary) {
-        this.runtime.programBinary(program, binaryFormat, binary);
+        this.runtime.programStore.programBinary(program, binaryFormat, binary);
     }
 
     public void programParameteri(int program, int pname, int value) {
-        this.runtime.programParameteri(program, pname, value);
+        this.runtime.programStore.programParameteri(program, pname, value);
     }
 
     public void provokingVertex(int provokeMode) {}
@@ -1417,26 +1380,7 @@ public final class DirectGlExecutor {
 
     public void queryCounter(int id, int target) { throw new UnsupportedOperationException("timer queries unsupported"); }
 
-    public final void recordGate(long durationNanos, long endNanos) {
-            gateRecorder.recordGate(durationNanos, endNanos);
-        }
-
     public void sampleCoverage(float value, boolean invert) {}
-
-    public final void setVSyncEnabled(boolean enabled) {
-            setVSyncMode(enabled ? preferredTearFreeMode() : VSyncMode.OFF);
-        }
-
-    public final void setVSyncMode(VSyncMode preferred) {
-            setVSyncPreference(preferred);
-            final VSyncMode mode = applyVSyncMode(preferred);
-            vsyncHonored = applyHonored();
-            publishVSyncMode(mode);
-        }
-
-    public final void setVSyncPreference(VSyncMode preferred) {
-            if (preferred.tearFree()) preferredTearFreeMode = preferred;
-        }
 
     public int setupDebugOutput(DebugMessageHandler handler) { return 0; }
 
@@ -1446,204 +1390,86 @@ public final class DirectGlExecutor {
 
     public boolean supportsProgramBinary() { return false; }
 
-    public boolean supportsVSyncMode(VSyncMode mode) { return mode != VSyncMode.MAILBOX; }
-
     public void texImage1D(int target, int level, int internalFormat, int width, int border, int format, int type, ByteBuffer pixels) {
-        this.runtime.texImage1D(target, level, internalFormat, width, border, format, type, pixels);
+        this.runtime.resourceStore.texImage1D(target, level, internalFormat, width, border, format, type, pixels);
     }
 
     public void texImage3D(int target, int level, int internalFormat, int width, int height, int depth, int border, int format, int type, ByteBuffer pixels) {
-        this.runtime.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, pixels);
+        this.runtime.resourceStore.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, pixels);
     }
 
     public void texImage3D(int target, int level, int internalFormat, int width, int height, int depth, int border, int format, int type, IntBuffer pixels) {
-        this.runtime.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, pixels);
+        this.runtime.resourceStore.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, pixels);
     }
 
     public void texSubImage1D(int target, int level, int xoffset, int width, int format, int type, ByteBuffer pixels) {
-        this.runtime.texSubImage1D(target, level, xoffset, width, format, type, pixels);
+        this.runtime.resourceStore.texSubImage1D(target, level, xoffset, width, format, type, pixels);
     }
 
     public void texSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
-        this.runtime.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
+        this.runtime.resourceStore.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
     }
 
     public void trimTextureStaging() {
-            for (int i = 0; i < clientStagingCache.length; i++) {
-                MemoryUtilities.memFree(clientStagingCache[i]);
-                clientStagingCache[i] = null;
-            }
-        }
+        this.runtime.resourceStore.trimTextureStaging();
+    }
 
     public void uniform1fv(int location, FloatBuffer values) {
-        this.runtime.uniform1fv(location, values);
+        this.runtime.programStore.uniform1fv(location, values);
     }
 
     public void uniform1fv(int location, float[] values) {
-        this.runtime.uniform1fv(location, values);
+        this.runtime.programStore.uniform1fv(location, values);
     }
 
     public void uniform1iv(int location, IntBuffer value) {
-        this.runtime.uniform1iv(location, value);
+        this.runtime.programStore.uniform1iv(location, value);
     }
 
     public void uniform2(int location, FloatBuffer value) {
-        this.runtime.uniform2(location, value);
+        this.runtime.programStore.uniform2(location, value);
     }
 
     public void uniform2iv(int location, IntBuffer value) {
-        this.runtime.uniform2iv(location, value);
+        this.runtime.programStore.uniform2iv(location, value);
     }
 
     public void uniform3fv(int location, float[] values) {
-        this.runtime.uniform3fv(location, values);
+        this.runtime.programStore.uniform3fv(location, values);
     }
 
     public void uniform3iv(int location, IntBuffer value) {
-        this.runtime.uniform3iv(location, value);
+        this.runtime.programStore.uniform3iv(location, value);
     }
 
     public void uniform4fv(int location, float[] values) {
-        this.runtime.uniform4fv(location, values);
+        this.runtime.programStore.uniform4fv(location, values);
     }
 
     public void uniform4iv(int location, IntBuffer value) {
-        this.runtime.uniform4iv(location, value);
+        this.runtime.programStore.uniform4iv(location, value);
     }
 
     public void uniformMatrix2(int location, boolean transpose, FloatBuffer matrices) {
-        this.runtime.uniformMatrix2(location, transpose, matrices);
+        this.runtime.programStore.uniformMatrix2(location, transpose, matrices);
     }
 
     public void validateProgram(int program) {
-        this.runtime.validateProgram(program);
+        this.runtime.programStore.validateProgram(program);
     }
 
-    public void waitSync(long sync, int flags, long timeout) { throw new UnsupportedOperationException("sync objects unsupported"); }
+    public void waitSync(long sync, int flags, long timeout) {
+        this.runtime.stateTracker.waitSync(sync, flags, timeout);
+    }
 
     // -- Window/display seats -------------------------------------------------
     // The supplier class delegated these to LWJGL2's Display. celtium's window is
     // its own SDL3 GL-less window owned by the frame layer; the converter never
     // pumps it, so these are inert answers at this seat.
 
-    public void pumpDisplayMessages() {
-    }
-
-    public long refreshPeriodNanos() {
-        return 0L;
-    }
-
-    public void updateDisplayFromWorkerThread(boolean processMessages) {
-    }
-
-    public boolean wantsDisplayUpdateGateTiming() {
-        return false;
-    }
-
     // -- Nested helpers carried from the supplier class (native conversion) --
 
-        static final class GateRecorder {
-    
-            private long gateDurationNanos;
-            private long gateEndNanos;
-            private long gpuWaitNanos;
-    
-            synchronized void recordGate(long durationNanos, long endNanos) {
-                if (gateEndNanos != 0L && gateDurationNanos >= durationNanos) return;
-                gateDurationNanos = durationNanos;
-                gateEndNanos = endNanos;
-            }
-    
-            synchronized void recordGpuWait(long nanos) {
-                gpuWaitNanos += nanos;
-            }
-    
-            synchronized void readGateSample(GateSample out) {
-                final long end = gateEndNanos;
-                out.durationNanos = end == 0L ? 0L : gateDurationNanos;
-                out.endNanos = end;
-                out.gpuWaitNanos = gpuWaitNanos;
-                gpuWaitNanos = 0L;
-                gateEndNanos = 0L;
-            }
-        }
-
-        private static final class ClientTextureStaging implements TextureStaging {
-            private final DirectGlExecutor owner;
-            private final ByteBuffer buffer;
-            private final int level;
-            private final int x;
-            private final int y;
-            private final int width;
-            private final int height;
-            private boolean released;
-    
-            ClientTextureStaging(DirectGlExecutor owner, ByteBuffer buffer, int level, int x, int y, int width, int height) {
-                this.owner = owner;
-                this.buffer = buffer;
-                this.level = level;
-                this.x = x;
-                this.y = y;
-                this.width = width;
-                this.height = height;
-            }
-    
-            @Override
-            public ByteBuffer buffer() {
-                return buffer;
-            }
-    
-            @Override
-            public boolean bgra() {
-                return true;
-            }
-    
-            @Override
-            public int level() {
-                return level;
-            }
-    
-            @Override
-            public String toString() {
-                return "client staging block level " + level + " at (" + x + ", " + y + ") " + width + "x" + height;
-            }
-        }
-
     // -- Overloads and staging helpers carried from the supplier class --
-
-       private ClientTextureStaging claimStaging(TextureStaging staging) {
-            if (!(staging instanceof ClientTextureStaging client)) {
-                throw new IllegalArgumentException("Texture staging block is not backed by client memory: " + staging);
-            }
-            if (client.owner != this) {
-                throw new IllegalArgumentException("Texture staging block belongs to another render backend: " + staging);
-            }
-            if (client.released) {
-                throw new IllegalStateException("Texture staging block was already released: " + staging);
-            }
-            client.released = true;
-            return client;
-        }
-
-       private void recycleClientStaging(ByteBuffer buffer) {
-            int victim = -1;
-            for (int i = 0; i < clientStagingCache.length; i++) {
-                final ByteBuffer cached = clientStagingCache[i];
-                if (cached == null) {
-                    clientStagingCache[i] = buffer;
-                    return;
-                }
-                if (cached.capacity() < buffer.capacity() && (victim < 0 || cached.capacity() < clientStagingCache[victim].capacity())) {
-                    victim = i;
-                }
-            }
-            if (victim < 0) {
-                MemoryUtilities.memFree(buffer);
-                return;
-            }
-            MemoryUtilities.memFree(clientStagingCache[victim]);
-            clientStagingCache[victim] = buffer;
-        }
 
        public void drawBuffers(int[] bufs) { drawBuffers(IntBuffer.wrap(bufs)); }
 
@@ -1660,38 +1486,10 @@ public final class DirectGlExecutor {
         }
 
        public String getShaderSource(int shader, int maxLength) {
-        return this.runtime.getShaderSource(shader, maxLength);
+        return this.runtime.programStore.getShaderSource(shader, maxLength);
     }
 
     // -- Vsync and gate helpers carried from the supplier class --
-
-       static VSyncMode resolveTearFreeMode(VSyncMode preferred, Predicate<VSyncMode> supported) {
-            if (preferred != null && preferred.tearFree() && supported.test(preferred)) return preferred;
-            return VSyncMode.ON;
-        }
-
-       protected VSyncMode applyVSyncMode(VSyncMode preferred) {
-            // celtium's window/frame layer owns the swap interval; the executor only
-            // records the requested mode (the sink reads it at present time).
-            return preferred.tearFree() ? VSyncMode.ON : VSyncMode.OFF;
-        }
-
-       protected boolean applyHonored() { return true; }
-
-       protected final void publishVSyncMode(VSyncMode mode) {
-            effectiveVSyncMode = mode;
-            bumpDisplayGeneration();
-        }
-
-       public static final class GateSample {
-            public long durationNanos;
-            public long endNanos;
-            public long gpuWaitNanos;
-        }
-
-    protected int stagingBgraPixelType() {
-        return GL12.GL_UNSIGNED_INT_8_8_8_8_REV;
-    }
 
     // -- Array/buffer convenience overloads (LWJGL3 call shapes the front uses) --
 
@@ -1732,19 +1530,19 @@ public final class DirectGlExecutor {
         // the buffer itself to the runtime's client-indices path. Flattening it to a raw
         // address here would route it down the EBO-offset overload, where an unbound
         // element buffer makes the draw drop unread.
-        this.runtime.drawElements(mode, count, type, indices);
+        this.runtime.drawAssembler.drawElements(mode, count, type, indices);
     }
 
     public void drawElements(int mode, ByteBuffer indices) {
-        this.runtime.drawElements(mode, indices.remaining(), GL11.GL_UNSIGNED_BYTE, indices);
+        this.runtime.drawAssembler.drawElements(mode, indices.remaining(), GL11.GL_UNSIGNED_BYTE, indices);
     }
 
     public void drawElements(int mode, ShortBuffer indices) {
-        this.runtime.drawElements(mode, indices);
+        this.runtime.drawAssembler.drawElements(mode, indices);
     }
 
     public void drawElements(int mode, IntBuffer indices) {
-        this.runtime.drawElements(mode, indices);
+        this.runtime.drawAssembler.drawElements(mode, indices);
     }
 
     public void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels) {

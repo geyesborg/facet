@@ -1,0 +1,1241 @@
+package org.soutalab.celtium.glcompat.backend;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.DoubleBuffer;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.nio.ShortBuffer;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
+import org.soutalab.celtium.core.glcompat.ComputeProgramHandle;
+import org.soutalab.celtium.core.glcompat.DirectGlDrawState;
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink.BlitRegion;
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink.ClearSpec;
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink;
+import org.soutalab.celtium.core.glcompat.DrawCommand;
+import org.soutalab.celtium.core.glcompat.IndexSpan;
+import org.soutalab.celtium.core.glcompat.PrimitiveTopology;
+import org.soutalab.celtium.core.glcompat.VertexBindingSpan;
+import org.soutalab.celtium.core.state.LightStateRegister;
+import org.soutalab.celtium.core.state.RenderStateKey;
+import org.soutalab.celtium.glcompat.GLSMMatrices;
+import org.soutalab.celtium.glcompat.gtnh.bytebuf.MemoryUtilities;
+import org.soutalab.celtium.glcompat.texture.TextureStaging;
+import org.soutalab.celtium.vulkan.FramebufferBindings;
+import static org.soutalab.celtium.glcompat.backend.DirectGlRefusalCensus.Reason.*;
+import static org.soutalab.celtium.glcompat.backend.DirectGlRuntime.*;
+
+/**
+ * The resource domain of the direct-GL converter: texture, sampler, buffer and renderbuffer
+ * records and bindings, uploads and readbacks to the sink, and the client-memory texture
+ * staging the executor used to carry. Extracted from DirectGlRuntime and DirectGlExecutor
+ * (split stage 3); the framebuffer domain reaches the renderbuffer and texture maps through
+ * the shell's reference to this store.
+ */
+final class DirectGlResourceStore {
+
+    private final DirectGlRuntime shell;
+
+    private final ByteBuffer[] clientStagingCache = new ByteBuffer[16];
+
+    private int nextTexture = 1;
+    private int nextBuffer = 1;
+    private int nextSampler = 1;
+    int nextRenderbuffer = 1;
+    final Map<Integer, DirectGlRecords.Texture> textures = new HashMap<>();
+    final Map<Integer, DirectGlRecords.Buffer> buffers = new HashMap<>();
+    final Map<Integer, DirectGlRecords.Sampler> samplers = new HashMap<>();
+    final Map<Integer, DirectGlRecords.Renderbuffer> renderbuffers = new HashMap<>();
+    int activeTextureUnit;
+    final Map<Long, Integer> boundTextures = new HashMap<>(); // (unit, target) -> texture id
+    final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler id
+    final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer id
+    final Map<Long, Integer> boundIndexedBuffers = new HashMap<>(); // (target, index) -> buffer id
+
+    DirectGlResourceStore(DirectGlRuntime shell) {
+        this.shell = shell;
+    }
+
+    // -- textures ---------------------------------------------------------------------------
+
+    private static final int GL_RGBA = 0x1908;
+    private static final int GL_BGRA = 0x80E1;
+    private static final int GL_RGB = 0x1907;
+    private static final int GL_BGR = 0x80E0;
+    private static final int GL_RED = 0x1903;
+    private static final int GL_RG = 0x8227;
+    private static final int GL_LUMINANCE = 0x1909;
+    private static final int GL_LUMINANCE_ALPHA = 0x190A;
+    private static final int GL_ALPHA = 0x1906;
+    private static final int GL_UNSIGNED_INT_8_8_8_8_REV = 0x8367;
+    private static final int GL_UNSIGNED_INT_8_8_8_8 = 0x8035;
+
+    public int genTextures() {
+        int id = this.nextTexture++;
+        this.textures.put(id, new DirectGlRecords.Texture());
+        return id;
+    }
+
+    public void genTextures(IntBuffer textures) {
+        int position = textures.position();
+        int remaining = textures.remaining();
+        for (int i = 0; i < remaining; i++) {
+            textures.put(position + i, genTextures());
+        }
+    }
+
+    public int createTextures(int target) {
+        int id = genTextures();
+        this.textures.get(id).target = target;
+        return id;
+    }
+
+    public void deleteTextures(int texture) {
+        DirectGlRecords.Texture rec = this.textures.remove(texture);
+        if (rec != null && rec.sinkCreated && this.shell.sink() != null) {
+            this.shell.sink().textureOps().destroyTexture(rec.sinkId);
+        }
+        this.boundTextures.values().removeIf(id -> id == texture);
+    }
+
+    public boolean isTexture(int texture) {
+        return this.textures.containsKey(texture);
+    }
+
+    public void bindTexture(int target, int texture) {
+        this.boundTextures.put(DirectGlStateTracker.textureKey(this.activeTextureUnit, target), texture);
+        if (texture != 0) {
+            DirectGlRecords.Texture rec = this.textures.get(texture);
+            if (rec != null && rec.target == 0) {
+                rec.target = target;
+            }
+        }
+    }
+
+    public void bindTextureUnit(int unit, int texture) {
+        this.boundTextures.put(DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D), texture);
+    }
+
+    public void activeTexture(int texture) {
+        this.activeTextureUnit = Math.max(0, texture - GL_TEXTURE0);
+    }
+
+    private DirectGlRecords.Texture boundTexture(int target) {
+        Integer id = this.boundTextures.get(DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
+        return id == null || id == 0 ? null : this.textures.get(id);
+    }
+
+    /** Converts one level's pixels to the RGBA8 shape the sink's texture table carries. */
+    ByteBuffer toRgba(int width, int height, int format, int type, ByteBuffer pixels) {
+        if (pixels == null) {
+            return null;
+        }
+        ByteBuffer src = pixels.duplicate();
+        int count = width * height;
+        ByteBuffer out = ByteBuffer.allocateDirect(count * 4).order(ByteOrder.nativeOrder());
+        if (format == GL_RGBA && type == GL_UNSIGNED_BYTE) {
+            int limit = Math.min(src.remaining(), count * 4);
+            ByteBuffer slice = src.slice();
+            slice.limit(limit);
+            out.put(slice);
+        } else if (format == GL_BGRA && type == GL_UNSIGNED_INT_8_8_8_8_REV) {
+            // Packed BGRA in memory order B,G,R,A per pixel already equals RGBA byte order
+            // on a little-endian read of the packed int; the bytes in the buffer are B,G,R,A.
+            for (int i = 0; i < count && src.remaining() >= 4; i++) {
+                byte b = src.get(), g = src.get(), r = src.get(), a = src.get();
+                out.put(r).put(g).put(b).put(a);
+            }
+        } else if (format == GL_BGRA && type == GL_UNSIGNED_BYTE) {
+            for (int i = 0; i < count && src.remaining() >= 4; i++) {
+                byte b = src.get(), g = src.get(), r = src.get(), a = src.get();
+                out.put(r).put(g).put(b).put(a);
+            }
+        } else if ((format == GL_RGB || format == GL_BGR) && type == GL_UNSIGNED_BYTE) {
+            boolean bgr = format == GL_BGR;
+            for (int i = 0; i < count && src.remaining() >= 3; i++) {
+                byte c0 = src.get(), c1 = src.get(), c2 = src.get();
+                if (bgr) {
+                    out.put(c2).put(c1).put(c0);
+                } else {
+                    out.put(c0).put(c1).put(c2);
+                }
+                out.put((byte) 0xFF);
+            }
+        } else if (format == GL_RED && type == GL_UNSIGNED_BYTE) {
+            for (int i = 0; i < count && src.hasRemaining(); i++) {
+                byte r = src.get();
+                out.put(r).put((byte) 0).put((byte) 0).put((byte) 0xFF);
+            }
+        } else if (format == GL_LUMINANCE && type == GL_UNSIGNED_BYTE) {
+            for (int i = 0; i < count && src.hasRemaining(); i++) {
+                byte l = src.get();
+                out.put(l).put(l).put(l).put((byte) 0xFF);
+            }
+        } else if (format == GL_LUMINANCE_ALPHA && type == GL_UNSIGNED_BYTE) {
+            for (int i = 0; i < count && src.remaining() >= 2; i++) {
+                byte l = src.get(), a = src.get();
+                out.put(l).put(l).put(l).put(a);
+            }
+        } else if (format == GL_ALPHA && type == GL_UNSIGNED_BYTE) {
+            for (int i = 0; i < count && src.hasRemaining(); i++) {
+                byte a = src.get();
+                out.put((byte) 0xFF).put((byte) 0xFF).put((byte) 0xFF).put(a);
+            }
+        } else {
+            // An unconverted shape: pass the bytes through when the size already matches
+            // RGBA8; otherwise the level's content is dropped (its dimensions still record).
+            if (src.remaining() < count * 4) {
+                return null;
+            }
+            ByteBuffer slice = src.slice();
+            slice.limit(count * 4);
+            out.put(slice);
+        }
+        out.flip();
+        return out;
+    }
+
+    private void texImage(int textureId, DirectGlRecords.Texture rec, int level, int internalFormat,
+                          int width, int height, int format, int type, ByteBuffer pixels) {
+        if (rec == null) {
+            return;
+        }
+        if (level == 0) {
+            rec.width = width;
+            rec.height = height;
+            rec.internalFormat = internalFormat;
+        }
+        if (this.shell.sink() == null) {
+            return;
+        }
+        if (!rec.sinkCreated && level == 0) {
+            rec.sinkId = this.shell.sink().textureOps().createTexture2D(width, height, internalFormat, 1);
+            rec.sinkCreated = true;
+        }
+        if (rec.sinkCreated && pixels != null) {
+            ByteBuffer rgba = toRgba(width, height, format, type, pixels);
+            if (rgba != null) {
+                this.shell.sink().textureOps().writeTexture(rec.sinkId, level, 0, 0, width, height,
+                        MemorySegment.ofBuffer(rgba));
+            }
+        }
+    }
+
+    private void texSubImage(int textureId, DirectGlRecords.Texture rec, int level, int x, int y,
+                             int width, int height, int format, int type, ByteBuffer pixels) {
+        if (rec == null || this.shell.sink() == null || !rec.sinkCreated || pixels == null) {
+            return;
+        }
+        ByteBuffer rgba = toRgba(width, height, format, type, pixels);
+        if (rgba != null) {
+            this.shell.sink().textureOps().writeTexture(rec.sinkId, level, x, y, width, height,
+                    MemorySegment.ofBuffer(rgba));
+        }
+    }
+
+    static ByteBuffer bufferOf(IntBuffer buffer) {
+        if (buffer == null) {
+            return null;
+        }
+        IntBuffer view = buffer.duplicate();
+        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        out.asIntBuffer().put(view);
+        return out;
+    }
+
+    private static ByteBuffer bufferOf(FloatBuffer buffer) {
+        if (buffer == null) {
+            return null;
+        }
+        FloatBuffer view = buffer.duplicate();
+        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        out.asFloatBuffer().put(view);
+        return out;
+    }
+
+    private static ByteBuffer bufferOf(DoubleBuffer buffer) {
+        if (buffer == null) {
+            return null;
+        }
+        DoubleBuffer view = buffer.duplicate();
+        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 8).order(ByteOrder.nativeOrder());
+        out.asDoubleBuffer().put(view);
+        return out;
+    }
+
+    static ByteBuffer bufferOf(ShortBuffer buffer) {
+        if (buffer == null) {
+            return null;
+        }
+        ShortBuffer view = buffer.duplicate();
+        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 2).order(ByteOrder.nativeOrder());
+        out.asShortBuffer().put(view);
+        return out;
+    }
+
+    public void texImage2D(int target, int level, int internalFormat, int width, int height,
+                           int border, int format, int type, ByteBuffer pixels) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        texImage(0, rec, level, internalFormat, width, height, format, type, pixels);
+    }
+
+    public void texImage2D(int target, int level, int internalFormat, int width, int height,
+                           int border, int format, int type, IntBuffer pixels) {
+        texImage2D(target, level, internalFormat, width, height, border, format, type, bufferOf(pixels));
+    }
+
+    public void texImage2D(int target, int level, int internalFormat, int width, int height,
+                           int border, int format, int type, FloatBuffer pixels) {
+        texImage2D(target, level, internalFormat, width, height, border, format, type, bufferOf(pixels));
+    }
+
+    public void texImage2D(int target, int level, int internalFormat, int width, int height,
+                           int border, int format, int type, DoubleBuffer pixels) {
+        texImage2D(target, level, internalFormat, width, height, border, format, type, bufferOf(pixels));
+    }
+
+    public void texImage2D(int target, int level, int internalFormat, int width, int height,
+                           int border, int format, int type, long pixelBufferOffset) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        ByteBuffer pixels = readBoundPixelBuffer(pixelBufferOffset, width, height, format, type);
+        texImage(0, rec, level, internalFormat, width, height, format, type, pixels);
+    }
+
+    public void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height,
+                              int format, int type, ByteBuffer pixels) {
+        texSubImage(0, boundTexture(target), level, xoffset, yoffset, width, height, format, type, pixels);
+    }
+
+    public void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height,
+                              int format, int type, IntBuffer pixels) {
+        texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, bufferOf(pixels));
+    }
+
+    public void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height,
+                              int format, int type, long pixels) {
+        ByteBuffer data = readBoundPixelBuffer(pixels, width, height, format, type);
+        texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, data);
+    }
+
+    public void textureSubImage2D(int texture, int level, int xoffset, int yoffset, int width,
+                                  int height, int format, int type, ByteBuffer pixels) {
+        texSubImage(texture, this.textures.get(texture), level, xoffset, yoffset, width, height,
+                format, type, pixels);
+    }
+
+    public void textureSubImage2D(int texture, int level, int xoffset, int yoffset, int width,
+                                  int height, int format, int type, IntBuffer pixels) {
+        textureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, bufferOf(pixels));
+    }
+
+    public void textureImage2DEXT(int texture, int target, int level, int internalformat, int width,
+                                  int height, int border, int format, int type, ByteBuffer pixels) {
+        texImage(texture, this.textures.get(texture), level, internalformat, width, height, format, type, pixels);
+    }
+
+    public void textureImage2DEXT(int texture, int target, int level, int internalformat, int width,
+                                  int height, int border, int format, int type, IntBuffer pixels) {
+        textureImage2DEXT(texture, target, level, internalformat, width, height, border, format, type,
+                bufferOf(pixels));
+    }
+
+    /** Reads pixels out of the bound GL_PIXEL_UNPACK_BUFFER's shadow, when one is bound. */
+    private ByteBuffer readBoundPixelBuffer(long offset, int width, int height, int format, int type) {
+        Integer bufferId = this.boundBuffers.get(0x88EC); // GL_PIXEL_UNPACK_BUFFER
+        if (bufferId == null) {
+            return null;
+        }
+        DirectGlRecords.Buffer buffer = this.buffers.get(bufferId);
+        if (buffer == null || buffer.shadow == null) {
+            return null;
+        }
+        ByteBuffer view = buffer.shadow.duplicate();
+        if (offset >= view.capacity()) {
+            return null;
+        }
+        view.position((int) offset);
+        return view.slice();
+    }
+
+    public void texImage1D(int target, int level, int internalFormat, int width, int border,
+                           int format, int type, ByteBuffer pixels) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null && level == 0) {
+            rec.width = width;
+            rec.height = 1;
+            rec.internalFormat = internalFormat;
+        }
+    }
+
+    public void texImage3D(int target, int level, int internalFormat, int width, int height,
+                           int depth, int border, int format, int type, ByteBuffer pixels) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null && level == 0) {
+            rec.width = width;
+            rec.height = height;
+            rec.depth = depth;
+            rec.internalFormat = internalFormat;
+        }
+    }
+
+    public void texImage3D(int target, int level, int internalFormat, int width, int height,
+                           int depth, int border, int format, int type, IntBuffer pixels) {
+        texImage3D(target, level, internalFormat, width, height, depth, border, format, type,
+                bufferOf(pixels));
+    }
+
+    public void texSubImage1D(int target, int level, int xoffset, int width, int format, int type,
+                              ByteBuffer pixels) {
+    }
+
+    public void texSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset,
+                              int width, int height, int depth, int format, int type, ByteBuffer pixels) {
+    }
+
+    public void textureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset,
+                                  int width, int height, int depth, int format, int type,
+                                  ByteBuffer pixels) {
+    }
+
+    public void texStorage1D(int target, int levels, int internalFormat, int width) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null) {
+            rec.width = width;
+            rec.height = 1;
+            rec.internalFormat = internalFormat;
+        }
+    }
+
+    public void texStorage2D(int target, int levels, int internalFormat, int width, int height) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        storage(rec, internalFormat, width, height, 1);
+    }
+
+    public void texStorage3D(int target, int levels, int internalFormat, int width, int height, int depth) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        storage(rec, internalFormat, width, height, depth);
+    }
+
+    public void textureStorage1D(int texture, int levels, int internalFormat, int width) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        if (rec != null) {
+            rec.width = width;
+            rec.height = 1;
+            rec.internalFormat = internalFormat;
+        }
+    }
+
+    public void textureStorage2D(int texture, int levels, int internalFormat, int width, int height) {
+        storage(this.textures.get(texture), internalFormat, width, height, 1);
+    }
+
+    public void textureStorage3D(int texture, int levels, int internalFormat, int width, int height,
+                                 int depth) {
+        storage(this.textures.get(texture), internalFormat, width, height, depth);
+    }
+
+    private void storage(DirectGlRecords.Texture rec, int internalFormat, int width, int height, int depth) {
+        if (rec == null) {
+            return;
+        }
+        rec.width = width;
+        rec.height = height;
+        rec.depth = depth;
+        rec.internalFormat = internalFormat;
+        if (this.shell.sink() != null && !rec.sinkCreated) {
+            rec.sinkId = this.shell.sink().textureOps().createTexture2D(width, height, internalFormat, 1);
+            rec.sinkCreated = true;
+        }
+    }
+
+    public void compressedTexImage2D(int target, int level, int internalFormat, int width, int height,
+                                     int border, ByteBuffer pixels) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null && level == 0) {
+            rec.width = width;
+            rec.height = height;
+            rec.internalFormat = internalFormat;
+        }
+    }
+
+    public void compressedTexImage2D(int target, int level, int internalFormat, int width, int height,
+                                     int border, int imageSize, long data) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null && level == 0) {
+            rec.width = width;
+            rec.height = height;
+            rec.internalFormat = internalFormat;
+        }
+    }
+
+    public void compressedTexImage3D(int target, int level, int internalFormat, int width, int height,
+                                     int depth, int border, ByteBuffer pixels) {
+    }
+
+    public void compressedTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset,
+                                        int width, int height, int depth, int format, ByteBuffer pixels) {
+    }
+
+    public void compressedTextureSubImage3D(int texture, int level, int xoffset, int yoffset,
+                                            int zoffset, int width, int height, int depth, int format,
+                                            ByteBuffer pixels) {
+    }
+
+    public void copyTexImage1D(int target, int level, int internalFormat, int x, int y, int width,
+                               int border) {
+    }
+
+    public void copyTexImage2D(int target, int level, int internalFormat, int x, int y, int width,
+                               int height, int border) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null && level == 0) {
+            rec.width = width;
+            rec.height = height;
+            rec.internalFormat = internalFormat;
+        }
+    }
+
+    public void copyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
+    }
+
+    public void copyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y,
+                                  int width, int height) {
+    }
+
+    public void copyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset,
+                                  int x, int y, int width, int height) {
+    }
+
+    public void copyTextureSubImage2D(int texture, int target, int level, int xoffset, int yoffset,
+                                      int x, int y, int width, int height) {
+    }
+
+    public void copyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset,
+                                      int x, int y, int width, int height) {
+    }
+
+    public void getTexImage(int target, int level, int format, int type, ByteBuffer pixels) {
+        // Content the GPU holds is not read back in this stage (see the class doc); the
+        // caller's buffer is zero-filled so no stale bytes leak through.
+        if (pixels != null) {
+            ByteBuffer view = pixels.duplicate();
+            while (view.hasRemaining()) {
+                view.put((byte) 0);
+            }
+        }
+    }
+
+    public void getTexImage(int target, int level, int format, int type, IntBuffer pixels) {
+        if (pixels != null) {
+            IntBuffer view = pixels.duplicate();
+            while (view.hasRemaining()) {
+                view.put(0);
+            }
+        }
+    }
+
+    public void getTexImage(int target, int level, int format, int type, long pixelBufferOffset) {
+    }
+
+    public void getTextureImage(int texture, int level, int format, int type, ByteBuffer pixels) {
+        getTexImage(GL_TEXTURE_2D, level, format, type, pixels);
+    }
+
+    public void getCompressedTexImage(int target, int level, ByteBuffer pixels) {
+        getTexImage(target, level, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    }
+
+    public void getCompressedTextureImage(int texture, int level, ByteBuffer pixels) {
+        getTexImage(GL_TEXTURE_2D, level, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    }
+
+    public void texParameteri(int target, int pname, int param) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null) {
+            rec.intParams.put(pname, param);
+        }
+    }
+
+    public void texParameterf(int target, int pname, float param) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        if (rec != null) {
+            rec.floatParams.put(pname, param);
+        }
+    }
+
+    public void texParameteriv(int target, int pname, IntBuffer params) {
+        if (params.hasRemaining()) {
+            texParameteri(target, pname, params.get(params.position()));
+        }
+    }
+
+    public void texParameterfv(int target, int pname, FloatBuffer params) {
+        if (params.hasRemaining()) {
+            texParameterf(target, pname, params.get(params.position()));
+        }
+    }
+
+    public void texParameterIiv(int target, int pname, IntBuffer params) {
+        texParameteriv(target, pname, params);
+    }
+
+    public void texParameterIuiv(int target, int pname, IntBuffer params) {
+        texParameteriv(target, pname, params);
+    }
+
+    public void textureParameteri(int texture, int target, int pname, int param) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        if (rec != null) {
+            rec.intParams.put(pname, param);
+        }
+    }
+
+    public void textureParameterf(int texture, int target, int pname, float param) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        if (rec != null) {
+            rec.floatParams.put(pname, param);
+        }
+    }
+
+    public void textureParameteriv(int texture, int target, int pname, IntBuffer params) {
+        if (params.hasRemaining()) {
+            textureParameteri(texture, target, pname, params.get(params.position()));
+        }
+    }
+
+    public void textureParameterfv(int texture, int target, int pname, FloatBuffer params) {
+        if (params.hasRemaining()) {
+            textureParameterf(texture, target, pname, params.get(params.position()));
+        }
+    }
+
+    public void textureParameterIiv(int texture, int target, int pname, IntBuffer params) {
+        textureParameteriv(texture, target, pname, params);
+    }
+
+    public void textureParameterIuiv(int texture, int target, int pname, IntBuffer params) {
+        textureParameteriv(texture, target, pname, params);
+    }
+
+    public int getTexParameteri(int target, int pname) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        return rec == null ? 0 : rec.intParams.getOrDefault(pname, 0);
+    }
+
+    public float getTexParameterf(int target, int pname) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        return rec == null ? 0f : rec.floatParams.getOrDefault(pname, 0f);
+    }
+
+    public int getTextureParameteri(int texture, int target, int pname) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        return rec == null ? 0 : rec.intParams.getOrDefault(pname, 0);
+    }
+
+    public float getTextureParameterf(int texture, int target, int pname) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        return rec == null ? 0f : rec.floatParams.getOrDefault(pname, 0f);
+    }
+
+    public int getTexLevelParameteri(int target, int level, int pname) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        return levelParam(rec, level, pname);
+    }
+
+    public int getTextureLevelParameteri(int texture, int level, int pname) {
+        return levelParam(this.textures.get(texture), level, pname);
+    }
+
+    private int levelParam(DirectGlRecords.Texture rec, int level, int pname) {
+        if (rec == null) {
+            return 0;
+        }
+        return switch (pname) {
+            case GL_TEXTURE_WIDTH -> Math.max(1, rec.width >> level);
+            case GL_TEXTURE_HEIGHT -> Math.max(1, rec.height >> level);
+            case GL_TEXTURE_INTERNAL_FORMAT -> rec.internalFormat;
+            default -> 0;
+        };
+    }
+
+    public void generateMipmap(int target) {
+        // The sink's registry textures carry level 0; mip generation for converter textures is
+        // served by the registry's own upload path when it materializes the texture.
+    }
+
+    public void generateTextureMipmap(int texture) {
+    }
+
+    public void clearTexImage(int texture, int level, int format, int type) {
+    }
+
+    public void clearTexSubImage(int texture, int level, int xoffset, int yoffset, int zoffset,
+                                 int width, int height, int depth, int format, int type,
+                                 ByteBuffer data) {
+    }
+
+    public void bindImageTexture(int unit, int texture, int level, boolean layered, int layer,
+                                 int access, int format) {
+    }
+
+    public void copyImageSubData(int srcName, int srcTarget, int srcLevel, int srcX, int srcY,
+                                 int srcZ, int dstName, int dstTarget, int dstLevel, int dstX,
+                                 int dstY, int dstZ, int srcWidth, int srcHeight, int srcDepth) {
+    }
+
+    // -- samplers ---------------------------------------------------------------------------------
+
+    public int genSamplers() {
+        int id = this.nextSampler++;
+        this.samplers.put(id, new DirectGlRecords.Sampler());
+        return id;
+    }
+
+    public void deleteSamplers(int sampler) {
+        this.samplers.remove(sampler);
+        this.boundSamplers.values().removeIf(id -> id == sampler);
+    }
+
+    public boolean isSampler(int sampler) {
+        return this.samplers.containsKey(sampler);
+    }
+
+    public void bindSampler(int unit, int sampler) {
+        if (sampler == 0) {
+            this.boundSamplers.remove(unit);
+        } else {
+            this.boundSamplers.put(unit, sampler);
+        }
+    }
+
+    public void samplerParameteri(int sampler, int pname, int param) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec != null) {
+            rec.intParams.put(pname, param);
+        }
+    }
+
+    public void samplerParameterf(int sampler, int pname, float param) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec != null) {
+            rec.floatParams.put(pname, param);
+        }
+    }
+
+    // -- buffers ------------------------------------------------------------------------------------
+
+    private static final int GL_PIXEL_UNPACK_BUFFER = 0x88EC;
+    private static final int GL_PIXEL_PACK_BUFFER = 0x88EB;
+
+    public int genBuffers() {
+        int id = this.nextBuffer++;
+        this.buffers.put(id, new DirectGlRecords.Buffer());
+        return id;
+    }
+
+    public int createBuffers() {
+        return genBuffers();
+    }
+
+    public void deleteBuffers(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.remove(buffer);
+        if (rec != null && rec.sinkCreated && this.shell.sink() != null) {
+            this.shell.sink().bufferOps().destroyBuffer(rec.sinkId);
+        }
+        this.boundBuffers.values().removeIf(id -> id == buffer);
+        this.boundIndexedBuffers.values().removeIf(id -> id == buffer);
+    }
+
+    public void deleteBuffers(IntBuffer buffers) {
+        IntBuffer view = buffers.duplicate();
+        while (view.hasRemaining()) {
+            deleteBuffers(view.get());
+        }
+    }
+
+    public boolean isBuffer(int buffer) {
+        return this.buffers.containsKey(buffer);
+    }
+
+    public void bindBuffer(int target, int buffer) {
+        if (buffer == 0) {
+            this.boundBuffers.remove(target);
+        } else {
+            this.boundBuffers.put(target, buffer);
+        }
+        if (target == GL_ELEMENT_ARRAY_BUFFER) {
+            this.shell.drawAssembler.currentVertexArray().elementBuffer = buffer;
+        }
+    }
+
+    public void bindBufferBase(int target, int index, int buffer) {
+        bindBuffer(target, buffer);
+        if (buffer == 0) {
+            this.boundIndexedBuffers.remove(indexedKey(target, index));
+        } else {
+            this.boundIndexedBuffers.put(indexedKey(target, index), buffer);
+        }
+    }
+
+    public void bindBufferRange(int target, int index, int buffer, long offset, long size) {
+        bindBufferBase(target, index, buffer);
+    }
+
+    public int getIndexedBufferBinding(int target, int index) {
+        return this.boundIndexedBuffers.getOrDefault(indexedKey(target, index), 0);
+    }
+
+    private static long indexedKey(int target, int index) {
+        return ((long) target << 32) | (index & 0xFFFFFFFFL);
+    }
+
+    private DirectGlRecords.Buffer boundBuffer(int target) {
+        Integer id = this.boundBuffers.get(target);
+        return id == null || id == 0 ? null : this.buffers.get(id);
+    }
+
+    private void bufferDataImpl(DirectGlRecords.Buffer rec, ByteBuffer data, long size, int usage) {
+        if (rec == null) {
+            return;
+        }
+        rec.usage = usage;
+        long capacity = data != null ? data.remaining() : Math.max(0L, size);
+        ByteBuffer shadow = ByteBuffer.allocateDirect((int) Math.max(1L, capacity))
+                .order(ByteOrder.nativeOrder());
+        if (data != null) {
+            shadow.put(data.duplicate());
+        }
+        // The shadow's limit is its capacity, not the written length. A flip() here left a
+        // size-form shadow (glBufferData with a size and no data) at limit 0, and every
+        // later bufferSubData write into it - the client-array upload does exactly that
+        // pair on every draw - overflowed, because the grow check in bufferSubDataImpl
+        // measures capacity while put() honours the limit.
+        shadow.position(0);
+        shadow.limit(shadow.capacity());
+        rec.shadow = shadow;
+        syncBufferToSink(rec);
+    }
+
+    private void syncBufferToSink(DirectGlRecords.Buffer rec) {
+        if (this.shell.sink() == null || rec.shadow == null) {
+            return;
+        }
+        if (!rec.sinkCreated) {
+            rec.sinkId = this.shell.sink().bufferOps().createBuffer(rec.shadow.capacity(), 0);
+            rec.sinkCreated = true;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        view.position(0);
+        this.shell.sink().bufferOps().writeBuffer(rec.sinkId, 0L, MemorySegment.ofBuffer(view));
+    }
+
+    private void bufferSubDataImpl(DirectGlRecords.Buffer rec, long offset, ByteBuffer data) {
+        if (rec == null || data == null) {
+            return;
+        }
+        if (rec.shadow == null) {
+            bufferDataImpl(rec, null, offset + data.remaining(), 0x88E4);
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        if (offset + data.remaining() > view.capacity()) {
+            // Grow: GL would error; the converter grows the shadow and the sink buffer instead,
+            // which keeps a sloppy mod rendering rather than corrupting memory.
+            ByteBuffer grown = ByteBuffer.allocateDirect((int) (offset + data.remaining()))
+                    .order(ByteOrder.nativeOrder());
+            ByteBuffer old = rec.shadow.duplicate();
+            old.position(0);
+            grown.put(old);
+            rec.shadow = grown;
+            rec.sinkCreated = false;
+            view = grown.duplicate();
+        }
+        view.position((int) offset);
+        view.put(data.duplicate());
+        if (this.shell.sink() != null) {
+            if (!rec.sinkCreated) {
+                syncBufferToSink(rec);
+            } else {
+                ByteBuffer slice = rec.shadow.duplicate();
+                slice.position((int) offset);
+                slice.limit((int) offset + data.remaining());
+                this.shell.sink().bufferOps().writeBuffer(rec.sinkId, offset,
+                        MemorySegment.ofBuffer(slice.slice()));
+            }
+        }
+    }
+
+    public void bufferData(int target, long size, int usage) {
+        bufferDataImpl(boundBuffer(target), null, size, usage);
+    }
+
+    public void bufferData(int target, ByteBuffer data, int usage) {
+        bufferDataImpl(boundBuffer(target), data, data == null ? 0 : data.remaining(), usage);
+    }
+
+    public void bufferData(int target, FloatBuffer data, int usage) {
+        bufferData(target, bufferOf(data), usage);
+    }
+
+    public void bufferData(int target, ShortBuffer data, int usage) {
+        bufferData(target, bufferOf(data), usage);
+    }
+
+    public void bufferData(int target, IntBuffer data, int usage) {
+        bufferData(target, bufferOf(data), usage);
+    }
+
+    public void bufferData(int target, DoubleBuffer data, int usage) {
+        bufferData(target, bufferOf(data), usage);
+    }
+
+    public void bufferData(int target, int[] data, int usage) {
+        bufferData(target, bufferOf(IntBuffer.wrap(data)), usage);
+    }
+
+    public void bufferData(int target, float[] data, int usage) {
+        bufferData(target, bufferOf(FloatBuffer.wrap(data)), usage);
+    }
+
+    public void namedBufferData(int buffer, ByteBuffer data, int usage) {
+        bufferDataImpl(this.buffers.get(buffer), data, data == null ? 0 : data.remaining(), usage);
+    }
+
+    public void namedBufferData(int buffer, FloatBuffer data, int usage) {
+        namedBufferData(buffer, bufferOf(data), usage);
+    }
+
+    public void namedBufferData(int buffer, long size, int usage) {
+        bufferDataImpl(this.buffers.get(buffer), null, size, usage);
+    }
+
+    public void bufferSubData(int target, long offset, ByteBuffer data) {
+        bufferSubDataImpl(boundBuffer(target), offset, data);
+    }
+
+    public void bufferSubData(int target, long offset, ShortBuffer data) {
+        bufferSubDataImpl(boundBuffer(target), offset, bufferOf(data));
+    }
+
+    public void bufferSubData(int target, long offset, IntBuffer data) {
+        bufferSubDataImpl(boundBuffer(target), offset, bufferOf(data));
+    }
+
+    public void bufferSubData(int target, long offset, FloatBuffer data) {
+        bufferSubDataImpl(boundBuffer(target), offset, bufferOf(data));
+    }
+
+    public void bufferSubData(int target, long offset, DoubleBuffer data) {
+        bufferSubDataImpl(boundBuffer(target), offset, bufferOf(data));
+    }
+
+    public void namedBufferSubData(int buffer, long offset, ByteBuffer data) {
+        bufferSubDataImpl(this.buffers.get(buffer), offset, data);
+    }
+
+    public void bufferStorage(int target, ByteBuffer data, int flags) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        bufferDataImpl(rec, data, data == null ? 0 : data.remaining(), 0x88E4);
+        if (rec != null) {
+            rec.immutable = true;
+        }
+    }
+
+    public void bufferStorage(int target, long size, int flags) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        bufferDataImpl(rec, null, size, 0x88E4);
+        if (rec != null) {
+            rec.immutable = true;
+        }
+    }
+
+    public ByteBuffer mapBuffer(int target, int access) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec == null || rec.shadow == null) {
+            return null;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        view.position(0);
+        // duplicate() resets the byte order to BIG_ENDIAN on current JDKs; a mapped view must
+        // hand the caller the shadow's (native) order or typed writes land byte-swapped.
+        view.order(rec.shadow.order());
+        return view;
+    }
+
+    public ByteBuffer mapBuffer(int target, int access, long length, ByteBuffer old_buffer) {
+        return mapBuffer(target, access);
+    }
+
+    public ByteBuffer mapBufferRange(int target, long offset, long length, int access) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec == null || rec.shadow == null) {
+            return null;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        if (offset + length > view.capacity()) {
+            return null;
+        }
+        view.position((int) offset);
+        view.limit((int) (offset + length));
+        ByteBuffer slice = view.slice();
+        slice.order(rec.shadow.order());
+        return slice;
+    }
+
+    public long mapBufferRangeAddress(int target, long offset, long length, int access) {
+        ByteBuffer mapped = mapBufferRange(target, offset, length, access);
+        if (mapped == null) {
+            return 0L;
+        }
+        return MemorySegment.ofBuffer(mapped).address();
+    }
+
+    public boolean unmapBuffer(int target) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec == null) {
+            return false;
+        }
+        // The shadow is the mapped memory itself, so unmapping is the flush to the sink.
+        if (rec.sinkCreated && this.shell.sink() != null && rec.shadow != null) {
+            ByteBuffer view = rec.shadow.duplicate();
+            view.position(0);
+            this.shell.sink().bufferOps().writeBuffer(rec.sinkId, 0L, MemorySegment.ofBuffer(view));
+        } else {
+            syncBufferToSink(rec);
+        }
+        return true;
+    }
+
+    public void flushMappedBufferRange(int target, long offset, long length) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec == null || this.shell.sink() == null || !rec.sinkCreated || rec.shadow == null) {
+            return;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        view.position((int) offset);
+        view.limit((int) Math.min(view.capacity(), offset + length));
+        this.shell.sink().bufferOps().writeBuffer(rec.sinkId, offset, MemorySegment.ofBuffer(view.slice()));
+    }
+
+    public void getBufferSubData(int target, long offset, ByteBuffer data) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec == null || rec.shadow == null || data == null) {
+            return;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        view.position((int) Math.min(offset, view.capacity()));
+        view.limit((int) Math.min(view.capacity(), offset + data.remaining()));
+        data.put(view.slice());
+    }
+
+    public void getBufferSubData(int target, long offset, ShortBuffer data) {
+        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 2).order(ByteOrder.nativeOrder());
+        getBufferSubData(target, offset, bytes);
+        bytes.flip();
+        data.put(bytes.asShortBuffer());
+    }
+
+    public void getBufferSubData(int target, long offset, IntBuffer data) {
+        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 4).order(ByteOrder.nativeOrder());
+        getBufferSubData(target, offset, bytes);
+        bytes.flip();
+        data.put(bytes.asIntBuffer());
+    }
+
+    public void getBufferSubData(int target, long offset, FloatBuffer data) {
+        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 4).order(ByteOrder.nativeOrder());
+        getBufferSubData(target, offset, bytes);
+        bytes.flip();
+        data.put(bytes.asFloatBuffer());
+    }
+
+    public void getBufferSubData(int target, long offset, DoubleBuffer data) {
+        ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 8).order(ByteOrder.nativeOrder());
+        getBufferSubData(target, offset, bytes);
+        bytes.flip();
+        data.put(bytes.asDoubleBuffer());
+    }
+
+    public int getBufferParameteri(int target, int pname) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec == null) {
+            return 0;
+        }
+        return switch (pname) {
+            case GL_BUFFER_SIZE -> rec.shadow == null ? 0 : rec.shadow.capacity();
+            case GL_BUFFER_USAGE -> rec.usage;
+            default -> 0;
+        };
+    }
+
+    public void copyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset,
+                                  long size) {
+        DirectGlRecords.Buffer src = boundBuffer(readTarget);
+        DirectGlRecords.Buffer dst = boundBuffer(writeTarget);
+        if (src == null || dst == null || src.shadow == null) {
+            return;
+        }
+        ByteBuffer view = src.shadow.duplicate();
+        view.position((int) readOffset);
+        view.limit((int) Math.min(view.capacity(), readOffset + size));
+        bufferSubDataImpl(dst, writeOffset, view.slice());
+    }
+
+    public void clearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec != null && rec.shadow != null) {
+            ByteBuffer view = rec.shadow.duplicate();
+            while (view.hasRemaining()) {
+                view.put((byte) 0);
+            }
+            syncBufferToSink(rec);
+        }
+    }
+
+    public void clearBufferSubData(int target, int internalFormat, long offset, long size, int format,
+                                   int type, ByteBuffer data) {
+        DirectGlRecords.Buffer rec = boundBuffer(target);
+        if (rec != null && rec.shadow != null) {
+            ByteBuffer view = rec.shadow.duplicate();
+            view.position((int) Math.min(offset, view.capacity()));
+            view.limit((int) Math.min(view.capacity(), offset + size));
+            while (view.hasRemaining()) {
+                view.put((byte) 0);
+            }
+            if (rec.sinkCreated && this.shell.sink() != null) {
+                ByteBuffer slice = rec.shadow.duplicate();
+                slice.position((int) offset);
+                slice.limit((int) Math.min(slice.capacity(), offset + size));
+                this.shell.sink().bufferOps().writeBuffer(rec.sinkId, offset,
+                        MemorySegment.ofBuffer(slice.slice()));
+            }
+        }
+    }
+
+    // -- client texture staging (from DirectGlExecutor) --------------------------------
+
+    public void abandonTextureStaging(TextureStaging staging) {
+            recycleClientStaging(claimStaging(staging).buffer);
+        }
+
+    public TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) {
+            final int size = Math.multiplyExact(Math.multiplyExact(width, height), 4);
+            ByteBuffer buffer = null;
+            for (int i = 0; i < clientStagingCache.length; i++) {
+                final ByteBuffer cached = clientStagingCache[i];
+                if (cached != null && cached.capacity() == size) {
+                    clientStagingCache[i] = null;
+                    buffer = cached;
+                    break;
+                }
+            }
+            if (buffer == null) buffer = MemoryUtilities.memAlloc(size);
+            buffer.clear();
+            return new ClientTextureStaging(this, buffer, level, x, y, width, height);
+        }
+
+    public boolean commitTextureStaging(TextureStaging staging) {
+            final ClientTextureStaging client = claimStaging(staging);
+            final ByteBuffer upload = client.buffer;
+            try {
+                upload.clear();
+                texSubImage2D(GL11.GL_TEXTURE_2D, client.level, client.x, client.y, client.width, client.height, GL12.GL_BGRA, stagingBgraPixelType(), upload);
+            } finally {
+                recycleClientStaging(upload);
+            }
+            return true;
+        }
+
+    public void trimTextureStaging() {
+            for (int i = 0; i < clientStagingCache.length; i++) {
+                MemoryUtilities.memFree(clientStagingCache[i]);
+                clientStagingCache[i] = null;
+            }
+        }
+
+        private static final class ClientTextureStaging implements TextureStaging {
+            private final DirectGlResourceStore owner;
+            private final ByteBuffer buffer;
+            private final int level;
+            private final int x;
+            private final int y;
+            private final int width;
+            private final int height;
+            private boolean released;
+    
+            ClientTextureStaging(DirectGlResourceStore owner, ByteBuffer buffer, int level, int x, int y, int width, int height) {
+                this.owner = owner;
+                this.buffer = buffer;
+                this.level = level;
+                this.x = x;
+                this.y = y;
+                this.width = width;
+                this.height = height;
+            }
+    
+            @Override
+            public ByteBuffer buffer() {
+                return buffer;
+            }
+    
+            @Override
+            public boolean bgra() {
+                return true;
+            }
+    
+            @Override
+            public int level() {
+                return level;
+            }
+    
+            @Override
+            public String toString() {
+                return "client staging block level " + level + " at (" + x + ", " + y + ") " + width + "x" + height;
+            }
+        }
+
+       private ClientTextureStaging claimStaging(TextureStaging staging) {
+            if (!(staging instanceof ClientTextureStaging client)) {
+                throw new IllegalArgumentException("Texture staging block is not backed by client memory: " + staging);
+            }
+            if (client.owner != this) {
+                throw new IllegalArgumentException("Texture staging block belongs to another render backend: " + staging);
+            }
+            if (client.released) {
+                throw new IllegalStateException("Texture staging block was already released: " + staging);
+            }
+            client.released = true;
+            return client;
+        }
+
+       private void recycleClientStaging(ByteBuffer buffer) {
+            int victim = -1;
+            for (int i = 0; i < clientStagingCache.length; i++) {
+                final ByteBuffer cached = clientStagingCache[i];
+                if (cached == null) {
+                    clientStagingCache[i] = buffer;
+                    return;
+                }
+                if (cached.capacity() < buffer.capacity() && (victim < 0 || cached.capacity() < clientStagingCache[victim].capacity())) {
+                    victim = i;
+                }
+            }
+            if (victim < 0) {
+                MemoryUtilities.memFree(buffer);
+                return;
+            }
+            MemoryUtilities.memFree(clientStagingCache[victim]);
+            clientStagingCache[victim] = buffer;
+        }
+
+    protected int stagingBgraPixelType() {
+        return GL12.GL_UNSIGNED_INT_8_8_8_8_REV;
+    }
+}

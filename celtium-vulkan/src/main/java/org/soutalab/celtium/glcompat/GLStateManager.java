@@ -19,7 +19,6 @@ import org.soutalab.celtium.glcompat.hooks.BatchStateGuard;
 import org.soutalab.celtium.glcompat.backend.DirectGlExecutor;
 import org.soutalab.celtium.glcompat.backend.GLDebugMessageListener;
 import org.soutalab.celtium.glcompat.backend.DirectGlExecutor;
-import org.soutalab.celtium.glcompat.backend.VSyncMode;
 import org.soutalab.celtium.glcompat.debug.GLSMPerfDebug;
 import org.soutalab.celtium.glcompat.debug.GpuCheckpointTracker;
 import org.soutalab.celtium.glcompat.ffp.ShaderManager;
@@ -2136,61 +2135,15 @@ public class GLStateManager {
     }
 
     /**
-     * Presents the frame and optionally processes window events.
-     *
-     * <p>The present call is timed and reported as the frame's gate. The frame pacer uses that sample to tell whether
-     * the driver blocks on vblank, how much of the wait still happens inside the swap call, and where the next frame
-     * should start. Event processing stays outside the timed region because it is not presentation work.
+     * Presents the frame. The window is the frame layer's own SDL3 GL-less window, which the
+     * converter never pumps, so presentation is the swap alone; the seat is a no-op from a
+     * worker thread.
      */
     public static void updateDisplay(boolean processMessages) {
         if (Thread.currentThread() != MainThread) {
-            EXECUTOR.updateDisplayFromWorkerThread(processMessages);
             return;
         }
-        if (processMessages) {
-            EXECUTOR.pumpDisplayMessages();
-        }
-        if (!EXECUTOR.wantsDisplayUpdateGateTiming()) {
-            EXECUTOR.handleSwapBuffers();
-            return;
-        }
-        final long start = System.nanoTime();
         EXECUTOR.handleSwapBuffers();
-        final long end = System.nanoTime();
-        EXECUTOR.recordGate(end - start, end);
-        GLSMFramebuffer.armFirstClear();
-    }
-
-    public static void setVSyncEnabled(boolean enabled) {
-        EXECUTOR.setVSyncEnabled(enabled);
-    }
-
-    public static void setVSyncMode(VSyncMode mode) {
-        EXECUTOR.setVSyncMode(mode);
-    }
-
-    public static void setVSyncPreference(VSyncMode mode) {
-        EXECUTOR.setVSyncPreference(mode);
-    }
-
-    public static boolean supportsVSyncMode(VSyncMode mode) {
-        return EXECUTOR.supportsVSyncMode(mode);
-    }
-
-    public static VSyncMode preferredTearFreeMode() {
-        return EXECUTOR.preferredTearFreeMode();
-    }
-
-    public static VSyncMode getEffectiveVSyncMode() {
-        return EXECUTOR.getEffectiveVSyncMode();
-    }
-
-    public static long refreshPeriodNanos() {
-        return EXECUTOR.refreshPeriodNanos();
-    }
-
-    public static void pumpDisplayMessages() {
-        EXECUTOR.pumpDisplayMessages();
     }
 
     public static void glNewList(int list, int mode) { GLSMDraws.glNewList(list, mode); }

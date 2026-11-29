@@ -127,7 +127,7 @@ import org.soutalab.celtium.vulkan.hal.VulkanDynamicRendering;
  * <p>
  * Render-thread only, like everything it touches.
  */
-public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSinkExtensions {
+public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     /** The converter's uniform-block convention: set 0, binding 0, one block per program. */
     static final int UNIFORM_SET = 0;
@@ -547,7 +547,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSin
                     AttribDesc attrib = program.attribs[i];
                     attributes.get(i).location(attrib.location()).binding(0)
                             .format(attrib.vkFormat()).offset(offset);
-                    offset += attrib.byteSize();
+                    offset += attribByteSize(attrib.vkFormat());
                 }
             }
             VkPipelineVertexInputStateCreateInfo vertexInput = VkPipelineVertexInputStateCreateInfo
@@ -747,40 +747,35 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSin
         return this.descriptorPools.get(this.descriptorPools.size() - 1);
     }
 
-    // -- DirectGlSinkExtensions -------------------------------------------------
+    // -- extended fixed state ---------------------------------------------------
 
     @Override
     public void setExtendedFixedState(ExtendedFixedState state) {
         this.extendedState = state == null ? ExtendedFixedState.DEFAULT : state;
     }
 
-    @Override
-    public void registerProgramAttribs(long programHandle, AttribDesc[] attribs) {
-        ProgramRec rec = this.programs.get(programHandle);
-        if (rec != null) {
-            rec.attribs = attribs == null ? new AttribDesc[0] : attribs.clone();
-            long hash = 0x9E3779B97F4A7C15L;
-            for (AttribDesc attrib : rec.attribs) {
-                hash = (hash ^ attrib.location()) * 0xBF58476D1CE4E5B9L;
-                hash = (hash ^ attrib.vkFormat()) * 0x94D049BB133111EBL;
-            }
-            rec.vertexLayoutHash = hash;
-        }
-    }
-
-    @Override
-    public void registerProgramResources(long programHandle, int samplerCount, int fragmentOutputs) {
-        ProgramRec rec = this.programs.get(programHandle);
-        if (rec != null) {
-            rec.samplerCount = samplerCount;
-            rec.fragmentOutputs = fragmentOutputs;
-        }
-    }
-
-    @Override
-    public void setProgramSamplerTextures(long programHandle, long[] textures) {
-        ProgramRec rec = this.programs.get(programHandle);
-        if (rec != null && textures.length == rec.samplerCount) rec.samplerTextures = textures;
+    /** The byte size of one attribute, from its Vulkan format's component shape. */
+    private static int attribByteSize(int vkFormat) {
+        return switch (vkFormat) {
+            case VK10.VK_FORMAT_R32_SFLOAT -> 4;
+            case VK10.VK_FORMAT_R32G32_SFLOAT -> 8;
+            case VK10.VK_FORMAT_R32G32B32_SFLOAT -> 12;
+            case VK10.VK_FORMAT_R32G32B32A32_SFLOAT -> 16;
+            case VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                 VK10.VK_FORMAT_R8G8B8A8_SNORM,
+                 VK10.VK_FORMAT_R8G8B8A8_UINT,
+                 VK10.VK_FORMAT_R8G8B8A8_SINT -> 4;
+            case VK10.VK_FORMAT_R16G16_SFLOAT -> 4;
+            case VK10.VK_FORMAT_R16G16B16A16_SFLOAT -> 8;
+            case VK10.VK_FORMAT_R32_UINT, VK10.VK_FORMAT_R32_SINT -> 4;
+            case VK10.VK_FORMAT_R32G32_UINT,
+                 VK10.VK_FORMAT_R32G32_SINT -> 8;
+            case VK10.VK_FORMAT_R32G32B32_UINT,
+                 VK10.VK_FORMAT_R32G32B32_SINT -> 12;
+            case VK10.VK_FORMAT_R32G32B32A32_UINT,
+                 VK10.VK_FORMAT_R32G32B32A32_SINT -> 16;
+            default -> 16;
+        };
     }
 
     private void stageUniforms(long programHandle, MemorySegment values) {
@@ -1383,6 +1378,35 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSin
         @Override
         public void uploadUniforms(long programHandle, MemorySegment values) {
             stageUniforms(programHandle, values);
+        }
+
+        @Override
+        public void registerProgramAttribs(long programHandle, AttribDesc[] attribs) {
+            ProgramRec rec = VulkanDirectGlSink.this.programs.get(programHandle);
+            if (rec != null) {
+                rec.attribs = attribs == null ? new AttribDesc[0] : attribs.clone();
+                long hash = 0x9E3779B97F4A7C15L;
+                for (AttribDesc attrib : rec.attribs) {
+                    hash = (hash ^ attrib.location()) * 0xBF58476D1CE4E5B9L;
+                    hash = (hash ^ attrib.vkFormat()) * 0x94D049BB133111EBL;
+                }
+                rec.vertexLayoutHash = hash;
+            }
+        }
+
+        @Override
+        public void registerProgramResources(long programHandle, int samplerCount, int fragmentOutputs) {
+            ProgramRec rec = VulkanDirectGlSink.this.programs.get(programHandle);
+            if (rec != null) {
+                rec.samplerCount = samplerCount;
+                rec.fragmentOutputs = fragmentOutputs;
+            }
+        }
+
+        @Override
+        public void setProgramSamplerTextures(long programHandle, long[] textures) {
+            ProgramRec rec = VulkanDirectGlSink.this.programs.get(programHandle);
+            if (rec != null && textures.length == rec.samplerCount) rec.samplerTextures = textures;
         }
 
         @Override

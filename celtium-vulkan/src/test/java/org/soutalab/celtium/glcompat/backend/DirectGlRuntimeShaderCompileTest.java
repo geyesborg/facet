@@ -18,15 +18,15 @@ class DirectGlRuntimeShaderCompileTest {
     @Test
     void compileRaisesTheStatusAnswerAndNewSourceLowersItAgain() {
         DirectGlRuntime runtime = new DirectGlRuntime();
-        int shader = runtime.createShader(GL_VERTEX_SHADER);
-        runtime.shaderSource(shader, "void main() { }");
-        assertEquals(0, runtime.getShaderi(shader, DirectGlRuntime.GL_COMPILE_STATUS),
+        int shader = runtime.programStore.createShader(GL_VERTEX_SHADER);
+        runtime.programStore.shaderSource(shader, "void main() { }");
+        assertEquals(0, runtime.programStore.getShaderi(shader, DirectGlRuntime.GL_COMPILE_STATUS),
                 "a sourced shader that was never compiled answers 0");
-        runtime.compileShader(shader);
-        assertEquals(1, runtime.getShaderi(shader, DirectGlRuntime.GL_COMPILE_STATUS),
+        runtime.programStore.compileShader(shader);
+        assertEquals(1, runtime.programStore.getShaderi(shader, DirectGlRuntime.GL_COMPILE_STATUS),
                 "after compilation the status query answers 1");
-        runtime.shaderSource(shader, "void main() { }");
-        assertEquals(0, runtime.getShaderi(shader, DirectGlRuntime.GL_COMPILE_STATUS),
+        runtime.programStore.shaderSource(shader, "void main() { }");
+        assertEquals(0, runtime.programStore.getShaderi(shader, DirectGlRuntime.GL_COMPILE_STATUS),
                 "replacing the source lowers the flag until the next compile");
     }
 }

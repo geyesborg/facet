@@ -1,0 +1,539 @@
+package org.soutalab.celtium.glcompat.backend;
+
+import static org.soutalab.celtium.glcompat.backend.DirectGlRefusalCensus.Reason.*;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.DoubleBuffer;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.nio.ShortBuffer;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import org.joml.Matrix4f;
+import org.soutalab.celtium.core.glcompat.ComputeProgramHandle;
+import org.soutalab.celtium.core.glcompat.DirectGlDrawState;
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink;
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink.BlitRegion;
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink.ClearSpec;
+import org.soutalab.celtium.core.glcompat.DrawCommand;
+import org.soutalab.celtium.core.glcompat.IndexSpan;
+import org.soutalab.celtium.core.glcompat.PrimitiveTopology;
+import org.soutalab.celtium.core.glcompat.VertexBindingSpan;
+import org.soutalab.celtium.core.state.LightStateRegister;
+import org.soutalab.celtium.core.state.RenderStateKey;
+import org.soutalab.celtium.glcompat.GLSMMatrices;
+import org.soutalab.celtium.vulkan.FramebufferBindings;
+import static org.soutalab.celtium.glcompat.backend.DirectGlRuntime.*;
+
+/**
+ * The fixed-function state domain of the direct-GL converter: the register-sync contract
+ * exchange, the fixed-function setters, the generic state queries and the sync objects.
+ * Extracted from DirectGlRuntime (split stage 4); the draw assembly and the framebuffer
+ * domain read the tracked values through the shell's reference to this tracker.
+ */
+final class DirectGlStateTracker {
+
+    private final DirectGlRuntime shell;
+
+    final Set<Integer> enabledCaps = new HashSet<>();
+    final Map<Integer, Set<Integer>> enabledCapsIndexed = new HashMap<>();
+    int blendSrcRgb = 1, blendDstRgb = 0, blendSrcAlpha = 1, blendDstAlpha = 0; // GL_ONE, GL_ZERO
+    int blendEquationRgb = 0x8006, blendEquationAlpha = 0x8006; // GL_FUNC_ADD
+    final float[] blendColor = {0f, 0f, 0f, 0f};
+    int depthFunc = 0x0201; // GL_LESS
+    boolean depthMask = true;
+    final boolean[] colorMask = {true, true, true, true};
+    int cullFaceMode = 0x0405; // GL_BACK
+    int frontFaceMode = 0x0901; // GL_CCW
+    int polygonMode = 0x1B02; // GL_FILL
+    float polygonOffsetFactor, polygonOffsetUnits;
+    int stencilFunc = 0x0207, stencilRef, stencilFuncMask = 0xFFFFFFFF; // GL_ALWAYS
+    int stencilWriteMask = 0xFFFFFFFF;
+    int stencilFail = 0x1E00, stencilDepthFail = 0x1E00, stencilPass = 0x1E00; // GL_KEEP
+    final int[] viewport = {0, 0, 0, 0};
+    final int[] scissor = {0, 0, 0, 0};
+    final double[] depthRange = {0.0, 1.0};
+    final float[] clearColor = {0f, 0f, 0f, 0f};
+    double clearDepth = 1.0;
+    int clearStencil;
+    float lineWidth = 1.0f;
+    float pointSize = 1.0f;
+    int logicOp = 0x1503; // GL_COPY
+    final Map<Integer, Integer> pixelStore = new HashMap<>();
+    long nextSync = 1L;
+    long lastPushedExtendedHash = Long.MIN_VALUE;
+
+    DirectGlStateTracker(DirectGlRuntime shell) {
+        this.shell = shell;
+    }
+
+    // -- register sync (the interface-3 contract exchange) ----------------------
+
+    /** Register -> converter: the excursion starts from Lane 2's truth. */
+    public void syncFromRegister(LightStateRegister register) {
+        RenderStateKey key = register.key();
+        setCap(GL_BLEND, key.blendEnabled());
+        setCap(GL_DEPTH_TEST, key.depthTestEnabled());
+        this.depthMask = key.depthWriteEnabled();
+        setCap(GL_STENCIL_TEST, key.stencilTestEnabled());
+        setCap(GL_SCISSOR_TEST, key.scissorTestEnabled());
+        setCap(GL_COLOR_LOGIC_OP, key.logicOpEnabled());
+        setCap(GL_CULL_FACE, key.cullMode() != RenderStateKey.CULL_OFF);
+        this.cullFaceMode = switch (key.cullMode()) {
+            case RenderStateKey.CULL_FRONT -> 0x0404;
+            case RenderStateKey.CULL_FRONT_AND_BACK -> 0x0408;
+            default -> 0x0405;
+        };
+        this.polygonMode = switch (key.polygonMode()) {
+            case RenderStateKey.POLYGON_LINE -> 0x1B01;
+            case RenderStateKey.POLYGON_POINT -> 0x1B00;
+            default -> 0x1B02;
+        };
+        int mask = key.colorWriteMask();
+        for (int i = 0; i < 4; i++) {
+            this.colorMask[i] = (mask & (1 << i)) != 0;
+        }
+        this.shell.resourceStore.activeTextureUnit = key.activeTextureUnit();
+        int bound = register.boundTextureId();
+        if (bound != 0) {
+            this.shell.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D), bound);
+        }
+        float[] matrix = new float[16];
+        register.currentMatrix(matrix);
+        GLSMMatrices.setModelViewMatrix(new Matrix4f().set(matrix));
+    }
+
+    /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
+    public void syncToRegister(LightStateRegister register) {
+        register.setKey(stateKey());
+        register.setActiveProgramId(this.shell.programStore.currentProgram);
+        Integer bound = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D));
+        register.setBoundTextureId(bound == null ? 0 : bound);
+        float[] matrix = new float[16];
+        GLSMMatrices.getModelViewMatrix().get(matrix);
+        register.setCurrentMatrix(matrix);
+    }
+
+    private void setCap(int cap, boolean enabled) {
+        if (enabled) {
+            this.enabledCaps.add(cap);
+        } else {
+            this.enabledCaps.remove(cap);
+        }
+    }
+
+    /** The packed half of the draw state, from the tracked fixed-function values. */
+    RenderStateKey stateKey() {
+        int mask = 0;
+        for (int i = 0; i < 4; i++) {
+            if (this.colorMask[i]) {
+                mask |= 1 << i;
+            }
+        }
+        int cull = !this.enabledCaps.contains(GL_CULL_FACE) ? RenderStateKey.CULL_OFF
+                : switch (this.cullFaceMode) {
+                    case 0x0404 -> RenderStateKey.CULL_FRONT;
+                    case 0x0408 -> RenderStateKey.CULL_FRONT_AND_BACK;
+                    default -> RenderStateKey.CULL_BACK;
+                };
+        int polygon = switch (this.polygonMode) {
+            case 0x1B01 -> RenderStateKey.POLYGON_LINE;
+            case 0x1B00 -> RenderStateKey.POLYGON_POINT;
+            default -> RenderStateKey.POLYGON_FILL;
+        };
+        return RenderStateKey.builder()
+                .blendEnabled(this.enabledCaps.contains(GL_BLEND))
+                .depthTestEnabled(this.enabledCaps.contains(GL_DEPTH_TEST))
+                .depthWriteEnabled(this.depthMask)
+                .stencilTestEnabled(this.enabledCaps.contains(GL_STENCIL_TEST))
+                .scissorTestEnabled(this.enabledCaps.contains(GL_SCISSOR_TEST))
+                .logicOpEnabled(this.enabledCaps.contains(GL_COLOR_LOGIC_OP))
+                .cullMode(cull)
+                .polygonMode(polygon)
+                .colorWriteMask(mask)
+                .activeTextureUnit(this.shell.resourceStore.activeTextureUnit)
+                .build();
+    }
+
+    /** Pushes the extended fixed state to the sink when it (or the dynamic rects) changed. */
+    void pushExtendedState() {
+        if (this.shell.sink() == null) {
+            return;
+        }
+        DirectGlVulkanSink.ExtendedFixedState state = DirectGlVulkanSink.ExtendedFixedState.of(
+                blendFactor(this.blendSrcRgb), blendFactor(this.blendDstRgb),
+                blendFactor(this.blendSrcAlpha), blendFactor(this.blendDstAlpha),
+                blendOp(this.blendEquationRgb), blendOp(this.blendEquationAlpha),
+                this.blendColor[0], this.blendColor[1], this.blendColor[2], this.blendColor[3],
+                compareOp(this.depthFunc), logicOpVk(this.logicOp),
+                compareOp(this.stencilFunc), this.stencilRef, this.stencilFuncMask, this.stencilWriteMask,
+                stencilOp(this.stencilFail), stencilOp(this.stencilDepthFail), stencilOp(this.stencilPass),
+                this.frontFaceMode == 0x0901, this.polygonOffsetFactor, this.polygonOffsetUnits,
+                this.viewport[0], this.viewport[1], this.viewport[2], this.viewport[3],
+                this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3],
+                this.lineWidth);
+        long signature = state.hash()
+                ^ ((long) this.viewport[2] << 40) ^ ((long) this.viewport[3] << 24)
+                ^ ((long) this.scissor[2] << 12) ^ Float.floatToIntBits(this.lineWidth);
+        if (signature != this.lastPushedExtendedHash) {
+            this.lastPushedExtendedHash = signature;
+            this.shell.sink().setExtendedFixedState(state);
+        }
+    }
+
+    // GL -> Vulkan enum translations.
+    static int blendFactor(int gl) {
+        return switch (gl) {
+            case 0 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ZERO;
+            case 1 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
+            case 0x0300 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_COLOR;
+            case 0x0301 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+            case 0x0302 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA;
+            case 0x0303 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            case 0x0304 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_DST_ALPHA;
+            case 0x0305 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+            case 0x0306 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_DST_COLOR;
+            case 0x0307 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+            case 0x0308 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+            case 0x8001 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_COLOR;
+            case 0x8002 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+            case 0x8003 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA;
+            case 0x8004 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+            default -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
+        };
+    }
+
+    static int blendOp(int gl) {
+        return switch (gl) {
+            case 0x800A -> org.lwjgl.vulkan.VK10.VK_BLEND_OP_SUBTRACT;
+            case 0x800B -> org.lwjgl.vulkan.VK10.VK_BLEND_OP_REVERSE_SUBTRACT;
+            case 0x8007 -> org.lwjgl.vulkan.VK10.VK_BLEND_OP_MIN;
+            case 0x8008 -> org.lwjgl.vulkan.VK10.VK_BLEND_OP_MAX;
+            default -> org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
+        };
+    }
+
+    static int compareOp(int gl) {
+        return switch (gl) {
+            case 0x0200 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_NEVER;
+            case 0x0201 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_LESS;
+            case 0x0202 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_EQUAL;
+            case 0x0203 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_LESS_OR_EQUAL;
+            case 0x0204 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_GREATER;
+            case 0x0205 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_NOT_EQUAL;
+            case 0x0206 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_GREATER_OR_EQUAL;
+            case 0x0207 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS;
+            default -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_LESS_OR_EQUAL;
+        };
+    }
+
+    static int stencilOp(int gl) {
+        return switch (gl) {
+            case 0 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_ZERO;
+            case 0x1E01 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_REPLACE;
+            case 0x1E02 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+            case 0x1E03 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+            case 0x1E04 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_INVERT;
+            case 0x8507 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_INCREMENT_AND_WRAP;
+            case 0x8508 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_DECREMENT_AND_WRAP;
+            default -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_KEEP;
+        };
+    }
+
+    static int logicOpVk(int gl) {
+        return switch (gl) {
+            case 0x1500 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_CLEAR;
+            case 0x1501 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_AND;
+            case 0x1502 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_AND_REVERSE;
+            case 0x1504 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_AND_INVERTED;
+            case 0x1505 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_NO_OP;
+            case 0x1506 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_XOR;
+            case 0x1507 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_OR;
+            case 0x1508 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_NOR;
+            case 0x1509 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_EQUIVALENT;
+            case 0x150A -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_INVERT;
+            case 0x150B -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_OR_REVERSE;
+            case 0x150C -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_COPY_INVERTED;
+            case 0x150D -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_OR_INVERTED;
+            case 0x150E -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_NAND;
+            case 0x150F -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_SET;
+            default -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_COPY;
+        };
+    }
+
+    static long textureKey(int unit, int target) {
+        return ((long) unit << 32) | (target & 0xFFFFFFFFL);
+    }
+
+    // -- fixed-function state setters ------------------------------------------------
+
+    public void enable(int cap) {
+        this.enabledCaps.add(cap);
+    }
+
+    public void disable(int cap) {
+        this.enabledCaps.remove(cap);
+    }
+
+    public void enablei(int cap, int index) {
+        this.enabledCapsIndexed.computeIfAbsent(cap, key -> new HashSet<>()).add(index);
+    }
+
+    public void disablei(int cap, int index) {
+        Set<Integer> set = this.enabledCapsIndexed.get(cap);
+        if (set != null) {
+            set.remove(index);
+        }
+    }
+
+    public boolean isEnabledIndexed(int cap, int index) {
+        Set<Integer> set = this.enabledCapsIndexed.get(cap);
+        return set != null && set.contains(index);
+    }
+
+    public void blendFunc(int sfactor, int dfactor) {
+        this.blendSrcRgb = sfactor;
+        this.blendDstRgb = dfactor;
+        this.blendSrcAlpha = sfactor;
+        this.blendDstAlpha = dfactor;
+    }
+
+    public void blendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        this.blendSrcRgb = srcRGB;
+        this.blendDstRgb = dstRGB;
+        this.blendSrcAlpha = srcAlpha;
+        this.blendDstAlpha = dstAlpha;
+    }
+
+    public void blendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        if (buf == 0) {
+            blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+        }
+    }
+
+    public void blendEquation(int mode) {
+        this.blendEquationRgb = mode;
+        this.blendEquationAlpha = mode;
+    }
+
+    public void blendEquationSeparate(int modeRGB, int modeAlpha) {
+        this.blendEquationRgb = modeRGB;
+        this.blendEquationAlpha = modeAlpha;
+    }
+
+    public void blendColor(float red, float green, float blue, float alpha) {
+        this.blendColor[0] = red;
+        this.blendColor[1] = green;
+        this.blendColor[2] = blue;
+        this.blendColor[3] = alpha;
+    }
+
+    public void depthFunc(int func) {
+        this.depthFunc = func;
+    }
+
+    public void depthMask(boolean flag) {
+        this.depthMask = flag;
+    }
+
+    public void colorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        this.colorMask[0] = red;
+        this.colorMask[1] = green;
+        this.colorMask[2] = blue;
+        this.colorMask[3] = alpha;
+    }
+
+    public void cullFace(int mode) {
+        this.cullFaceMode = mode;
+    }
+
+    public void frontFace(int mode) {
+        this.frontFaceMode = mode;
+    }
+
+    public void polygonMode(int face, int mode) {
+        this.polygonMode = mode;
+    }
+
+    public void polygonOffset(float factor, float units) {
+        this.polygonOffsetFactor = factor;
+        this.polygonOffsetUnits = units;
+    }
+
+    public void stencilFunc(int func, int ref, int mask) {
+        this.stencilFunc = func;
+        this.stencilRef = ref;
+        this.stencilFuncMask = mask;
+    }
+
+    public void stencilFuncSeparate(int face, int func, int ref, int mask) {
+        stencilFunc(func, ref, mask);
+    }
+
+    public void stencilOp(int sfail, int dpfail, int dppass) {
+        this.stencilFail = sfail;
+        this.stencilDepthFail = dpfail;
+        this.stencilPass = dppass;
+    }
+
+    public void stencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
+        stencilOp(sfail, dpfail, dppass);
+    }
+
+    public void stencilMask(int mask) {
+        this.stencilWriteMask = mask;
+    }
+
+    public void stencilMaskSeparate(int face, int mask) {
+        stencilMask(mask);
+    }
+
+    public void viewport(int x, int y, int width, int height) {
+        this.viewport[0] = x;
+        this.viewport[1] = y;
+        this.viewport[2] = width;
+        this.viewport[3] = height;
+    }
+
+    public void depthRange(double nearVal, double farVal) {
+        this.depthRange[0] = nearVal;
+        this.depthRange[1] = farVal;
+    }
+
+    public void scissor(int x, int y, int width, int height) {
+        this.scissor[0] = x;
+        this.scissor[1] = y;
+        this.scissor[2] = width;
+        this.scissor[3] = height;
+    }
+
+    public void clearColor(float red, float green, float blue, float alpha) {
+        this.clearColor[0] = red;
+        this.clearColor[1] = green;
+        this.clearColor[2] = blue;
+        this.clearColor[3] = alpha;
+    }
+
+    public void clearDepth(double depth) {
+        this.clearDepth = depth;
+    }
+
+    public void clearStencil(int s) {
+        this.clearStencil = s;
+    }
+
+    // -- generic state queries ---------------------------------------------------------
+
+    public int getInteger(int pname) {
+        return switch (pname) {
+            case GL_MAX_TEXTURE_SIZE -> 16384;
+            case GL_MAX_TEXTURE_IMAGE_UNITS -> 32;
+            case GL_MAX_VERTEX_ATTRIBS -> 16;
+            case 0x0D32 -> this.viewport[2]; // GL_MAX_VIEWPORT_DIMS handled by the buffer form
+            default -> 0;
+        };
+    }
+
+    public void getInteger(int pname, IntBuffer params) {
+        if (pname == GL_VIEWPORT) {
+            for (int i = 0; i < 4 && params.hasRemaining(); i++) {
+                params.put(params.position() + i, this.viewport[i]);
+            }
+            return;
+        }
+        if (params.hasRemaining()) {
+            params.put(params.position(), getInteger(pname));
+        }
+    }
+
+    public int getIntegerIndexed(int pname, int index) {
+        return getInteger(pname);
+    }
+
+    public long getInteger64Indexed(int pname, int index) {
+        return getInteger(pname);
+    }
+
+    public float getFloat(int pname) {
+        return 0.0f;
+    }
+
+    public void getFloat(int pname, FloatBuffer params) {
+        if (params.hasRemaining()) {
+            params.put(params.position(), getFloat(pname));
+        }
+    }
+
+    public boolean getBoolean(int pname) {
+        return this.enabledCaps.contains(pname);
+    }
+
+    public void getBoolean(int pname, ByteBuffer params) {
+        if (params.hasRemaining()) {
+            params.put(params.position(), (byte) (getBoolean(pname) ? 1 : 0));
+        }
+    }
+
+    public String getString(int pname) {
+        return switch (pname) {
+            case GL_VENDOR -> "Celtium";
+            case GL_RENDERER -> "Celtium Vulkan (direct-GL converter)";
+            case GL_VERSION -> "4.6 (Compatibility Profile) Mesa-compatible";
+            case GL_SHADING_LANGUAGE_VERSION -> "4.60";
+            case GL_EXTENSIONS -> "";
+            default -> "";
+        };
+    }
+
+    public String getStringi(int name, int index) {
+        return "";
+    }
+
+    public int getError() {
+        return GL_NO_ERROR;
+    }
+
+    // -- sync objects ---------------------------------------------------------------------
+
+    public long fenceSync(int condition, int flags) {
+        return this.nextSync++;
+    }
+
+    public int clientWaitSync(long sync, int flags, long timeout) {
+        // The converter's submissions are frame-ordered on one queue; a fence a mod waits on is
+        // reported signaled rather than stalling the render thread on a proxy object.
+        return GL_ALREADY_SIGNALED;
+    }
+
+    public void deleteSync(long sync) {
+    }
+
+    public void waitSync(long sync, int flags, long timeout) {
+    }
+
+    public void memoryBarrier(int barriers) {
+        // Ordering between converter draws is submission order on the frame's one command
+        // buffer; barriers with image/buffer targets GLSM expresses are recorded by the sink's
+        // own transitions.
+    }
+
+    public void lineWidth(float width) {
+        this.lineWidth = width;
+    }
+
+    public void pointSize(float size) {
+        this.pointSize = size;
+    }
+
+    public void logicOp(int opcode) {
+        this.logicOp = opcode;
+    }
+
+    public void pixelStorei(int pname, int param) {
+        this.pixelStore.put(pname, param);
+    }
+}

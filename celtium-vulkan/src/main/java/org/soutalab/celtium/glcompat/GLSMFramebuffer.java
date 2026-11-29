@@ -84,7 +84,6 @@ public final class GLSMFramebuffer {
             final long end = System.nanoTime();
             if (end > start) {
                 firstClearBlockNanos += end - start;
-                EXECUTOR.recordGate(end - start, end);
             }
         } else {
             EXECUTOR.clear(mask);

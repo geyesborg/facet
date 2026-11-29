@@ -30,7 +30,6 @@ import org.soutalab.celtium.core.glcompat.VertexBindingSpan;
 import org.soutalab.celtium.core.shader.SpirvModuleBundle;
 import org.soutalab.celtium.core.state.LightStateRegister;
 import org.soutalab.celtium.core.state.RenderStateKey;
-import org.soutalab.celtium.vulkan.DirectGlSinkExtensions;
 
 /**
  * Headless tests for the direct-GL converter's executor: object records, the fixed-function
@@ -69,8 +68,8 @@ final class DirectGlExecutorTest {
     private static final int GL_BLEND = 0x0BE2;
     private static final int GL_FRONT = 0x0404;
 
-    /** A recording fake implementing both the sink surface and the internal extensions. */
-    static final class FakeSink implements DirectGlVulkanSink, DirectGlSinkExtensions {
+    /** A recording fake implementing the sink surface. */
+    static final class FakeSink implements DirectGlVulkanSink {
         long nextTexture = 100;
         long nextBuffer = 200;
         long nextFramebuffer = 300;
@@ -206,6 +205,11 @@ final class DirectGlExecutorTest {
                 @Override
                 public void destroyProgram(long programHandle) {
                 }
+
+                @Override
+                public void registerProgramAttribs(long programHandle, AttribDesc[] attribs) {
+                    programAttribs.put(programHandle, attribs);
+                }
             };
         }
 
@@ -213,12 +217,6 @@ final class DirectGlExecutorTest {
         public void setExtendedFixedState(ExtendedFixedState state) {
             this.extendedStates.add(state);
         }
-
-        @Override
-        public void registerProgramAttribs(long programHandle, AttribDesc[] attribs) {
-            this.programAttribs.put(programHandle, attribs);
-        }
-
 
     }
 
@@ -491,19 +489,19 @@ final class DirectGlExecutorTest {
         var runtime = new DirectGlRuntime();
         FakeSink sink = new FakeSink();
         runtime.setSink(sink);
-        int program = runtime.createProgram();
-        int vertexId = runtime.createShader(GL_VERTEX_SHADER);
-        int fragmentId = runtime.createShader(GL_FRAGMENT_SHADER);
-        runtime.shaderSource(vertexId, vertex);
-        runtime.shaderSource(fragmentId, fragment);
-        runtime.attachShader(program, vertexId);
-        runtime.attachShader(program, fragmentId);
-        runtime.linkProgram(program);
-        runtime.useProgram(program);
-        runtime.uniform1f(runtime.getUniformLocation(program, "shift"), 2.5f);
-        runtime.uniform4f(runtime.getUniformLocation(program, "scale"), 5, 6, 7, 8);
-        var linked = runtime.programs.get(program);
-        runtime.flushUniforms(linked);
+        int program = runtime.programStore.createProgram();
+        int vertexId = runtime.programStore.createShader(GL_VERTEX_SHADER);
+        int fragmentId = runtime.programStore.createShader(GL_FRAGMENT_SHADER);
+        runtime.programStore.shaderSource(vertexId, vertex);
+        runtime.programStore.shaderSource(fragmentId, fragment);
+        runtime.programStore.attachShader(program, vertexId);
+        runtime.programStore.attachShader(program, fragmentId);
+        runtime.programStore.linkProgram(program);
+        runtime.programStore.useProgram(program);
+        runtime.programStore.uniform1f(runtime.programStore.getUniformLocation(program, "shift"), 2.5f);
+        runtime.programStore.uniform4f(runtime.programStore.getUniformLocation(program, "scale"), 5, 6, 7, 8);
+        var linked = runtime.programStore.programs.get(program);
+        runtime.programStore.flushUniforms(linked);
         ByteBuffer upload = sink.uniformUpdates.get(linked.sinkHandle);
         assertEquals(32, upload.capacity());
         assertEquals(2.5f, upload.getFloat(0));
