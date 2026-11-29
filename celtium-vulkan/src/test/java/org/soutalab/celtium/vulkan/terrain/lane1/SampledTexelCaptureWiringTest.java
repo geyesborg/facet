@@ -94,6 +94,36 @@ class SampledTexelCaptureWiringTest {
     }
 
     @Test
+    void captureVariantsSampleWithTheProductionCoordinates() {
+        // The axis variant must declare the same face-local UV input the production
+        // stage declares (location 5, written by the shared AXIS_VERTEX) and compose
+        // the atlas UV with the production expression, so the recorded texel and LOD
+        // are the ones production sampling would have produced. The original form
+        // never declared fragLocalUv and read fragColor.ba (tint blue + constant
+        // alpha) as the local UV, shifting every recorded sample.
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains(
+                "layout(location = 5) in vec2 fragLocalUv;"),
+                "the axis capture variant declares the face-local UV input");
+        String productionUv =
+                "vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCellsAcross, 1.0);";
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionUv),
+                "the production axis UV expression (pin baseline)");
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains(productionUv),
+                "the axis capture variant composes the UV exactly as production does");
+        assertFalse(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains("fragColor.ba"),
+                "no input's colour channels are substituted for the local UV");
+        // The recorded LOD is queried at the same coordinate the fetch used, in both
+        // variants: the composed uv on the axis stream, fragAtlasUv on the general one.
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains("textureQueryLod(atlas, uv)"),
+                "the axis LOD is queried at the fetched coordinate");
+        assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains("texture(atlas, fragAtlasUv)"),
+                "the general variant fetches at its declared composed UV");
+        assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains(
+                "textureQueryLod(atlas, fragAtlasUv)"),
+                "the general LOD is queried at the fetched coordinate");
+    }
+
+    @Test
     void captureVariantsCompileToSpirV() {
         assertTrue(ModShaderCompiler.available(),
                 "shaderc must be available in test runtime: " + ModShaderCompiler.unavailableReason());
