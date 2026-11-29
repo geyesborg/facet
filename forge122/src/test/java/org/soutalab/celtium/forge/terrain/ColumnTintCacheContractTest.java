@@ -152,7 +152,9 @@ class ColumnTintCacheContractTest {
         assertNotNull(root, "repository root");
         Path source = root.resolve("forge122/src/main/java/org/soutalab/celtium/forge");
         String hook = Files.readString(source.resolve("mixin/terrain/BlockColorsRegistrationMixin.java"));
-        assertTrue(hook.contains("@Inject(method = \"registerBlockColorHandler\", at = @At(\"RETURN\"))"));
+        assertTrue(hook.contains("@WrapMethod(method = \"registerBlockColorHandler\")"));
+        assertTrue(hook.contains("original.call(handler, blocks);"));
+        assertTrue(hook.indexOf("finally {") > hook.indexOf("original.call(handler, blocks);"));
         assertTrue(hook.contains("ForgeBlockFaceData.blockColorsRegistered();"));
 
         String scanner = Files.readString(source.resolve("terrain/ForgeSectionScanner.java"));

@@ -159,6 +159,7 @@ public class TextureAtlasMixin implements TextureMapExtension {
         // The body's own bind is TextureUtil.bindTexture, a package-private one-liner over
         // GlStateManager.bindTexture (decompiled original) - call the public form directly.
         GlStateManager.bindTexture(((TextureMap) (Object) this).getGlTextureId());
+        celtium$beginAnimationCount(true);
         for (TextureAtlasSprite sprite : this.listAnimatedSprites) {
             celtium$animTotal++;
             if (((SpriteExtension) sprite).celeritas$shouldUpdate()) {
@@ -174,6 +175,7 @@ public class TextureAtlasMixin implements TextureMapExtension {
         // the body. Left open, it would hold every later patch deferred until the staging ring
         // wrapped (R-125 audit, §7-1).
         celtium$closeAnimationUploads();
+        celtium$finishAnimationCount(true);
     }
 
     // ------------------------------------------------------------------
@@ -201,16 +203,33 @@ public class TextureAtlasMixin implements TextureMapExtension {
     private static final Set<String> celtium$animTickedNames = new LinkedHashSet<>();
 
     @Unique
+    private static boolean celtium$animCountGated;
+
+    @Unique
     private static final int CELTIUM_ANIM_TICK_WINDOW = 200;
 
     @Inject(method = "updateAnimations", at = @At("RETURN"))
     private void celtium$countAnimationTicks(CallbackInfo ci) {
-        boolean gated = FacetMod.options().performance.animateOnlyVisibleTextures;
-        if (!gated) {
-            int all = this.listAnimatedSprites.size();
-            celtium$animTotal += all;
-            celtium$animTicked += all;
+        if (FacetMod.options().performance.animateOnlyVisibleTextures) {
+            return;
         }
+        celtium$beginAnimationCount(false);
+        int all = this.listAnimatedSprites.size();
+        celtium$animTotal += all;
+        celtium$animTicked += all;
+        celtium$finishAnimationCount(false);
+    }
+
+    @Unique
+    private static void celtium$beginAnimationCount(boolean gated) {
+        if (celtium$animCountGated != gated) {
+            celtium$resetAnimationCount();
+            celtium$animCountGated = gated;
+        }
+    }
+
+    @Unique
+    private static void celtium$finishAnimationCount(boolean gated) {
         if (++celtium$animCalls % CELTIUM_ANIM_TICK_WINDOW == 0) {
             System.out.println("[Celtium] CELTIUM_ANIM_TICK calls=" + CELTIUM_ANIM_TICK_WINDOW
                     + " total=" + celtium$animTotal
