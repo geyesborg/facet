@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class PatchGroupsTest {
 
     @Test
-    void theTableHasElevenGroupsAndSeventyNineMembersWithNoDuplicates() {
+    void theTableHasElevenGroupsAndEightyMembersWithNoDuplicates() {
         assertEquals(11, PatchGroups.groups().size());
         int members = 0;
         Set<String> seen = new HashSet<>();
