@@ -102,7 +102,9 @@ native = '[Celtium] CELTIUM_NATIVE_DEVICE name="' + name + '" uuid=' + native_uu
 verify = ('[Celtium] CELTIUM_VERIFY via=shutdown celtium/device[passes=1] gpuStalled=false '
           'lossAggregate=[postAcceptDroppedGroups=0,orderingFlushFailures=0,orderingFlushDroppedBatches=0,'
           'stalledGeometryDrops=0,stalledGeometryDroppedBatches=0,unflushedTargetGroupsDropped=0,'
-          'windowFlushFailures=0,staleGroupRefusals=0,total=0] logLimitSuppressed=0\n')
+          'windowFlushFailures=0,staleGroupRefusals=0,total=0] logLimitSuppressed=0 '
+          'packSelected=OFF packState=OFF packActivations=0 packCompileFailures=0 packFrameFailures=0 '
+          'packRetries=0 packFailedTerminal=0 packFrames=0 finalSkipped=0 presentPack=0 presentNormal=0\n')
 (game / 'validation-console.log').write_text('' if scenario == 'missing_device' or reference else native + verify)
 (game / 'logs/latest.log').write_text('')
 status = 'UNCALIBRATED_PRESENTED_IMAGE' if scenario.startswith('uncalibrated') else 'PASSED'
