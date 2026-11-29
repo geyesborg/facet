@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 
 @Mixin(Minecraft.class)
 public class MinecraftMixin {
@@ -238,7 +238,7 @@ public class MinecraftMixin {
         }
         Minecraft mc = (Minecraft) (Object) this;
         org.soutalab.celtium.forge.ui.CeltiumConfig.PerformanceSettings celtium$perf =
-                CeleritasVintage.options().performance;
+                FacetMod.options().performance;
         org.soutalab.celtium.vulkan.CeltiumFramePacing.setIdleCapConfig(
                 celtium$perf.useIdleFrameCap, celtium$perf.unfocusedFrameLimit,
                 celtium$perf.idleFrameLimit, celtium$perf.idleDelaySeconds);

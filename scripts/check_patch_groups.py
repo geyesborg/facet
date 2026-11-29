@@ -13,7 +13,7 @@ Three properties are checked, from two inputs (the Java table and the mixin sour
 3. **No simple-name addressing** - three simple names are already shared by two mixins each (`RenderItemMixin`,
    `TextureUtilMixin`, `TextureAtlasSpriteMixin`), so a member written as a bare simple name would file one of
    the pair under the other's group. The collision sets themselves are reported, not rejected.
-4. **The JSON shadow list is pinned** - `mixins.celeritas.json`'s arrays hold exactly the two known shadow
+4. **The JSON shadow list is pinned** - `mixins.facet.json`'s arrays hold exactly the two known shadow
    entries (item 356-B's ruling). The JSON pass runs before the companion pass and claims those names in the
    global mixin list, while the plugin's `shouldApplyMixin` refuses them, so the two are registered by nobody:
    they are shadowed, not merely unused. Adding a name there would silently shadow a live mixin the same way,
@@ -38,7 +38,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = Path("celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java")
 MIXIN_DIR = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin")
-CONFIG_JSON = Path("forge122/src/main/resources/mixins.celeritas.json")
+CONFIG_JSON = Path("forge122/src/main/resources/mixins.facet.json")
 PLUGIN = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java")
 SHADOW_ENTRIES = ("core.GLAllocationMixin", "core.SplashProgressMixin")
 PROPERTY_LITERAL = '"celtium.patch.'

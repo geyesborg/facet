@@ -10,7 +10,7 @@ spec.loader.exec_module(groups)
 
 TABLE = "celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java"
 MIXINS = "forge122/src/main/java/org/soutalab/celtium/forge/mixin"
-CONFIG_JSON = "forge122/src/main/resources/mixins.celeritas.json"
+CONFIG_JSON = "forge122/src/main/resources/mixins.facet.json"
 PLUGIN = "forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java"
 SHADOW_JSON = '{\n  "client": [\n    "core.SplashProgressMixin",\n    "core.GLAllocationMixin"\n  ]\n}\n'
 CLEAN_PLUGIN = "package org.soutalab.celtium.forge.mixin;\npublic class CeleritasVintageMixinPlugin {}\n"

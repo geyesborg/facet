@@ -4,7 +4,7 @@ import com.mojang.realmsclient.gui.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 
 import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
@@ -186,7 +186,7 @@ public final class CeltiumF3Overlay {
 
         List<String> strings = event.getRight();
         strings.add("");
-        strings.add(String.format("%s%s Renderer (%s)", ChatFormatting.AQUA, "Celtium", CeleritasVintage.VERSION));
+        strings.add(String.format("%s%s Renderer (%s)", ChatFormatting.AQUA, "Celtium", FacetMod.VERSION));
 
         if (Minecraft.getMinecraft().isReducedDebug()) {
             noteF3Event(0, true);

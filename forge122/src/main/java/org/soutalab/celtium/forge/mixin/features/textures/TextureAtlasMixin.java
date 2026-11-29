@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 import org.soutalab.celtium.impl.extensions.SpriteExtension;
 import org.soutalab.celtium.impl.extensions.TextureMapExtension;
 
@@ -133,7 +133,7 @@ public class TextureAtlasMixin implements TextureMapExtension {
      */
     @Inject(method = "updateAnimations", at = @At("HEAD"), cancellable = true)
     private void celtium$animateOnlyVisible(CallbackInfo ci) {
-        if (!CeleritasVintage.options().performance.animateOnlyVisibleTextures) {
+        if (!FacetMod.options().performance.animateOnlyVisibleTextures) {
             return;
         }
         ci.cancel();
@@ -181,7 +181,7 @@ public class TextureAtlasMixin implements TextureMapExtension {
 
     @Inject(method = "updateAnimations", at = @At("RETURN"))
     private void celtium$countAnimationTicks(CallbackInfo ci) {
-        boolean gated = CeleritasVintage.options().performance.animateOnlyVisibleTextures;
+        boolean gated = FacetMod.options().performance.animateOnlyVisibleTextures;
         if (!gated) {
             int all = this.listAnimatedSprites.size();
             celtium$animTotal += all;

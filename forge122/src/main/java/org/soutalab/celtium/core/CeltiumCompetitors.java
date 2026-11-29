@@ -2,7 +2,7 @@ package org.soutalab.celtium.core;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 
 import java.io.IOException;
 import java.net.URL;
@@ -27,19 +27,22 @@ import java.util.Enumeration;
  * measurement, and each marker class was verified in the mod's own jar, as the entry comments record.
  * <p>
  * The check has a second seat. The first seat is the coremod's {@code injectData}, but the plugin class name itself
- * can be shadowed: Actinium's jar carries a class with the same fully qualified name (a memberless existence marker),
- * and when that jar is processed first the loader resolves the name to the marker, cannot instantiate it, logs one
- * error line and silently continues without Celtium's coremod - no transformers, no mixins, no refusal. The mod
- * lifecycle is independent of the coremod, so {@code CeleritasVintage.onConstruct} always runs; it re-runs this
- * shared check there and adds {@link #checkPluginShadowing(ClassLoader)}, which detects that the plugin class name
- * resolved outside Celtium's own jar.
+ * could be shadowed: when this seat was built, the plugin was named {@code CeleritasLoadingPlugin} and Actinium's
+ * jar carried a class with the same fully qualified name (a memberless existence marker); when that jar was
+ * processed first the loader resolved the name to the marker, could not instantiate it, logged one error line and
+ * silently continued without Celtium's coremod - no transformers, no mixins, no refusal. The S6-8 rename of the
+ * plugin to {@code CeltiumLoadingPlugin} removed that collision structurally (no other jar ships the name), and
+ * the detection remains as defense-in-depth. The mod lifecycle is independent of the coremod, so
+ * {@code FacetMod.onConstruct} always runs; it re-runs this shared check there and adds
+ * {@link #checkPluginShadowing(ClassLoader)}, which detects that the plugin class name resolved outside
+ * Celtium's own jar.
  */
 public final class CeltiumCompetitors {
 
     private static final Logger LOGGER = LogManager.getLogger("Celtium");
 
-    private static final String PLUGIN_CLASS_NAME = "org.soutalab.celtium.core.CeleritasLoadingPlugin";
-    private static final String PLUGIN_CLASS_RESOURCE = "org/soutalab/celtium/core/CeleritasLoadingPlugin.class";
+    private static final String PLUGIN_CLASS_NAME = "org.soutalab.celtium.core.CeltiumLoadingPlugin";
+    private static final String PLUGIN_CLASS_RESOURCE = "org/soutalab/celtium/core/CeltiumLoadingPlugin.class";
 
     private static final String[][] KNOWN = {
             // {class resource, mod name, what it replaces}
@@ -171,7 +174,7 @@ public final class CeltiumCompetitors {
             return;
         }
         URL pluginSource = codeSourceLocation(pluginClass);
-        URL ownSource = codeSourceLocation(CeleritasVintage.class);
+        URL ownSource = codeSourceLocation(FacetMod.class);
         if (!sourcesDiffer(pluginSource, ownSource)) {
             return;
         }
@@ -189,7 +192,7 @@ public final class CeltiumCompetitors {
                 + " {} classpath copies of the class exist. Celtium's coremod was skipped by the loader.",
                 PLUGIN_CLASS_NAME, pluginSource, ownSource, copies);
         String shadowLine = "\n  - " + jarFileName(pluginSource) + " (another mod): ships a class with the same"
-                + " name as Celtium's loading plugin (org.soutalab.celtium.core.CeleritasLoadingPlugin), which"
+                + " name as Celtium's loading plugin (org.soutalab.celtium.core.CeltiumLoadingPlugin), which"
                 + " prevents Celtium itself from loading";
         StringBuilder found = collectKnown(loader);
         if (found.length() > 0) {

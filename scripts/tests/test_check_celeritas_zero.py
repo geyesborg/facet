@@ -88,13 +88,13 @@ class JarCheckTests(unittest.TestCase):
         manifest = (
             "Manifest-Version: 1.0\r\n"
             "FMLCorePlugin: org.soutalab.celtium.core.CeltiumLoadingPlugin\r\n"
-            "FMLAT: celtium_at.cfg\r\n"
+            "FMLAT: facet_at.cfg\r\n"
             "Celtium-Vulkan-Minimum: 1.3\r\n"
             "Celtium-License: LGPL-3.0\r\n\r\n"
         )
         return {
             "META-INF/MANIFEST.MF": manifest,
-            "mcmod.info": '[{"modid": "celtium", "name": "Celtium"}]',
+            "mcmod.info": '[{"modid": "facet", "name": "Celtium"}]',
             "org/soutalab/celtium/CeltiumMod.class": b"\xca\xfe\xba\xbe org/soutalab/celtium",
         }
 

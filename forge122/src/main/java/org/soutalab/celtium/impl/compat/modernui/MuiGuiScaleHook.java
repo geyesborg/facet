@@ -2,7 +2,7 @@ package org.soutalab.celtium.impl.compat.modernui;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ScaledResolution;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 
 import java.lang.reflect.Method;
 import java.util.stream.Stream;
@@ -36,7 +36,7 @@ public class MuiGuiScaleHook {
             }
         }).findFirst().orElse(null);
         if (calcGuiScalesMethod != null)
-            CeleritasVintage.logger().info("Found ModernUI GUI scale hook");
+            FacetMod.logger().info("Found ModernUI GUI scale hook");
     }
 
     public static int getMaxGuiScale() {

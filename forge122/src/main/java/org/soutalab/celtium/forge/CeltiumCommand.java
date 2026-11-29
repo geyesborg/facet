@@ -8,7 +8,7 @@ import net.minecraft.util.text.TextComponentString;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
@@ -63,7 +63,7 @@ public final class CeltiumCommand extends CommandBase {
             Throwable cause = error instanceof InvocationTargetException ? ((InvocationTargetException) error).getTargetException() : error;
             if (cause instanceof VirtualMachineError) throw (VirtualMachineError) cause;
             if (cause instanceof ThreadDeath) throw (ThreadDeath) cause;
-            CeleritasVintage.logger().warn("Celtium Vulkan bootstrap unavailable; the OpenGL renderer remains active", cause);
+            FacetMod.logger().warn("Celtium Vulkan bootstrap unavailable; the OpenGL renderer remains active", cause);
             sender.sendMessage(new TextComponentString("Celtium Vulkan bootstrap unavailable: "
                     + cause.getClass().getSimpleName() + ". See the client log; terrain backend: "
                     + TerrainBackendStatus.name() + "."));
