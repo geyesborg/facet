@@ -992,9 +992,11 @@ public final class VulkanTextureRegistry {
     public VulkanGlTexture imageFor(int glTextureId, int width, int height, boolean nearestFilter) {
         Entry entry = this.entries.get((int) (glTextureId));
         if (entry != null) {
+            AtlasWriteJournal.watch(entry.texture, glTextureId);
             return entry.texture;
         }
         VulkanGlTexture texture = VulkanGlTexture.create(this.context, width, height, nearestFilter);
+        AtlasWriteJournal.watch(texture, glTextureId);
         this.entries.put((int) (glTextureId), new Entry(glTextureId, width, height, texture));
         this.mutations++;
         celtium$dropMemoFor(glTextureId);
