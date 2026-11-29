@@ -934,7 +934,19 @@ public final class DisplayListManager {
         final boolean hasDraws = accumulatedDraws != null && !accumulatedDraws.isEmpty();
 
         if (hasCommands || hasDraws) {
-            final DisplayListVBO compiledBuffers = new DisplayListVBOBuilder().addDraws(accumulatedDraws).build();
+            // Build the baked VBOs for the accumulated draws. This generates buffers and
+            // uploads their contents, so pause recording to keep the GL setup out of the
+            // compiled list - executed now, the uploads land in the resource store the
+            // playback VAOs read (the indexed build below takes the same precaution).
+            final DisplayListVBO compiledBuffers;
+            {
+                final CommandRecorder pausedForBuffers = pauseRecording();
+                try {
+                    compiledBuffers = new DisplayListVBOBuilder().addDraws(accumulatedDraws).build();
+                } finally {
+                    resumeRecording(pausedForBuffers);
+                }
+            }
 
             final CommandBuffer finalBuffer = new CommandBuffer();
             CommandBufferBuilder.buildFromRawBuffer(rawCommandBuffer, accumulatedDraws, finalBuffer);
