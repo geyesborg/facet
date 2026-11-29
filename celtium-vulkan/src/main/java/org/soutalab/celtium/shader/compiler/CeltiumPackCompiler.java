@@ -580,9 +580,10 @@ public final class CeltiumPackCompiler {
         Set<String> flips = new LinkedHashSet<>(outputs);
         source.getDirectives().getExplicitFlips().forEach((index, enabled) -> {
             String target = "colortex" + index;
-            if (!enabled) {
-                flips.remove(target);
-            } else if (renderTargetNames.contains(target)) {
+            // Explicit false suppresses the draw-buffer flip. Explicit true adds
+            // a flip, so a target already flipped by the draw buffers stays put.
+            boolean implicit = flips.remove(target);
+            if (enabled && !implicit && renderTargetNames.contains(target)) {
                 flips.add(target);
             }
         });
