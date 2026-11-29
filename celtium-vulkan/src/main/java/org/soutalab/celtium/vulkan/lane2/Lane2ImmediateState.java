@@ -56,8 +56,13 @@ public final class Lane2ImmediateState {
     /** GL's two blend equations; {@code GL_FUNC_ADD} is GL's initial state and what the pipelines baked alone. */
     /** Which channels a write may touch: bit 0 red, 1 green, 2 blue, 3 alpha (Vulkan's own component bits). */
     private boolean depthTestEnabled = true;
-    /** The OpenGL depth-function constant (GL_LEQUAL &c.), not an ordinal: the pipeline maps it to a compare op. */
-    private int depthFunc = 515;
+    /**
+     * The OpenGL depth-function constant (GL_LESS &c.), not an ordinal: the pipeline maps it to a compare op.
+     * The initial value is GL's own initial state (GL_LESS, 513): a frame in which the game never calls
+     * depthFunc draws with LESS, and the values a game does set arrive through {@link #depthFunc(int)}.
+     * (R-136: this field used to initialise to 515 / GL_LEQUAL, so such frames drew LEQUAL where GL drew LESS.)
+     */
+    private int depthFunc = 513;
     private boolean depthMask = true;
     private boolean alphaTestEnabled;
     private int alphaFunc = ALPHA_GREATER;

@@ -17,6 +17,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class Lane2ImmediateStateTest {
     @Test
+    void initialDepthFuncIsGlLess() {
+        // R-136: the funnel starts at GL's own initial depth function (GL_LESS, 513), so a frame in
+        // which the game never calls depthFunc draws the way GL would. It used to start at 515
+        // (GL_LEQUAL), which the selection-box discriminator leg measured on all 48 live batches.
+        Lane2ImmediateState state = new Lane2ImmediateState();
+        assertEquals(513, state.depthFunc());
+        state.depthFunc(515);
+        assertEquals(515, state.depthFunc());
+    }
+
+    @Test
     void repeatedRangeTextureBindsCannotKeepDiagnosticsOpenOrSuppressBinding() throws Exception {
         // Replay the real failure: every observed bind was in 40..60, so the ordinary budget never advanced.
         var ordinaryBudget = Lane2ImmediateState.class.getDeclaredField("unitLogs");

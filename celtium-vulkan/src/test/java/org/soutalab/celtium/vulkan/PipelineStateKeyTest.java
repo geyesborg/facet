@@ -26,6 +26,14 @@ class PipelineStateKeyTest {
     }
 
     @Test
+    void freshStateKeyCarriesTheGlLessDepthFunc() {
+        // R-136, generation side: a state nobody set a depth function on keys its pipelines with
+        // GL's initial function (GL_LESS, 513) - the compare op those pipelines bake is LESS.
+        PipelineStateKey key = PipelineStateKey.of(fresh(), 42);
+        assertEquals(513, key.depthFunc());
+    }
+
+    @Test
     void roundTripDecodesEveryPackedField() {
         Lane2ImmediateState state = fresh();
         state.blendEnabled(true);
