@@ -1109,6 +1109,18 @@ public final class GllessFrameTarget implements FrameImageTarget {
         // The frame has color and D32 depth only; accum/stencil requests must not repaint its color image.
         boolean color = first || (clears & 0x4000) != 0;
         boolean depth = first || (clears & 0x0100) != 0;
+        // The pack window's clear gate (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
+        // this method is the frame target's own clear seat, so a game clear landing here
+        // while the window is open would erase the final the pack recorded into these
+        // images - it is dropped (the latch above was already consumed: the drop is the
+        // ruling's "suppressed and counted", counted by the gate itself). A colour clear
+        // after a promoted frame's window closed is recorded but counted as post-final
+        // by the same gate. The first-initialization clear is exempt: it initialises an
+        // undefined image, it does not erase a final.
+        if (!first && (color || depth)
+                && FrameCoordinator.packClearGateAny(color) == FrameCoordinator.PackClearGate.SUPPRESS) {
+            return;
+        }
         try (MemoryStack stack = stackPush()) {
             org.lwjgl.vulkan.VkImageSubresourceRange range =
                     org.lwjgl.vulkan.VkImageSubresourceRange.calloc(stack).levelCount(1).layerCount(1);

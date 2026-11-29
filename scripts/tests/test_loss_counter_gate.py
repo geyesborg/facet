@@ -252,5 +252,49 @@ class FollowupWiringTest(unittest.TestCase):
         self.assertEqual(8, breakdown["legacyFontWindowSuppressed"])
 
 
+class PackWindowGateTest(unittest.TestCase):
+    """Q-B (pack window promotion): the packSelected rule and the post-final clear."""
+
+    def test_pack_off_with_zero_promotions_passes(self):
+        problems, breakdown = loss_counter_gate.check(
+            verify_line(packSelected="OFF", packTemplateFrames="0"))
+        self.assertEqual([], problems)
+        self.assertEqual("OFF", breakdown["packSelected"])
+
+    def test_selected_pack_with_promotions_passes_and_reports_the_census(self):
+        problems, breakdown = loss_counter_gate.check(verify_line(
+            packSelected="BSL_v10.1.8", packTemplateFrames="280",
+            packWindowSuppressed="[clear=12,terrain=560,lane2=9031]",
+            packWindowLane3Overlays="44", packPromotionMismatch="0",
+            packPostFinalClears="0"))
+        self.assertEqual([], problems)
+        self.assertEqual(280, breakdown["packTemplateFrames"])
+        self.assertEqual(12 + 560 + 9031, breakdown["packWindowSuppressedSum"])
+        self.assertEqual(44, breakdown["packWindowLane3Overlays"])
+
+    def test_selected_pack_without_promotions_fails(self):
+        problems, _ = loss_counter_gate.check(
+            verify_line(packSelected="BSL_v10.1.8", packTemplateFrames="0"))
+        self.assertTrue(any("packTemplateFrames=0" in p for p in problems), problems)
+
+    def test_selected_pack_without_the_promotion_count_is_unproven(self):
+        problems, _ = loss_counter_gate.check(verify_line(packSelected="BSL_v10.1.8"))
+        self.assertTrue(any("unproven" in p and "packTemplateFrames" in p
+                            for p in problems), problems)
+
+    def test_no_pack_selected_key_skips_the_rule(self):
+        # A jar predating Q-A carries no packSelected: the rule cannot be evaluated
+        # and must not fail (or pass judgement on) the run.
+        problems, breakdown = loss_counter_gate.check(verify_line(packTemplateFrames="0"))
+        self.assertEqual([], problems)
+        self.assertNotIn("packSelected", breakdown)
+
+    def test_post_final_clears_fail(self):
+        problems, _ = loss_counter_gate.check(verify_line(
+            packSelected="BSL_v10.1.8", packTemplateFrames="280",
+            packPostFinalClears="2"))
+        self.assertTrue(any("packPostFinalClears=2" in p for p in problems), problems)
+
+
 if __name__ == "__main__":
     unittest.main()

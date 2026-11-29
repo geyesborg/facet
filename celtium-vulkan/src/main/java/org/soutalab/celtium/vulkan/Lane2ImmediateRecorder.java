@@ -3687,7 +3687,7 @@ public final class Lane2ImmediateRecorder {
                         celtium$frameSerial(), bindCache);
             } else if (this.owner.ensureFrameTarget()) {
                 this.frameTarget.beginFrame();
-                this.frame.beginFrame(false, false);
+                this.frame.beginFrame(false);
                 this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
                 this.owner.nativePassExecutor.executeStage(stage, this.frame.commandBuffer, this.targetWidth, this.targetHeight,
                         celtium$frameSerial(), bindCache);
@@ -11086,6 +11086,59 @@ this.frame.frameBufferOpen = false;
             this.immediateGroups.clear();
     }
 
+    /**
+     * The Lane 2 half of the pack window (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
+     * while the window is open, queued groups aimed at the frame's main target are the
+     * game's own world draws, and drawing them would overdraw the final output the pack
+     * just recorded into the same images - so they are discarded here, at the flush
+     * funnels every queued group must pass, and counted twice over: in the frame's
+     * {@code packWindowSuppressed} census (the ruling's suppression count) and in the
+     * post-accept drop census every other counted drop in this class reports through,
+     * so the loss gate sees them like any other named loss. Off-target groups are not
+     * the world the pack replaced and pass untouched. The discard itself follows
+     * {@link #celtium$discardImmediateGroups}' discipline per group (carried main
+     * clears rescued back to pending first, meshes freed, groups recycled): a queued
+     * group was never submitted, so nothing on the GPU can still name its bytes.
+     * Outside the window this is one boolean read and returns.
+     */
+    void celtium$dropPackWindowMainGroups() {
+        if (!this.frame.packWindowOpen() || this.immediateGroups.isEmpty()) {
+            return;
+        }
+        long main = this.targetRegistry.mainIdentity();
+        boolean anyMain = false;
+        for (ImmediateGroup group : this.immediateGroups) {
+            if (group.target == 0L || group.target == main) {
+                anyMain = true;
+                break;
+            }
+        }
+        if (!anyMain) {
+            return;
+        }
+        celtium$rescueCarriedMainClearsFromDrop();
+        int droppedBatches = 0;
+        java.util.Iterator<ImmediateGroup> it = this.immediateGroups.iterator();
+        while (it.hasNext()) {
+            ImmediateGroup group = it.next();
+            if (group.target != 0L && group.target != main) {
+                continue;
+            }
+            it.remove();
+            droppedBatches += group.batches;
+            if (group.formatId >= 0 && group.formatId < this.postAcceptDroppedByFormat.length) {
+                this.postAcceptDroppedByFormat[group.formatId] += group.batches;
+            }
+            if (group.mesh != null && (group.stamp == null || !group.stamp.meshBorrowed)) {
+                group.mesh.delete();
+            }
+            ImmediateGroup.recycle(group);
+        }
+        this.groupQueueMutation++;
+        this.frame.notePackSuppressedLane2(droppedBatches);
+        this.immediateStatistics.addPostAcceptDroppedGroups(droppedBatches);
+    }
+
 
     /**
      * Frees the meshes of retired groups whose submissions the sequence watermark has covered.
@@ -13368,6 +13421,10 @@ this.frame.frameBufferOpen = false;
             }
             return;
         }
+        // The pack window's Lane 2 suppression (Q-B ruling): queued main-target groups
+        // are the game's own world draws over the pack's final and are dropped here,
+        // before the exemption below can hold them for a later window of this frame.
+        celtium$dropPackWindowMainGroups();
         if (GL_DRAW_EXEMPT && !(this.frame.commandState != null && this.frame.commandState.inRenderPass())
                 && celtium$glDrawExemptApplies()) {
             // The E2 exemption: this boundary does not need the ordering, so no window opens and the
@@ -13497,6 +13554,10 @@ this.frame.frameBufferOpen = false;
                     this.flushEntryPassesByTarget.get(flushIdentity) + 1);
         }
         closeCurrentImmediateGroup();
+        if (this.immediateGroups.isEmpty()) return;
+        // The pack window's Lane 2 suppression (Q-B ruling), at this funnel too: the
+        // window-cause entries reach here without passing flushPendingBeforeGlDraw.
+        celtium$dropPackWindowMainGroups();
         if (this.immediateGroups.isEmpty()) return;
         if (this.frame.gpuStalled) {
             // A stalled device cannot draw this window, and the batches it holds were already cancelled in OpenGL when
@@ -13845,7 +13906,7 @@ this.frame.frameBufferOpen = false;
                     }
                     this.windowOpen = true;
                     long wsCommandsMark = WINDOW_SPLIT ? System.nanoTime() : 0L;
-                    this.frame.beginFrame(false, false);
+                    this.frame.beginFrame(false);
                     try (MemoryStack stack = MemoryStack.stackPush()) {
                         if (WINDOW_SPLIT) {
                             long now = System.nanoTime();
@@ -13991,7 +14052,7 @@ this.frame.frameBufferOpen = false;
                     this.immediateGroups.addAll(0, this.frame.recordedImmediateGroups);
                     this.frame.recordedImmediateGroups.clear();
                     if (opened) {
-                        this.frame.beginFrame(false, false);
+                        this.frame.beginFrame(false);
                         this.frame.gpuMark("pre-acq3");
                         this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
                         this.frame.gpuMark("acq3");
@@ -17734,7 +17795,7 @@ this.frame.frameBufferOpen = false;
             if (pairOwner != null && pairOwner.chainPairColorImage(identity) != 0L) {
                 boolean submitted = false;
                 try {
-                    this.frame.beginFrame(false, false);
+                    this.frame.beginFrame(false);
                     // Outside a render pass by construction: vkCmdClearColorImage/vkCmdClearDepthStencilImage plus
                     // the pair's own acquire/clear-attachment barriers.
                     if (pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth)) {

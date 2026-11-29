@@ -186,9 +186,9 @@ public final class ShaderPackRuntime {
                         oneShotSubmitter(context), FRAMES_IN_FLIGHT, shadowExtent);
             }
             executor.notePackIdentity(activePackName);
-            executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
+            boolean recorded = executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());
-            return true;
+            return recorded;
         } catch (RuntimeException e) {
             frameFailures++;
             ShaderLogger.LOGGER.warn("Shader pack frame failed ({}): {}; deactivating pack",
@@ -212,6 +212,9 @@ public final class ShaderPackRuntime {
     private static VkCommandBuffer seatCommandBuffer;
     private static ActiveRenderTargets seatSwapchain;
     private static Function<VulkanContext, PackTerrainDriver> seatTerrainDriverFactory;
+    /** The frame owner's promotion sink (Q-B ruling): called after a seated recording
+     *  succeeded with its final not skipped, and closed on every seat exit path. */
+    private static PackFrameSink seatSink;
     private static long seatFrameId;
     /** The seat's frame slot; -1 is the sentinel for "no seat open" (unlike the frame id,
      *  the slot has no sentinel convention of its own, so this class defines one). */
@@ -236,22 +239,43 @@ public final class ShaderPackRuntime {
     public static synchronized void beginNativeFrame(VulkanContext context, VkCommandBuffer cmd,
                                                      ActiveRenderTargets swapchain,
                                                      Function<VulkanContext, PackTerrainDriver> terrainDriverFactory,
-                                                     long frameId, int frameSlot) {
+                                                     long frameId, int frameSlot,
+                                                     PackFrameSink sink) {
         seatContext = context;
         seatCommandBuffer = cmd;
         seatSwapchain = swapchain;
         seatTerrainDriverFactory = terrainDriverFactory;
         seatFrameId = frameId;
         seatFrameSlot = frameSlot;
+        seatSink = sink;
     }
 
     /** Closes the native frame seat opened by {@link #beginNativeFrame}. */
     public static synchronized void endNativeFrame() {
+        // The pack window closes on every native-frame exit path (Q-B ruling): a frame
+        // that ends here - normally, by refusal or by failure - never leaves a window
+        // open behind it.
+        if (seatSink != null) {
+            seatSink.closePackWindow();
+        }
         seatContext = null;
         seatCommandBuffer = null;
         seatSwapchain = null;
         seatTerrainDriverFactory = null;
+        seatSink = null;
         seatFrameSlot = -1;
+    }
+
+    /**
+     * Closes the pack window of the open seat without closing the seat itself (Q-B
+     * ruling): the world pass' return path - the forge mixin calls this through
+     * {@code ShaderPackAccess.onWorldPassEnd} - so the window spans exactly the world
+     * pass, while the seat (and its frame) lives on to the frame's own end.
+     */
+    public static synchronized void endPackWindow() {
+        if (seatSink != null) {
+            seatSink.closePackWindow();
+        }
     }
 
     public static synchronized boolean nativeFrameOpen() {
@@ -282,19 +306,28 @@ public final class ShaderPackRuntime {
         VulkanContext context;
         VkCommandBuffer cmd;
         Function<VulkanContext, PackTerrainDriver> factory;
+        PackFrameSink sink;
         long frameId;
         int frameSlot;
         synchronized (ShaderPackRuntime.class) {
             context = seatContext;
             cmd = seatCommandBuffer;
             factory = seatTerrainDriverFactory;
+            sink = seatSink;
             frameId = seatFrameId;
             frameSlot = seatFrameSlot;
         }
         if (context == null || cmd == null || factory == null) {
             return false;
         }
-        return onFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
+        boolean recorded = onFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
+        // The promotion of the Q-B ruling: only a frame that was actually recorded AND
+        // whose final stage completed is promoted - a failed or final-skipped frame is
+        // never promoted and is drawn honestly as the vanilla frame it is.
+        if (recorded && sink != null && executor != null && executor.lastFrameFinalCompleted()) {
+            sink.promote(frameId);
+        }
+        return recorded;
     }
 
     private static int shadowExtentOf(CompiledShaderPack compiled) {

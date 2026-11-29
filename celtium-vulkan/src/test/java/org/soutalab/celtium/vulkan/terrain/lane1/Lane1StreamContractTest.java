@@ -216,7 +216,7 @@ class Lane1StreamContractTest {
                         ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE)),
                 null, 64, 64);
 
-        ShaderPackRuntime.beginNativeFrame(context, dummyBuffer, targets, ctx -> null, 100L, 1);
+        ShaderPackRuntime.beginNativeFrame(context, dummyBuffer, targets, ctx -> null, 100L, 1, null);
         assertEquals(100L, ShaderPackRuntime.seatFrameId());
         assertEquals(1, ShaderPackRuntime.seatFrameSlot());
         assertTrue(ShaderPackRuntime.nativeFrameOpen());

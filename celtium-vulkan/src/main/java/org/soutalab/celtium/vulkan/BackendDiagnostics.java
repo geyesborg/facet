@@ -581,6 +581,17 @@ final class BackendDiagnostics {
                 + " invalidImmediateRecords=" + funnel.immediateStatistics.invalidImmediateRecords()
                 + " backendCommandBuffer=" + Long.toHexString(frame.commandBuffer.address())
                 + " backendCommandState=" + frame.commandState.state()
+                // The pack window census (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
+                // promoted frames, the window's suppressions by seat, the Lane 3 overlays
+                // let through, and the two defect signals the loss gate reads -
+                // post-final clears and refused promotions.
+                + " packTemplateFrames=" + frame.packTemplateFrames()
+                + " packWindowSuppressed=[clear=" + frame.packWindowSuppressedClear()
+                + ",terrain=" + frame.packWindowSuppressedTerrain()
+                + ",lane2=" + frame.packWindowSuppressedLane2() + "]"
+                + " packWindowLane3Overlays=" + frame.packWindowLane3Overlays()
+                + " packPostFinalClears=" + frame.packPostFinalClears()
+                + " packPromotionMismatch=" + frame.packPromotionMismatch()
                 + " offTargetRefusals=" + (funnel.offTargetRefusalsByReason.isEmpty()
                         ? "none" : funnel.offTargetRefusalsByReason.toString())
                 // Off-target passes whose routing failed and were redirected into the frame image

@@ -105,6 +105,9 @@ _FAIL_SCALARS = (
     # DP-01 merge: the older post-accept aggregate; its immediateGroupsDiscarded member
     # is not part of the loss aggregate, so both aggregates are read.
     "totalPostAcceptDrops",
+    # Q-B (pack window promotion, OPUS-PACK-RUNTIME-RULING-2026-11-29): a colour clear
+    # recorded after a promoted pack frame's final erased the pack's output.
+    "packPostFinalClears",
 )
 
 _FAIL_BRACKETS = (
@@ -122,6 +125,9 @@ _REPORT_SCALARS = (
     "fontRetainedRuns", "fontRetainedQuads",
     "fontRetainedReofferedRuns", "fontRetainedReofferedQuads",
     "legacyFontWindowSuppressed",
+    # Q-B: the pack window's own census (promotions are judged by the packSelected
+    # rule in check(), not by these report rows).
+    "packTemplateFrames", "packPromotionMismatch", "packWindowLane3Overlays",
 )
 
 
@@ -189,6 +195,29 @@ def check(text: str) -> tuple[list[str], dict]:
         value = _key(verify, name)
         if value is not None:
             breakdown[name] = value
+
+    # Q-B (pack window promotion, OPUS-PACK-RUNTIME-RULING-2026-11-29): a selected
+    # pack must have promoted at least one frame - zero promotions with a pack
+    # selected means the pack's recording never reached the frame target. The
+    # packSelected key is Q-A's (the pack state machine); when it is absent the jar
+    # predates Q-A and this rule cannot be evaluated, so it is skipped rather than
+    # guessed at. A selected pack with the promotion count missing is unproven.
+    pack_selected = re.search(r"(?:^|[\s,\[])packSelected=(\S+)", verify)
+    if pack_selected is not None:
+        breakdown["packSelected"] = pack_selected.group(1)
+        if pack_selected.group(1) != "OFF":
+            templates = _key(verify, "packTemplateFrames")
+            if templates is None:
+                problems.append("loss gate unproven: packSelected="
+                                f"{pack_selected.group(1)} but the CELTIUM_VERIFY line "
+                                "carries no packTemplateFrames")
+            elif templates == 0:
+                problems.append(f"packSelected={pack_selected.group(1)} but "
+                                "packTemplateFrames=0 in the last CELTIUM_VERIFY line: "
+                                "no frame was promoted to the pack template")
+    pack_suppressed = _bracket_sum(verify, "packWindowSuppressed")
+    if pack_suppressed is not None:
+        breakdown["packWindowSuppressedSum"] = pack_suppressed
 
     suppressed = _key(verify, "logLimitSuppressed")
     if suppressed is not None:

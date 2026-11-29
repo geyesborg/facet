@@ -367,6 +367,15 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     @Override
     public void celtium$lane1DrawLayer(int layerOrdinal, float[] projection, float[] modelView,
                                        double cameraX, double cameraY, double cameraZ) {
+        // The pack window's Lane 1 suppression (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
+        // while the window is open the pack owns the frame target - its own terrain was
+        // recorded by the pack's terrain driver, and this own-flow layer would draw the
+        // vanilla terrain over the pack's final. The layer is refused and counted, ahead
+        // of every guard below so a suppressed layer is never miscounted as a guard loss.
+        if (this.frameCoordinator.packWindowOpen()) {
+            this.frameCoordinator.notePackSuppressedTerrain();
+            return;
+        }
         // S2 of the fixed template: a terrain layer records into the frame's main stage.
         this.frameCoordinator.markStage(FrameCoordinator.Stage.MAIN_RENDER);
         this.lane1DrawCalls++;
