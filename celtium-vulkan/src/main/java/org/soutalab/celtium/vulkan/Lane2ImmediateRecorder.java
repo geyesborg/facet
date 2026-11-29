@@ -9678,15 +9678,16 @@ public final class Lane2ImmediateRecorder {
      * the mesh. {@code modelView} is null for a plain copy, or the batch's matrix for a pre-transformed group.
      */
     boolean celtium$appendImmediate(VulkanDynamicMesh mesh, long vertexAddress, int vertexStride,
-            int vertexCount, int drawMode, float[] modelView) {
+            int vertexCount, int drawMode, float[] modelView, int alphaOffset) {
         if (drawMode == org.lwjgl.opengl.GL11.GL_QUADS) {
             return modelView == null
                     ? mesh.copyVerticesQuads(vertexAddress, vertexStride, vertexCount)
                     : mesh.copyVerticesTransformedQuads(vertexAddress, vertexStride, vertexCount, modelView);
         }
         return modelView == null
-                ? mesh.copyVerticesExpanded(vertexAddress, vertexStride, vertexCount, drawMode)
-                : mesh.copyVerticesTransformedExpanded(vertexAddress, vertexStride, vertexCount, drawMode, modelView);
+                ? mesh.copyVerticesExpanded(vertexAddress, vertexStride, vertexCount, drawMode, alphaOffset)
+                : mesh.copyVerticesTransformedExpanded(vertexAddress, vertexStride, vertexCount, drawMode,
+                        modelView, alphaOffset);
     }
 
 
@@ -10049,6 +10050,18 @@ public final class Lane2ImmediateRecorder {
         // the group addresses the shared quad pattern (Stage 5 slice S5-0).
         int expandedIndices = TopologyIndexEmitter.indexCount(drawMode, vertexCount);
         if (BATCH_TIMINGS) celtium$noteAcceptPart(PART_EXPAND, System.nanoTime() - expandStart);
+        // The line modes' count is the alpha-aware one: a strip/loop segment that fades out to
+        // alpha 0 at its far end is a pen move, not an edge, and the expansion drops it - so the
+        // count the accounting adds here is the count the append below actually writes, which is
+        // also the count the draw side subtracts from the mesh. The layout's alpha offset is
+        // computed once and handed to the append, so both ends read the same bytes.
+        int batchAlphaOffset = VulkanImmediateFormats.alphaOffset(formatId);
+        if (expandedIndices > 0 && batchAlphaOffset >= 0
+                && (drawMode == org.lwjgl.opengl.GL11.GL_LINE_STRIP
+                        || drawMode == org.lwjgl.opengl.GL11.GL_LINE_LOOP)) {
+            expandedIndices = TopologyIndexEmitter.indexCount(drawMode, vertexCount,
+                    TopologyIndexEmitter.nativeAlpha(vertexAddress, vertexStride, batchAlphaOffset));
+        }
         if (expandedIndices < 0) {
             this.immediateLastRefusal = "topology " + drawMode + " has no expansion";
             // S10 is a GL-fallback rule: under GL-less the refused batch is drawn by nobody, so there is
@@ -10879,11 +10892,11 @@ public final class Lane2ImmediateRecorder {
                             // An identity model view bakes nothing: the plain copy is the same bytes and skips the
                             // per-vertex matrix multiply (measured as 2.9% of client-thread CPU with the bake on).
                             ? celtium$appendImmediate(this.currentImmediateMesh, vertexAddress, vertexStride,
-                                    vertexCount, drawMode, null)
+                                    vertexCount, drawMode, null, batchAlphaOffset)
                             : celtium$appendImmediate(this.currentImmediateMesh, vertexAddress, vertexStride,
-                                    vertexCount, drawMode, this.glModelView))
+                                    vertexCount, drawMode, this.glModelView, batchAlphaOffset))
                     : celtium$appendImmediate(this.currentImmediateMesh, vertexAddress, vertexStride,
-                            vertexCount, drawMode, null));
+                            vertexCount, drawMode, null, batchAlphaOffset));
             long appendCpuEnd = BATCH_TIMINGS ? threadCpuNanos() : -1L;
             if (BATCH_TIMINGS) this.immediateStatistics.addAppendNanos(System.nanoTime() - appendStart);
             if (appendCpuStart >= 0 && appendCpuEnd >= 0) this.appendCpuNanos += appendCpuEnd - appendCpuStart;
@@ -20900,7 +20913,8 @@ this.frame.frameBufferOpen = false;
         java.nio.ByteBuffer vertices = org.lwjgl.system.MemoryUtil.memByteBuffer(
                 mesh.vertexAddress(), mesh.vertexCount() * stride);
         org.soutalab.celtium.vulkan.batch.NonQuadImmediateEmitter.Emission emission =
-                this.nonQuadEmitter.stage(vertices, mesh.vertexCount(), stride, group.drawMode);
+                this.nonQuadEmitter.stage(vertices, mesh.vertexCount(), stride, group.drawMode,
+                        VulkanImmediateFormats.alphaOffset(group.formatId));
         if (emission == null) {
             return celtium$delegateNonQuadToDirect(group, mesh, prepared, push);
         }

@@ -24,10 +24,53 @@ import org.soutalab.celtium.vulkan.batch.SharedQuadIndex;
  * exactly where {@code expandIndices} returned {@code null}, and the same lengths everywhere else,
  * including {@code 0} for a non-positive vertex count (which the old code answered with an empty
  * array for every mode, known or not).
+ * <p>
+ * The alpha-aware overloads ({@link #indexCount(int, int, VertexAlpha)} and
+ * {@link #writeIndices(int, int, int, long, VertexAlpha)}) add one rule on top of that contract,
+ * for {@code GL_LINE_STRIP} and {@code GL_LINE_LOOP} only: a segment whose end vertex has alpha 0
+ * while its start vertex has alpha above 0 - a fade-out segment - is not emitted. A strip is the
+ * one primitive where a segment can be a pen move rather than a drawn edge: the stream cannot say
+ * "lift the pen", so a producer that wants to jump between disjoint edges fades the connecting
+ * segment out to alpha 0 at its far end (the block-selection outline's stream does exactly this,
+ * and the fade-in segments that follow - alpha 0 at the start, above 0 at the end - are real
+ * edges and are kept). GL's own presentation of that stream shows no such segment; this expansion
+ * is where the stream becomes segments, so this is where the pen-up intent is taken over. Every
+ * other mode, and every segment the rule does not name, expands exactly as the classic form does.
  */
 public final class TopologyIndexEmitter {
 
     private TopologyIndexEmitter() {
+    }
+
+    /**
+     * The per-vertex alpha a fade-out decision reads, as unsigned byte values (0-255). An
+     * implementation answers for the vertices of one batch, indexed from the batch's first
+     * vertex; it is consulted only for the two line modes the fade-out rule names.
+     */
+    @FunctionalInterface
+    public interface VertexAlpha {
+        /** {@return the alpha of the batch's vertex {@code vertexIndex}, 0-255}. */
+        int alphaAt(int vertexIndex);
+    }
+
+    /**
+     * {@return a {@link VertexAlpha} reading the alpha byte of each vertex straight out of a
+     * native vertex block}: vertex {@code i} is at {@code baseAddress + i * stride}, its alpha
+     * byte at {@code alphaOffset} inside the vertex.
+     */
+    public static VertexAlpha nativeAlpha(long baseAddress, int stride, int alphaOffset) {
+        return vertexIndex -> MemoryUtil.memGetByte(
+                baseAddress + (long) vertexIndex * stride + alphaOffset) & 0xFF;
+    }
+
+    /**
+     * {@return whether the segment from a vertex with alpha {@code startAlpha} to a vertex with
+     * alpha {@code endAlpha} is a fade-out segment}: the far end has faded to nothing while the
+     * near end is still visible - the pen-move shape the alpha-aware expansion drops. A segment
+     * that fades in (0 to above 0) or holds its alpha is a drawn edge and stays.
+     */
+    public static boolean isFadeOutSegment(int startAlpha, int endAlpha) {
+        return endAlpha == 0 && startAlpha > 0;
     }
 
     /**
@@ -58,6 +101,31 @@ public final class TopologyIndexEmitter {
             default:
                 return -1;
         }
+    }
+
+    /**
+     * {@return how many indices the alpha-aware expansion of {@code vertexCount} vertices under
+     * {@code glMode} produces} - the classic {@link #indexCount(int, int)} count minus two per
+     * fade-out segment (see {@link #isFadeOutSegment}) when {@code glMode} is
+     * {@code GL_LINE_STRIP} or {@code GL_LINE_LOOP} and {@code alpha} is non-null. For every
+     * other mode, and for a null {@code alpha} (a layout with no per-vertex alpha to read), the
+     * answer is the classic count, refusals included.
+     */
+    public static int indexCount(int glMode, int vertexCount, VertexAlpha alpha) {
+        int classic = indexCount(glMode, vertexCount);
+        if (alpha == null || classic <= 0
+                || (glMode != GL11.GL_LINE_STRIP && glMode != GL11.GL_LINE_LOOP)) {
+            return classic;
+        }
+        int segments = glMode == GL11.GL_LINE_LOOP ? vertexCount : vertexCount - 1;
+        int kept = 0;
+        for (int segment = 0; segment < segments; segment++) {
+            int next = glMode == GL11.GL_LINE_LOOP ? (segment + 1) % vertexCount : segment + 1;
+            if (!isFadeOutSegment(alpha.alphaAt(segment), alpha.alphaAt(next))) {
+                kept++;
+            }
+        }
+        return kept * 2;
     }
 
     /**
@@ -153,6 +221,34 @@ public final class TopologyIndexEmitter {
             default:
                 throw new IllegalArgumentException("no index expansion for draw mode " + glMode);
         }
+    }
+
+    /**
+     * The alpha-aware form of {@link #writeIndices(int, int, int, long)}: for
+     * {@code GL_LINE_STRIP} and {@code GL_LINE_LOOP} with a non-null {@code alpha}, fade-out
+     * segments (see {@link #isFadeOutSegment}) are skipped, so the written sequence is the
+     * classic expansion minus those pairs and the count written equals
+     * {@link #indexCount(int, int, VertexAlpha)}. For every other mode, and for a null
+     * {@code alpha}, this writes exactly the classic expansion.
+     *
+     * @return the number of indices written, equal to {@code indexCount(glMode, vertexCount, alpha)}
+     */
+    public static int writeIndices(int glMode, int vertexCount, int baseVertex, long dstAddress,
+            VertexAlpha alpha) {
+        if (alpha == null || (glMode != GL11.GL_LINE_STRIP && glMode != GL11.GL_LINE_LOOP)) {
+            return writeIndices(glMode, vertexCount, baseVertex, dstAddress);
+        }
+        int out = 0;
+        int segments = glMode == GL11.GL_LINE_LOOP ? vertexCount : vertexCount - 1;
+        for (int segment = 0; segment < segments; segment++) {
+            int next = glMode == GL11.GL_LINE_LOOP ? (segment + 1) % vertexCount : segment + 1;
+            if (isFadeOutSegment(alpha.alphaAt(segment), alpha.alphaAt(next))) {
+                continue;
+            }
+            out = put(dstAddress, out, baseVertex + segment);
+            out = put(dstAddress, out, baseVertex + next);
+        }
+        return out;
     }
 
     private static int put(long dstAddress, int out, int value) {

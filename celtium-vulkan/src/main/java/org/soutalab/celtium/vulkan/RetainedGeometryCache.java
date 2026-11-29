@@ -28,10 +28,13 @@ final class RetainedGeometryCache implements AutoCloseable {
             try {
                 // A retained mesh is built from exactly one mode (the cache key), so a quad source
                 // takes the mesh's shared-pattern form and writes no indices of its own; every
-                // other mode streams its expansion (Stage 5 slice S5-0).
+                // other mode streams its expansion (Stage 5 slice S5-0). A line strip/loop source
+                // expands under the same fade-out rule as an immediate batch - the retained form
+                // of a stream cannot keep segments its immediate form drops.
                 boolean built = mode == org.lwjgl.opengl.GL11.GL_QUADS
                         ? mesh.copyVerticesQuads(source.address(), source.stride(), source.vertexCount())
-                        : mesh.copyVerticesExpanded(source.address(), source.stride(), source.vertexCount(), mode);
+                        : mesh.copyVerticesExpanded(source.address(), source.stride(), source.vertexCount(), mode,
+                                VulkanImmediateFormats.alphaOffset(source.formatId()));
                 if (!built) {
                     throw new IllegalArgumentException("retained geometry has no drawable vertices or indices");
                 }
@@ -48,8 +51,10 @@ final class RetainedGeometryCache implements AutoCloseable {
             modes.put(mode, resource);
             this.builds++;
             this.formatsBuilt[source.formatId()]++;
+            // The mesh's own count, not the mode's classic expansion: a line source's stream is
+            // the fade-aware one, and the summary should report the bytes actually uploaded.
             this.uploadedBytes += (long) source.stride() * source.vertexCount()
-                    + (long) TopologyIndexEmitter.indexCount(mode, source.vertexCount()) * 4L;
+                    + (long) mesh.indexCount() * 4L;
         } else {
             this.reuses++;
         }

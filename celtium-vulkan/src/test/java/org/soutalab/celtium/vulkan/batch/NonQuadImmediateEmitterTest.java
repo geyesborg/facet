@@ -132,6 +132,69 @@ class NonQuadImmediateEmitterTest {
         }
     }
 
+    /** Vertices of {@code alphas.length} at a 4-byte stride whose byte 3 is the named alpha. */
+    private static ByteBuffer verticesWithAlpha(int... alphas) {
+        ByteBuffer data = ByteBuffer.allocateDirect(alphas.length * 4);
+        for (int i = 0; i < alphas.length; i++) {
+            data.put(i * 4 + 3, (byte) alphas[i]);
+        }
+        data.position(0);
+        data.limit(alphas.length * 4);
+        return data;
+    }
+
+    @Test
+    void lineStripStagingDropsFadeOutSegments() {
+        DirectStagingRing ring = new DirectStagingRing(1, 1 << 16);
+        NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(ring);
+        // 102 -> 102 keeps, 102 -> 0 is the fade-out pen move and drops, 0 -> 102 fades in
+        // and keeps: the staged expansion is the two real segments only.
+        NonQuadImmediateEmitter.Emission emission =
+                emitter.stage(verticesWithAlpha(102, 102, 0, 102), 4, 4, GL11.GL_LINE_STRIP, 3);
+        assertEquals(4, emission.indexCount);
+        int[] expected = {0, 1, 2, 3};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], stagedIndex(ring, emission.indexOffset, i), "index " + i);
+        }
+    }
+
+    @Test
+    void lineStripStagingWithoutAnAlphaOffsetKeepsEverySegment() {
+        DirectStagingRing ring = new DirectStagingRing(1, 1 << 16);
+        NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(ring);
+        NonQuadImmediateEmitter.Emission emission =
+                emitter.stage(verticesWithAlpha(102, 102, 0, 102), 4, 4, GL11.GL_LINE_STRIP, -1);
+        assertEquals(6, emission.indexCount);
+        int[] expected = {0, 1, 1, 2, 2, 3};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], stagedIndex(ring, emission.indexOffset, i), "index " + i);
+        }
+    }
+
+    @Test
+    void lineLoopStagingDropsAFadingClosingSegment() {
+        DirectStagingRing ring = new DirectStagingRing(1, 1 << 16);
+        NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(ring);
+        // The closing segment runs v3 -> v0 (102 -> 0) and drops; the rest of the loop stays.
+        NonQuadImmediateEmitter.Emission emission =
+                emitter.stage(verticesWithAlpha(0, 102, 102, 102), 4, 4, GL11.GL_LINE_LOOP, 3);
+        assertEquals(6, emission.indexCount);
+        int[] expected = {0, 1, 1, 2, 2, 3};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], stagedIndex(ring, emission.indexOffset, i), "index " + i);
+        }
+    }
+
+    @Test
+    void aStripWhoseSegmentsAllFadeOutStagesNothing() {
+        DirectStagingRing ring = new DirectStagingRing(1, 1 << 16);
+        NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(ring);
+        // Nothing to stage: the caller delegates to the direct draw, whose mesh stream holds
+        // no indices for this group either.
+        assertNull(emitter.stage(verticesWithAlpha(102, 0), 2, 4, GL11.GL_LINE_STRIP, 3));
+        assertEquals(0L, ring.usedInCurrentSlot(), "a refused staging reserves nothing");
+    }
+
     @Test
     void quadStripWritesTheQuadPatternExpansion() {
         DirectStagingRing ring = new DirectStagingRing(1, 1 << 16);

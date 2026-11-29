@@ -125,6 +125,22 @@ public final class NonQuadImmediateEmitter {
      *         vertex data does not match the declared shape
      */
     public Emission stage(ByteBuffer vertexData, int vertexCount, int bytesPerVertex, int drawMode) {
+        return stage(vertexData, vertexCount, bytesPerVertex, drawMode, -1);
+    }
+
+    /**
+     * {@link #stage(ByteBuffer, int, int, int)} with the group's alpha byte named:
+     * {@code alphaOffset} is the offset of the alpha byte inside one vertex (see
+     * {@link org.soutalab.celtium.vulkan.VulkanImmediateFormats#alphaOffset(int)}), or -1 when
+     * the group's layout carries no per-vertex alpha. For a line strip or loop the expansion
+     * then drops the fade-out segments, under the same rule the accept path's mesh append
+     * applies per batch - the two forms of a group must keep the same segments, each under its
+     * own segmentation (per batch in the mesh, the whole group here). When every segment of
+     * the group fades out there is nothing to stage and the answer is {@code null}: the caller
+     * delegates to the direct draw, whose mesh stream is empty for the same reason.
+     */
+    public Emission stage(ByteBuffer vertexData, int vertexCount, int bytesPerVertex, int drawMode,
+            int alphaOffset) {
         if (drawMode == GL11.GL_QUADS) {
             throw new IllegalArgumentException("quads are the batcher's population, not the emitter's");
         }
@@ -132,16 +148,24 @@ public final class NonQuadImmediateEmitter {
             throw new IllegalArgumentException("vertexCount " + vertexCount
                     + " bytesPerVertex " + bytesPerVertex);
         }
-        int indices = isNonIndexedMode(drawMode) ? 0 : TopologyIndexEmitter.indexCount(drawMode, vertexCount);
-        if (indices < 0) {
-            throw new IllegalArgumentException("no index expansion for draw mode " + drawMode
-                    + " at " + vertexCount + " vertices");
-        }
         int vertexBytes = vertexCount * bytesPerVertex;
         if (vertexData.remaining() != vertexBytes) {
             throw new IllegalArgumentException("vertex data holds " + vertexData.remaining()
                     + " bytes, " + vertexCount + " vertices at " + bytesPerVertex
                     + " bytes/vertex need " + vertexBytes);
+        }
+        int vertexBase = vertexData.position();
+        TopologyIndexEmitter.VertexAlpha alpha = alphaOffset >= 0
+                ? vertexIndex -> vertexData.get(
+                        vertexBase + vertexIndex * bytesPerVertex + alphaOffset) & 0xFF : null;
+        int indices = isNonIndexedMode(drawMode) ? 0
+                : TopologyIndexEmitter.indexCount(drawMode, vertexCount, alpha);
+        if (indices < 0) {
+            throw new IllegalArgumentException("no index expansion for draw mode " + drawMode
+                    + " at " + vertexCount + " vertices");
+        }
+        if (alpha != null && indices == 0 && !isNonIndexedMode(drawMode)) {
+            return null;
         }
         long vertexOffset = this.ring.allocate(vertexBytes, bytesPerVertex);
         if (vertexOffset < 0L) {
@@ -156,7 +180,7 @@ public final class NonQuadImmediateEmitter {
             return null;
         }
         ByteBuffer scratch = indexScratchFor(indices);
-        TopologyIndexEmitter.writeIndices(drawMode, vertexCount, 0, MemoryUtil.memAddress(scratch));
+        TopologyIndexEmitter.writeIndices(drawMode, vertexCount, 0, MemoryUtil.memAddress(scratch), alpha);
         ByteBuffer view = scratch.duplicate();
         view.position(0);
         view.limit(indices * 4);
