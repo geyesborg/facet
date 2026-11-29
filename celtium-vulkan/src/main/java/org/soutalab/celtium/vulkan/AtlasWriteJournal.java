@@ -210,19 +210,7 @@ final class AtlasWriteJournal {
                 while (depth < image.mipLevels() && (CELL_PIXELS >> depth) >= 1) {
                     depth++;
                 }
-                java.nio.ByteBuffer[] levels = new java.nio.ByteBuffer[depth];
-                for (int level = 0; level < depth; level++) {
-                    int extent = Math.max(1, CELL_PIXELS >> level);
-                    java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(extent * extent * 4);
-                    for (int texel = 0; texel < extent * extent; texel++) {
-                        buffer.put((byte) ((argb >> 16) & 0xFF));
-                        buffer.put((byte) ((argb >> 8) & 0xFF));
-                        buffer.put((byte) (argb & 0xFF));
-                        buffer.put((byte) ((argb >> 24) & 0xFF));
-                    }
-                    buffer.flip();
-                    levels[level] = buffer;
-                }
+                java.nio.ByteBuffer[] levels = poisonLevels(argb, depth);
                 if (image.uploadPatchedLevels(CELL_PIXELS, CELL_PIXELS, x, y, levels, depth, glTextureId)) {
                     if (fired.length() > 0) {
                         fired.append(' ');
@@ -239,6 +227,32 @@ final class AtlasWriteJournal {
         } catch (RuntimeException | LinkageError error) {
             System.out.println("[Celtium] CELTIUM_ATLAS_POISON failed: " + error);
         }
+    }
+
+    /**
+     * Builds one poison cell's per-level pixel buffers, each filled with the cell's
+     * colour in R,G,B,A byte order and flipped ready for the patch seat. The buffers
+     * must be <em>direct</em>: {@link VulkanGlTexture#uploadPatchedLevels} copies from
+     * the buffer's native address and rejects heap buffers, so building these with
+     * {@code ByteBuffer.allocate} made every poison attempt throw before a single
+     * texel landed - the control read as "neither colour" without ever having run
+     * (XA-R125-DISCRIMINATOR-VERDICTS-2026-11-30, judgment 4).
+     */
+    static java.nio.ByteBuffer[] poisonLevels(int argb, int depth) {
+        java.nio.ByteBuffer[] levels = new java.nio.ByteBuffer[depth];
+        for (int level = 0; level < depth; level++) {
+            int extent = Math.max(1, CELL_PIXELS >> level);
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocateDirect(extent * extent * 4);
+            for (int texel = 0; texel < extent * extent; texel++) {
+                buffer.put((byte) ((argb >> 16) & 0xFF));
+                buffer.put((byte) ((argb >> 8) & 0xFF));
+                buffer.put((byte) (argb & 0xFF));
+                buffer.put((byte) ((argb >> 24) & 0xFF));
+            }
+            buffer.flip();
+            levels[level] = buffer;
+        }
+        return levels;
     }
 
     /**
