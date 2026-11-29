@@ -276,8 +276,18 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
-     * Builds the attachment set for a pass's declared outputs: the first depth-kind output is
+     * Builds the attachment set for a pass's declared outputs: the one depth-kind output is
      * the depth attachment, the rest are color attachments in declared order.
+     *
+     * <p>A second depth-kind output is a plan error and fails here, explicitly: a rendering
+     * scope holds exactly one depth attachment, and the previous shape of this method
+     * silently demoted the extra depth target (the shadow pass's {@code shadowtex1}) to a
+     * colour attachment. That put a depth format at the head of the colour format list the
+     * pipeline factory was handed - BSL's shadow generation died on the resulting blend
+     * count mismatch in Java, Complementary's passed the same list to
+     * vkCreateGraphicsPipelines and segfaulted inside the ANV driver
+     * (PACK-CONFIRM-LEG-VERDICTS-2026-11-29). Failing in Java keeps the next plan error of
+     * this shape a readable frame failure instead of driver input.
      *
      * @param clear whether attachments clear on load; the first terrain kind of a stage clears
      *              (pack stages own their targets outright), later kinds and the non-terrain
@@ -286,6 +296,7 @@ final class PackAttachments implements AutoCloseable {
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear) {
         List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>();
         ActiveRenderTargets.RenderTargetView depth = null;
+        String depthName = null;
         int width = 0;
         int height = 0;
         for (String name : outputNames) {
@@ -297,8 +308,14 @@ final class PackAttachments implements AutoCloseable {
                     target.write().view, target.spec.format(),
                     clear ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
                     ActiveRenderTargets.StoreOp.STORE);
-            if (isDepth(target.spec) && depth == null) {
+            if (isDepth(target.spec)) {
+                if (depth != null) {
+                    throw new IllegalStateException("pack pass outputs " + outputNames
+                            + " name two depth targets (" + depthName + ", " + name
+                            + "); a rendering scope holds one depth attachment");
+                }
                 depth = view;
+                depthName = name;
             } else {
                 colors.add(view);
             }

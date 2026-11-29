@@ -38,6 +38,19 @@ public record AttachmentBlendSpec(
                 WRITE_RGBA);
     }
 
+    /**
+     * No writes at all: blending off and an empty colour write mask. This is the Vulkan
+     * shape of GL's draw-buffer selection - a program whose draw buffers do not name an
+     * attachment leaves that attachment untouched, so when a rendering scope attaches
+     * more colours than the program declares, the undeclared slots carry this spec.
+     */
+    public static AttachmentBlendSpec noWrite() {
+        return new AttachmentBlendSpec(false,
+                BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
+                BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
+                0);
+    }
+
     /** Classic src-alpha / one-minus-src-alpha blending, all channels writable. */
     public static AttachmentBlendSpec alphaBlend() {
         return new AttachmentBlendSpec(true,
