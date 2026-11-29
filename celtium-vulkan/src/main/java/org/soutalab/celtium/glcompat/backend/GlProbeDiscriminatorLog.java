@@ -8,17 +8,22 @@ package org.soutalab.celtium.glcompat.backend;
  * reached the store in the recording context they were issued in, or (beta) the id the
  * builder allocated under and the id the playback VAO references live in different
  * namespaces. The split needs exactly two observations, and this log is those two:
- * one line per list compile (the buffer id {@code glGenBuffers} returned, the allocate
- * branch the VBO was constructed for, and the store's record / shadow state for that
- * id read immediately after the allocate), and one line per vertex array's first
- * playback (its attribute -&gt; buffer map with each buffer's record / shadow state,
- * read before the readiness gate syncs anything).
+ * one line per VBO allocate a list compile performs (a list containing line draws
+ * allocates two VBOs, one for its quads and one for its lines; each line carries the
+ * buffer id {@code glGenBuffers} returned, the allocate branch the VBO was
+ * constructed for, and the store's record / shadow state for that id read immediately
+ * after the allocate), and one line per vertex array's first playback (its
+ * attribute -&gt; buffer map with each buffer's record / shadow state, read before
+ * the readiness gate syncs anything).
  *
  * <p>Armed by {@code -Dceltium.debug.glprobeDiscriminator=true} and bounded on both
  * sides (at most {@link #MAX_COMPILE_LINES} compile lines and {@link
  * #MAX_PLAYBACK_VAOS} distinct vertex arrays per process), so a leg can leave it on
- * for a whole run. This is a diagnostic log, not a permanent census: once the branch
- * is split and the fix slice lands, the log's reason to exist is gone.
+ * for a whole run. The lines pass through {@code CeltiumLogLimiter}'s per-tag bound
+ * (16 by default), so an armed leg must also raise
+ * {@code -Dceltium.debug.logLinesPerTag} for the full budget to reach the log. This
+ * is a diagnostic log, not a permanent census: once the branch is split and the fix
+ * slice lands, the log's reason to exist is gone.
  */
 public final class GlProbeDiscriminatorLog {
 

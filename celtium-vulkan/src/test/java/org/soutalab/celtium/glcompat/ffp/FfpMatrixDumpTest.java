@@ -137,6 +137,23 @@ final class FfpMatrixDumpTest {
     }
 
     @Test
+    void stashEvictsLeastRecentlyUploadedPastTheCapInsteadOfRefusing() {
+        FfpMatrixDump.resetForTest();
+        FfpMatrixDump.setEnabledForTest(true);
+        Matrix4f mvp = new Matrix4f().translate(4f, 5f, 6f);
+
+        for (int program = 0; program <= FfpMatrixDump.MAX_PROGRAMS; program++) {
+            FfpMatrixDump.noteUploadedMvp(program, mvp);
+        }
+
+        assertNull(FfpMatrixDump.uploadedMvpForTest(0),
+                "the least recently uploaded program is evicted once the cap is passed");
+        float[] newest = FfpMatrixDump.uploadedMvpForTest(FfpMatrixDump.MAX_PROGRAMS);
+        assertEquals(4f, newest[12],
+                "a program past the cap still records its upload - never a false none");
+    }
+
+    @Test
     void hookSeatsAreWiredInSource() throws IOException {
         String uniforms = Files.readString(findRepoFile(
                 "celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/ffp/Uniforms.java"));

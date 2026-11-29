@@ -25,9 +25,17 @@ import org.soutalab.celtium.glcompat.states.Color4;
  * {@code -Dceltium.debug.ffpMatrixDumpFrame} (default 0) through that frame plus
  * {@code -Dceltium.debug.ffpMatrixDumpFrames} (default 1), counted by {@link
  * ShaderManager#endFrame()}, and a hard cap of {@link #MAX_LINES} lines bounds the
- * whole dump whatever the window says. The uploaded-matrix stash is keyed by program
- * and bounded to {@link #MAX_PROGRAMS} programs. This is a diagnostic dump, not a
- * permanent census: it exists to split one branch and goes away with the fix.
+ * whole dump whatever the window says. The frame count starts at the process's
+ * first frame, so an armed leg must aim the window at a frame after the world
+ * exists - left at the default it spends the dump on the loading frame. The lines
+ * pass through {@code CeltiumLogLimiter}'s per-tag bound (16 by default), so an
+ * armed leg must also raise {@code -Dceltium.debug.logLinesPerTag} for the full
+ * line budget to reach the log. The uploaded-matrix stash is keyed by program and
+ * bounded to {@link #MAX_PROGRAMS} programs, evicting the least recently uploaded
+ * entry past the bound: a program's own upload is always recorded, so a full stash
+ * can never make a program that was sent a matrix read as {@code none}. This is a
+ * diagnostic dump, not a permanent census: it exists to split one branch and goes
+ * away with the fix.
  */
 public final class FfpMatrixDump {
 
@@ -42,7 +50,18 @@ public final class FfpMatrixDump {
 
     private static int frame;
     private static int lines;
-    private static final java.util.Map<Integer, Uploaded> UPLOADED = new java.util.HashMap<>();
+    // Access-ordered so the bound evicts the least recently uploaded program instead
+    // of refusing new entries: program ids are monotonic and never reused, so a
+    // refuse-at-cap stash would die permanently partway into a run and start
+    // reporting "none" for programs that were in fact sent matrices - the exact
+    // misreading this dump exists to prevent.
+    private static final java.util.Map<Integer, Uploaded> UPLOADED =
+            new java.util.LinkedHashMap<Integer, Uploaded>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<Integer, Uploaded> eldest) {
+                    return size() > MAX_PROGRAMS;
+                }
+            };
 
     /** The matrices one program has actually been sent, per slot; null = never sent. */
     private static final class Uploaded {
@@ -135,7 +154,7 @@ public final class FfpMatrixDump {
 
     private static Uploaded uploaded(int programId) {
         Uploaded uploaded = UPLOADED.get(programId);
-        if (uploaded == null && UPLOADED.size() < MAX_PROGRAMS) {
+        if (uploaded == null) {
             uploaded = new Uploaded();
             UPLOADED.put(programId, uploaded);
         }
@@ -156,6 +175,9 @@ public final class FfpMatrixDump {
     }
 
     private static float[] copyOf(Matrix4f matrix) {
+        if (matrix == null) {
+            return null;
+        }
         float[] out = new float[16];
         matrix.get(out);
         return out;
@@ -233,6 +255,6 @@ public final class FfpMatrixDump {
 
     static synchronized float[] uploadedMvpForTest(int programId) {
         Uploaded uploaded = UPLOADED.get(programId);
-        return uploaded == null ? null : uploaded.mvp;
+        return uploaded == null || uploaded.mvp == null ? null : uploaded.mvp.clone();
     }
 }
