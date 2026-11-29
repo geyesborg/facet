@@ -614,11 +614,24 @@ public final class VulkanDynamicMesh {
      * to no indices)
      */
     public boolean copyVerticesExpanded(long sourceAddress, int stride, int count, int glMode) {
+        return copyVerticesExpanded(sourceAddress, stride, count, glMode, -1);
+    }
+
+    /**
+     * {@link #copyVerticesExpanded} with the batch's alpha byte named: {@code alphaOffset} is
+     * the offset of the alpha byte inside one source vertex (see
+     * {@link VulkanImmediateFormats#alphaOffset(int)}), or -1 when the layout carries no
+     * per-vertex alpha. For a line strip or loop the expansion then drops the fade-out segments
+     * ({@link TopologyIndexEmitter#isFadeOutSegment}); a batch whose segments all fade out
+     * expands to no indices and is refused, on the same terms as a mode that expands to none.
+     */
+    public boolean copyVerticesExpanded(long sourceAddress, int stride, int count, int glMode,
+            int alphaOffset) {
         if (sourceAddress == 0L || count <= 0 || stride < 4 || stride > 256
                 || TopologyIndexEmitter.indexCount(glMode, count) <= 0) {
             return false;
         }
-        return celtium$appendStreamed(sourceAddress, stride, count, glMode, null);
+        return celtium$appendStreamed(sourceAddress, stride, count, glMode, null, alphaOffset);
     }
 
     /**
@@ -638,6 +651,16 @@ public final class VulkanDynamicMesh {
      */
     public boolean copyVerticesTransformedExpanded(long sourceAddress, int stride, int count, int glMode,
             float[] modelView) {
+        return copyVerticesTransformedExpanded(sourceAddress, stride, count, glMode, modelView, -1);
+    }
+
+    /**
+     * {@link #copyVerticesTransformedExpanded} with the batch's alpha byte named, on the terms
+     * of {@link #copyVerticesExpanded(long, int, int, int, int)}: the transform rewrites the
+     * positions only, so the alpha is read from the source block exactly as the plain copy's is.
+     */
+    public boolean copyVerticesTransformedExpanded(long sourceAddress, int stride, int count, int glMode,
+            float[] modelView, int alphaOffset) {
         if (modelView == null || modelView.length < 16) {
             return false;
         }
@@ -646,7 +669,7 @@ public final class VulkanDynamicMesh {
             // A stride under the position's own twelve bytes cannot carry the layout this method exists for.
             return false;
         }
-        return celtium$appendStreamed(sourceAddress, stride, count, glMode, modelView);
+        return celtium$appendStreamed(sourceAddress, stride, count, glMode, modelView, alphaOffset);
     }
 
     /**
@@ -678,11 +701,22 @@ public final class VulkanDynamicMesh {
     }
 
     /** The streamed append both {@code copyVertices*Expanded} forms share; {@code modelView} null means a plain copy. */
-    private boolean celtium$appendStreamed(long sourceAddress, int stride, int count, int glMode, float[] modelView) {
+    private boolean celtium$appendStreamed(long sourceAddress, int stride, int count, int glMode, float[] modelView,
+            int alphaOffset) {
         if (this.sharedQuadIndexing && !celtium$materializeSharedIndices()) {
             return false;
         }
-        int indices = TopologyIndexEmitter.indexCount(glMode, count);
+        // The alpha-aware count is the classic one for every mode but the two line modes, and
+        // for them it is the count with the fade-out segments removed - so the reservation, the
+        // write and the bookkeeping below all move by the number of indices actually written.
+        TopologyIndexEmitter.VertexAlpha alpha = alphaOffset >= 0
+                ? TopologyIndexEmitter.nativeAlpha(sourceAddress, stride, alphaOffset) : null;
+        int indices = TopologyIndexEmitter.indexCount(glMode, count, alpha);
+        if (indices <= 0) {
+            // Every segment of a line strip/loop faded out: the batch expands to nothing, and
+            // is refused here rather than appended as vertices no index names.
+            return false;
+        }
         int baseVertex = this.vertexCount;
         long addedVertices = (long) stride * count;
         long requiredVertices = this.vertexBytes + addedVertices;
@@ -704,7 +738,7 @@ public final class VulkanDynamicMesh {
         } else {
             celtium$copyTransformedVertices(sourceAddress, vertexTarget, stride, count, modelView);
         }
-        TopologyIndexEmitter.writeIndices(glMode, count, baseVertex, indexTarget);
+        TopologyIndexEmitter.writeIndices(glMode, count, baseVertex, indexTarget, alpha);
         this.layout = Layout.positionOnly(stride);
         this.vertexBytes = requiredVertices;
         this.indexBytes = requiredIndices;
@@ -719,7 +753,7 @@ public final class VulkanDynamicMesh {
         if (!this.sharedQuadIndexing && !(this.vertexCount == 0 && this.indexCount == 0)) {
             // The mesh already holds streamed indices, so this batch's pattern joins the stream
             // like any other expansion and the group keeps one continuous index sequence.
-            return celtium$appendStreamed(sourceAddress, stride, count, GL11.GL_QUADS, modelView);
+            return celtium$appendStreamed(sourceAddress, stride, count, GL11.GL_QUADS, modelView, -1);
         }
         long addedVertices = (long) stride * count;
         long vertexTarget = vertexWriteAddress(this.vertexBytes, addedVertices);

@@ -15,6 +15,30 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class VulkanImmediateFormatsLayoutTest {
 
     @Test
+    void alphaOffsetNamesTheColourElementsAlphaByte() {
+        // The colour element directly follows the position in these layouts (alpha = 12 + 3).
+        assertEquals(15, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.POSITION_COLOR));
+        assertEquals(15, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.BLOCK));
+        assertEquals(15, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.ITEM));
+        assertEquals(15, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.POSITION_COLOR_TEXGEN));
+        // Position and texture coordinate precede the colour here (alpha = 12 + 8 + 3).
+        assertEquals(23, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.POSITION_TEX_COLOR));
+        assertEquals(23, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.PARTICLE));
+        assertEquals(23, VulkanImmediateFormats.alphaOffset(
+                VulkanImmediateFormats.POSITION_TEX_COLOR_NORMAL));
+        // Colourless layouts have no per-vertex alpha to read.
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.POSITION_TEX));
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.POSITION));
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.POSITION_TEX_NORMAL));
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.POSITION_NORMAL));
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(
+                VulkanImmediateFormats.POSITION_TEX_NORMAL_FLOAT));
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.COMBINE4));
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(0));
+        assertEquals(-1, VulkanImmediateFormats.alphaOffset(99));
+    }
+
+    @Test
     void particleWithTrailingNormalMapsToParticle() {
         assertEquals(VulkanImmediateFormats.PARTICLE,
                 VulkanImmediateFormats.layout(VulkanImmediateFormats.LAYOUT_PARTICLE_NORMAL_PAD, 32, 6));
