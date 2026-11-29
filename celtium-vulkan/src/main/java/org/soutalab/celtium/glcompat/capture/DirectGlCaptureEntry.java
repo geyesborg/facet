@@ -2204,7 +2204,6 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return fn.name.endsWith("fv") ? Math.round(MemoryUtil.memGetFloat(values)) : MemoryUtil.memGetInt(values);
     }
 
-    /** The matrix-multiply arrival note: the mirror hooks apply matrices; this counts the raw arrivals. */
     /** The scalar matrix transforms, routed by name: each lands on the GLSM tracked stack's active matrix. */
     private long matrixTransform(GlFn fn, long[] c) {
         switch (fn.name) {
@@ -2221,6 +2220,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return 0L;
     }
 
+    /** The matrix-multiply arrival note: the mirror hooks apply matrices; this counts the raw arrivals. */
     private void noteMatrixMultiplyArrival(GlFn fn) {
         MATRIX_MULTIPLY_ARRIVALS.incrementAndGet();
         if (MATRIX_MULTIPLY_ARRIVALS.get() <= 4L
