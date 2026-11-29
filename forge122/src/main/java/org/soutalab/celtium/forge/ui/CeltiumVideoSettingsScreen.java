@@ -329,8 +329,6 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         Gui.drawRect(left, top, paneX, top + panelH - FOOTER_HEIGHT, BG_SIDEBAR);
         Gui.drawRect(paneX - 1, top, paneX, top + panelH - FOOTER_HEIGHT, BORDER);
 
-        drawSidebar(left, top, panelH, mouseX, mouseY);
-
         OptionPage page = this.pages.get(this.activePageIndex);
         this.visibleRows.clear();
         this.packRows.clear();
@@ -350,6 +348,16 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         }
 
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
+
+        // The sidebar is drawn here, in the scissor-off part of the frame, with the
+        // description field and the footer - never before the pane's scissor above.
+        // The immediate recorder gives a group that opened under a disabled scissor
+        // the live box as its clip when the group closes while the test is enabled
+        // (the BH-09 late capture in Lane2ImmediateRecorder), so sidebar text
+        // offered before the pane's glScissor was closed under the pane's box and
+        // clipped away whole: the item backgrounds, submitted as their own draws
+        // before the enable, survived, and every label vanished.
+        drawSidebar(left, top, panelH, mouseX, mouseY);
 
         if (this.maxScroll > 0) {
             drawScrollbar(paneX + paneW - SCROLLBAR_WIDTH - 2, viewTop + 2, viewBottom - viewTop - 4);

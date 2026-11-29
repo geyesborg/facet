@@ -6,6 +6,9 @@ import org.soutalab.celtium.forge.ui.OptionEntry.OptionGroup;
 import org.soutalab.celtium.forge.ui.OptionEntry.OptionPage;
 import org.soutalab.celtium.forge.ui.OptionEntry.ToggleOption;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -80,6 +83,37 @@ class CeltiumVideoSettingsScreenLayoutTest {
     void packContentHeightGrowsWithThePackCount() {
         assertEquals(82, CeltiumVideoSettingsScreen.packContentHeight(0));
         assertEquals(82 + 5 * 24, CeltiumVideoSettingsScreen.packContentHeight(5));
+    }
+
+    private static String screenSource() throws IOException {
+        String relative = "org/soutalab/celtium/forge/ui/CeltiumVideoSettingsScreen.java";
+        Path direct = Path.of("src/main/java").resolve(relative);
+        if (Files.isRegularFile(direct)) {
+            return Files.readString(direct);
+        }
+        return Files.readString(Path.of("forge122").resolve(direct));
+    }
+
+    /**
+     * The sidebar's text must be offered in the scissor-off part of the frame.
+     * The immediate recorder's late scissor capture (BH-09) gives a group that
+     * opened under a disabled scissor the live box as its clip when the group
+     * closes while the test is enabled, so a sidebar drawn before the pane's
+     * glScissor had every label clipped to the pane box and vanished while its
+     * backgrounds - separate draws, closed before the enable - survived. The
+     * seat is a call order in one method, so it is pinned on the source.
+     */
+    @Test
+    void sidebarIsDrawnAfterThePaneScissorIsDisabled() throws IOException {
+        String source = screenSource();
+        int enable = source.indexOf("GL11.glEnable(GL11.GL_SCISSOR_TEST)");
+        int disable = source.indexOf("GL11.glDisable(GL11.GL_SCISSOR_TEST)");
+        int sidebar = source.indexOf("drawSidebar(left, top, panelH, mouseX, mouseY);");
+        assertTrue(enable >= 0 && disable > enable,
+                "the pane scissor bracket must exist in drawScreen");
+        assertTrue(sidebar > disable,
+                "drawSidebar must be called after the pane scissor is disabled, "
+                        + "or the late scissor capture clips its labels to the pane box");
     }
 
     @Test
