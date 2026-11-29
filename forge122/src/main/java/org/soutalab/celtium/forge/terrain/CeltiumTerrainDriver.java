@@ -60,6 +60,8 @@ public final class CeltiumTerrainDriver {
     private TerrainBuildScheduler scheduler;
     private ForgeBlockFaceData faceData;
     private AtlasSpriteIndex spriteIndex;
+    /** Face-data build generation (R-125 instruments 1 and 4): 0 until the first build. */
+    private int faceDataGeneration;
     private int pushedTextureCellCount = -1;
     private FluidloggedProbe fluids;
 
@@ -442,10 +444,68 @@ public final class CeltiumTerrainDriver {
         }
         if (faceData == null) {
             spriteIndex = new AtlasSpriteIndex();
-            spriteIndex.setAtlasSize(atlasWidthPx(), atlasWidthPx());
+            int atlasPx = atlasWidthPx();
+            spriteIndex.setAtlasSize(atlasPx, atlasPx);
             faceData = ForgeBlockFaceData.build(spriteIndex);
+            faceDataGeneration++;
+            noteFaceTableCensus(atlasPx);
         }
         pushTextureCellTableIfGrown();
+    }
+
+    /**
+     * R-125 instruments 1 and 5: notes the just-built face table into the censuses - the
+     * watched states' baked (texture, cell) rows, the missing sprite's index and cell, the
+     * sprite occupying cell (0, 0), and the watched state ids the mesher's path census
+     * counts. The readings are taken from the built table and the index as they stand, so
+     * the verification summary can be compared against the slab census of the same run.
+     */
+    private void noteFaceTableCensus(int atlasPx) {
+        var watched = new ArrayList<org.soutalab.celtium.vulkan.FaceTableCensus.WatchedFace>();
+        var watchedStateIds = new java.util.ArrayList<Integer>();
+        for (String spec : org.soutalab.celtium.vulkan.FaceTableCensus.watchSpecs()) {
+            int cut = spec.lastIndexOf(':');
+            net.minecraft.block.Block block = null;
+            int meta = -1;
+            if (cut > 0) {
+                try {
+                    meta = Integer.parseInt(spec.substring(cut + 1).trim());
+                    block = net.minecraft.block.Block.REGISTRY.getObject(
+                            new net.minecraft.util.ResourceLocation(spec.substring(0, cut).trim()));
+                } catch (RuntimeException ignored) {
+                    // Unparseable spec: reported unresolved below, like an unknown block.
+                }
+            }
+            if (block == null || meta < 0) {
+                watched.add(new org.soutalab.celtium.vulkan.FaceTableCensus.WatchedFace(
+                        spec, -1, null, null));
+                continue;
+            }
+            int stateId = net.minecraft.block.Block.BLOCK_STATE_IDS.get(block.getStateFromMeta(meta));
+            int[] textures = new int[6];
+            int[] cells = new int[6];
+            for (int dir = 0; dir < 6; dir++) {
+                textures[dir] = faceData.faceTexture(stateId, dir);
+                cells[dir] = faceData.faceCell(stateId, dir);
+            }
+            watched.add(new org.soutalab.celtium.vulkan.FaceTableCensus.WatchedFace(
+                    spec, stateId, textures, cells));
+            watchedStateIds.add(stateId);
+        }
+        net.minecraft.client.renderer.texture.TextureAtlasSprite missingSprite =
+                Minecraft.getMinecraft().getTextureMapBlocks().getMissingSprite();
+        net.minecraft.client.renderer.texture.TextureAtlasSprite atCell00 = spriteIndex.spriteAtCell(0);
+        org.soutalab.celtium.vulkan.FaceTableCensus.noteBuild(
+                faceDataGeneration, atlasPx, atlasPx, spriteIndex.size(), watched,
+                missingSprite == null ? null : missingSprite.getIconName(),
+                spriteIndex.indexOf(missingSprite), spriteIndex.cellFor(missingSprite),
+                atCell00 == null ? null : atCell00.getIconName(),
+                spriteIndex.indexOf(atCell00), spriteIndex.spritesAtCell(0));
+        int[] stateIds = new int[watchedStateIds.size()];
+        for (int i = 0; i < stateIds.length; i++) {
+            stateIds[i] = watchedStateIds.get(i);
+        }
+        org.soutalab.celtium.vulkan.SectionQuadCensus.noteWatchedStates(stateIds);
     }
 
     /**
@@ -462,6 +522,9 @@ public final class CeltiumTerrainDriver {
         }
         backend.celtium$setTextureCellTable(spriteIndex.cellTable());
         backend.celtium$setTextureRectTable(spriteIndex.rectTable());
+        // The R-125 rect-hash census names pattern rectangles by sprite; the names ride
+        // with the same growth event as the tables they index.
+        org.soutalab.celtium.vulkan.AtlasRectHashCensus.noteSpriteNames(spriteIndex.spriteNames());
         pushedTextureCellCount = spriteIndex.size();
     }
 
@@ -771,6 +834,11 @@ public final class CeltiumTerrainDriver {
                     backend.celtium$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), toRaw(buffers));
                     if (backend.celtium$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         resident.add(k);
+                        // R-125 instrument 4: the build stamp of the accepted upload, so a
+                        // resident section's face-table generation is a reading, not a guess.
+                        org.soutalab.celtium.vulkan.SectionQuadCensus.noteBuildStamp(
+                                keyX(k), keyY(k), keyZ(k), faceDataGeneration,
+                                world == null ? -1L : world.getTotalWorldTime());
                         sweepKeysDirty = true;
                         starvedUntil.remove(k);
                         uploads++;

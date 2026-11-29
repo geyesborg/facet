@@ -1,0 +1,147 @@
+package org.soutalab.celtium.vulkan;
+
+import java.util.List;
+
+/**
+ * R-125 instrument 1: the baked face table's census, noted by the terrain driver at every
+ * face-data build and printed in the verification summary.
+ * <p>
+ * The XA texture-loss diagnosis (XA-TEXTURE-MIRROR-DIAGNOSIS-2026-11-29) refuted the
+ * mirror-timing hypothesis on paper: a face's atlas cell is a pure function of one int in
+ * this table, so two different cells for the same (state, direction) cannot be produced
+ * anywhere in the chain. What paper could not supply was the table's actual contents at
+ * run time - which cell the watched states (by default white concrete, meta 0) were baked
+ * with, which cell the missing sprite owns, and which sprite sits in cell (0, 0), the
+ * fallback every unset entry resolves to. This census is that reading: one snapshot per
+ * build, replaced wholesale by the next build, so a leg compares the table against the
+ * slab census ({@link SectionQuadCensus}) of the same run and the disagreement, if any,
+ * is located instead of inferred.
+ * <p>
+ * The watch list is the {@code celtium.debug.faceTableWatch} property: {@code ;}-separated
+ * {@code namespace:path:meta} specs, default {@code minecraft:concrete:0}. A spec the
+ * registry cannot resolve is reported as unresolved rather than dropped, so a typo'd
+ * watch reads differently from a watched state that was never built.
+ */
+public final class FaceTableCensus {
+
+    /** One watched state's baked row: per-direction texture index and packed cell. */
+    public static final class WatchedFace {
+        public final String label;
+        /** The block-state id, or -1 when the spec did not resolve to a state. */
+        public final int stateId;
+        /** Per-direction texture indices (TerrainDirs order), null when unresolved. */
+        public final int[] textures;
+        /** Per-direction packed cells ({@code cellU | cellV << 8}), null when unresolved. */
+        public final int[] cells;
+
+        public WatchedFace(String label, int stateId, int[] textures, int[] cells) {
+            this.label = label;
+            this.stateId = stateId;
+            this.textures = textures;
+            this.cells = cells;
+        }
+    }
+
+    private static final String[] DIR_NAMES = {"down", "up", "north", "south", "west", "east"};
+
+    private static int generation = -1;
+    private static int atlasWidthPx;
+    private static int atlasHeightPx;
+    private static int spriteCount;
+    private static List<WatchedFace> watched = List.of();
+    private static String missingName;
+    private static int missingIndex = -1;
+    private static int missingCell;
+    private static String cell00Name;
+    private static int cell00Index = -1;
+    private static int cell00Sharers;
+
+    private FaceTableCensus() {
+    }
+
+    /** The watch specs from the property, split and trimmed; never empty. */
+    public static String[] watchSpecs() {
+        String spec = System.getProperty("celtium.debug.faceTableWatch", "minecraft:concrete:0");
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (String part : spec.split(";")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                out.add(trimmed);
+            }
+        }
+        if (out.isEmpty()) {
+            out.add("minecraft:concrete:0");
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /**
+     * Records one face-data build: its generation, the atlas size the cells were computed
+     * against, the watched states' baked rows, the missing sprite's index and cell, and
+     * the sprite occupying cell (0, 0) with the number of sprites sharing that cell.
+     */
+    public static synchronized void noteBuild(int buildGeneration, int atlasWidth, int atlasHeight,
+                                              int sprites, List<WatchedFace> watchedFaces,
+                                              String missingSpriteName, int missingSpriteIndex,
+                                              int missingSpriteCell,
+                                              String cellZeroName, int cellZeroIndex, int cellZeroSharers) {
+        generation = buildGeneration;
+        atlasWidthPx = atlasWidth;
+        atlasHeightPx = atlasHeight;
+        spriteCount = sprites;
+        watched = List.copyOf(watchedFaces);
+        missingName = missingSpriteName;
+        missingIndex = missingSpriteIndex;
+        missingCell = missingSpriteCell;
+        cell00Name = cellZeroName;
+        cell00Index = cellZeroIndex;
+        cell00Sharers = cellZeroSharers;
+    }
+
+    /** The generation of the last noted build, or -1 before any build. */
+    public static synchronized int generation() {
+        return generation;
+    }
+
+    /** The watched faces of the last noted build (empty before any build). */
+    public static synchronized List<WatchedFace> watched() {
+        return watched;
+    }
+
+    /** The one-line reading spliced into the verification summary. */
+    public static synchronized String summary() {
+        if (generation < 0) {
+            return "faceTable=[absent]";
+        }
+        StringBuilder out = new StringBuilder("faceTable=[gen=").append(generation)
+                .append(" atlas=").append(atlasWidthPx).append('x').append(atlasHeightPx)
+                .append(" sprites=").append(spriteCount)
+                .append(" watch=[");
+        for (int i = 0; i < watched.size(); i++) {
+            if (i > 0) {
+                out.append(' ');
+            }
+            WatchedFace face = watched.get(i);
+            out.append(face.label);
+            if (face.stateId < 0 || face.textures == null || face.cells == null) {
+                out.append(" unresolved");
+                continue;
+            }
+            out.append(" state=").append(face.stateId);
+            for (int dir = 0; dir < 6; dir++) {
+                out.append(' ').append(DIR_NAMES[dir]).append(":tex=").append(face.textures[dir])
+                        .append("/cell=(").append(face.cells[dir] & 0xFF).append(',')
+                        .append((face.cells[dir] >>> 8) & 0xFF).append(')');
+            }
+        }
+        out.append("] missing=[name=").append(missingName == null ? "none" : missingName)
+                .append(" index=").append(missingIndex)
+                .append(" cell=(").append(missingCell & 0xFF).append(',')
+                .append((missingCell >>> 8) & 0xFF).append(")]")
+                .append(" cell00=[name=").append(cell00Name == null ? "none" : cell00Name)
+                .append(" index=").append(cell00Index)
+                .append(" sharers=").append(cell00Sharers)
+                .append("]]");
+        return out.toString();
+    }
+}

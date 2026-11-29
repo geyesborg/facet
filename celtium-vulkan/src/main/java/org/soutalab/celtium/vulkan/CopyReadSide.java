@@ -1314,6 +1314,9 @@ final class CopyReadSide {
                     // descriptor look at one image instead of two.
                     image = celtium$registry().imageFor(atlasId, size[0], size[1], true);
                 }
+                // The R-125 rect-hash census arms on this mirror before the establishment
+                // supply runs, so the establishment itself is part of the supply record.
+                AtlasRectHashCensus.watchAtlas(atlasId, image);
                 funnel.celtium$establishAtlasImage(atlasId, image, "atlas");
                 // The field names the mirror only once its supply has run. The terrain pass's skip guard asks this
                 // field for null, so assigning before the supply - which is what this method did - is how a supply that

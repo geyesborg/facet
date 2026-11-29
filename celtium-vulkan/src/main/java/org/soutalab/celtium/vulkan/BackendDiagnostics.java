@@ -103,6 +103,21 @@ final class BackendDiagnostics {
     }
 
     /**
+     * The R-125 texture censuses ride in the same unconditional fragment family: the baked
+     * face table (instrument 1), the watched sections' slab/stamp/path readings
+     * (instruments 2, 4, 5) and the atlas rect hashes (instrument 3). They exist so a leg
+     * can locate the XA texture loss in data - table versus slab, capture versus mirror -
+     * instead of re-arguing the supply chain from symptoms, so they print whether or not
+     * the texture diagnostics flag is on.
+     */
+    private String textureCensusSummary() {
+        float[] rects = seatOwner.lane1 == null ? null : seatOwner.lane1.textureRectTableSnapshot();
+        return FaceTableCensus.summary()
+                + " " + SectionQuadCensus.summary()
+                + " " + AtlasRectHashCensus.summary(rects);
+    }
+
+    /**
      * The mesh producer's own budget account counters (budget layer 2, option C): the resolved
      * mesh budget and what the mesh side deferred against it. These are the mesh side's own
      * numbers - before the account existed, a leg had to attribute mesh deferrals by subtracting
@@ -242,6 +257,7 @@ final class BackendDiagnostics {
                 + " bindless=" + bindlessSummary()
                 + " bindlessOverflowDraws=" + bindlessOverflowDraws()
                 + " " + textureUploadSummary()
+                + " " + textureCensusSummary()
                 + " " + (funnel.modelInstances == null ? "modelInstances[absent failed=" + funnel.modelInstancesFailed + "]"
                         : funnel.modelInstances.describe())
                 + " textureIndex=hit" + funnel.textureIndexHits + "/miss" + funnel.textureIndexMisses

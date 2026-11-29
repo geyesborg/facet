@@ -222,6 +222,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private int lightCount;
     private float atlasCellsAcross = 64.0f;
     private int textureCellCount;
+    /** CPU copy of the last pushed sprite-rectangle table, for the R-125 rect-hash census. */
+    private volatile float[] textureRectSnapshot = new float[0];
     private long frameId;
     private int refusedUploads;
     /** Refusals at the resident-section cap, split out of {@link #refusedUploads} (D11-a). */
@@ -368,11 +370,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public synchronized void setTextureRectTable(float[] rects) {
         int count = Math.min(rects.length / 4, MAX_TEXTURE_CELLS);
+        // The R-125 rect-hash census reads the same table back on the CPU (pattern naming
+        // needs sprite rectangles long after the push), so the pushed snapshot is retained
+        // alongside the GPU copy. Replaced wholesale per push, like the buffer itself.
+        this.textureRectSnapshot = java.util.Arrays.copyOf(rects, count * 4);
         MemorySegment segment = MemorySegment.ofAddress(textureRectBuffer.mappedAddress())
                 .reinterpret(TEXTURE_RECT_BYTES);
         for (int i = 0; i < count * 4; i++) {
             segment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, rects[i]);
         }
+    }
+
+    /** The last pushed sprite-rectangle table's CPU snapshot (four floats per index). */
+    public float[] textureRectTableSnapshot() {
+        return textureRectSnapshot;
     }
 
 

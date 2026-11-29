@@ -4,6 +4,7 @@ import org.soutalab.celtium.core.geometry.GeneralQuad;
 import org.soutalab.celtium.core.geometry.PackedAxisQuad;
 import org.soutalab.celtium.core.geometry.SectionDesc;
 import org.soutalab.celtium.core.shader.TerrainVertexRequirements;
+import org.soutalab.celtium.vulkan.SectionQuadCensus;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -305,6 +306,22 @@ public final class TerrainSectionStore {
             axisCursor += axisCounts[layer];
             generalCursor += generalCounts[layer];
         }
+        if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
+            // R-125 instrument 2: read the just-written axis slab back and aggregate it by
+            // (cellU, cellV, texture). Reading the stored words - not the upload's inputs -
+            // is the point: the census must describe the geometry the draw will sample,
+            // whichever upload form (object or raw) wrote it.
+            java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
+            if (axisSegment != null) {
+                for (int i = 0; i < axisCount; i++) {
+                    PackedAxisQuad quad = PackedAxisQuad.readFrom(axisSegment,
+                            (long) i * PackedAxisQuad.BYTE_SIZE);
+                    aggregation.merge(SectionQuadCensus.aggKey(
+                            quad.textureIndex(), quad.cellU(), quad.cellV()), 1, Integer::sum);
+                }
+            }
+            SectionQuadCensus.noteSlab(sectionX, sectionY, sectionZ, aggregation, axisCount);
+        }
         int mcEntityBase = SectionDesc.NO_AUXILIARY;
         if (auxOffset >= 0L) {
             MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
@@ -336,6 +353,9 @@ public final class TerrainSectionStore {
 
     /** Removes a section; its ranges return timeline-deferred. Returns false when it was not resident. */
     public synchronized boolean remove(int sectionX, int sectionY, int sectionZ, long timelineValue) {
+        // The R-125 section readings describe the resident section only; a removal ends
+        // the residency whether or not this call found the section in the map.
+        SectionQuadCensus.clearSection(sectionX, sectionY, sectionZ);
         generation++;
         cachedDescriptors = null;
         long key = sectionKey(sectionX, sectionY, sectionZ);
