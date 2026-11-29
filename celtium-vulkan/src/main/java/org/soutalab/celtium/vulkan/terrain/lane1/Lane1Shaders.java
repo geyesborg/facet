@@ -425,6 +425,12 @@ public final class Lane1Shaders {
      * the cutout test later discards still names the cell and texel it fetched. Compiled in
      * only when {@code celtium.debug.sampledTexelCapture} arms the instrument; the production
      * stage above is untouched either way.
+     *
+     * <p>The atlas UV must stay byte-identical to the production stage's
+     * ({@code (fragCell + fract(fragLocalUv)) / max(atlasCellsAcross, 1.0)}): this variant
+     * originally never declared {@code fragLocalUv} and read {@code fragColor.ba} (the tint's
+     * blue channel and the constant alpha 1.0) as the face-local UV instead, so every texel
+     * and LOD it recorded was sampled at a shifted UV. The wiring test pins the shared form.
      */
     public static final String TERRAIN_FRAGMENT_CAPTURE = """
             #version 450
@@ -444,13 +450,14 @@ public final class Lane1Shaders {
                 uvec4 sampledTexelEntries[];
             };
             layout(location = 0) in vec2 fragCell;
+            layout(location = 5) in vec2 fragLocalUv;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in vec2 fragLightMap;
             layout(location = 3) in vec3 fragWorldPos;
             layout(location = 4) in vec3 fragDynamicLight;
             layout(location = 0) out vec4 outColor;
             void main() {
-                vec2 uv = (fragCell + fragColor.ba) / fog.atlasCellsAcross;
+                vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCellsAcross, 1.0);
                 vec4 texel = texture(atlas, uv);
                 // R-125 sampling instrument Part A: record the cell this fragment sampled
                 // as, the texel texture() actually returned and the LOD the sampler
