@@ -269,6 +269,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         int slot = (int) Math.floorMod(ctx.frameId(), framesInFlight);
         writtenSets.clear();
         readBackTimings(slot);
+        pipelines.noteFrame(ctx.frameId());
 
         // P0: pack uniforms for this frame (built-ins + custom), then the weather feed.
         java.lang.foreign.MemorySegment uboSegment = uniforms.slotSegment(slot);
@@ -290,8 +291,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             stageQueryNames.clear();
         }
 
+        List<String> stagesRan = new ArrayList<>();
+        int skippedFinalBefore = skippedFinalPasses;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             String stage = stageNameOf(pass);
+            stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
             if (pass instanceof PackExecutionPlan.OrderedPass.BeginComputePass begin) {
                 runComputePass(cmd, begin.name(), begin.barrier(), begin.outputTargets(), slot, env);
@@ -329,6 +333,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (timestampPool != 0L) {
             pendingSpansBySlot.put(slot, List.copyOf(stageQueryNames));
         }
+        PackFrameCorrespondence.notePackFrame(ctx.frameId(), stagesRan,
+                skippedFinalPasses > skippedFinalBefore);
     }
 
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {
@@ -859,6 +865,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 0L, 0L, 0L, 0L, 0, 0L, 0L, 0L, "");
     }
 
+    /** Notes the active pack's name for the pipeline creation record (Q9-5). */
+    public void notePackIdentity(String packName) {
+        pipelines.notePack(packName);
+    }
+
     public int skippedComputePasses() {
         return skippedComputePasses;
     }
@@ -871,7 +882,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         return "pack executor: programs=" + programs.size()
                 + " skippedCompute=" + skippedComputePasses
                 + " skippedFinal=" + skippedFinalPasses
-                + " stageTimings=" + stageTimingsNanos.keySet();
+                + " stageTimings=" + stageTimingsNanos.keySet()
+                + " correspondence=[" + PackFrameCorrespondence.summary() + "]";
     }
 
     @Override

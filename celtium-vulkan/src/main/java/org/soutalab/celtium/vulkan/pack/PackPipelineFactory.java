@@ -29,6 +29,7 @@ import org.soutalab.celtium.core.shader.BlendStateSpec;
 import org.soutalab.celtium.vulkan.VulkanContext;
 
 import java.nio.LongBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -77,9 +78,23 @@ final class PackPipelineFactory implements AutoCloseable {
     private final Map<Integer, Long> shaderModules = new LinkedHashMap<>();
     private final Map<String, Long> pipelines = new LinkedHashMap<>();
     private PackGpuBuffer quadBuffer;
+    /** The frame the executor is recording, for the creation record's frame field. */
+    private volatile long frameId = -1L;
+    /** The active pack's name, for the creation record's pack field. */
+    private volatile String packId = "";
 
     PackPipelineFactory(VulkanContext context) {
         this.context = context;
+    }
+
+    /** Notes the frame subsequent creations belong to (called at every frame entry). */
+    void noteFrame(long frameId) {
+        this.frameId = frameId;
+    }
+
+    /** Notes the active pack's name (called by the runtime before each frame). */
+    void notePack(String packId) {
+        this.packId = packId == null ? "" : packId;
     }
 
     long shaderModule(int[] words) {
@@ -162,6 +177,11 @@ final class PackPipelineFactory implements AutoCloseable {
             List<SpirvReflection.InterfaceVariable> attributes = vertexInfo.inputs();
             VkVertexInputAttributeDescription.Buffer attributeDescriptions =
                     VkVertexInputAttributeDescription.calloc(attributes.size(), stack);
+            List<String> inputFields = new ArrayList<>(attributes.size());
+            Map<Integer, SpirvReflection.InputDetail> detailsByLocation = new LinkedHashMap<>();
+            for (SpirvReflection.InputDetail detail : SpirvReflection.inputDetails(request.vertexWords())) {
+                detailsByLocation.put(detail.location(), detail);
+            }
             int stride = 0;
             for (int i = 0; i < attributes.size(); i++) {
                 SpirvReflection.InterfaceVariable attribute = attributes.get(i);
@@ -171,6 +191,12 @@ final class PackPipelineFactory implements AutoCloseable {
                         .binding(0)
                         .format(format)
                         .offset(stride);
+                SpirvReflection.InputDetail detail = detailsByLocation.get(attribute.location());
+                inputFields.add("loc" + attribute.location()
+                        + ":" + (detail == null || detail.name().isEmpty() ? "-" : detail.name())
+                        + ":" + (detail == null ? "?"
+                                : "" + detail.scalarKind() + detail.bitWidth() + "x" + detail.vectorWidth())
+                        + ":fmt" + format + ":off" + stride);
                 stride += formatSize(format);
             }
             VkVertexInputBindingDescription.Buffer bindingDescriptions =
@@ -278,7 +304,18 @@ final class PackPipelineFactory implements AutoCloseable {
                     .layout(request.pipelineLayout());
 
             LongBuffer handle = stack.mallocLong(1);
+            long generation = PackPipelineCreationLog.nextGeneration();
+            long createStart = System.nanoTime();
+            if (PackPipelineCreationLog.ENABLED) {
+                PackPipelineCreationLog.entry(graphicsEntryLine(generation, request, inputFields));
+            }
             int result = VulkanContext.createGraphicsPipelines(device, pipelineInfos, handle, "pack");
+            if (PackPipelineCreationLog.ENABLED) {
+                PackPipelineCreationLog.returned("[Celtium] CELTIUM_PACK_PIPELINE_RETURN generation="
+                        + generation + " kind=graphics result=" + result
+                        + " pipeline=0x" + Long.toHexString(handle.get(0))
+                        + " ms=" + (System.nanoTime() - createStart) / 1_000_000L);
+            }
             if (result != VK_SUCCESS || handle.get(0) == 0L) {
                 throw new IllegalStateException("vkCreateGraphicsPipelines failed for "
                         + request.cacheKey() + ": " + result);
@@ -286,6 +323,39 @@ final class PackPipelineFactory implements AutoCloseable {
             pipelines.put(request.cacheKey(), handle.get(0));
             return handle.get(0);
         }
+    }
+
+    /**
+     * The pre-downcall record line for one graphics creation (Q9-5): everything the
+     * un-returned call would have to be matched by - generation, thread, frame, pack,
+     * program, per-stage SPIR-V hashes and entry points, the vertex inputs with full
+     * scalar types and chosen formats, the layout, and the dynamic-rendering
+     * attachment formats. Entry points are the literal {@code "main"} the stage
+     * create infos above declare.
+     */
+    private String graphicsEntryLine(long generation, GraphicsRequest request, List<String> inputFields) {
+        StringBuilder line = new StringBuilder(384);
+        line.append("[Celtium] CELTIUM_PACK_PIPELINE_ENTRY generation=").append(generation)
+                .append(" kind=graphics thread=").append(Thread.currentThread().getName())
+                .append(" frame=").append(frameId)
+                .append(" pack=").append(packId)
+                .append(" program=").append(request.cacheKey())
+                .append(" device=[").append(PackPipelineCreationLog.deviceHeader(context)).append(']')
+                .append(" stages=[vs{hash=").append(PackPipelineCreationLog.spirvHash(request.vertexWords()))
+                .append(" words=").append(request.vertexWords().length).append(" entry=main}")
+                .append(" fs{hash=").append(PackPipelineCreationLog.spirvHash(request.fragmentWords()))
+                .append(" words=").append(request.fragmentWords().length).append(" entry=main}");
+        if (request.geometryWords() != null) {
+            line.append(" gs{hash=").append(PackPipelineCreationLog.spirvHash(request.geometryWords()))
+                    .append(" words=").append(request.geometryWords().length).append(" entry=main}");
+        }
+        line.append("] inputs=[").append(String.join(" ", inputFields)).append(']')
+                .append(" layout=0x").append(Long.toHexString(request.pipelineLayout()))
+                .append(" colors=").append(request.colorFormats())
+                .append(" depth=").append(request.depthFormat())
+                .append(" topology=").append(request.topology())
+                .append(" rendering=dynamic");
+        return line.toString();
     }
 
     long computePipeline(String cacheKey, int[] words, long pipelineLayout) {
@@ -307,7 +377,24 @@ final class PackPipelineFactory implements AutoCloseable {
                     .module(shaderModule(words))
                     .pName(stack.UTF8("main"));
             LongBuffer handle = stack.mallocLong(1);
+            long generation = PackPipelineCreationLog.nextGeneration();
+            long createStart = System.nanoTime();
+            if (PackPipelineCreationLog.ENABLED) {
+                PackPipelineCreationLog.entry("[Celtium] CELTIUM_PACK_PIPELINE_ENTRY generation="
+                        + generation + " kind=compute thread=" + Thread.currentThread().getName()
+                        + " frame=" + frameId + " pack=" + packId + " program=" + cacheKey
+                        + " device=[" + PackPipelineCreationLog.deviceHeader(context) + "]"
+                        + " stages=[cs{hash=" + PackPipelineCreationLog.spirvHash(words)
+                        + " words=" + words.length + " entry=main}]"
+                        + " layout=0x" + Long.toHexString(pipelineLayout));
+            }
             int result = vkCreateComputePipelines(device, 0L, pipelineInfos, null, handle);
+            if (PackPipelineCreationLog.ENABLED) {
+                PackPipelineCreationLog.returned("[Celtium] CELTIUM_PACK_PIPELINE_RETURN generation="
+                        + generation + " kind=compute result=" + result
+                        + " pipeline=0x" + Long.toHexString(handle.get(0))
+                        + " ms=" + (System.nanoTime() - createStart) / 1_000_000L);
+            }
             if (result != VK_SUCCESS || handle.get(0) == 0L) {
                 throw new IllegalStateException("vkCreateComputePipelines failed for "
                         + cacheKey + ": " + result);

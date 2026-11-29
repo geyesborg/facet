@@ -67,6 +67,20 @@ public final class SpirvReflection {
     public record InterfaceVariable(String name, int location, int vectorWidth, boolean floatingPoint) {
     }
 
+    /**
+     * One entry-point input variable with its scalar type read in full: the record the
+     * pipeline-creation log (Q9-5) and the Location 6 identification (Q9-4) read. Unlike
+     * {@link InterfaceVariable}, which collapses an integer type to "not floating point",
+     * this keeps the OpTypeInt width and signedness operands, so a vertex input declared
+     * {@code uint32} is distinguishable from the {@code int32} the format assembly may
+     * have assumed. {@code scalarKind} is {@code 'f'} (float), {@code 's'} (signed int),
+     * {@code 'u'} (unsigned int) or {@code '?'} (anything else); {@code signedness} is the
+     * raw OpTypeInt operand for integers (0 unsigned, 1 signed) and -1 otherwise.
+     */
+    public record InputDetail(String name, int location, int vectorWidth, char scalarKind,
+                              int bitWidth, int signedness) {
+    }
+
     /** Everything the executor reflects from one module. */
     public record ModuleInfo(
             List<DescriptorVariable> descriptors,
@@ -225,6 +239,93 @@ public final class SpirvReflection {
         inputs.sort((a, b) -> Integer.compare(a.location(), b.location()));
         outputs.sort((a, b) -> Integer.compare(a.location(), b.location()));
         return new ModuleInfo(descriptors, inputs, outputs, localSize, memberNames, memberOffsets);
+    }
+
+    /**
+     * {@return the entry point's input variables with full scalar types}, sorted by
+     * location. A separate walk from {@link #reflect}: that one deliberately keeps only
+     * what the format assembly consumes, and this one exists so a creation record can
+     * name the attribute entity at a location (name, bit width, signedness) without
+     * changing the assembly's inputs.
+     */
+    public static List<InputDetail> inputDetails(int[] words) {
+        Map<Integer, String> names = new LinkedHashMap<>();
+        Map<Integer, int[]> intTypes = new LinkedHashMap<>();
+        Map<Integer, Integer> floatWidths = new LinkedHashMap<>();
+        Map<Integer, int[]> vectorTypes = new LinkedHashMap<>();
+        Map<Integer, Integer> pointerPointee = new LinkedHashMap<>();
+        Map<Integer, Integer> arrayElement = new LinkedHashMap<>();
+        Map<Integer, Integer> locations = new LinkedHashMap<>();
+        Map<Integer, int[]> variables = new LinkedHashMap<>();
+        List<Integer> entryInterfaceIds = new ArrayList<>();
+
+        int i = 5; // skip header
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            switch (opcode) {
+                case OP_NAME -> names.put(words[i + 1], readString(words, i + 2, i + wordCount));
+                case OP_ENTRY_POINT -> {
+                    for (int k = i + 3 + stringWordLength(words, i + 3, i + wordCount); k < i + wordCount; k++) {
+                        entryInterfaceIds.add(words[k]);
+                    }
+                }
+                case OP_TYPE_INT -> intTypes.put(words[i + 1], new int[]{words[i + 2], words[i + 3]});
+                case OP_TYPE_FLOAT -> floatWidths.put(words[i + 1], words[i + 2]);
+                case 23 -> vectorTypes.put(words[i + 1], new int[]{words[i + 3], words[i + 2]});
+                case OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY -> arrayElement.put(words[i + 1], words[i + 2]);
+                case OP_TYPE_POINTER -> pointerPointee.put(words[i + 1], words[i + 3]);
+                case OP_DECORATE -> {
+                    if (words[i + 2] == DECORATION_LOCATION) {
+                        locations.put(words[i + 1], words[i + 3]);
+                    }
+                }
+                case OP_VARIABLE -> variables.put(words[i + 2], new int[]{words[i + 1], words[i + 3]});
+                default -> {
+                }
+            }
+            i += wordCount;
+        }
+
+        List<InputDetail> details = new ArrayList<>();
+        for (Map.Entry<Integer, int[]> entry : variables.entrySet()) {
+            int id = entry.getKey();
+            if (entry.getValue()[1] != STORAGE_INPUT || !entryInterfaceIds.contains(id)) {
+                continue;
+            }
+            int location = locations.getOrDefault(id, -1);
+            if (location < 0) {
+                continue;
+            }
+            int baseType = unwrap(pointerPointee.getOrDefault(entry.getValue()[0], -1), arrayElement);
+            int[] vector = vectorTypes.get(baseType);
+            int vectorWidth = vector != null ? vector[0] : 1;
+            int scalarType = vector != null ? vector[1] : baseType;
+            char kind;
+            int bitWidth;
+            int signedness;
+            if (intTypes.containsKey(scalarType)) {
+                int[] type = intTypes.get(scalarType);
+                bitWidth = type[0];
+                signedness = type[1];
+                kind = signedness == 1 ? 's' : 'u';
+            } else if (floatWidths.containsKey(scalarType)) {
+                kind = 'f';
+                bitWidth = floatWidths.get(scalarType);
+                signedness = -1;
+            } else {
+                kind = '?';
+                bitWidth = 0;
+                signedness = -1;
+            }
+            details.add(new InputDetail(names.getOrDefault(id, ""), location, vectorWidth,
+                    kind, bitWidth, signedness));
+        }
+        details.sort((a, b) -> Integer.compare(a.location(), b.location()));
+        return List.copyOf(details);
     }
 
     private static DescriptorKind descriptorKind(int typeId, Map<Integer, Integer> typeKinds,
