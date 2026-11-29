@@ -1057,6 +1057,10 @@ public final class VulkanTextureRegistry {
         int id = RenderObjectIds.reserve(1);
         VulkanGlTexture texture = VulkanGlTexture.create(this.context, width, height, nearestFilter,
                 false, false, colorAttachment);
+        // Every door that creates or fills a mirror arms the R-125 write journal before the
+        // fill runs (see fillFromCapture): a fill that lands before the journal watches the
+        // image is a write the record can never see.
+        AtlasWriteJournal.watch(texture, id);
         try {
             texture.uploadFromNamedImage(id, width, height, rgba);
         } catch (RuntimeException | Error failure) {
@@ -1128,6 +1132,7 @@ public final class VulkanTextureRegistry {
         this.mirrorCount++;
         celtium$bindlessRegister(glTextureId, texture);
         java.nio.ByteBuffer zeros = org.lwjgl.system.MemoryUtil.memCalloc(width * height, 4);
+        AtlasWriteJournal.watch(texture, glTextureId);
         try {
             if (texture.uploadFromNamedImage(glTextureId, width, height, zeros)) {
                 this.imageUploads++;
@@ -1591,6 +1596,15 @@ public final class VulkanTextureRegistry {
                 this.mirrorCount++;
                 celtium$bindlessRegister(glTextureId, texture);
             }
+            // The R-125 write journal arms here, before the fill, as it does at every door
+            // that creates or fills a mirror. It used to arm only in imageFor and in the
+            // atlas refresh, but a mirror is normally established through these fill doors
+            // first - the atlas's whole supply (announcements, then this captured surface)
+            // flowed in and finished before either arming seat ran, so the journal recorded
+            // writes=0 for a run whose symptom had reproduced, and its silence could not be
+            // read as "no write landed" (XA-DISCRIMINATOR-VERDICTS-2026-11-29, judgment 1).
+            // Arming at the door puts the establishment supply itself in the journal's head.
+            AtlasWriteJournal.watch(entry.texture, glTextureId);
             // Control: -Dceltium.vulkan.mirrorCapturedLevels=false keeps the pre-N07b behaviour (level 0 only, the
             // chain above it generated here by a whole-image blit) so the per-level content can be measured one flag
             // apart on one jar. The atlas is the texture this matters for; every other captured fill has one level.
@@ -1660,6 +1674,9 @@ public final class VulkanTextureRegistry {
                         + height + " image=" + texture.width() + "x" + texture.height()
                         + " rebuild=" + (texture.width() != width || texture.height() != height));
             }
+            // The R-125 write journal arms before this door's fill, as at every fill door
+            // (see fillFromCapture): an announced whole image is an establishment supply.
+            AtlasWriteJournal.watch(texture, glTextureId);
             if (texture.uploadFromNamedImage(glTextureId, width, height, rgba)) {
                 // Counted only when the pixels were transferred, and the metadata follows the image: a full upload may resize
                 // the Vulkan image, and a stale entry size then makes every later patch bounds check wrong (audit A07).
@@ -1902,6 +1919,9 @@ public final class VulkanTextureRegistry {
             levelBytes = new java.nio.ByteBuffer[appliedLevels];
             this.announceLevelBytes = levelBytes;
         }
+        // The R-125 write journal arms before this door's fill, as at every fill door
+        // (see fillFromCapture): an announced patch is a write the record has to see.
+        AtlasWriteJournal.watch(entry.texture, glTextureId);
         try {
             for (int level = 0; level < appliedLevels; level++) {
                 int levelWidth = width >> level;
@@ -2074,6 +2094,9 @@ public final class VulkanTextureRegistry {
         java.awt.image.BufferedImage image = this.announcedImages.get(glTextureId);
         if (image != null) {
             java.nio.ByteBuffer rgba = rgbaOf(image);
+            // The R-125 write journal arms before this fill too (see fillFromCapture): the
+            // establishment supply's announced-fallback arm lands its pixels through here.
+            AtlasWriteJournal.watch(target, glTextureId);
             try {
                 boolean uploaded = target.uploadFromImage(image.getWidth(), image.getHeight(), rgba);
                 if (!uploaded) {
