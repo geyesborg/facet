@@ -45,6 +45,15 @@ public interface PackFrameSink {
         return null;
     }
 
+    /** Acquires the frame image for the seated pack recording. */
+    default boolean beginPackRecording(long frameId) {
+        return true;
+    }
+
+    /** Releases the frame image to the remaining frame work. */
+    default void endPackRecording() {
+    }
+
     /**
      * Settles the capture of the frame identified by {@code frameId} at the world
      * pass' return, after the pack recording's outcome is known. On success the held

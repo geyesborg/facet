@@ -160,6 +160,34 @@ class PackWindowWiringCensusTest {
     }
 
     @Test
+    void packWorldHeadSuppliesTheSeatBeforeOpeningCapture() throws IOException {
+        String access = read(FORGE + "ui/ShaderPackAccess.java");
+        assertTrue(access.indexOf("backend.celtium$beginPackFrame();")
+                < access.indexOf("rt.beginSeatedCapture();"));
+        String coordinator = read(VULKAN + "FrameCoordinator.java");
+        int start = coordinator.indexOf("void beginPackFrame()");
+        int end = coordinator.indexOf("public boolean beginPackRecording", start);
+        String bootstrap = coordinator.substring(start, end);
+        assertTrue(bootstrap.contains("this.frameBufferOpen"));
+        assertTrue(bootstrap.contains("this.owner.ensureFrameTarget()"));
+        assertTrue(bootstrap.contains("beginFrame(false)"));
+        assertFalse(bootstrap.contains(".beginFrame("),
+                "the early command-buffer seat must leave target bookkeeping to the draw windows");
+    }
+
+    @Test
+    void seatedReturnUsesTheHeadDecisionAndBracketsTheFrameImage() throws IOException {
+        String runtime = read(VULKAN + "pack/ShaderPackRuntime.java");
+        assertTrue(runtime.contains("seatAttemptDue = attemptDue;"));
+        assertTrue(runtime.contains("attemptDue = seatAttemptDue;"));
+        int acquire = runtime.indexOf("sink.beginPackRecording(frameId)");
+        int record = runtime.indexOf("recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot)");
+        int release = runtime.indexOf("sink.endPackRecording()");
+        assertTrue(acquire >= 0 && acquire < record && record < release);
+        assertTrue(runtime.contains("attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId)"));
+    }
+
+    @Test
     void headOpensTheCaptureAndTheReturnSettlesIt() throws IOException {
         String access = read(FORGE + "ui/ShaderPackAccess.java");
         assertTrue(access.contains("beginSeatedCapture()"),

@@ -202,12 +202,19 @@ public record PackExecutionPlan(
 
         /** A fullscreen prepare pass ahead of the G-buffer stage. */
         record PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
-                           List<String> outputTargets, BarrierSpec barrier) implements OrderedPass {
+                           List<String> outputTargets, BarrierSpec barrier,
+                            List<String> flipTargets) implements OrderedPass {
             public PreparePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
+                flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
+            }
+
+            public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier) {
+                this(name, spirv, inputTargets, outputTargets, barrier, outputTargets);
             }
 
             @Override
@@ -235,12 +242,19 @@ public record PackExecutionPlan(
 
         /** A deferred lighting pass over the G-buffers. */
         record DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
-                            List<String> outputTargets, BarrierSpec barrier) implements OrderedPass {
+                            List<String> outputTargets, BarrierSpec barrier,
+                            List<String> flipTargets) implements OrderedPass {
             public DeferredPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
+                flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
+            }
+
+            public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier) {
+                this(name, spirv, inputTargets, outputTargets, barrier, outputTargets);
             }
 
             @Override
@@ -249,15 +263,25 @@ public record PackExecutionPlan(
             }
         }
 
-        /** One composite pass of the post chain; {@code flip} swaps the ping-pong colour targets. */
+        /** One composite pass of the post chain with per-target swaps. */
         record CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              List<String> outputTargets, BarrierSpec barrier,
-                             boolean flip) implements OrderedPass {
+                             List<String> flipTargets) implements OrderedPass {
             public CompositePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
+                flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
+            }
+
+            public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                 List<String> outputTargets, BarrierSpec barrier, boolean flip) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flip ? outputTargets : List.of());
+            }
+
+            public boolean flip() {
+                return !flipTargets.isEmpty();
             }
 
             @Override
