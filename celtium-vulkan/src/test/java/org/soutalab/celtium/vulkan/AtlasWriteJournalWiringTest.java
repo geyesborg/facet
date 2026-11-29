@@ -13,10 +13,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Source contracts for the R-125 atlas write journal: every pixel-write seat in
  * {@link VulkanGlTexture} notes the journal (so a route that writes the watched image
- * cannot skip the record), the journal arms on the atlas mirror before the establishment
- * supply runs and the establishment mark lands after it, and the verification summary
- * splices the journal unconditionally. The mechanisms live inside device-bound methods,
- * so - like {@link TextureCensusWiringTest} - these pins are by source shape.
+ * cannot skip the record), every registry door that creates or fills a mirror arms the
+ * journal before its fill runs (so the establishment supply itself lands in the record,
+ * not just the writes after it), the journal arms on the atlas mirror before the
+ * establishment supply runs and the establishment mark lands after it, and the
+ * verification summary splices the journal unconditionally. The mechanisms live inside
+ * device-bound methods, so - like {@link TextureCensusWiringTest} - these pins are by
+ * source shape.
  */
 class AtlasWriteJournalWiringTest {
 
@@ -53,6 +56,25 @@ class AtlasWriteJournalWiringTest {
         return count;
     }
 
+    /** The source between two markers, so a pin can speak about one method's body. */
+    private static String slice(String text, String startMarker, String endMarker) {
+        int start = text.indexOf(startMarker);
+        int end = text.indexOf(endMarker, start + startMarker.length());
+        assertTrue(start >= 0, "start marker not found: " + startMarker);
+        assertTrue(end > start, "end marker not found after start: " + endMarker);
+        return text.substring(start, end);
+    }
+
+    /** Asserts the journal arms inside {@code door} before that door's fill runs. */
+    private static void assertArmsBeforeFill(String door, String watchCall, String... fillCalls) {
+        int watch = door.indexOf(watchCall);
+        assertTrue(watch >= 0, "door does not arm the journal: " + watchCall);
+        for (String fillCall : fillCalls) {
+            int fill = door.indexOf(fillCall);
+            assertTrue(fill > watch, "fill " + fillCall + " is not after the arming at " + watch);
+        }
+    }
+
     @Test
     void everyPixelWriteSeatNotesTheJournal() throws IOException {
         String texture = read(TEXTURE);
@@ -79,7 +101,71 @@ class AtlasWriteJournalWiringTest {
     @Test
     void imageForWatchesBothTheHitAndTheCreation() throws IOException {
         String registry = read(REGISTRY);
-        assertEquals(2, occurrences(registry, "AtlasWriteJournal.watch("));
+        String imageFor = slice(registry,
+                "public VulkanGlTexture imageFor(int glTextureId",
+                "boolean hasMirrorEntry(int glTextureId)");
+        assertEquals(2, occurrences(imageFor, "AtlasWriteJournal.watch("));
+    }
+
+    /**
+     * The repair for XA-DISCRIMINATOR-VERDICTS-2026-11-29 judgment 1: the journal used to
+     * arm only in imageFor and the atlas refresh, while a mirror is normally established
+     * through the registry's fill doors first - so the establishment supply finished
+     * before either arming seat ran and the record showed writes=0 for a run whose
+     * symptom had reproduced. Every door that creates or fills a mirror now arms the
+     * journal before its fill, which is what puts the establishment supply in the head.
+     */
+    @Test
+    void everyRegistryDoorArmsTheJournalBeforeItFills() throws IOException {
+        String registry = read(REGISTRY);
+        // The whole registry holds exactly the eight arming calls the doors below make:
+        // two in imageFor and one in each other door. A new fill door that forgets to arm
+        // moves this count or leaves its slice below without a watch.
+        assertEquals(8, occurrences(registry, "AtlasWriteJournal.watch("));
+
+        assertArmsBeforeFill(
+                slice(registry,
+                        "int createTexture2d(int width, int height, boolean nearestFilter,"
+                                + " java.nio.ByteBuffer rgba,",
+                        "private int materializedStandalone;"),
+                "AtlasWriteJournal.watch(texture, id);",
+                "texture.uploadFromNamedImage(id, width, height, rgba)");
+
+        assertArmsBeforeFill(
+                slice(registry,
+                        "public VulkanGlTexture materializeAllocated(int glTextureId)",
+                        "Records that the whole image has been filled"),
+                "AtlasWriteJournal.watch(texture, glTextureId);",
+                "texture.uploadFromNamedImage(glTextureId, width, height, zeros)");
+
+        assertArmsBeforeFill(
+                slice(registry,
+                        "private boolean fillFromCapture(int glTextureId",
+                        "private VulkanGlTexture fromImage("),
+                "AtlasWriteJournal.watch(entry.texture, glTextureId);",
+                "entry.texture.uploadCapturedLevels(");
+
+        assertArmsBeforeFill(
+                slice(registry,
+                        "private VulkanGlTexture fromImage(int glTextureId",
+                        "public static int toRgba("),
+                "AtlasWriteJournal.watch(texture, glTextureId);",
+                "texture.uploadFromNamedImage(glTextureId, width, height, rgba)");
+
+        assertArmsBeforeFill(
+                slice(registry,
+                        "public boolean announceFullPixels(int glTextureId",
+                        "private java.nio.ByteBuffer announceScratch("),
+                "AtlasWriteJournal.watch(entry.texture, glTextureId);",
+                "entry.texture.uploadFromNamedImage(glTextureId, width, height, levelBytes[0])",
+                "entry.texture.uploadPatchedLevels(");
+
+        assertArmsBeforeFill(
+                slice(registry,
+                        "public boolean applyAnnouncedTo(VulkanGlTexture target, int glTextureId)",
+                        "{@return the readback refreshes by origin}"),
+                "AtlasWriteJournal.watch(target, glTextureId);",
+                "target.uploadFromImage(");
     }
 
     @Test
