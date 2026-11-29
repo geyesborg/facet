@@ -453,7 +453,7 @@ public final class SectionMesher {
                 int cellKey = data.faceCell(state, dir);
                 int sky = snapshot.faceSkyLight(i, dir);
                 int block = snapshot.faceBlockLight(i, dir);
-                int tint = data.faceUsesTint(state, dir) ? snapshot.tintAt(i) : WorldSectionSnapshot.NO_TINT;
+                int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
                 long keyA = (texture & 0xFFFFFL)
                         | ((long) (cellKey & 0xFFFF) << 20)
                         | ((long) sky << 36)
@@ -488,7 +488,7 @@ public final class SectionMesher {
         corner[uAxis] = cell[uAxis];
         corner[vAxis] = cell[vAxis];
 
-        int tint = data.faceUsesTint(state, dir) ? snapshot.tintAt(snapIndex) : WorldSectionSnapshot.NO_TINT;
+        int tint = snapshot.tintAt(snapIndex, data.faceTintIndex(state, dir));
         int flags = tint != WorldSectionSnapshot.NO_TINT ? PackedAxisQuad.FLAG_TINT_PRESENT : 0;
         int cellKey = data.faceCell(state, dir);
         PackedAxisQuad quad = PackedAxisQuad.of(
@@ -744,7 +744,7 @@ public final class SectionMesher {
                         continue;
                     }
                     int layer = data.layer(state);
-                    int tint = snapshot.tintAt(i);
+                    boolean liquid = data.isLiquid(state);
                     for (int q = 0; q < count; q++) {
                         data.readGeneralQuad(state, q, quadView);
                         // Facing culling (D11-a candidate A-2): a quad baked for one facing
@@ -777,15 +777,12 @@ public final class SectionMesher {
                         int sky = snapshot.skyLightAt(lightIndex);
                         int block = snapshot.blockLightAt(lightIndex);
                         int lightWord = (sky * 17) | ((block * 17) << 8);
-                        int flags = 0;
                         // A liquid's quads take the resolved tint even without a model
                         // tint index: vanilla's fluid renderer applies the block colour
                         // handlers to fluids unconditionally, and a liquid's model quads
-                        // never carry a tint index for usesTint to see.
-                        if ((quadView.usesTint || data.isLiquid(state))
-                                && tint != WorldSectionSnapshot.NO_TINT) {
-                            flags = tintFlags(tint);
-                        }
+                        // never carry a tint index for the model path to see.
+                        int tint = snapshot.tintAt(i, liquid ? 0 : quadView.tintIndex);
+                        int flags = tint == WorldSectionSnapshot.NO_TINT ? 0 : tintFlags(tint);
                         for (int c = 0; c < 4; c++) {
                             generalPositions[c * 3] = quadView.positions[c * 3] + (x - 1);
                             generalPositions[c * 3 + 1] = quadView.positions[c * 3 + 1] + (y - 1);
@@ -862,7 +859,7 @@ public final class SectionMesher {
                         continue;
                     }
                     int layer = data.layer(fluid);
-                    int tint = snapshot.tintAt(i);
+                    int tint = snapshot.fluidTintAt(i);
                     int flags = tint != WorldSectionSnapshot.NO_TINT ? tintFlags(tint) : 0;
                     boolean sameAbove = fluids[i + WorldSectionSnapshot.offset(TerrainDirs.UP)] == fluid;
                     float top = sameAbove ? 1.0f : FLUID_SURFACE;

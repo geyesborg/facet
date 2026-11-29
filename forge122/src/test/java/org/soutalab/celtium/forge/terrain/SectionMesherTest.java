@@ -43,7 +43,7 @@ class SectionMesherTest {
             int liquidGroup = 0;
             int layer = TerrainLayer.SOLID.ordinal();
             int texture = 10;
-            boolean tintUp = false;
+            int topTintIndex = -1;
             boolean leaves = false;
             boolean liquid = false;
             boolean sideSolid = true;
@@ -51,6 +51,7 @@ class SectionMesherTest {
             short mcEntity = 0;
             float[][] quads = new float[0][];
             int quadTexture = 0;
+            int[] quadTintIndices;
             boolean[] generalFaces = new boolean[6];
             int[] quadUvs = null;
             /** Per-quad cull facing (TerrainDirs index), parallel to quads; null = all -1. */
@@ -87,7 +88,7 @@ class SectionMesherTest {
             rows[LEAVES].leaves = true;
             rows[LEAVES].sideSolid = false;
             rows[TINT].texture = 40;
-            rows[TINT].tintUp = true;
+            rows[TINT].topTintIndex = 0;
             rows[MODEL].fullCube = false;
             rows[MODEL].occludes = false;
             rows[MODEL].quads = new float[][]{{
@@ -101,7 +102,7 @@ class SectionMesherTest {
             rows[FLUID].layer = TerrainLayer.TRANSLUCENT.ordinal();
             rows[FLUID].texture = 70;
             // A liquid state with a baked-model quad: like real water, the quad carries
-            // no tint index (readGeneralQuad below always answers usesTint = false).
+            // no tint index (readGeneralQuad below always answers tintIndex = -1).
             rows[WATER].fullCube = false;
             rows[WATER].occludes = false;
             rows[WATER].layer = TerrainLayer.TRANSLUCENT.ordinal();
@@ -152,8 +153,8 @@ class SectionMesherTest {
         }
 
         @Override
-        public boolean faceUsesTint(int state, int dir) {
-            return rows[state].tintUp && dir == TerrainDirs.UP;
+        public int faceTintIndex(int state, int dir) {
+            return dir == TerrainDirs.UP ? rows[state].topTintIndex : -1;
         }
 
         @Override
@@ -213,7 +214,7 @@ class SectionMesherTest {
                     ? rows[state].quadNormals[quadIndex]
                     : GeneralQuad.packNormal(0, 1, 0);
             out.textureIndex = rows[state].quadTexture;
-            out.usesTint = false;
+            out.tintIndex = rows[state].quadTintIndices == null ? -1 : rows[state].quadTintIndices[quadIndex];
             out.noGreedyWhenPack = rows[state].noGreedy;
             int[] uvs = rows[state].quadUvs != null ? rows[state].quadUvs
                     : GeneralQuad.FULL_SPRITE_UV_PACKED;
@@ -551,9 +552,55 @@ class SectionMesherTest {
     }
 
     @Test
+    void bakedIndicesSelectColourInBothMeshStreams() {
+        Stub data = new Stub();
+        data.rows[TINT].topTintIndex = 3;
+        data.rows[MODEL].quads = new float[][]{data.rows[MODEL].quads[0], data.rows[MODEL].quads[0]};
+        data.rows[MODEL].quadTintIndices = new int[]{0, 3};
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 1, 1, 1, TINT);
+        set(snap, 3, 1, 1, MODEL);
+        int axisCell = WorldSectionSnapshot.index(2, 2, 2);
+        int generalCell = WorldSectionSnapshot.index(4, 2, 2);
+        snap.tintRgb()[axisCell] = 0x111111;
+        snap.tintRgb()[generalCell] = 0x002244;
+        snap.setExtraTint(axisCell, 3, 0xCC8844);
+        snap.setExtraTint(generalCell, 3, 0xAA6644);
+
+        MeshBuffers out = mesh(snap, data, MesherOptions.PACK_OFF);
+        List<PackedAxisQuad> tinted = new ArrayList<>();
+        for (int i = 0; i < out.axisCount(0); i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            if (q.hasTint()) {
+                tinted.add(q);
+            }
+        }
+        assertEquals(1, tinted.size());
+        assertEquals(0xCC, tinted.get(0).tintR());
+        assertEquals(2, out.generalCount(0));
+        assertEquals(SectionMesher.tintFlags(0x002244), out.generalQuad(0, 0).flags());
+        assertEquals(SectionMesher.tintFlags(0xAA6644), out.generalQuad(0, 1).flags());
+    }
+
+    @Test
+    void loggedFluidUsesItsOwnTintInsteadOfItsHostColour() {
+        WorldSectionSnapshot snap = snapshot();
+        int cell = WorldSectionSnapshot.index(9, 9, 9);
+        set(snap, 8, 8, 8, TINT);
+        snap.tintRgb()[cell] = 0x338844;
+        snap.setFluid(cell, FLUID, 0x2244AA);
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        int translucent = TerrainLayer.TRANSLUCENT.ordinal();
+        assertEquals(6, out.generalCount(translucent));
+        for (int i = 0; i < out.generalCount(translucent); i++) {
+            assertEquals(SectionMesher.tintFlags(0x2244AA), out.generalQuad(translucent, i).flags());
+        }
+    }
+
+    @Test
     void liquidQuadCarriesResolvedTintWithoutTintIndex() {
         // Water's model quads carry no tint index (the stub's readGeneralQuad always
-        // answers usesTint = false), yet the resolved biome water colour must reach
+        // answers tintIndex = -1), yet the resolved biome water colour must reach
         // the quad: vanilla's fluid renderer applies the block colour handlers by
         // block, unconditionally. 0x617B64 is the swamp water colour.
         WorldSectionSnapshot snap = snapshot();
@@ -598,7 +645,7 @@ class SectionMesherTest {
     @Test
     void fluidloggedCellEmitsFluidFaces() {
         WorldSectionSnapshot snap = snapshot();
-        snap.setFluid(WorldSectionSnapshot.index(9, 9, 9), FLUID);
+        snap.setFluid(WorldSectionSnapshot.index(9, 9, 9), FLUID, WorldSectionSnapshot.NO_TINT);
         MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
         assertEquals(6, out.generalCount(TerrainLayer.TRANSLUCENT.ordinal()));
         // The top face sits at the fluid surface height.
@@ -613,8 +660,8 @@ class SectionMesherTest {
 
         // Two logged neighbours share (and drop) their common faces.
         WorldSectionSnapshot pair = snapshot();
-        pair.setFluid(WorldSectionSnapshot.index(9, 9, 9), FLUID);
-        pair.setFluid(WorldSectionSnapshot.index(10, 9, 9), FLUID);
+        pair.setFluid(WorldSectionSnapshot.index(9, 9, 9), FLUID, WorldSectionSnapshot.NO_TINT);
+        pair.setFluid(WorldSectionSnapshot.index(10, 9, 9), FLUID, WorldSectionSnapshot.NO_TINT);
         MeshBuffers pairOut = mesh(pair, new Stub(), MesherOptions.PACK_OFF);
         assertEquals(10, pairOut.generalCount(TerrainLayer.TRANSLUCENT.ordinal()));
     }

@@ -91,7 +91,7 @@ class ColumnTintCacheContractTest {
                 vanillaHandlers.get(Blocks.LEAVES.delegate)), "leaves");
         assertTrue(ForgeBlockFaceData.columnTintCacheableFor(false,
                 vanillaHandlers.get(Blocks.WATER.delegate)), "water");
-        // No handler at all: resolution falls back to the pure biome grass colour.
+        // No handler at all: resolution falls back to the model colour.
         assertNull(vanillaHandlers.get(Blocks.STONE.delegate));
         assertTrue(ForgeBlockFaceData.columnTintCacheableFor(false, null), "unregistered");
 
@@ -172,15 +172,15 @@ class ColumnTintCacheContractTest {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         // A custom handler whose colour depends on the cell's own y.
         ForgeSectionScanner.TintSource yDependent =
-                (world, p, state) -> 0x100000 + p.getY();
+                (world, p, state, tintIndex) -> 0x100000 + p.getY();
 
         ForgeSectionScanner.clearTintCache();
         ForgeSectionScanner.TintStats stats = new ForgeSectionScanner.TintStats();
         pos.setPos(3, 4, 5);
-        int low = ForgeSectionScanner.resolveTintedCell(false, column, stateId,
+        int low = ForgeSectionScanner.resolveTintedCell(false, column, stateId, 0,
                 null, pos, grass, yDependent, stats);
         pos.setPos(3, 9, 5);
-        int high = ForgeSectionScanner.resolveTintedCell(false, column, stateId,
+        int high = ForgeSectionScanner.resolveTintedCell(false, column, stateId, 0,
                 null, pos, grass, yDependent, stats);
         assertEquals(0x100000 + 4, low);
         assertEquals(0x100000 + 9, high);
@@ -192,12 +192,29 @@ class ColumnTintCacheContractTest {
         ForgeSectionScanner.clearTintCache();
         ForgeSectionScanner.TintStats cacheStats = new ForgeSectionScanner.TintStats();
         pos.setPos(3, 4, 5);
-        int first = ForgeSectionScanner.resolveTintedCell(true, column, stateId,
+        int first = ForgeSectionScanner.resolveTintedCell(true, column, stateId, 0,
                 null, pos, grass, yDependent, cacheStats);
         pos.setPos(3, 9, 5);
-        int shared = ForgeSectionScanner.resolveTintedCell(true, column, stateId,
+        int shared = ForgeSectionScanner.resolveTintedCell(true, column, stateId, 0,
                 null, pos, grass, yDependent, cacheStats);
         assertEquals(first, shared);
         assertEquals(1, cacheStats.tintCells, "one resolution served the whole column");
+    }
+
+    @Test
+    void columnCacheKeepsCollidingTintIndicesIndependent() {
+        IBlockState state = Blocks.GRASS.getDefaultState();
+        int stateId = stateId(Blocks.GRASS);
+        ForgeSectionScanner.TintSource source = (world, pos, block, tintIndex) -> tintIndex + 17;
+        ForgeSectionScanner.clearTintCache();
+        ForgeSectionScanner.TintStats stats = new ForgeSectionScanner.TintStats();
+
+        for (int i = 0; i < 2; i++) {
+            assertEquals(18, ForgeSectionScanner.resolveTintedCell(true, 7, stateId, 1,
+                    null, BlockPos.ORIGIN, state, source, stats));
+            assertEquals(1042, ForgeSectionScanner.resolveTintedCell(true, 7, stateId, 1025,
+                    null, BlockPos.ORIGIN, state, source, stats));
+        }
+        assertEquals(2, stats.tintCells);
     }
 }

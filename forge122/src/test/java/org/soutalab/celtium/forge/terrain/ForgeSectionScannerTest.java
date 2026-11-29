@@ -63,18 +63,18 @@ class ForgeSectionScannerTest {
     @Test
     void liquidTintKeepsBiomeWaterColour() {
         // The swamp water colour, as the water handler's 3x3 biome average answers it.
-        assertEquals(0x617B64, ForgeSectionScanner.liquidTintFromColor(0x617B64));
+        assertEquals(0x617B64, ForgeSectionScanner.tintFromColor(0x617B64));
     }
 
     @Test
     void liquidTintKeepsPlainsWhite() {
         // The default water colour is white, so plains water resolves to white: the
         // multiply changes nothing there, as before this fix.
-        assertEquals(0xFFFFFF, ForgeSectionScanner.liquidTintFromColor(0xFFFFFF));
+        assertEquals(0xFFFFFF, ForgeSectionScanner.tintFromColor(0xFFFFFF));
     }
 
     @Test
     void liquidTintWithoutHandlerAnswerIsNoTint() {
-        assertEquals(WorldSectionSnapshot.NO_TINT, ForgeSectionScanner.liquidTintFromColor(-1));
+        assertEquals(WorldSectionSnapshot.NO_TINT, ForgeSectionScanner.tintFromColor(-1));
     }
 }

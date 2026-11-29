@@ -16,7 +16,7 @@ import java.util.Arrays;
  * everything downstream works on the snapshot's flat arrays.
  * <p>
  * Tint resolution: when the face table says a state takes a tint, the colour is resolved here,
- * once per (column, state) per fill and cached for the column's other cells - the client's block
+ * once per (column, state, tint index) per fill and cached for the column's other cells - the client's block
  * colour handlers first (they cover biome grass/foliage/water and every modded handler), with
  * the biome's grass colour as the fallback when a handler answers "no tint" for a state the
  * model marks as tinted. Liquid states resolve through {@link #resolveLiquidTint} instead:
@@ -80,6 +80,7 @@ public final class ForgeSectionScanner {
     private static final int TINT_CACHE_SLOTS = 1024;
     private static final long TINT_CACHE_EMPTY = Long.MIN_VALUE;
     private static final long[] TINT_CACHE_KEYS = new long[TINT_CACHE_SLOTS];
+    private static final int[] TINT_CACHE_INDICES = new int[TINT_CACHE_SLOTS];
     private static final int[] TINT_CACHE_VALUES = new int[TINT_CACHE_SLOTS];
 
     // D11-b P1-3: the previous cell's state and its table id. Block states are
@@ -208,21 +209,25 @@ public final class ForgeSectionScanner {
                     int skyLight = skyData == null ? 0 : lightNibble(skyData, lx, ly, lz);
                     int tint = WorldSectionSnapshot.NO_TINT;
                     if (table.isLiquid(id)) {
-                        // R-106: liquids resolve on every cell, outside the (column,
-                        // state) cache below - the cache holds only resolutions
-                        // established as pure functions of (column, state), and the
-                        // liquid tint's purity is not established (ruling #16289).
+                        // R-106: liquids resolve index zero per cell outside the column cache.
                         pos.setPos(wx, wy, wz);
-                        tint = resolveLiquidTint(world, pos, state);
-                    } else if (table.stateUsesTint(id)) {
-                        // P1-1 as bounded by R-112: column-cacheable states resolve
-                        // once per (column, state) per fill; custom-handler states
-                        // resolve per cell. The branch is the table's precomputed
-                        // classification - one flat-array read, nothing else.
-                        pos.setPos(wx, wy, wz);
-                        tint = resolveTintedCell(table.stateUsesColumnTintCache(id),
-                                (long) (z * WorldSectionSnapshot.SIZE + x), id,
-                                world, pos, state, ForgeSectionScanner::resolveTint, tintStats);
+                        tint = resolveTint(world, pos, state, 0);
+                    } else {
+                        int[] tintIndices = table.stateTintIndices(id);
+                        if (tintIndices != null) {
+                            pos.setPos(wx, wy, wz);
+                            boolean columnCacheable = table.stateUsesColumnTintCache(id);
+                            int column = z * WorldSectionSnapshot.SIZE + x;
+                            for (int tintIndex : tintIndices) {
+                                int resolved = resolveTintedCell(columnCacheable, column, id, tintIndex,
+                                        world, pos, state, ForgeSectionScanner::resolveTint, tintStats);
+                                if (tintIndex == 0) {
+                                    tint = resolved;
+                                } else if (resolved != WorldSectionSnapshot.NO_TINT) {
+                                    snapshot.setExtraTint(index, tintIndex, resolved);
+                                }
+                            }
+                        }
                     }
                     snapshot.setCell(index, id, blockLight, skyLight, tint);
                     snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
@@ -245,8 +250,12 @@ public final class ForgeSectionScanner {
                         for (int x = 0; x < 16; x++) {
                             int fluid = sectionFluids[x + 16 * (z + 16 * y)];
                             if (fluid != 0) {
-                                snapshot.setFluid(
-                                        WorldSectionSnapshot.index(x + 1, y + 1, z + 1), fluid);
+                                IBlockState fluidState = Block.BLOCK_STATE_IDS.getByValue(fluid);
+                                pos.setPos(baseX + x + 1, baseY + y + 1, baseZ + z + 1);
+                                int fluidTint = fluidState == null ? WorldSectionSnapshot.NO_TINT
+                                        : resolveTint(world, pos, fluidState, 0);
+                                snapshot.setFluid(WorldSectionSnapshot.index(x + 1, y + 1, z + 1),
+                                        fluid, fluidTint);
                             }
                         }
                     }
@@ -270,7 +279,7 @@ public final class ForgeSectionScanner {
 
     /** One cell's tint colour source; production passes {@link #resolveTint}. */
     interface TintSource {
-        int resolve(IBlockAccess world, BlockPos pos, IBlockState state);
+        int resolve(IBlockAccess world, BlockPos pos, IBlockState state, int tintIndex);
     }
 
     /** Drops every cached column tint (the head of every fill, and the tests). */
@@ -280,7 +289,7 @@ public final class ForgeSectionScanner {
 
     /**
      * One tinted cell's colour. A column-cacheable state resolves at most once per
-     * (column, state) per fill through the open-addressed scratch: the probe walks
+     * (column, state, tint index) per fill through the open-addressed scratch: the probe walks
      * from the key's home slot, a full walk without a hit or an empty slot resolves
      * directly and is not cached. A state that is not column-cacheable (R-112: a
      * custom colour handler, or the flower pot) resolves on its own for every cell
@@ -289,33 +298,34 @@ public final class ForgeSectionScanner {
      * {@code tintStats} - the P1-1 reading of the tint instruments, unchanged for
      * both paths.
      */
-    static int resolveTintedCell(boolean columnCacheable, long columnIndex, int stateId,
+    static int resolveTintedCell(boolean columnCacheable, long columnIndex, int stateId, int tintIndex,
                                  IBlockAccess world, BlockPos pos, IBlockState state,
                                  TintSource source, TintStats tintStats) {
         if (!columnCacheable) {
             long tintStart = System.nanoTime();
-            int tint = source.resolve(world, pos, state);
+            int tint = source.resolve(world, pos, state, tintIndex);
             tintStats.tintNanos += System.nanoTime() - tintStart;
             tintStats.tintCells++;
             return tint;
         }
         long key = (columnIndex << 32) | (stateId & 0xFFFFFFFFL);
-        int slot = (int) ((key ^ (key >>> 33)) & (TINT_CACHE_SLOTS - 1));
+        int slot = (int) ((key ^ (key >>> 33) ^ (tintIndex * 0x9E3779B9)) & (TINT_CACHE_SLOTS - 1));
         int probes = 0;
-        while (TINT_CACHE_KEYS[slot] != key
+        while ((TINT_CACHE_KEYS[slot] != key || TINT_CACHE_INDICES[slot] != tintIndex)
                 && TINT_CACHE_KEYS[slot] != TINT_CACHE_EMPTY
                 && ++probes < 8) {
             slot = (slot + 1) & (TINT_CACHE_SLOTS - 1);
         }
-        if (TINT_CACHE_KEYS[slot] == key) {
+        if (TINT_CACHE_KEYS[slot] == key && TINT_CACHE_INDICES[slot] == tintIndex) {
             return TINT_CACHE_VALUES[slot];
         }
         long tintStart = System.nanoTime();
-        int tint = source.resolve(world, pos, state);
+        int tint = source.resolve(world, pos, state, tintIndex);
         tintStats.tintNanos += System.nanoTime() - tintStart;
         tintStats.tintCells++;
         if (TINT_CACHE_KEYS[slot] == TINT_CACHE_EMPTY) {
             TINT_CACHE_KEYS[slot] = key;
+            TINT_CACHE_INDICES[slot] = tintIndex;
             TINT_CACHE_VALUES[slot] = tint;
         }
         return tint;
@@ -334,41 +344,17 @@ public final class ForgeSectionScanner {
         return (index & 1) == 0 ? b & 15 : (b >> 4) & 15;
     }
 
-    /**
-     * The tint of a liquid cell: the block colour handlers' answer, taken as-is. Vanilla's
-     * fluid renderer multiplies the fluid texel by the answer's channels, so an answer of
-     * -1 (no handler registered for the block, or the handler declining) renders as white -
-     * which is {@link WorldSectionSnapshot#NO_TINT} here. The grass fallback of
-     * {@link #resolveTint} must never apply to liquids: it would dye handler-less liquids
-     * grass-green.
-     */
-    private static int resolveLiquidTint(IBlockAccess world, BlockPos pos, IBlockState state) {
+    private static int resolveTint(IBlockAccess world, BlockPos pos, IBlockState state, int tintIndex) {
         try {
-            return liquidTintFromColor(
-                    Minecraft.getMinecraft().getBlockColors().colorMultiplier(state, world, pos, 0));
+            return tintFromColor(Minecraft.getMinecraft().getBlockColors()
+                    .colorMultiplier(state, world, pos, tintIndex));
         } catch (Throwable ignored) {
             return WorldSectionSnapshot.NO_TINT;
         }
     }
 
-    /** Maps a {@code BlockColors.colorMultiplier} answer to a liquid cell's snapshot tint. */
-    static int liquidTintFromColor(int color) {
+    /** A missing or declining handler returns -1, which vanilla multiplies as white. */
+    static int tintFromColor(int color) {
         return color == -1 ? WorldSectionSnapshot.NO_TINT : color & 0xFFFFFF;
-    }
-
-    private static int resolveTint(IBlockAccess world, BlockPos pos, IBlockState state) {
-        try {
-            int color = Minecraft.getMinecraft().getBlockColors().colorMultiplier(state, world, pos, 0);
-            if (color != -1) {
-                return color & 0xFFFFFF;
-            }
-        } catch (Throwable ignored) {
-            // Fall through to the biome colour.
-        }
-        try {
-            return world.getBiome(pos).getGrassColorAtPos(pos) & 0xFFFFFF;
-        } catch (Throwable ignored) {
-            return WorldSectionSnapshot.NO_TINT;
-        }
     }
 }
