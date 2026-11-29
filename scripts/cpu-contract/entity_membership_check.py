@@ -27,15 +27,15 @@ public class ClassInheritanceMultiMap<T> extends java.util.ArrayList<T>{}""",
 import net.minecraft.entity.Entity;import net.minecraft.util.ClassInheritanceMultiMap;
 // In production the membership mixin is applied into Chunk, so the fixture Chunk extends it: the
 // probe then runs the real hooks and the real per-chunk cache, not a reimplementation of them.
-public class Chunk extends org.taumc.celeritas.mixin.core.terrain.ChunkEntityMembershipMixin
- implements org.taumc.celeritas.mixin.core.terrain.ChunkAccessor {
+public class Chunk extends org.soutalab.celtium.forge.mixin.core.terrain.ChunkEntityMembershipMixin
+ implements org.soutalab.celtium.forge.mixin.core.terrain.ChunkAccessor {
  public ClassInheritanceMultiMap<Entity> entities=new ClassInheritanceMultiMap<>();
  public boolean celeritas$getHasEntities(){return !entities.isEmpty();}
  @SuppressWarnings("unchecked") public ClassInheritanceMultiMap<Entity>[] getEntityLists(){return new ClassInheritanceMultiMap[]{entities};}
 }""",
-        "org/taumc/celeritas/mixin/core/terrain/ChunkAccessor.java": """package org.taumc.celeritas.mixin.core.terrain;
+        "org/soutalab/celtium/forge/mixin/core/terrain/ChunkAccessor.java": """package org.soutalab.celtium.forge.mixin.core.terrain;
 public interface ChunkAccessor{boolean celeritas$getHasEntities();}""",
-        "org/taumc/celeritas/mixin/core/terrain/ChunkProviderClientAccessor.java": """package org.taumc.celeritas.mixin.core.terrain;
+        "org/soutalab/celtium/forge/mixin/core/terrain/ChunkProviderClientAccessor.java": """package org.soutalab.celtium.forge.mixin.core.terrain;
 public interface ChunkProviderClientAccessor{java.util.Map<Long,net.minecraft.world.chunk.Chunk> celeritas$getLoadedChunks();}""",
         "org/spongepowered/asm/mixin/Mixin.java": """package org.spongepowered.asm.mixin;
 public @interface Mixin{Class<?>[] value();}""",
@@ -53,7 +53,7 @@ public @interface Inject{String[] method();At at();}""",
         "EntityCacheProbe.java": """import java.util.*;import java.lang.reflect.*;
 import net.minecraft.client.multiplayer.WorldClient;import net.minecraft.world.chunk.Chunk;import net.minecraft.entity.Entity;
 import net.minecraft.util.ClassInheritanceMultiMap;
-import org.soutalab.celtium.impl.render.entity.*;import org.taumc.celeritas.mixin.core.terrain.*;
+import org.soutalab.celtium.impl.render.entity.*;import org.soutalab.celtium.forge.mixin.core.terrain.*;
 public class EntityCacheProbe {
  static class Provider implements ChunkProviderClientAccessor {
   Map<Long,Chunk> chunks=new LinkedHashMap<>();int walks;
@@ -138,7 +138,7 @@ public class EntityCacheProbe {
                      "org/soutalab/celtium/impl/render/entity/ChunkEntityCache.java",
                      "org/soutalab/celtium/impl/render/entity/EntityBearingChunks.java",
                      "org/soutalab/celtium/impl/render/entity/EntityGatherCensus.java",
-                     "org/taumc/celeritas/mixin/core/terrain/ChunkEntityMembershipMixin.java"]:
+                     "org/soutalab/celtium/forge/mixin/core/terrain/ChunkEntityMembershipMixin.java"]:
             stubs[name] = (FORGE / name).read_text()
         for name, text in stubs.items():
             out = path / name

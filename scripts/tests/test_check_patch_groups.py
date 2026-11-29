@@ -9,14 +9,14 @@ groups = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(groups)
 
 TABLE = "celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java"
-MIXINS = "forge122/src/main/java/org/taumc/celeritas/mixin"
+MIXINS = "forge122/src/main/java/org/soutalab/celtium/forge/mixin"
 CONFIG_JSON = "forge122/src/main/resources/mixins.celeritas.json"
-PLUGIN = "forge122/src/main/java/org/taumc/celeritas/mixin/CeleritasVintageMixinPlugin.java"
+PLUGIN = "forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java"
 SHADOW_JSON = '{\n  "client": [\n    "core.SplashProgressMixin",\n    "core.GLAllocationMixin"\n  ]\n}\n'
-CLEAN_PLUGIN = "package org.taumc.celeritas.mixin;\npublic class CeleritasVintageMixinPlugin {}\n"
+CLEAN_PLUGIN = "package org.soutalab.celtium.forge.mixin;\npublic class CeleritasVintageMixinPlugin {}\n"
 
 # A mixin is a file carrying the annotation in code; the body is irrelevant to the checker.
-MIXIN = "package org.taumc.celeritas.mixin;\n@Mixin(Target.class)\npublic class {} {}\n"
+MIXIN = "package org.soutalab.celtium.forge.mixin;\n@Mixin(Target.class)\npublic class {} {}\n"
 
 
 class PatchGroupTableTests(unittest.TestCase):
@@ -134,7 +134,7 @@ class PatchGroupTableTests(unittest.TestCase):
                 "public final class PatchGroups {\n    /** Mentions group(\"doc\", \"x\", true, \"y\", \"core.Z\"). */"),
                 encoding="utf-8")
             (root / MIXINS / "core/MentionedMixin.java").write_text(
-                'package org.taumc.celeritas.mixin;\nclass MentionedMixin { String s = "@Mixin(Target.class)"; }\n',
+                'package org.soutalab.celtium.forge.mixin;\nclass MentionedMixin { String s = "@Mixin(Target.class)"; }\n',
                 encoding="utf-8")
             problems, summary = groups.analyze(root)
             # A comment or a string literal names nothing: the tree is clean and no phantom group or mixin appeared.

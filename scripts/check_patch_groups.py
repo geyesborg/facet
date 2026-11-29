@@ -37,12 +37,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = Path("celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java")
-MIXIN_DIR = Path("forge122/src/main/java/org/taumc/celeritas/mixin")
+MIXIN_DIR = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin")
 CONFIG_JSON = Path("forge122/src/main/resources/mixins.celeritas.json")
-PLUGIN = Path("forge122/src/main/java/org/taumc/celeritas/mixin/CeleritasVintageMixinPlugin.java")
+PLUGIN = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java")
 SHADOW_ENTRIES = ("core.GLAllocationMixin", "core.SplashProgressMixin")
 PROPERTY_LITERAL = '"celtium.patch.'
-PACKAGE = "org.taumc.celeritas.mixin."
+PACKAGE = "org.soutalab.celtium.forge.mixin."
 MIXIN_ANNOTATION = re.compile(r"@Mixin\s*\(")
 GROUP_CALL = re.compile(r"(?<![\w.$])group\s*\(")
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')

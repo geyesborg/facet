@@ -7,7 +7,7 @@ import tempfile
 from loading_capture_boundary_check import method
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = ROOT / "forge122/src/main/java/org/taumc/celeritas/mixin/core"
+CORE = ROOT / "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core"
 BRIDGE = ROOT / "forge122/src/main/java/org/soutalab/celtium/interfaces/LoadingProgressState.java"
 
 

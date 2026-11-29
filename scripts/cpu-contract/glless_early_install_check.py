@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PLUGIN = ROOT / 'forge122/src/main/java/org/taumc/celeritas/mixin/CeleritasVintageMixinPlugin.java'
+PLUGIN = ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java'
 
 
 def main():
@@ -44,7 +44,7 @@ def main():
     config = (ROOT / 'forge122/src/main/resources/mixins.celeritas.json').read_text(encoding='utf-8')
     require('the config JSON no longer claims to register the Display mixin',
             'LwjglxDisplayMixin' not in config)
-    require('the dead Display mixin is gone', not (ROOT / 'forge122/src/main/java/org/taumc/celeritas/mixin/core/LwjglxDisplayMixin.java').exists())
+    require('the dead Display mixin is gone', not (ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/LwjglxDisplayMixin.java').exists())
 
     require('the window hint and the stub no longer depend on that mixin',
             'CeltiumGllessWindowTransformer' in (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeleritasLoadingPlugin.java').read_text(encoding='utf-8'))
