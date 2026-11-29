@@ -39,6 +39,9 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     private static final int PANEL_MARGIN = 8;
     private static final int SIDEBAR_WIDTH = 132;
     private static final int SIDEBAR_ITEM_HEIGHT = 24;
+    private static final int SIDEBAR_TOP_PADDING = 6;
+    /** The sidebar foot's reserved band: the version line and the backend line. */
+    private static final int SIDEBAR_FOOTER_HEIGHT = 26;
     private static final int GROUP_HEADER_HEIGHT = 18;
     private static final int ROW_HEIGHT = 22;
     private static final int ROW_GAP = 2;
@@ -166,9 +169,57 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         return y >= top && y + height <= bottom;
     }
 
-    /** The sidebar's own minimum: one item per section plus the version block. */
+    /** Top of one sidebar item: the list starts below the top padding, one item per section. */
+    static int sidebarItemTop(int top, int index) {
+        return top + SIDEBAR_TOP_PADDING + index * SIDEBAR_ITEM_HEIGHT;
+    }
+
+    /**
+     * Top of the sidebar foot's reserved band. The band sits at the sidebar's
+     * own bottom (the panel's footer row is below it) and holds the version
+     * line and the backend line; nothing else is drawn into it.
+     */
+    static int sidebarFooterTop(int top, int panelH) {
+        return top + panelH - FOOTER_HEIGHT - SIDEBAR_FOOTER_HEIGHT;
+    }
+
+    /** Bottom of the sidebar's item list: the list ends where the foot band begins. */
+    static int sidebarListBottom(int top, int panelH) {
+        return sidebarFooterTop(top, panelH);
+    }
+
+    /**
+     * Whether a sidebar item's rect lies fully inside the list region. An item
+     * that would reach into the foot band is not presented at all - the same
+     * rule the pane applies to its rows - so a short panel never lets the list
+     * draw over the version and backend lines.
+     */
+    static boolean sidebarItemFullyVisible(int top, int panelH, int index) {
+        return sidebarItemTop(top, index) + SIDEBAR_ITEM_HEIGHT <= sidebarListBottom(top, panelH);
+    }
+
+    /**
+     * The sidebar item at y, or -1: only a fully visible item can be hovered
+     * or clicked, so the drawn highlight and the click target are the same
+     * rects. A point in the foot band selects nothing.
+     */
+    static int sidebarItemAt(int top, int panelH, int y, int pageCount) {
+        if (y < sidebarItemTop(top, 0) || y >= sidebarListBottom(top, panelH)) {
+            return -1;
+        }
+        int index = (y - sidebarItemTop(top, 0)) / SIDEBAR_ITEM_HEIGHT;
+        return index < pageCount && sidebarItemFullyVisible(top, panelH, index) ? index : -1;
+    }
+
+    /**
+     * The sidebar's own minimum: the item list plus its reserved foot band,
+     * inside the panel's footer row. The band is part of the height, so at
+     * this panel height the last item's rect ends exactly where the band
+     * begins and the two never overlap.
+     */
     static int sidebarHeight(int pageCount) {
-        return pageCount * SIDEBAR_ITEM_HEIGHT + 40;
+        return SIDEBAR_TOP_PADDING + pageCount * SIDEBAR_ITEM_HEIGHT
+                + SIDEBAR_FOOTER_HEIGHT + FOOTER_HEIGHT;
     }
 
     /**
@@ -409,11 +460,15 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     }
 
     private void drawSidebar(int left, int top, int panelH, int mouseX, int mouseY) {
-        int y = top + 6;
+        int hoveredIndex = mouseX >= left && mouseX < left + SIDEBAR_WIDTH
+                ? sidebarItemAt(top, panelH, mouseY, this.pages.size()) : -1;
         for (int i = 0; i < this.pages.size(); i++) {
+            if (!sidebarItemFullyVisible(top, panelH, i)) {
+                continue;
+            }
+            int y = sidebarItemTop(top, i);
             boolean active = i == this.activePageIndex;
-            boolean hovered = mouseX >= left && mouseX < left + SIDEBAR_WIDTH
-                    && mouseY >= y && mouseY < y + SIDEBAR_ITEM_HEIGHT;
+            boolean hovered = i == hoveredIndex;
             if (active) {
                 Gui.drawRect(left, y, left + SIDEBAR_WIDTH, y + SIDEBAR_ITEM_HEIGHT, BG_ITEM_ACTIVE);
                 Gui.drawRect(left, y, left + 2, y + SIDEBAR_ITEM_HEIGHT, ACCENT);
@@ -424,11 +479,10 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
             this.fontRenderer.drawStringWithShadow(title, left + 10,
                     y + (SIDEBAR_ITEM_HEIGHT - this.fontRenderer.FONT_HEIGHT) / 2,
                     active ? TEXT_PRIMARY : TEXT_MUTED);
-            y += SIDEBAR_ITEM_HEIGHT;
         }
 
-        // The sidebar's foot: what this build is, and what renders it.
-        int footY = top + panelH - FOOTER_HEIGHT - 26;
+        // The sidebar's foot, in its reserved band: what this build is, and what renders it.
+        int footY = sidebarFooterTop(top, panelH);
         String version = CeleritasVintage.VERSION;
         this.fontRenderer.drawStringWithShadow("Facet " + (version == null ? "" : version),
                 left + 10, footY, TEXT_MUTED);
@@ -742,12 +796,14 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         int panelW = panelWidth(this.width);
         int panelH = panelHeight();
 
-        // Sidebar section clicks.
-        if (mouseButton == 0 && mouseX >= left && mouseX < left + SIDEBAR_WIDTH
-                && mouseY >= top + 6 && mouseY < top + 6 + this.pages.size() * SIDEBAR_ITEM_HEIGHT) {
-            int index = (mouseY - top - 6) / SIDEBAR_ITEM_HEIGHT;
-            selectPage(index);
-            return;
+        // Sidebar section clicks: the same item rects the draw pass presents,
+        // so a point in the reserved foot band selects nothing.
+        if (mouseButton == 0 && mouseX >= left && mouseX < left + SIDEBAR_WIDTH) {
+            int index = sidebarItemAt(top, panelH, mouseY, this.pages.size());
+            if (index >= 0) {
+                selectPage(index);
+                return;
+            }
         }
 
         // Pack section rows (selection applies immediately, like the pack screen).
