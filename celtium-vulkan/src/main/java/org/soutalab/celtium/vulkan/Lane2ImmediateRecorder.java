@@ -954,11 +954,13 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
-     * Groups whose clip came from the live record because the group opened with the scissor disabled.
+     * Groups that closed into a scissor they did not open under: the group opened with the scissor disabled
+     * and the game enabled it before the close.
      * <p>
-     * Counted separately from {@link #scissorCapturedGroups} so the two capture moments stay distinguishable: a
-     * nonzero value here is the case BH-09 was about (the game enables the scissor after offering the batch), while
-     * the other counter is the ordinary open-time capture.
+     * Counted in {@code scissorLateCapturedGroups}, separately from {@code scissorCapturedGroups} (the
+     * ordinary open-time capture reaching the draw), so the two moments stay distinguishable. BH-09 used to
+     * apply the live rectangle to such a group at close; since the 2026-11-29 removal the count is kept as
+     * an instrument and the application is gone - the group's clip is its open-time capture, always.
      */
     PreparedImmediate currentPreparedImmediate;
 
@@ -16647,25 +16649,22 @@ this.frame.frameBufferOpen = false;
             group.lightmapCoords = this.currentGroupLightmapCoords;
             // The state captured when the group was opened, not the live state: see currentGroupFog.
             group.fog = this.currentGroupFog;
-            // BH-09's remaining half. The clip is captured where the group opens, but Celeritas's own UI enables the
-            // scissor *after* offering the batch, so a group opened under a disabled scissor closed as disabled and
-            // scissorCapturedGroups stayed at zero even though the live read in the same file narrows 215 line
-            // batches. The late record is therefore taken here, but only when the open-time capture had nothing, so
-            // the open-time rule keeps its precedence and the late case is counted rather than silently applied.
-            int[] clipBox = this.currentGroupScissor;
-            boolean clipEnabled = this.currentGroupScissorEnabled;
-            if (!clipEnabled && GROUP_SCISSOR
+            // BH-09's late capture, removed (2026-11-29 ruling, slice v040/bh09-rule-removal). The clip a group
+            // carries is the one captured where it opened, and nothing else: the late record that used to be
+            // taken here - re-reading the live scissor at close when the open-time capture had none - handed a
+            // still-open group a clip it was never offered under. The settings screen's pane enables its
+            // scissor after the sidebar's labels were offered, so the first pane batch to close the font group
+            // clipped every label away (the screen side was fixed in 185bff804 by drawing the sidebar in the
+            // scissor-off part of the frame; this slice removes the engine rule itself). The late case is
+            // still counted, so the summary keeps saying how often a group closes into a scissor it did not
+            // open under - the counter stays as the instrument, the application is gone.
+            if (!this.currentGroupScissorEnabled && GROUP_SCISSOR
                     && this.rasterState.scissorTest()
                     && this.rasterState.scissorCalled()) {
-                int[] lateClip = this.rasterState.scissorBoxScratch();
-                if (lateClip != null) {
-                    clipBox = lateClip.clone();
-                    clipEnabled = true;
-                    this.immediateStatistics.noteScissorLateCapturedGroups();
-                }
+                this.immediateStatistics.noteScissorLateCapturedGroups();
             }
-            group.scissorBox = clipBox;
-            group.scissorEnabled = clipEnabled;
+            group.scissorBox = this.currentGroupScissor;
+            group.scissorEnabled = this.currentGroupScissorEnabled;
             // The highlight probe's accept half: the group's vertex memory is rewritten here, while the batch is still
             // this frame's and before anything can have reused the slice. Bounded and off by default.
             this.highlightProbe.celtium$probeHighlightAccept(group, group.mesh);
