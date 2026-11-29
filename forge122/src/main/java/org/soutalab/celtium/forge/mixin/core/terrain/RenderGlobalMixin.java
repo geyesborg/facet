@@ -252,7 +252,13 @@ public abstract class RenderGlobalMixin {
         this.mc.entityRenderer.enableLightmap();
 
         double d3 = entityIn.lastTickPosX + (entityIn.posX - entityIn.lastTickPosX) * partialTicks;
-        double d4 = entityIn.lastTickPosY + (entityIn.posY - entityIn.lastTickPosY) * partialTicks;
+        // The terrain draw's camera Y is the eye position, not vanilla's feet Y: the backend
+        // strips the model-view translation (whose only content, relative to this feet origin,
+        // is the eye-height offset) and re-derives vertex positions from this pose, so a feet
+        // pose would displace the terrain one eye height up against the entities and the
+        // selection box. See CeltiumTerrainDriver.interpolatedEyeY.
+        double d4 = CeltiumTerrainDriver.interpolatedEyeY(
+                entityIn.lastTickPosY, entityIn.posY, partialTicks, entityIn.getEyeHeight());
         double d5 = entityIn.lastTickPosZ + (entityIn.posZ - entityIn.lastTickPosZ) * partialTicks;
 
         this.renderer.drawChunkLayer(blockLayerIn, d3, d4, d5);

@@ -1098,7 +1098,26 @@ public final class CeltiumTerrainDriver {
     // Draws (RenderGlobalMixin seats)
     // ------------------------------------------------------------------
 
-    /** The renderBlockLayer seat: one backend draw for the vanilla layers, nothing for others. */
+    /**
+     * The Y of the camera position handed to the terrain draw: the view entity's interpolated
+     * feet Y plus its eye height. The backend strips the model-view translation and re-derives
+     * every terrain vertex position from this pose, and the translation vanilla's camera setup
+     * leaves in that matrix - relative to the feet origin the renderBlockLayer arguments
+     * carry - is exactly the eye-height offset, so the pose paired with the translation-free
+     * matrix must be the eye position. Handing the feet Y instead renders the whole terrain
+     * one eye height too high against everything drawn through the matrices themselves
+     * (entities, the selection box): the draw-y-displacement defect of 2026-11-29, whose
+     * measured shift was +1.62, the standing eye height.
+     */
+    public static double interpolatedEyeY(double lastTickPosY, double posY, double partialTicks,
+                                          float eyeHeight) {
+        return lastTickPosY + (posY - lastTickPosY) * partialTicks + eyeHeight;
+    }
+
+    /**
+     * The renderBlockLayer seat: one backend draw for the vanilla layers, nothing for others.
+     * The camera position is the eye position (see {@link #interpolatedEyeY}).
+     */
     public void drawChunkLayer(BlockRenderLayer layer, double cameraX, double cameraY, double cameraZ) {
         // Celtium has a single cutout layer (the mesher does not split mipped from
         // unmipped), and vanilla issues both CUTOUT_MIPPED and CUTOUT calls every
