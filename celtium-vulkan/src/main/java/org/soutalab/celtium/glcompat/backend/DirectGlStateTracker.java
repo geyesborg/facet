@@ -520,4 +520,20 @@ final class DirectGlStateTracker {
         // buffer; barriers with image/buffer targets GLSM expresses are recorded by the sink's
         // own transitions.
     }
+
+    public void lineWidth(float width) {
+        this.lineWidth = width;
+    }
+
+    public void pointSize(float size) {
+        this.pointSize = size;
+    }
+
+    public void logicOp(int opcode) {
+        this.logicOp = opcode;
+    }
+
+    public void pixelStorei(int pname, int param) {
+        this.pixelStore.put(pname, param);
+    }
 }

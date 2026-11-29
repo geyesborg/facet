@@ -386,15 +386,15 @@ final class DirectGlRuntime {
     // -- clear / blit issuance: DirectGlFramebufferController (split stage 2) ---
 
     public void lineWidth(float width) {
-        this.lineWidth = width;
+        this.stateTracker.lineWidth(width);
     }
 
     public void pointSize(float size) {
-        this.pointSize = size;
+        this.stateTracker.pointSize(size);
     }
 
     public void logicOp(int opcode) {
-        this.logicOp = opcode;
+        this.stateTracker.logicOp(opcode);
     }
 
     public void hint(int target, int mode) {
@@ -407,7 +407,7 @@ final class DirectGlRuntime {
     }
 
     public void pixelStorei(int pname, int param) {
-        this.pixelStore.put(pname, param);
+        this.stateTracker.pixelStorei(pname, param);
     }
 
     // -- textures / samplers / buffers: DirectGlResourceStore (split stage 3) ---
