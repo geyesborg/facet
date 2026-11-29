@@ -126,4 +126,14 @@ public final class ShaderPackAccess {
                 partialTicks);
         rt.recordSeatedFrame(ctx, env);
     }
+
+    /**
+     * The world pass' return (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29): closes
+     * the pack window a successful recording opened at {@link #onWorldPassBegin}, so
+     * the window spans exactly the world pass. The seat itself stays open - the frame
+     * owner closes it at the frame's end, which is also the window's backstop close.
+     */
+    public static void onWorldPassEnd() {
+        ShaderPackRuntime.endPackWindow();
+    }
 }

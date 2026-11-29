@@ -101,6 +101,14 @@ public final class PackFrameExecutor implements AutoCloseable {
      * buffer. Readable through {@link #openRenderingDepth()}.
      */
     private int renderingDepth;
+
+    /**
+     * Whether the most recent {@link #executeFrame} call ran its final stage to the
+     * frame target (the stage ran and was not skipped): the promotion signal of the
+     * Q-B ruling (OPUS-PACK-RUNTIME-RULING-2026-11-29). False before any frame and
+     * after a frame that recorded nothing or skipped its final.
+     */
+    private boolean lastFinalCompleted;
     private boolean sized;
     private int lastViewWidth;
     private int lastViewHeight;
@@ -280,9 +288,16 @@ public final class PackFrameExecutor implements AutoCloseable {
     /**
      * Records one full pack frame into {@code cmd}. The command buffer must be in recording
      * state and outside any rendering scope; submission and presentation stay with the caller.
+     *
+     * @return true when the frame was recorded through its pass list; false when nothing
+     *         was recorded (no extent known yet). Whether the recording's final stage
+     *         completed is reported separately by {@link #lastFrameFinalCompleted()} -
+     *         the two facts are the promotion conditions of the Q-B ruling, and a frame
+     *         that recorded without its final must not be promoted.
      */
-    public void executeFrame(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
-                             long seatFrameId, int seatFrameSlot) {
+    public boolean executeFrame(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
+                                long seatFrameId, int seatFrameSlot) {
+        lastFinalCompleted = false;
         ActiveRenderTargets swapchain = env.swapchainTargets();
         if (swapchain != null) {
             attachments.resize(swapchain.width(), swapchain.height());
@@ -293,7 +308,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 sized = true;
             }
         } else if (!sized) {
-            return; // no extent known yet: nothing can be recorded honestly
+            return false; // no extent known yet: nothing can be recorded honestly
         }
         int slot = (int) Math.floorMod(ctx.frameId(), framesInFlight);
         writtenSets.clear();
@@ -362,8 +377,19 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (timestampPool != 0L) {
             pendingSpansBySlot.put(slot, List.copyOf(stageQueryNames));
         }
-        PackFrameCorrespondence.notePackFrame(ctx.frameId(), stagesRan,
-                skippedFinalPasses > skippedFinalBefore);
+        boolean finalSkipped = skippedFinalPasses > skippedFinalBefore;
+        PackFrameCorrespondence.notePackFrame(ctx.frameId(), stagesRan, finalSkipped);
+        lastFinalCompleted = stagesRan.contains("final") && !finalSkipped;
+        return true;
+    }
+
+    /**
+     * Whether the most recent {@link #executeFrame} call completed its final stage:
+     * the stage ran (the pack's plan has one and it was reached) and it was not
+     * skipped for a missing swapchain target.
+     */
+    public boolean lastFrameFinalCompleted() {
+        return lastFinalCompleted;
     }
 
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {

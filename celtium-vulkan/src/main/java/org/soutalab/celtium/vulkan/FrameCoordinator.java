@@ -52,7 +52,7 @@ import static org.lwjgl.vulkan.VK10.*;
  * This is the first half of R7: the plan's root and facade come next, and the Host is what they will replace with
  * typed phase contexts.
  */
-public final class FrameCoordinator {
+public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.PackFrameSink {
 
     final VulkanContext context;
     final BackendDiagnostics reports;
@@ -60,9 +60,19 @@ public final class FrameCoordinator {
     PresentSwapchain presentSwapchain;
     VulkanBackendAdapter owner;
 
+    /**
+     * The one live coordinator, for the seats that must read the pack window without an
+     * instance handle (the frame target's clear application, the Lane 3 sink): the same
+     * single-backend fact {@code ShaderPackRuntime.builtInPackActive} is published for.
+     * Set by the constructor; the gates below read it null-safely and answer "no window"
+     * when no coordinator exists.
+     */
+    private static volatile FrameCoordinator packWindowAuthority;
+
     FrameCoordinator(VulkanContext context, BackendDiagnostics reports) {
         this.context = context;
         this.reports = reports;
+        packWindowAuthority = this;
     }
 
 
@@ -191,20 +201,185 @@ public final class FrameCoordinator {
 
 
     /**
-     * The O(1) template pick of plan section 2.2: a pack frame goes to the isolated
-     * executor; everything else runs the fixed four stages. A mod custom-FBO request does
-     * not switch the template - inside the fixed template it is absorbed by the main
-     * stage (same dynamic-rendering target, or an isolated side FBO), so the frame's
-     * skeleton does not break; the flag is accepted here so the frame head states both
-     * judgements the plan names, and the main stage can read the recorded value.
+     * The O(1) template pick of plan section 2.2, as the Q-B ruling
+     * (OPUS-PACK-RUNTIME-RULING-2026-11-29) reseats it: the frame head always picks the
+     * fixed four stages. The pack template is no longer picked here - a frame whose pack
+     * recording has not happened yet cannot know whether it will succeed, and a head
+     * pick would make the template lie on a failed pack frame (nothing drawn at all).
+     * Instead the frame is promoted to {@link FrameTemplate#PACK_EXECUTOR} mid-frame by
+     * {@link #promoteToPackTemplate(long)}, at the one moment success is a fact: the
+     * pack seat recorded the frame and its final stage was not skipped. A mod
+     * custom-FBO request does not switch the template either - inside the fixed template
+     * it is absorbed by the main stage (same dynamic-rendering target, or an isolated
+     * side FBO), so the frame's skeleton does not break; the flag is accepted here so
+     * the frame head states the judgement the plan names, and the main stage can read
+     * the recorded value.
      */
-    static FrameTemplate selectTemplate(boolean packActive, boolean modFboRequested) {
-        return packActive ? FrameTemplate.PACK_EXECUTOR : FrameTemplate.FIXED_FOUR_STAGE;
+    static FrameTemplate selectTemplate(boolean modFboRequested) {
+        return FrameTemplate.FIXED_FOUR_STAGE;
     }
 
     private FrameTemplate frameTemplate = FrameTemplate.FIXED_FOUR_STAGE;
 
     private boolean frameModFboRequested;
+
+    // -- the pack window (Q-B ruling) ------------------------------------------------
+    // Open from a successful promotion (the pack seat, at the world pass' head) to the
+    // world pass' return. While it is open, the frame side's own world writes to the
+    // frame target are suppressed and counted at their seats: clears of the frame
+    // target, the Lane 1 own-flow terrain draws and the Lane 2 world draws would
+    // otherwise erase or overdraw the final output the pack just recorded into the
+    // same images. Lane 3 (direct-GL mods) is the exception the ruling names: its
+    // clears of the main target are suppressed like the others, but its draws pass
+    // as overlays - the absolute condition that ordinary mods keep working outranks
+    // the depth fidelity the overlay loses, and the loss is counted, not hidden.
+
+    /** Whether the pack window is open on this frame. */
+    private boolean packWindowOpen;
+
+    /** The frame id the open window belongs to (the promoted frame). */
+    private long packWindowFrameId = -1L;
+
+    /** Frames promoted to the pack template (successful pack recordings). */
+    private long packTemplateFrames;
+
+    /** Promotions refused (frame id mismatch, or no recording frame buffer). */
+    private long packPromotionMismatch;
+
+    /** Frame-target clears suppressed because the pack window was open. */
+    private long packWindowSuppressedClear;
+
+    /** Lane 1 own-flow terrain layer draws suppressed by the pack window. */
+    private long packWindowSuppressedTerrain;
+
+    /** Lane 2 world batches suppressed (discarded) because the pack window was open. */
+    private long packWindowSuppressedLane2;
+
+    /** Lane 3 main-target draws let through as overlays during the pack window. */
+    private long packWindowLane3Overlays;
+
+    /**
+     * Colour clears of the frame target recorded after a promoted frame's final -
+     * a defect signal (the gate fails on any): the final's output was erased after
+     * the window closed, inside the same frame.
+     */
+    private long packPostFinalClears;
+
+    /**
+     * Promotes this frame to the pack template and opens the pack window (the
+     * {@link org.soutalab.celtium.vulkan.pack.PackFrameSink} seat the pack runtime
+     * calls after a successful recording whose final stage was not skipped).
+     * Promotion is accepted only for the current frame while its frame buffer is
+     * recording - the canonical tracker read of Q12-3, not the acceptance flag.
+     * A refusal is counted as a promotion mismatch and changes nothing.
+     */
+    public boolean promoteToPackTemplate(long promotedFrameId) {
+        if (promotedFrameId != this.frameId || this.commandState == null
+                || !this.commandState.recording()) {
+            this.packPromotionMismatch++;
+            return false;
+        }
+        this.frameTemplate = FrameTemplate.PACK_EXECUTOR;
+        this.packWindowOpen = true;
+        this.packWindowFrameId = promotedFrameId;
+        this.packTemplateFrames++;
+        return true;
+    }
+
+    @Override
+    public boolean promote(long promotedFrameId) {
+        return promoteToPackTemplate(promotedFrameId);
+    }
+
+    /** Closes the pack window if one is open; a no-op otherwise. */
+    @Override
+    public void closePackWindow() {
+        this.packWindowOpen = false;
+    }
+
+    /** Whether the pack window is open on this frame. */
+    public boolean packWindowOpen() {
+        return this.packWindowOpen;
+    }
+
+    /** Whether any coordinator's pack window is open (the far seats' read). */
+    public static boolean packWindowOpenAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null && authority.packWindowOpen;
+    }
+
+    /** Counts one Lane 1 own-flow terrain draw suppressed by the open pack window. */
+    void notePackSuppressedTerrain() {
+        this.packWindowSuppressedTerrain++;
+    }
+
+    /** Counts Lane 2 world batches suppressed (discarded) by the open pack window. */
+    void notePackSuppressedLane2(long batches) {
+        this.packWindowSuppressedLane2 += batches;
+    }
+
+    /** Counts one Lane 3 main-target draw let through as an overlay in the window. */
+    void notePackLane3Overlay() {
+        this.packWindowLane3Overlays++;
+    }
+
+    /** The far seats' overlay count: a no-op when no coordinator exists. */
+    public static void notePackLane3OverlayAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority != null) {
+            authority.notePackLane3Overlay();
+        }
+    }
+
+    /** What a frame-target clear seat must do with a clear it is about to record. */
+    enum PackClearGate {
+        /** Record the clear: no pack frame is involved. */
+        PROCEED,
+        /** Drop the clear: the pack window is open and the final must survive. */
+        SUPPRESS,
+        /** Record the clear, counted as a defect: it lands after a promoted final. */
+        POST_FINAL
+    }
+
+    /**
+     * The one gate every frame-target clear seat consults. While the window is open a
+     * clear is suppressed (counted in {@code packWindowSuppressed}); after a promoted
+     * frame's window has closed, a colour clear in the same frame is a post-final
+     * clear (counted, and the loss gate fails on it). A depth-only clear after the
+     * final is not counted: the ruling names colour clears as the defect signal.
+     * The counting is done here so no seat can consult without counting.
+     */
+    PackClearGate celtium$packClearGate(boolean colorClear) {
+        if (this.packWindowOpen) {
+            this.packWindowSuppressedClear++;
+            return PackClearGate.SUPPRESS;
+        }
+        if (colorClear && this.frameTemplate == FrameTemplate.PACK_EXECUTOR) {
+            this.packPostFinalClears++;
+            return PackClearGate.POST_FINAL;
+        }
+        return PackClearGate.PROCEED;
+    }
+
+    /** The far seats' gate: PROCEED when no coordinator exists. */
+    public static PackClearGate packClearGateAny(boolean colorClear) {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority == null ? PackClearGate.PROCEED : authority.celtium$packClearGate(colorClear);
+    }
+
+    long packTemplateFrames() { return this.packTemplateFrames; }
+
+    long packPromotionMismatch() { return this.packPromotionMismatch; }
+
+    long packWindowSuppressedClear() { return this.packWindowSuppressedClear; }
+
+    long packWindowSuppressedTerrain() { return this.packWindowSuppressedTerrain; }
+
+    long packWindowSuppressedLane2() { return this.packWindowSuppressedLane2; }
+
+    long packWindowLane3Overlays() { return this.packWindowLane3Overlays; }
+
+    long packPostFinalClears() { return this.packPostFinalClears; }
 
     private final boolean[] stageEntered = new boolean[Stage.values().length];
 
@@ -215,7 +390,7 @@ public final class FrameCoordinator {
      * now owned here) - slot pick and wait, the FP-1 borrowed-image acquire, the command buffer
      * begin, the native seat opening and the fixed-template stage recording, in that order.
      */
-    void beginFrame(boolean packActive, boolean modFboRequested) {
+    void beginFrame(boolean modFboRequested) {
 
         if (this.frameBufferOpen) {
             // The frame's buffer is still recording: a later segment (window, terrain pass) continues into it
@@ -345,16 +520,16 @@ public final class FrameCoordinator {
                 org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.beginNativeFrame(
                         this.context, this.commandBuffer, seatTargets,
                         ctx -> this.owner.celtium$lane1().terrainDriver(), this.frameId,
-                        this.frameSlot);
+                        this.frameSlot, this);
             }
             // The coordinator's frame opens at the same point (plan 2.2 template pick).
-            // A frame recorded through this backend runs the fixed four-stage template:
-            // the pack executor, when a pack is active, records through the seat above
-            // rather than through this frame path, so the pick's inputs are stated as
-            // the fixed template's here and the executor's frames are picked on its own
-            // entry when the world-pass hook is wired (S3-b D7-c).
+            // A frame recorded through this backend starts on the fixed four-stage
+            // template: the pack executor, when a pack is active, records through the
+            // seat above rather than through this frame path, and a successful pack
+            // recording promotes this frame to the pack template through the sink the
+            // seat was handed (Q-B ruling) - the head pick itself never names the pack.
 
-        this.pickFrameTemplate(packActive, modFboRequested);
+        this.pickFrameTemplate(modFboRequested);
             // Lane 3 frame publication (the DirectGlFrameBridge writer): the pack seat
             // above is open and the template pick has just published the coordinator's
             // direct-GL slot, so both halves of the sink's frame gate - the bridge's
@@ -2693,13 +2868,19 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     /** The frame template pick, at the seat the old coordinator entry occupied inside the frame
      *  begin (D7 section 4.2 (i)): the direct-GL slot is published, the template is chosen and the
-     *  per-frame stage record starts clean. */
-    void pickFrameTemplate(boolean packActive, boolean modFboRequested) {
+     *  per-frame stage record starts clean. The pick is always the fixed template (Q-B ruling):
+     *  the pack template is reached only by promotion, never here, and the pack window state
+     *  starts closed - a window that escaped its closes (the world-pass return and every
+     *  native-frame exit) must not leak into this frame, the same leak discipline the native
+     *  pack seat itself keeps at this seat. */
+    void pickFrameTemplate(boolean modFboRequested) {
 
         VulkanContext context = this.context;
         if (context != null) context.setDirectGlFrameSlot(this.frameSlot);
-        this.frameTemplate = selectTemplate(packActive, modFboRequested);
+        this.frameTemplate = selectTemplate(modFboRequested);
         this.frameModFboRequested = modFboRequested;
+        this.packWindowOpen = false;
+        this.packWindowFrameId = -1L;
         java.util.Arrays.fill(this.stageEntered, false);
         this.lastStage = null;
     }

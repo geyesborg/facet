@@ -148,18 +148,27 @@ class DrawpathBatchCountingWiringTest {
     }
 
     @Test
-    @DisplayName("DP-10: droppedByFormat is wired at the post-accept drop seat and the aggregate prints")
+    @DisplayName("DP-10: droppedByFormat is wired at the post-accept drop seats and the aggregate prints")
     void postAcceptDropsWiredAndAggregated() throws IOException {
         String backend = read(BACKEND);
         String diagnostics = read(DIAGNOSTICS);
         assertTrue(backend.contains("final int[] postAcceptDroppedByFormat = new int[VulkanImmediateFormats.COUNT];"),
                 "the per-format row is sized from COUNT, as its javadoc always claimed");
-        assertEquals(1, occurrences(backend, "this.postAcceptDroppedByFormat[group.formatId] += group.batches;"),
-                "the row is incremented once, in the replacement-drop loop beside the scalar");
-        int seat = backend.indexOf("this.postAcceptDroppedByFormat[group.formatId] += group.batches;");
-        int scalar = backend.indexOf("this.immediateStatistics.addPostAcceptDroppedGroups(dropped);");
-        assertTrue(seat >= 0 && scalar > seat,
-                "the per-format increment rides the same loop as the scalar count");
+        // Two drop seats feed the row since the Q-B pack-window suppression landed: the
+        // pack-window main-group drop and the replacement-drop loop. The seats discard
+        // disjoint group sets (the pack-window drop removes its groups from the list the
+        // replacement loop later walks), so every dropped batch is still counted once.
+        assertEquals(2, occurrences(backend, "this.postAcceptDroppedByFormat[group.formatId] += group.batches;"),
+                "the row is incremented once per drop seat: pack-window and replacement-drop");
+        int packSeat = backend.indexOf("this.postAcceptDroppedByFormat[group.formatId] += group.batches;");
+        int replacementSeat = backend.indexOf(
+                "this.postAcceptDroppedByFormat[group.formatId] += group.batches;", packSeat + 1);
+        int packScalar = backend.indexOf("this.immediateStatistics.addPostAcceptDroppedGroups(droppedBatches);");
+        int replacementScalar = backend.indexOf("this.immediateStatistics.addPostAcceptDroppedGroups(dropped);");
+        assertTrue(packSeat >= 0 && packScalar > packSeat,
+                "the pack-window increment rides the same loop as its scalar count");
+        assertTrue(replacementSeat > packSeat && replacementScalar > replacementSeat,
+                "the replacement-drop increment rides the same loop as its scalar count");
         assertTrue(diagnostics.contains("\" totalPostAcceptDrops=\""),
                 "VERIFY prints the post-accept loss aggregate");
     }

@@ -70,6 +70,14 @@ public abstract class EntityRendererMixin {
     private void celtium$worldPassTimedEnd(float partialTicks, long finishTimeNano,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.celtium.vulkan.FramePassTimings.end("world");
+        // Q-B ruling: the pack window closes at the world pass' return. Guarded like
+        // the other hints here - a close must never break the frame; the frame-end
+        // seat close is the backstop if this call somehow fails.
+        try {
+            org.soutalab.celtium.forge.ui.ShaderPackAccess.onWorldPassEnd();
+        } catch (Throwable ignored) {
+            // A hint must never break the frame.
+        }
     }
 
     // The world bracket's sub-parts that no other bracket names (r90split-intel: ~1.5 ms of the tick-frame excess sat in

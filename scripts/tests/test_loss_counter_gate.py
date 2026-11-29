@@ -279,6 +279,10 @@ def pack_line(**overrides):
         "finalSkipped": "0",
         "presentPack": "299",
         "presentNormal": "1",
+        # The Q-B promotion readings ride the same line: a healthy selected pack
+        # has promoted its presented frames and cleared nothing after a final.
+        "packTemplateFrames": "299",
+        "packPostFinalClears": "0",
     }
     parts.update(overrides)
     return verify_line(**parts)
@@ -332,6 +336,58 @@ class PackActivationGateTest(unittest.TestCase):
         self.assertTrue(any("packSelected" in p and "unproven" in p for p in problems),
                         problems)
         self.assertIsNone(breakdown["packSelected"])
+
+
+class PackWindowGateTest(unittest.TestCase):
+    """Q-B (pack window promotion): the packSelected rule and the post-final clear."""
+
+    def test_pack_off_with_zero_promotions_passes(self):
+        problems, breakdown = loss_counter_gate.check(
+            verify_line(packSelected="OFF", packTemplateFrames="0"))
+        self.assertEqual([], problems)
+        self.assertEqual("OFF", breakdown["packSelected"])
+
+    def test_selected_pack_with_promotions_passes_and_reports_the_census(self):
+        problems, breakdown = loss_counter_gate.check(verify_line(
+            packSelected="BSL_v10.1.8", packState="ACTIVE", packActivations="1",
+            presentPack="280",
+            packTemplateFrames="280",
+            packWindowSuppressed="[clear=12,terrain=560,lane2=9031]",
+            packWindowLane3Overlays="44", packPromotionMismatch="0",
+            packPostFinalClears="0"))
+        self.assertEqual([], problems)
+        self.assertEqual(280, breakdown["packTemplateFrames"])
+        self.assertEqual(12 + 560 + 9031, breakdown["packWindowSuppressedSum"])
+        self.assertEqual(44, breakdown["packWindowLane3Overlays"])
+
+    def test_selected_pack_without_promotions_fails(self):
+        problems, _ = loss_counter_gate.check(
+            verify_line(packSelected="BSL_v10.1.8", packTemplateFrames="0"))
+        self.assertTrue(any("packTemplateFrames=0" in p for p in problems), problems)
+
+    def test_selected_pack_without_the_promotion_count_is_unproven(self):
+        problems, _ = loss_counter_gate.check(verify_line(packSelected="BSL_v10.1.8"))
+        self.assertTrue(any("unproven" in p and "packTemplateFrames" in p
+                            for p in problems), problems)
+
+    def test_no_pack_selected_key_skips_the_rule(self):
+        # A jar predating Q-A carries no packSelected: the Q-B promotion rule
+        # cannot be evaluated and must not judge the run - no problem may name
+        # packTemplateFrames. Q-A's own reading of the same absence is unproven,
+        # never a pass; that is the only pack problem such a line may produce.
+        line = verify_line(packTemplateFrames="0").replace("packSelected=OFF ", "")
+        self.assertNotIn("packSelected", line)
+        problems, breakdown = loss_counter_gate.check(line)
+        self.assertFalse(any("packTemplateFrames" in p for p in problems), problems)
+        self.assertTrue(any("packSelected" in p and "unproven" in p for p in problems),
+                        problems)
+        self.assertIsNone(breakdown["packSelected"])
+
+    def test_post_final_clears_fail(self):
+        problems, _ = loss_counter_gate.check(verify_line(
+            packSelected="BSL_v10.1.8", packTemplateFrames="280",
+            packPostFinalClears="2"))
+        self.assertTrue(any("packPostFinalClears=2" in p for p in problems), problems)
 
 
 if __name__ == "__main__":

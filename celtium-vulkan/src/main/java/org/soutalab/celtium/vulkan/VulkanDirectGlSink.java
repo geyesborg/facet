@@ -235,6 +235,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 suspendMain(cmd, main);
                 beginSideRendering(cmd, stack, fbo);
             } else {
+                // The pack window's Lane 3 overlay (Q-B ruling): a direct-GL mod's draw
+                // on the main target passes during the window - ordinary mods keep
+                // working outranks the depth fidelity the overlay loses against the
+                // pack's own depth - and the pass is counted, not hidden. The count
+                // sits here, past every refusal exit, so it names draws that record.
+                if (FrameCoordinator.packWindowOpenAny()) {
+                    FrameCoordinator.notePackLane3OverlayAny();
+                }
                 beginMainRendering(cmd, stack, main);
             }
             try {
@@ -994,6 +1002,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public void clearFramebuffer(long framebufferId, ClearSpec spec) {
             BackendCallCounters.noteLane3SinkCall();
+            // The pack window's clear gate (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
+            // framebuffer 0 is the frame's main target, so a Lane 3 clear of it while the
+            // window is open would erase the final the pack recorded - suppressed and
+            // counted by the gate. A colour clear after a promoted frame's window closed
+            // is recorded but counted as post-final by the same gate. A mod's own
+            // framebuffers are not the frame target and are never gated.
+            if (framebufferId == 0L
+                    && FrameCoordinator.packClearGateAny((spec.clearMask() & COLOR_ASPECT) != 0)
+                            == FrameCoordinator.PackClearGate.SUPPRESS) {
+                return;
+            }
             recordFramebufferClear(framebufferId, spec);
         }
 
