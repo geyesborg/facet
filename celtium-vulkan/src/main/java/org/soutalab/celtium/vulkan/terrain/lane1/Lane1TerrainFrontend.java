@@ -494,6 +494,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.gridOriginY = result.originY();
         this.gridOriginZ = result.originZ();
         this.lightCount = result.lightCount();
+        // R-105 applied record: the tuple this prepare is about to write into every kind's
+        // FogBlock, noted once on the shared fog owner so the terminal summary can show the
+        // applied end of the fog chain beside the feed/latch census.
+        org.soutalab.celtium.vulkan.ImmediateFogState.current().noteApplied(
+                fogMode, fogStart, fogEnd, fogDensity, fogColorRgba[0], fogColorRgba[1], fogColorRgba[2]);
         for (int kind = 0; kind < KIND_COUNT; kind++) {
             MemorySegment fog = MemorySegment.ofAddress(fogBuffers[kind].mappedAddress())
                     .reinterpret(FOG_BYTES);

@@ -640,6 +640,18 @@ final class BackendDiagnostics {
                 + " fogLatchEnabled=" + funnel.fog.latchEnabledCount()
                 + " fogLatchDisabled=" + funnel.fog.latchDisabledCount()
                 + " fogStateId=" + Integer.toHexString(funnel.fog.stateId())
+                // The R-105 applied record: the last fog tuple the terrain frontend wrote into the
+                // FogBlock (shader-numbered mode) and how many frames were prepared with one. Put
+                // beside the census and the CELTIUM_FOG_STATE trace, a leg reads whether the values
+                // the game set are the values the terrain drew with, without inferring it from the
+                // picture. fogAppliedCount=0 means no terrain frame was ever prepared.
+                + " fogAppliedCount=" + funnel.fog.appliedCount()
+                + " fogAppliedMode=" + funnel.fog.appliedMode()
+                + " fogAppliedStart=" + funnel.fog.appliedStart()
+                + " fogAppliedEnd=" + funnel.fog.appliedEnd()
+                + " fogAppliedDensity=" + funnel.fog.appliedDensity()
+                + " fogAppliedColour=" + funnel.fog.appliedRed() + "," + funnel.fog.appliedGreen()
+                + "," + funnel.fog.appliedBlue()
                 + " boundTextureSamples=" + funnel.textureStats.boundTextureComparisons()
                 + " boundTextureMismatches=" + funnel.textureStats.boundTextureMismatches()
                 + " announcedDynamicTextures=" + funnel.textureStats.announcedDynamicTextures()

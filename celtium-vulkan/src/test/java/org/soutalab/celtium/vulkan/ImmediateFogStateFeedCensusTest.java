@@ -88,4 +88,35 @@ class ImmediateFogStateFeedCensusTest {
         ImmediateFogState state = fresh();
         assertEquals(System.identityHashCode(state), state.stateId());
     }
+
+    @Test
+    void freshStateHasNoAppliedFog() {
+        ImmediateFogState state = fresh();
+        assertEquals(0, state.appliedCount());
+    }
+
+    @Test
+    void appliedNotesRecordTheLastTuple() {
+        ImmediateFogState state = fresh();
+        state.noteApplied(1, 144.0f, 192.0f, 0.5f, 0.7f, 0.8f, 0.9f);
+        state.noteApplied(3, 0.0f, 80.0f, 0.1f, 0.1f, 0.2f, 0.3f);
+        assertEquals(2, state.appliedCount());
+        assertEquals(3, state.appliedMode());
+        assertEquals(0.0f, state.appliedStart());
+        assertEquals(80.0f, state.appliedEnd());
+        assertEquals(0.1f, state.appliedDensity());
+        assertEquals(0.1f, state.appliedRed());
+        assertEquals(0.2f, state.appliedGreen());
+        assertEquals(0.3f, state.appliedBlue());
+    }
+
+    @Test
+    void appliedNotesDoNotMoveTheFogState() {
+        ImmediateFogState state = fresh();
+        state.noteApplied(1, 144.0f, 192.0f, 0.5f, 0.7f, 0.8f, 0.9f);
+        assertTrue(!state.enabled(), "an applied note is not an enable: the state stays as it was");
+        assertEquals(0.0f, state.getFogStart(), "the applied record is not the state's start");
+        assertEquals(1.0f, state.getFogEnd(), "the applied record is not the state's end");
+        assertEquals(1.0f, state.getFogDensity(), "the applied record is not the state's density");
+    }
 }

@@ -168,6 +168,44 @@ public final class ImmediateFogState {
     public int feedDisableCount() { return this.feedDisable; }
     public int latchEnabledCount() { return this.latchEnabled; }
     public int latchDisabledCount() { return this.latchDisabled; }
+
+    // --- R-105 applied record: observation only; nothing here writes the fog state above. ---
+    // The terrain frontend notes, once per prepared frame, the exact tuple it wrote into the
+    // terrain FogBlock (the shader-numbered mode, start, end, density and the colour's RGB - the
+    // block's fourth colour float is structurally 1.0 and the shader consumes RGB only). The
+    // feed/latch census proves the game set the state and the latch read it; this record is the
+    // applied end of the same chain, so a leg can put the values the game set (CELTIUM_FOG_STATE)
+    // and the values the terrain actually drew with (CELTIUM_VERIFY) side by side and read any
+    // divergence directly instead of inferring it from the picture.
+    int appliedCount;
+    int appliedMode;
+    float appliedStart;
+    float appliedEnd;
+    float appliedDensity;
+    float appliedRed;
+    float appliedGreen;
+    float appliedBlue;
+
+    /** The fog tuple the terrain frontend wrote into the FogBlock for one prepared frame. */
+    public void noteApplied(int mode, float start, float end, float density, float r, float g, float b) {
+        this.appliedCount++;
+        this.appliedMode = mode;
+        this.appliedStart = start;
+        this.appliedEnd = end;
+        this.appliedDensity = density;
+        this.appliedRed = r;
+        this.appliedGreen = g;
+        this.appliedBlue = b;
+    }
+
+    public int appliedCount() { return this.appliedCount; }
+    public int appliedMode() { return this.appliedMode; }
+    public float appliedStart() { return this.appliedStart; }
+    public float appliedEnd() { return this.appliedEnd; }
+    public float appliedDensity() { return this.appliedDensity; }
+    public float appliedRed() { return this.appliedRed; }
+    public float appliedGreen() { return this.appliedGreen; }
+    public float appliedBlue() { return this.appliedBlue; }
     /** {@return the first mixin-fed disable's caller stack, or null when no disable was fed yet}. */
     public String firstDisableCaller() { return this.firstDisableCaller; }
     /**

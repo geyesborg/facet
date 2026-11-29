@@ -85,4 +85,28 @@ class FogFeedWiringTest {
                         && diagnostics.contains("fogStateId="),
                 "the CELTIUM_VERIFY summary carries the same census");
     }
+
+    /** The applied end of the chain: the frontend notes the tuple it writes into the FogBlock. */
+    @Test
+    void frontendNotesTheAppliedTupleAtPrepare() throws Exception {
+        String frontend = read(
+                "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/Lane1TerrainFrontend.java",
+                "../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        int prepareAt = frontend.indexOf("float fogDensity, int fogMode, long frameId");
+        int noteAt = frontend.indexOf("noteApplied(", prepareAt);
+        assertTrue(prepareAt >= 0 && noteAt > prepareAt,
+                "the prepare that receives the fog tuple notes it as applied");
+    }
+
+    /** The applied record reaches the CELTIUM_VERIFY summary beside the census. */
+    @Test
+    void appliedRecordReachesTheVerifySummary() throws Exception {
+        String diagnostics = read(
+                "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java",
+                "../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java");
+        assertTrue(diagnostics.contains("fogAppliedCount=") && diagnostics.contains("fogAppliedMode=")
+                        && diagnostics.contains("fogAppliedStart=") && diagnostics.contains("fogAppliedEnd=")
+                        && diagnostics.contains("fogAppliedDensity=") && diagnostics.contains("fogAppliedColour="),
+                "the CELTIUM_VERIFY summary carries the applied fog tuple");
+    }
 }
