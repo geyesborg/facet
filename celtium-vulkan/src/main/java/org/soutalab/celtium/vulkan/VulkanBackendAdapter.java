@@ -450,12 +450,28 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                     org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_PASS);
             return;
         }
+        // R-141: the pre-terrain flush is the preceding window the R-100 guard below
+        // presumes (Q5-1: the terrain borrows the unified buffer a preceding window
+        // opened), so it runs ahead of the guard's state read, not behind it. In a quiet
+        // frame the sky, the void plane and the sun are the only work queued ahead of the
+        // terrain, and their flush is the only window that can open the recording before
+        // the first layer: seated behind the guard it never ran once the load window's
+        // incidental flush activity stopped covering the entry, and every layer was
+        // refused from then on (measured on the glprobe scene: the pre-entry flushes end
+        // at frame 187, the entity-phase flushes cover TRANSLUCENT alone until 294, then
+        // nothing covers any layer). The flush itself is unchanged - an empty queue
+        // starts no recording (Q5-2), so a frame with nothing queued ahead of the terrain
+        // still reaches the guard unopened and is refused and counted there. The terrain
+        // seat opens nothing itself; the window is the queued work's own, opened by the
+        // funnel's ordinary flush, and the terrain borrows the recording it leaves open.
+        this.funnel.celtium$preflushBeforeTerrain();
         if (!this.frameCoordinator.commandState.recording()) {
             // R-100: this entry records into the frame's unified buffer on the premise that a
-            // preceding window opened the recording, but nothing here re-opens it when the premise
-            // fails - the pre-terrain flush returns early on an empty queue. After a swapchain
-            // rebuild is consumed at the present tail (a present-mode change applied in-world),
-            // the first terrain draw can arrive with the buffer EXECUTABLE: the acquire barriers
+            // preceding window opened the recording. The pre-terrain flush above has had its
+            // chance to be that window; when it found the queue empty it started nothing, and
+            // the premise genuinely fails for this frame. After a swapchain rebuild is
+            // consumed at the present tail (a present-mode change applied in-world), the
+            // first terrain draw can arrive with the buffer EXECUTABLE: the acquire barriers
             // and vkCmdBeginRenderPass then record natively before beginPass' state check throws
             // and ends the client. Refuse the layer and count it, so the loss is one frame's
             // terrain, named, instead of the process. Whether the entry may instead open the
@@ -512,7 +528,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 }
             }
         }
-        this.funnel.celtium$preflushBeforeTerrain();
+        // No pre-terrain flush here: it already ran ahead of the recording guard above
+        // (R-141), which is the seat where its window can still serve this pass.
         try (MemoryStack stack = MemoryStack.stackPush()) {
             this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
             long renderPass = this.funnel.uiRenderPass();
