@@ -94,9 +94,9 @@ class StateSignatureVersionContractTest {
         state.depthMask(!state.depthMask());
         assertMoved("depth write", before, state.stateVersion());
 
-        // SIGNATURE_DEPTH_FUNC
+        // SIGNATURE_DEPTH_FUNC (the value must differ from the GL_LESS initial, R-136)
         before = state.stateVersion();
-        state.depthFunc(0x0201);
+        state.depthFunc(0x0203);
         assertMoved("depth function", before, state.stateVersion());
 
         // SIGNATURE_LIGHTING
