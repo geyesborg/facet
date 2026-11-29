@@ -33,7 +33,14 @@ import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
 
 import java.util.*;
 
-@Mixin(RenderGlobal.class)
+// Priority far below the default 1000, as in every mixin class that carries an
+// @Overwrite: a foreign body-anchor injection into an overwritten method only
+// prepares when the injector's priority is strictly greater than the priority
+// the overwrite merged with (Mixin's merged-priority gate), so overwriting
+// mixins sit low and default-priority mods keep their injection points. The
+// shape is pinned by OverwritePriorityContractTest; the reasoning is in
+// COMPAT-FP2-MIXIN-DESIGN-2026-11-30.
+@Mixin(value = RenderGlobal.class, priority = 100)
 public abstract class RenderGlobalMixin {
 
     /** How often the renderEntities injection ran; see the note in sodium$renderTileEntities. */

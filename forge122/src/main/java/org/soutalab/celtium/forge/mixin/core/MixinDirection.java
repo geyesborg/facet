@@ -4,7 +4,14 @@ import net.minecraft.util.EnumFacing;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 
-@Mixin(EnumFacing.class)
+// Priority far below the default 1000, as in every mixin class that carries an
+// @Overwrite: a foreign body-anchor injection into an overwritten method only
+// prepares when the injector's priority is strictly greater than the priority
+// the overwrite merged with (Mixin's merged-priority gate), so overwriting
+// mixins sit low and default-priority mods keep their injection points. The
+// shape is pinned by OverwritePriorityContractTest; the reasoning is in
+// COMPAT-FP2-MIXIN-DESIGN-2026-11-30.
+@Mixin(value = EnumFacing.class, priority = 100)
 public class MixinDirection {
     /**
      * @author <a href="mailto:skaggsm333@gmail.com">Mitchell Skaggs</a>
