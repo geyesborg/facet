@@ -19,8 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * into {@code CELTIUM_VERIFY}. The seats live inside device-bound methods (a
  * frame recording, an atlas re-supply, a pipeline creation), so the wiring is
  * pinned by source contracts in the shape {@code FallbackWiringContractTest}
- * established; the bridge half of DP-06 is covered behaviourally by
- * {@code DemonicaTerrainBridgeFailureTest}.
+ * established.
  */
 class DrawpathTerrainHealthContractTest {
 
@@ -36,8 +35,6 @@ class DrawpathTerrainHealthContractTest {
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TerrainRenderer.java";
     private static final String COPY_READ_SIDE =
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CopyReadSide.java";
-    private static final String BRIDGE =
-            "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/DemonicaTerrainBridge.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative));
