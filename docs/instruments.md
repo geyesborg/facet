@@ -2,7 +2,7 @@
 
 生成: `python3 scripts/instrument-index.py`。手で編集しない。
 
-システムプロパティの読み取りキー **335 個**／文字列内マーカー **535 個**。
+システムプロパティの読み取りキー **336 個**／文字列内マーカー **535 個**。
 機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。
 
 名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。
@@ -50,7 +50,7 @@
 | [celtium.spirvCache](#group-celtium-spirvCache) | 2 |
 | [celtium.terrain](#group-celtium-terrain) | 1 |
 | [celtium.validation](#group-celtium-validation) | 1 |
-| [celtium.vulkan](#group-celtium-vulkan) | 236 |
+| [celtium.vulkan](#group-celtium-vulkan) | 237 |
 | [celtium.vulkanTerrain](#group-celtium-vulkanTerrain) | 1 |
 
 <a id="group-celtium-allowCompetitors"></a>
@@ -508,6 +508,7 @@
 | `celtium.vulkan.nullRenderer` | `Boolean.getBoolean` | [NullRenderer.java:28](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/NullRenderer.java#L28>) |
 | `celtium.vulkan.paceToRefresh` | `System.getProperty` | [CeltiumFramePacing.java:48](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumFramePacing.java#L48>), [CeltiumFramePacing.java:63](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumFramePacing.java#L63>) |
 | `celtium.vulkan.packFaultInject` | `Integer.getInteger` | [ShaderPackRuntime.java:159](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/ShaderPackRuntime.java#L159>) |
+| `celtium.vulkan.packFinalPoison` | `System.getProperty` | [PackFinalPoison.java:80](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackFinalPoison.java#L80>) |
 | `celtium.vulkan.packFrameCorrespondence` | `Boolean.getBoolean` | [PackFrameCorrespondence.java:31](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackFrameCorrespondence.java#L31>) |
 | `celtium.vulkan.packPipelineRecord` | `System.getProperty` | [PackPipelineCreationLog.java:39](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackPipelineCreationLog.java#L39>) |
 | `celtium.vulkan.packShadowCache` | `Boolean.getBoolean` | [Lane2ImmediateRecorder.java:392](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L392>) |
