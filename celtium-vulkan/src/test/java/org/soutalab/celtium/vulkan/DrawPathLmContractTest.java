@@ -146,7 +146,7 @@ class DrawPathLmContractTest {
         // suppression instead of forwarding into the converter (source-pinned - the hint class
         // is not on this module's test classpath).
         String hint = readSource(
-                "forge122/src/main/java/org/taumc/celeritas/core/CeltiumGllessHint.java");
+                "forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java");
         int beginStart = hint.indexOf("public static void glLegacyBegin(int mode) {");
         int beginEnd = hint.indexOf("public static void glLegacyEnd()", beginStart);
         assertTrue(beginStart >= 0 && beginEnd > beginStart, "glLegacyBegin is located");

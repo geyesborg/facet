@@ -2,6 +2,7 @@ package org.taumc.celeritas.core;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.soutalab.celtium.core.CeltiumGllessHint;
 import org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.celtium.glcompat.capture.GlFn;
 
