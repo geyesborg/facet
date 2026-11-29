@@ -132,12 +132,17 @@ class DirectGlBlockSupplyTest {
         executor.setSink(sink);
         int program = link(executor, TWO_BLOCK_FRAGMENT);
 
+        // Neither block declares a binding, so block 0 listens at GL's default point 0
+        // until the guest assigns one; block 1 is assigned point 2 through the ledger,
+        // the call a real guest (Lux's HammerLib among them) makes every frame.
         int uboA = executor.genBuffers();
-        executor.bindBufferBase(GL_UNIFORM_BUFFER, 1, uboA);
+        executor.bindBufferBase(GL_UNIFORM_BUFFER, 0, uboA);
         executor.bufferData(GL_UNIFORM_BUFFER, bytes(64), GL_STATIC_DRAW);
         int uboB = executor.genBuffers();
         executor.bindBufferRange(GL_UNIFORM_BUFFER, 2, uboB, 16, 32);
         executor.bufferData(GL_UNIFORM_BUFFER, bytes(128), GL_STATIC_DRAW);
+        executor.uniformBlockBinding(program,
+                executor.getUniformBlockIndex(program, "lightBuffer1"), 2);
 
         drawOnce(executor, program);
         assertEquals(1, sink.draws.size());
@@ -147,12 +152,12 @@ class DirectGlBlockSupplyTest {
         assertEquals(0, push[0].blockIndex());
         assertTrue(push[0].bufferHandle() != 0, "block 0's buffer resolved");
         assertEquals(64, sink.bufferBytes.get(push[0].bufferHandle()).capacity(),
-                "block 0 reads the buffer bound at its default point 1");
+                "block 0 reads the buffer bound at its default point 0");
         assertEquals(0, push[0].offsetBytes());
         assertEquals(-1, push[0].sizeBytes(), "a base binding is the whole buffer");
         assertEquals(1, push[1].blockIndex());
         assertEquals(128, sink.bufferBytes.get(push[1].bufferHandle()).capacity(),
-                "block 1 reads the buffer bound at its default point 2");
+                "block 1 reads the buffer bound at its ledger-assigned point 2");
         assertEquals(16, push[1].offsetBytes(), "the range binding's offset is carried, not dropped");
         assertEquals(32, push[1].sizeBytes(), "the range binding's size is carried, not dropped");
     }
@@ -165,7 +170,7 @@ class DirectGlBlockSupplyTest {
         int program = link(executor, TWO_BLOCK_FRAGMENT);
 
         int atDefaultPoint = executor.genBuffers();
-        executor.bindBufferBase(GL_UNIFORM_BUFFER, 1, atDefaultPoint);
+        executor.bindBufferBase(GL_UNIFORM_BUFFER, 0, atDefaultPoint);
         executor.bufferData(GL_UNIFORM_BUFFER, bytes(64), GL_STATIC_DRAW);
         int atLedgerPoint = executor.genBuffers();
         executor.bindBufferBase(GL_UNIFORM_BUFFER, 7, atLedgerPoint);
