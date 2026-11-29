@@ -9474,6 +9474,14 @@ public final class Lane2ImmediateRecorder {
 
     boolean submitGeometryBatch(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                         int vertexCount, int drawMode, NativeGeometryBuffer retained) {
+        // The Lane 2 capture seat (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29):
+        // while a capture zone is open, a main-target batch offered inside the world
+        // pass is registered into the frame's capture session before the fixed path
+        // below prepares it as usual - the pack windows consume the capture at the
+        // pass' return, and the queued group the fixed path builds is held by the
+        // funnel instead of drawn. The registration copies the bytes out now: the
+        // source memory is the game's and may be rewritten the moment this returns.
+        celtium$captureLane2Input(formatId, vertexAddress, vertexCount, drawMode);
         // The entry flush of the font batching (task-59): anything submitted while a glyph run is held means the run
         // came before this batch, so it goes out now - before this one is appended. This is the whole ordering
         // argument; without it a held quad would land after content that vanilla drew before it.
@@ -11101,8 +11109,193 @@ this.frame.frameBufferOpen = false;
      * group was never submitted, so nothing on the GPU can still name its bytes.
      * Outside the window this is one boolean read and returns.
      */
+    // -- the Lane 2 capture (Sol ruling) --------------------------------------------
+    // While the frame coordinator's capture zone is open, this recorder is the
+    // capture's Lane 2 seat: batches are registered at submit (below), and the two
+    // flush funnels hold their queued main-target groups behind a watermark marker
+    // in the coordinator's ordered hold queue instead of drawing them.
+
+    /** Bounded replays whose flush drew fewer main groups than the watermark held. */
+    private long lane2ReplayMisses;
+
+    /** Native model-list draws refused during a capture (the caller fell back). */
+    long lane2ModelDrawRefusals;
+
+    long lane2ReplayMisses() {
+        return this.lane2ReplayMisses;
+    }
+
+    long lane2ModelDrawRefusals() {
+        return this.lane2ModelDrawRefusals;
+    }
+
+    /**
+     * Registers one offered batch into the open capture, when the batch is a
+     * main-target draw of the world pass. The fixed path proceeds untouched either
+     * way; this seat only observes and copies.
+     */
+    private void celtium$captureLane2Input(int formatId, long vertexAddress,
+                                           int vertexCount, int drawMode) {
+        if (!this.frame.captureActive() || !this.worldPassActive || vertexCount <= 0
+                || !this.targetRegistry.currentIsMain()) {
+            return;
+        }
+        org.soutalab.celtium.vulkan.pack.Lane2CaptureSession session = this.frame.captureSession();
+        if (session == null) {
+            return;
+        }
+        var layout = org.soutalab.celtium.core.shader.GlVertexLayout.layout(formatId);
+        int stride = layout != null ? layout.strideBytes() : 0;
+        byte[] bytes = new byte[0];
+        if (stride > 0 && vertexAddress != 0L
+                && (long) vertexCount * stride <= 64L * 1024L * 1024L) {
+            bytes = new byte[vertexCount * stride];
+            org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
+        }
+        org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind kind;
+        boolean samplesTexture = this.immediateState.boundTextureName() != 0;
+        if (org.soutalab.celtium.vulkan.FramePassTimings.skySectionActive()) {
+            kind = org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.SKY;
+        } else if (formatId == 5
+                || org.soutalab.celtium.vulkan.FramePassTimings.particlesSectionActive()) {
+            kind = org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.PARTICLE;
+        } else if (org.soutalab.celtium.vulkan.FramePassTimings.entitiesSectionActive()) {
+            kind = org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.ENTITY;
+        } else if (org.soutalab.celtium.vulkan.FramePassTimings.cloudsSectionActive()) {
+            kind = org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.CLOUD;
+        } else if (org.soutalab.celtium.vulkan.FramePassTimings.handSectionActive()) {
+            kind = org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.HAND;
+        } else if (org.soutalab.celtium.vulkan.FramePassTimings.weatherSectionActive()) {
+            kind = org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.WEATHER;
+        } else {
+            kind = org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.OTHER;
+        }
+        long textureView = 0L;
+        long textureSampler = 0L;
+        int boundTexture = this.immediateState.boundTextureName();
+        if (boundTexture != 0) {
+            if (this.textureRegistry == null) {
+                this.textureRegistry = this.owner.celtium$registry();
+            }
+            VulkanGlTexture texture = this.textureRegistry != null
+                    ? this.textureRegistry.existing(boundTexture) : null;
+            if (texture != null) {
+                textureView = texture.view();
+                textureSampler = texture.sampler();
+            }
+        }
+        var constants = new org.soutalab.celtium.core.shader.PackVertexRepack.DrawConstants(
+                new float[]{this.immediateState.colorRed(), this.immediateState.colorGreen(),
+                        this.immediateState.colorBlue(), this.immediateState.colorAlpha()},
+                new float[]{0.0f, 0.0f},
+                new float[]{1.0f, 1.0f});
+        session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
+                new org.soutalab.celtium.vulkan.pack.Lane2CaptureSession.Payload(
+                        bytes, formatId, drawMode,
+                        this.glModelView.clone(), this.glProjection.clone(),
+                        textureView, textureSampler, 0, constants));
+    }
+
+    /**
+     * The funnel hold: while a capture is open and the current target is the main
+     * target, registers a Lane 2 marker carrying the current main-group watermark
+     * and reports the queued main groups held. The settle drops them (pack success)
+     * or flushes up to the watermark in order (failure). Returns false when nothing
+     * is held, so the caller's flush proceeds - for side targets exactly as without
+     * a capture, since a flush never draws another target's groups.
+     */
+    private boolean celtium$holdForCapture() {
+        if (!this.frame.captureActive() || !this.targetRegistry.currentIsMain()) {
+            return false;
+        }
+        long main = this.targetRegistry.mainIdentity();
+        int watermark = 0;
+        for (ImmediateGroup group : this.immediateGroups) {
+            if (group.target == 0L || group.target == main) {
+                watermark++;
+            }
+        }
+        if (watermark == 0) {
+            return false;
+        }
+        final int mark = watermark;
+        this.frame.holdEntry(new FrameCoordinator.HeldEntry() {
+            @Override
+            public FrameCoordinator.HeldKind kind() {
+                return FrameCoordinator.HeldKind.LANE2;
+            }
+
+            @Override
+            public void onPackSuccess() {
+                // Dropped by the settle's own group drop, not here: the queue is
+                // dropped once, whole, after every marker has run.
+            }
+
+            @Override
+            public void onPackFailure() {
+                celtium$flushCapturedUpTo(mark);
+            }
+        });
+        return true;
+    }
+
+    /**
+     * The bounded flush of a failed settle: draws the queued main groups up to
+     * {@code watermark} through the ordinary funnel, holding back any main groups
+     * past it (they belong to a later marker). A flush that draws fewer than the
+     * watermark held - the funnel is binding-driven and the settle's current target
+     * may not be the main one - is counted, and the undrawn groups stay queued in
+     * order for the next ordinary flush rather than being lost.
+     */
+    void celtium$flushCapturedUpTo(int watermark) {
+        long main = this.targetRegistry.mainIdentity();
+        java.util.List<ImmediateGroup> stashed = new java.util.ArrayList<>();
+        java.util.Iterator<ImmediateGroup> it = this.immediateGroups.iterator();
+        int seen = 0;
+        while (it.hasNext()) {
+            ImmediateGroup group = it.next();
+            if (group.target == 0L || group.target == main) {
+                seen++;
+                if (seen > watermark) {
+                    it.remove();
+                    stashed.add(group);
+                }
+            }
+        }
+        int held = Math.min(watermark, seen);
+        int before = 0;
+        for (ImmediateGroup group : this.immediateGroups) {
+            if (group.target == 0L || group.target == main) {
+                before++;
+            }
+        }
+        flushPendingBeforeGlDraw();
+        int remaining = 0;
+        for (ImmediateGroup group : this.immediateGroups) {
+            if (group.target == 0L || group.target == main) {
+                remaining++;
+            }
+        }
+        if (before - remaining < held) {
+            this.lane2ReplayMisses += held - (before - remaining);
+        }
+        this.immediateGroups.addAll(stashed);
+    }
+
+    /** The settle-success drop of the captured frame's queued main groups. */
+    void celtium$dropCapturedMainGroups() {
+        celtium$dropMainGroupsNow();
+    }
+
     void celtium$dropPackWindowMainGroups() {
         if (!this.frame.packWindowOpen() || this.immediateGroups.isEmpty()) {
+            return;
+        }
+        celtium$dropMainGroupsNow();
+    }
+
+    private void celtium$dropMainGroupsNow() {
+        if (this.immediateGroups.isEmpty()) {
             return;
         }
         long main = this.targetRegistry.mainIdentity();
@@ -13421,6 +13614,13 @@ this.frame.frameBufferOpen = false;
             }
             return;
         }
+        // The Lane 2 capture hold (Sol ruling): while a capture zone is open, queued
+        // main-target groups are the capture's own inputs - held behind a watermark
+        // marker in the coordinator's hold queue, not flushed. The settle drops them
+        // (pack success) or flushes up to the watermark in order (failure).
+        if (celtium$holdForCapture()) {
+            return;
+        }
         // The pack window's Lane 2 suppression (Q-B ruling): queued main-target groups
         // are the game's own world draws over the pack's final and are dropped here,
         // before the exemption below can hold them for a later window of this frame.
@@ -13555,6 +13755,11 @@ this.frame.frameBufferOpen = false;
         }
         closeCurrentImmediateGroup();
         if (this.immediateGroups.isEmpty()) return;
+        // The Lane 2 capture hold (Sol ruling), at this funnel too: the window-cause
+        // entries reach here without passing flushPendingBeforeGlDraw.
+        if (celtium$holdForCapture()) {
+            return;
+        }
         // The pack window's Lane 2 suppression (Q-B ruling), at this funnel too: the
         // window-cause entries reach here without passing flushPendingBeforeGlDraw.
         celtium$dropPackWindowMainGroups();

@@ -140,6 +140,10 @@ _REPORT_SCALARS = (
     # Q-B: the pack window's own census (promotions are judged by the packSelected
     # rule in check(), not by these report rows).
     "packTemplateFrames", "packPromotionMismatch", "packWindowLane3Overlays",
+    # Lane2Windows wiring (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the
+    # capture census is reported, not gated - a healthy pack-off run reads zeros,
+    # and what a nonzero miss means is a leg judgment, not this gate's.
+    "lane2ReplayMisses", "lane2ModelDrawRefusals",
 )
 
 
@@ -272,6 +276,13 @@ def check(text: str) -> tuple[list[str], dict]:
     pack_suppressed = _bracket_sum(verify, "packWindowSuppressed")
     if pack_suppressed is not None:
         breakdown["packWindowSuppressedSum"] = pack_suppressed
+
+    # Lane2Windows wiring: the capture and hold brackets ride the breakdown as
+    # reported census (never a failure here; the pack-confirm leg reads them).
+    for bracket in ("lane2Captures", "lane2Held"):
+        value = _bracket_sum(verify, bracket)
+        if value is not None:
+            breakdown[bracket + "Sum"] = value
 
     suppressed = _key(verify, "logLimitSuppressed")
     if suppressed is not None:

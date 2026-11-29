@@ -687,6 +687,83 @@ public final class FramePassTimings {
 
     private static int screenDepth;
 
+    // -- world-section depths (Lane2Windows capture classification) ----------------
+    // The Lane 2 capture seat classifies each submitted batch by the world section it
+    // was submitted inside - sky, entities, particles, clouds, hand, weather - and the
+    // classification has to be answerable with the timings off, on the same rule as
+    // the GUI flag above: unconditional depth counters beside the timed brackets,
+    // updated by pointer compare against the interned bracket names the mixins pass.
+
+    private static final int[] WORLD_SECTION_DEPTH = new int[6];
+    private static final int SECTION_SKY = 0;
+    private static final int SECTION_ENTITIES = 1;
+    private static final int SECTION_PARTICLES = 2;
+    private static final int SECTION_CLOUDS = 3;
+    private static final int SECTION_HAND = 4;
+    private static final int SECTION_WEATHER = 5;
+
+    /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
+    public static boolean skySectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_SKY] > 0;
+    }
+
+    /** Whether the {@code entities} bracket is open right now. */
+    public static boolean entitiesSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0;
+    }
+
+    /** Whether either particle bracket ({@code particles} / {@code particlesLit}) is open. */
+    public static boolean particlesSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0;
+    }
+
+    /** Whether the {@code clouds} bracket is open right now. */
+    public static boolean cloudsSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0;
+    }
+
+    /** Whether the {@code hand} bracket is open right now. */
+    public static boolean handSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_HAND] > 0;
+    }
+
+    /** Whether the {@code weather} bracket is open right now. */
+    public static boolean weatherSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0;
+    }
+
+    private static void noteWorldSectionBegin(String pass) {
+        if (pass == "sky") {
+            WORLD_SECTION_DEPTH[SECTION_SKY]++;
+        } else if (pass == "entities") {
+            WORLD_SECTION_DEPTH[SECTION_ENTITIES]++;
+        } else if (pass == "particles" || pass == "particlesLit") {
+            WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
+        } else if (pass == "clouds") {
+            WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
+        } else if (pass == "hand") {
+            WORLD_SECTION_DEPTH[SECTION_HAND]++;
+        } else if (pass == "weather") {
+            WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
+        }
+    }
+
+    private static void noteWorldSectionEnd(String pass) {
+        if (pass == "sky") {
+            if (WORLD_SECTION_DEPTH[SECTION_SKY] > 0) WORLD_SECTION_DEPTH[SECTION_SKY]--;
+        } else if (pass == "entities") {
+            if (WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITIES]--;
+        } else if (pass == "particles" || pass == "particlesLit") {
+            if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--;
+        } else if (pass == "clouds") {
+            if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--;
+        } else if (pass == "hand") {
+            if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--;
+        } else if (pass == "weather") {
+            if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--;
+        }
+    }
+
     /** {@return every bracket's open count, as {@code name=count} pairs}, so no name has to be guessed. */
     public static String passBeginCallsSummary() {
         StringBuilder text = new StringBuilder();
@@ -709,6 +786,7 @@ public final class FramePassTimings {
         if (pass == "screen") {
             screenDepth++;
         }
+        noteWorldSectionBegin(pass);
         // The call counts used to run on every bracket whether the timings were enabled or not - 1.1% of the render
         // thread in a steady-state JFR, spent on a hash lookup per bracket. The question they answer ("was the bracket
         // opened at all, or opened and empty?") is only asked while diagnosing, so they are opt-in now.
@@ -752,6 +830,7 @@ public final class FramePassTimings {
                 screenDepth--;
             }
         }
+        noteWorldSectionEnd(pass);
         if (!enabled()) return;
         // Off the context thread the close pairs with a count-only open: see contextThread.
         if (!onContextThread()) return;

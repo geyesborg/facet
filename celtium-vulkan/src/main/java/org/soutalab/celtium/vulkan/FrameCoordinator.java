@@ -295,6 +295,15 @@ public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.
     @Override
     public void closePackWindow() {
         this.packWindowOpen = false;
+        // The capture backstop (Sol ruling): the window close runs on every world-pass
+        // return and every native-frame exit, so a capture whose return settle never
+        // ran - a failed pass, an exception path - is settled here as failed, and its
+        // held work is replayed through the fixed path rather than stranded. After a
+        // normal settle the session is already gone and this is a no-op.
+        if (this.captureSession != null) {
+            this.lane2CapturesSettledByBackstop++;
+            settleCapture(this.captureSession.frameId(), false);
+        }
     }
 
     /** Whether the pack window is open on this frame. */
@@ -365,6 +374,209 @@ public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.
     public static PackClearGate packClearGateAny(boolean colorClear) {
         FrameCoordinator authority = packWindowAuthority;
         return authority == null ? PackClearGate.PROCEED : authority.celtium$packClearGate(colorClear);
+    }
+
+    // -- the Lane 2 capture (Sol ruling) --------------------------------------------
+    // The uncommitted capture zone the ruling's Q-B reinterpretation names: from the
+    // world pass' head (capture start, template still FIXED_FOUR_STAGE) to the pass'
+    // return, the frame's main-target world writes are held instead of drawn - Lane 2
+    // draw inputs are captured at their submit seats, and clears, Lane 1 layers and
+    // Lane 3 main-target draws enter one ordered hold queue as they arrive. At the
+    // return the capture settles: on pack success the held work is discarded and
+    // counted (Lane 3's held draws emit once, as overlays over the final); on failure
+    // every held entry is consumed once through the fixed path, in hold order.
+
+    /** The kind of one held entry, for the settle census. */
+    enum HeldKind {
+        CLEAR, LANE1, LANE2, LANE3
+    }
+
+    /**
+     * One held main-target write of the capture zone. {@link #onPackSuccess()} runs at
+     * a successful settle (the entry is discarded, or - Lane 3 only - emitted as an
+     * overlay over the final); {@link #onPackFailure()} consumes the entry once
+     * through the fixed path. An entry runs exactly one of the two, exactly once.
+     */
+    interface HeldEntry {
+        HeldKind kind();
+
+        void onPackSuccess();
+
+        void onPackFailure();
+    }
+
+    /** The open capture session of this frame, or null outside a capture zone. */
+    private org.soutalab.celtium.vulkan.pack.Lane2CaptureSession captureSession;
+
+    /** The ordered hold queue of the open capture (clears, Lane 1, Lane 2 markers, Lane 3). */
+    private final List<HeldEntry> heldEntries = new ArrayList<>();
+
+    /** Captures opened (one per pack-attempted world pass). */
+    private long lane2CapturesOpened;
+    /** Captures settled on pack success. */
+    private long lane2CapturesSettledSuccess;
+    /** Captures settled on pack failure (held work replayed through the fixed path). */
+    private long lane2CapturesSettledFailure;
+    /** Captures settled by the window-close backstop (the return settle never ran). */
+    private long lane2CapturesSettledByBackstop;
+    /** Sessions found unsettled when a new capture opened (settled as failed first). */
+    private long lane2CaptureCarriedOver;
+    /** Settles refused (no session, or a frame id that names another frame). */
+    private long lane2CaptureSettleMismatch;
+    /** Held entries discarded at a successful settle, per kind (Lane 3 emits instead). */
+    private long heldClearsDropped;
+    private long heldLane1Dropped;
+    private long heldLane2Dropped;
+    /** Held entries consumed through the fixed path at a failed settle. */
+    private long heldEntriesReplayed;
+    /** Lane 3 main-target draws held during a capture (emitted at the settle). */
+    private long lane3HeldDraws;
+    /** Lane 3 side-FBO draws executed during a capture (not held; censused). */
+    private long lane3SideFboDuringCapture;
+    /** The last settled session's ledger counters, kept for the verification summary. */
+    private org.soutalab.celtium.core.shader.Lane2CaptureLedger.Counters lastCaptureCounters;
+
+    /**
+     * Opens this frame's Lane 2 capture (the {@link PackFrameSink} seat the pack
+     * runtime calls at the world pass' head, after its selection sync and
+     * executability check). A predecessor left unsettled is settled as failed first -
+     * a capture is never carried over into another frame.
+     */
+    @Override
+    public org.soutalab.celtium.vulkan.pack.Lane2CaptureSession beginCapture(long captureFrameId) {
+        if (this.captureSession != null) {
+            this.lane2CaptureCarriedOver++;
+            settleCapture(this.captureSession.frameId(), false);
+        }
+        if (captureFrameId != this.frameId) {
+            this.lane2CaptureSettleMismatch++;
+            return null;
+        }
+        this.captureSession = new org.soutalab.celtium.vulkan.pack.Lane2CaptureSession(captureFrameId);
+        this.lane2CapturesOpened++;
+        return this.captureSession;
+    }
+
+    /** The open capture session, or null when no capture zone is open on this frame. */
+    org.soutalab.celtium.vulkan.pack.Lane2CaptureSession captureSession() {
+        return this.captureSession;
+    }
+
+    /** Whether a capture zone is open on this frame (the capture seats' one read). */
+    boolean captureActive() {
+        return this.captureSession != null && !this.captureSession.sealed();
+    }
+
+    /** Whether any coordinator's capture zone is open (the far seats' read). */
+    public static boolean captureActiveAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null && authority.captureActive();
+    }
+
+    /** Holds one entry in the open capture's ordered queue (capture seats only). */
+    void holdEntry(HeldEntry entry) {
+        this.heldEntries.add(entry);
+        if (entry.kind() == HeldKind.LANE3) {
+            this.lane3HeldDraws++;
+        }
+    }
+
+    /** The far seats' hold: a no-op when no capture is open (counted as a settle miss). */
+    public static boolean holdEntryAny(HeldEntry entry) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || !authority.captureActive()) {
+            return false;
+        }
+        authority.holdEntry(entry);
+        return true;
+    }
+
+    /** The live coordinator's recording command buffer, for held-entry replays. */
+    public static org.lwjgl.vulkan.VkCommandBuffer currentCommandBufferAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null ? authority.commandBuffer : null;
+    }
+
+    /** Counts one Lane 3 side-FBO draw executed during a capture (far seats' census). */
+    public static void noteLane3SideFboDuringCaptureAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority != null && authority.captureActive()) {
+            authority.lane3SideFboDuringCapture++;
+        }
+    }
+
+    /**
+     * Settles the open capture at the world pass' return. Success: the hold queue is
+     * discarded per kind (Lane 3 entries emit as overlays) and the captured inputs'
+     * queued main-target groups are dropped and counted through the recorder's own
+     * drop. Failure: every held entry is consumed once, in hold order, through the
+     * fixed path - the Lane 2 markers flush the queued main groups up to their
+     * watermark, so the frame is drawn exactly as if no capture had opened.
+     */
+    @Override
+    public void settleCapture(long settleFrameId, boolean packSucceeded) {
+        org.soutalab.celtium.vulkan.pack.Lane2CaptureSession session = this.captureSession;
+        if (session == null || session.frameId() != settleFrameId) {
+            this.lane2CaptureSettleMismatch++;
+            return;
+        }
+        session.seal();
+        List<HeldEntry> entries = new ArrayList<>(this.heldEntries);
+        this.heldEntries.clear();
+        if (packSucceeded) {
+            for (HeldEntry entry : entries) {
+                entry.onPackSuccess();
+                switch (entry.kind()) {
+                    case CLEAR -> this.heldClearsDropped++;
+                    case LANE1 -> this.heldLane1Dropped++;
+                    case LANE2 -> this.heldLane2Dropped++;
+                    case LANE3 -> {
+                        // Emitted as an overlay by the entry itself; not a drop.
+                    }
+                }
+            }
+            if (this.funnel != null) {
+                this.funnel.celtium$dropCapturedMainGroups();
+            }
+            this.lane2CapturesSettledSuccess++;
+        } else {
+            for (HeldEntry entry : entries) {
+                entry.onPackFailure();
+                this.heldEntriesReplayed++;
+            }
+            this.lane2CapturesSettledFailure++;
+        }
+        this.lastCaptureCounters = session.ledger().counters();
+        session.close();
+        this.captureSession = null;
+    }
+
+    long lane2CapturesOpened() { return this.lane2CapturesOpened; }
+
+    long lane2CapturesSettledSuccess() { return this.lane2CapturesSettledSuccess; }
+
+    long lane2CapturesSettledFailure() { return this.lane2CapturesSettledFailure; }
+
+    long lane2CapturesSettledByBackstop() { return this.lane2CapturesSettledByBackstop; }
+
+    long lane2CaptureCarriedOver() { return this.lane2CaptureCarriedOver; }
+
+    long lane2CaptureSettleMismatch() { return this.lane2CaptureSettleMismatch; }
+
+    long heldClearsDropped() { return this.heldClearsDropped; }
+
+    long heldLane1Dropped() { return this.heldLane1Dropped; }
+
+    long heldLane2Dropped() { return this.heldLane2Dropped; }
+
+    long heldEntriesReplayed() { return this.heldEntriesReplayed; }
+
+    long lane3HeldDraws() { return this.lane3HeldDraws; }
+
+    long lane3SideFboDuringCapture() { return this.lane3SideFboDuringCapture; }
+
+    org.soutalab.celtium.core.shader.Lane2CaptureLedger.Counters lastCaptureCounters() {
+        return this.lastCaptureCounters;
     }
 
     long packTemplateFrames() { return this.packTemplateFrames; }

@@ -21,9 +21,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <ul>
  *   <li>frame head pick - {@code FrameCoordinator.pickFrameTemplate}: always the
  *       fixed template; the pack template is promotion-only (B1).</li>
- *   <li>promotion - {@code ShaderPackRuntime.recordSeatedFrame} promotes through the
- *       seat's {@code PackFrameSink} only when the recording succeeded and
+ *   <li>promotion - {@code ShaderPackRuntime.finishSeatedCapture} promotes through
+ *       the seat's {@code PackFrameSink} only when the recording succeeded and
  *       {@code PackFrameExecutor.lastFrameFinalCompleted()} holds.</li>
+ *   <li>Lane 2 capture (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29) - the HEAD
+ *       ({@code ShaderPackAccess.onWorldPassBegin}) only syncs the selection, feeds
+ *       the frame state and opens the capture through
+ *       {@code ShaderPackRuntime.beginSeatedCapture}; the RETURN records through
+ *       {@code finishSeatedCapture} and settles the capture on the outcome. The
+ *       capture seats are the recorder's {@code submitGeometryBatch} head and the
+ *       {@code ModelReplay} mesh entry; the flush funnels, the Lane 1 layer entry,
+ *       the frame-target clear and the Lane 3 main-target draw all hold into the
+ *       coordinator's ordered hold queue while a capture is open.</li>
  *   <li>window close - {@code ShaderPackAccess.onWorldPassEnd} (the mixin's
  *       renderWorld RETURN injection) and {@code ShaderPackRuntime.endNativeFrame}
  *       (every frame exit path).</li>
@@ -148,6 +157,106 @@ class PackWindowWiringCensusTest {
                 "the Lane 3 main-target draw reads the window");
         assertTrue(sink.contains("FrameCoordinator.notePackLane3OverlayAny()"),
                 "a Lane 3 overlay draw during the window is counted");
+    }
+
+    @Test
+    void headOpensTheCaptureAndTheReturnSettlesIt() throws IOException {
+        String access = read(FORGE + "ui/ShaderPackAccess.java");
+        assertTrue(access.contains("beginSeatedCapture()"),
+                "the world-pass head opens the Lane 2 capture");
+        assertTrue(access.contains("finishSeatedCapture("),
+                "the world-pass return records and settles through the runtime");
+        String head = access.substring(0, access.indexOf("onWorldPassEnd"));
+        assertFalse(head.contains("buildEnvironment"),
+                "the head builds no environment: recording moved to the return");
+        assertFalse(head.contains("finishSeatedCapture"),
+                "the head records nothing (Sol ruling: HEAD is capture start only)");
+        String runtime = read(VULKAN + "pack/ShaderPackRuntime.java");
+        assertTrue(runtime.contains("sink.beginCapture(frameId)"),
+                "the HEAD opens the capture on the sink after the due check");
+        assertTrue(runtime.contains("machine.frameAttemptDue(frameId)"),
+                "the HEAD checks executability before opening a capture");
+        assertTrue(runtime.contains("sink.settleCapture(frameId, success)"),
+                "the RETURN settles the capture on the recording's outcome");
+        assertTrue(runtime.contains("seatCaptureSession()"),
+                "the capture is published for the return's environment build");
+    }
+
+    @Test
+    void captureSeatsAreWired() throws IOException {
+        String recorder = read(VULKAN + "Lane2ImmediateRecorder.java");
+        assertTrue(recorder.contains("celtium$captureLane2Input(formatId, vertexAddress, vertexCount, drawMode)"),
+                "the submit head registers offered batches into the capture");
+        assertTrue(recorder.contains("FramePassTimings.skySectionActive()"),
+                "the capture classification reads the world-section brackets");
+        assertTrue(occurrences(recorder, "celtium$holdForCapture()") >= 3,
+                "the hold helper is defined and called from both flush funnels");
+        assertTrue(recorder.contains("celtium$dropCapturedMainGroups()"),
+                "the settle-success drop of the captured groups exists");
+        assertTrue(recorder.contains("celtium$flushCapturedUpTo(mark)"),
+                "the failure replay flushes up to the marker's watermark");
+        String model = read(VULKAN + "ModelReplay.java");
+        assertTrue(model.contains("celtium$captureModelInput(mesh, texture, projection, modelView, combineColor, lightCoord)"),
+                "the model mesh entry registers into the capture");
+        assertTrue(model.contains("lane2ModelDrawRefusals"),
+                "native model-list draws refused during a capture are counted");
+    }
+
+    @Test
+    void holdSeatsAreWired() throws IOException {
+        String adapter = read(VULKAN + "VulkanBackendAdapter.java");
+        assertTrue(adapter.contains("frameCoordinator.captureActive()"),
+                "the Lane 1 layer entry consults the capture");
+        assertTrue(adapter.contains("FrameCoordinator.HeldKind.LANE1"),
+                "a held Lane 1 layer enters the hold queue as LANE1");
+        String frameTarget = read(VULKAN + "GllessFrameTarget.java");
+        assertTrue(frameTarget.contains("FrameCoordinator.captureActiveAny()"),
+                "the frame side's clear application consults the capture");
+        assertTrue(frameTarget.contains("replayHeldClear("),
+                "a held clear replays with its resolved values on failure");
+        String sink = read(VULKAN + "VulkanDirectGlSink.java");
+        assertTrue(sink.contains("FrameCoordinator.captureActiveAny()"),
+                "the Lane 3 draw consults the capture");
+        assertTrue(sink.contains("emitHeldMainDraw("),
+                "a held Lane 3 main-target draw emits at the settle");
+        assertTrue(sink.contains("noteLane3SideFboDuringCaptureAny()"),
+                "Lane 3 side-FBO draws during a capture are censused");
+        String frame = read(VULKAN + "FrameCoordinator.java");
+        assertTrue(frame.contains("settleCapture(long settleFrameId, boolean packSucceeded)"),
+                "the coordinator settles captures");
+        assertTrue(frame.contains("lane2CapturesSettledByBackstop"),
+                "the window close backstops an unsettled capture");
+    }
+
+    @Test
+    void windowsConsumeTheCapture() throws IOException {
+        String windows = read(VULKAN + "pack/PackLane2Windows.java");
+        assertTrue(windows.contains("drawMainSky"),
+                "the sky window draws the captured sky inputs");
+        assertTrue(windows.contains("drawShadow"),
+                "the shadow window consumes the captured casters");
+        assertTrue(windows.contains("consumeDrawnMain") && windows.contains("consumeDrawnShadow"),
+                "window draws are consumed against their input ids");
+        assertTrue(windows.contains("stageWindowVertices") && windows.contains("windowDrawSet"),
+                "window draws are per draw: staged vertices and their own descriptor set");
+        String executor = read(VULKAN + "pack/PackFrameExecutor.java");
+        assertTrue(executor.contains("runSkyWindow"),
+                "the executor seats the sky window on the gbuffers opaque side");
+        assertTrue(executor.contains("beginWindowFrame(slot)"),
+                "the executor resets the per-slot window rings per frame");
+    }
+
+    @Test
+    void verifyLineCarriesTheCaptureCensus() throws IOException {
+        String diagnostics = read(VULKAN + "BackendDiagnostics.java");
+        assertTrue(diagnostics.contains("lane2Captures=[opened="),
+                "the verification line carries the capture settle census");
+        assertTrue(diagnostics.contains("lane2Held=[clearDropped="),
+                "the verification line carries the hold census");
+        assertTrue(diagnostics.contains("lane2LastCapture="),
+                "the verification line carries the last capture's ledger counters");
+        assertTrue(diagnostics.contains("lane2ReplayMisses="),
+                "the verification line carries the bounded-replay miss count");
     }
 
     @Test

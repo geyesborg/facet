@@ -312,6 +312,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         int slot = (int) Math.floorMod(ctx.frameId(), framesInFlight);
         writtenSets.clear();
+        if (env.lane2() instanceof PackLane2Windows windows) {
+            // The Lane 2 windows draw through this executor for this frame: the
+            // per-slot window rings reset here, under the frames-in-flight discipline.
+            beginWindowFrame(slot);
+            windows.bind(this, slot, env);
+        }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
 
@@ -381,6 +387,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
             recordStageSpan(stage, stageStartQuery, stageEndQuery);
+        }
+        if (env.lane2() instanceof PackLane2Windows windows) {
+            windows.unbind();
         }
         if (timestampPool != 0L) {
             pendingSpansBySlot.put(slot, List.copyOf(stageQueryNames));
@@ -789,7 +798,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         String writeKey = programKey + "@" + slot;
         long set = descriptors.set(programKey, slot);
         if (writtenSets.add(writeKey)) {
-            descriptors.writeSet(set, resolveWrites(programKey, slot, env, cmd));
+            descriptors.writeSet(set, resolveWrites(programKey, slot, env, cmd, null));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
@@ -803,7 +812,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * lightmap), and the SSBO arena in declared-index order for storage buffers.
      */
     private List<PackDescriptorManager.Write> resolveWrites(
-            String programKey, int slot, PackFrameEnvironment env, VkCommandBuffer cmd) {
+            String programKey, int slot, PackFrameEnvironment env, VkCommandBuffer cmd,
+            WindowDrawOverrides overrides) {
         ProgramInfo info = programs.get(programKey);
         List<PackDescriptorManager.Write> writes = new ArrayList<>();
         if (info == null) {
@@ -814,9 +824,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
             String name = info.nameByBinding.get(binding.binding());
             switch (binding.kind()) {
-                case UNIFORM_BUFFER -> writes.add(PackDescriptorManager.Write.uniformBuffer(
-                        binding.binding(), uniforms.bufferHandle(),
-                        uniforms.slotOffset(slot), uniforms.blockSizeBytes()));
+                case UNIFORM_BUFFER -> writes.add(overrides != null
+                        ? PackDescriptorManager.Write.uniformBuffer(
+                                binding.binding(), overrides.uboBuffer(),
+                                overrides.uboOffset(), uniforms.blockSizeBytes())
+                        : PackDescriptorManager.Write.uniformBuffer(
+                                binding.binding(), uniforms.bufferHandle(),
+                                uniforms.slotOffset(slot), uniforms.blockSizeBytes()));
                 case STORAGE_BUFFER -> {
                     if (!ssboIndices.isEmpty()) {
                         int index = ssboIndices.get(Math.min(ssboOrder, ssboIndices.size() - 1));
@@ -832,7 +846,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         binding.binding(),
                         textures.sampler(new org.soutalab.celtium.shader.shaderpack.texture.TextureFilteringData(true, false), false)));
                 case COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE ->
-                        writes.add(imageWrite(binding, name, env, cmd));
+                        writes.add(imageWrite(binding, name, env, cmd, overrides));
             }
         }
         return writes;
@@ -840,7 +854,17 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private PackDescriptorManager.Write imageWrite(
             PackDescriptorManager.LayoutBinding binding, String name,
-            PackFrameEnvironment env, VkCommandBuffer cmd) {
+            PackFrameEnvironment env, VkCommandBuffer cmd, WindowDrawOverrides overrides) {
+        // A window draw's own texture: the diffuse binding of a non-terrain program
+        // samples the draw's captured texture, not the frame's resolution of the name.
+        if (overrides != null && overrides.texture() != null && name != null
+                && (name.equals("texture") || name.equals("tex"))) {
+            return binding.kind() == DescriptorBindingPlan.Kind.SAMPLED_IMAGE
+                    ? PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            overrides.texture().imageView())
+                    : PackDescriptorManager.Write.combinedImage(binding.binding(),
+                            overrides.texture().imageView(), overrides.texture().sampler());
+        }
         if (name != null && attachments.has(name)) {
             if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
                 attachments.transitionReadToGeneral(cmd, name);
@@ -882,6 +906,168 @@ public final class PackFrameExecutor implements AutoCloseable {
     /** The pipeline layout of a program (Lane 2 integration seat). */
     public long pipelineLayoutFor(String programName) {
         return descriptors.pipelineLayout(programName);
+    }
+
+    // ------------------------------------------------------------------ Lane 2 windows
+
+    // The per-draw machinery of the Lane2Windows wiring (Sol ruling, prerequisite):
+    // a window draw's values - its captured model view patched into a uniform slice,
+    // its own texture, its repacked vertices - are per draw, so they are bundled here
+    // with a managed lifetime instead of riding the passes' one-write program@slot
+    // sets: descriptor sets come from the descriptor manager's per-slot window pool
+    // (reset when the slot records again), uniform slices from a per-slot ring of
+    // frame-block copies, and vertex bytes from a per-slot staging ring. A draw that
+    // finds a ring full is a counted staging skip in the capture ledger, never a
+    // reuse of a live allocation.
+
+    /** Window draws per frame slot the uniform ring holds slices for. */
+    private static final int WINDOW_UBO_DRAWS = 1024;
+    /** Vertex staging bytes per frame slot. */
+    private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
+
+    private PackGpuBuffer[] windowStaging;
+    private long[] windowStagingCursors;
+    private PackGpuBuffer windowUboRing;
+    private long windowUboStride;
+    private int windowUboCursor;
+    private final Map<String, List<org.soutalab.celtium.core.shader.PackVertexRepack.Attribute>>
+            windowAttributeCache = new HashMap<>();
+    private Map<String, Integer> windowUniformOffsets;
+
+    /** One window draw's uniform slice: buffer, offset, and the mapped segment to patch. */
+    record WindowUbo(long buffer, long offset, java.lang.foreign.MemorySegment segment) {
+    }
+
+    /** One window draw's staged vertices: buffer and offset for the vertex bind. */
+    record WindowVertices(long buffer, long offset) {
+    }
+
+    /** Resets the window rings of one slot at the head of its frame recording. */
+    private void beginWindowFrame(int slot) {
+        descriptors.beginWindowFrame(slot);
+        if (windowStagingCursors != null) {
+            windowStagingCursors[Math.floorMod(slot, framesInFlight)] = 0L;
+        }
+        windowUboCursor = 0;
+    }
+
+    /**
+     * The reflected vertex attributes of a non-terrain program, in pipeline packing
+     * order (location order) - the attribute list a captured draw is repacked against.
+     * Null when the pack does not define the program.
+     */
+    List<org.soutalab.celtium.core.shader.PackVertexRepack.Attribute> windowAttributes(
+            String programName) {
+        if (windowAttributeCache.containsKey(programName)) {
+            return windowAttributeCache.get(programName);
+        }
+        List<org.soutalab.celtium.core.shader.PackVertexRepack.Attribute> attributes = null;
+        var spec = pack.nonTerrainPrograms().program(programName);
+        if (spec.isPresent()) {
+            List<SpirvReflection.InterfaceVariable> inputs =
+                    new ArrayList<>(SpirvReflection.reflect(spec.get().spirv().vertexWords()).inputs());
+            inputs.sort(java.util.Comparator.comparingInt(SpirvReflection.InterfaceVariable::location));
+            attributes = new ArrayList<>();
+            for (SpirvReflection.InterfaceVariable input : inputs) {
+                var scalar = switch (input.scalarKind()) {
+                    case UNSIGNED_INT -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.UINT;
+                    case SIGNED_INT -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.SINT;
+                    default -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.FLOAT;
+                };
+                attributes.add(new org.soutalab.celtium.core.shader.PackVertexRepack.Attribute(
+                        input.name(), input.vectorWidth(), scalar));
+            }
+            attributes = List.copyOf(attributes);
+        }
+        windowAttributeCache.put(programName, attributes);
+        return attributes;
+    }
+
+    /** The byte offset of one field of the pack uniform block, or -1 when undeclared. */
+    int windowUniformFieldOffset(String fieldName) {
+        if (windowUniformOffsets == null) {
+            windowUniformOffsets = new HashMap<>();
+            for (var field : pack.executionPlan().uniformLayout().fields()) {
+                windowUniformOffsets.put(field.name(), field.offsetBytes());
+            }
+        }
+        return windowUniformOffsets.getOrDefault(fieldName, -1);
+    }
+
+    /**
+     * The next per-draw uniform slice of this frame: a copy of the frame's own slot
+     * block the window patches with the draw's matrices before binding. Null when
+     * the ring is full for this frame (a counted staging skip).
+     */
+    WindowUbo nextWindowUbo(int slot) {
+        int blockSize = pack.executionPlan().uniformLayout().blockSizeBytes();
+        if (blockSize <= 0) {
+            return null;
+        }
+        if (windowUboRing == null) {
+            windowUboStride = (blockSize + 255L) & ~255L;
+            windowUboRing = new PackGpuBuffer(context.physicalDevice(), context.device(),
+                    windowUboStride * WINDOW_UBO_DRAWS * framesInFlight,
+                    PackGpuBuffer.USAGE_UNIFORM);
+        }
+        int index = windowUboCursor++;
+        if (index >= WINDOW_UBO_DRAWS) {
+            return null;
+        }
+        long offset = (Math.floorMod(slot, framesInFlight) * (long) WINDOW_UBO_DRAWS + index)
+                * windowUboStride;
+        java.lang.foreign.MemorySegment slice = windowUboRing.slice(offset, blockSize);
+        java.lang.foreign.MemorySegment.copy(
+                uniforms.slotSegment(slot), 0L, slice, 0L, blockSize);
+        return new WindowUbo(windowUboRing.bufferHandle(), offset, slice);
+    }
+
+    /**
+     * Stages one window draw's repacked vertex bytes in the slot's ring. Null when
+     * the ring cannot hold them this frame (a counted staging skip).
+     */
+    WindowVertices stageWindowVertices(int slot, byte[] data) {
+        int index = Math.floorMod(slot, framesInFlight);
+        if (windowStaging == null) {
+            windowStaging = new PackGpuBuffer[framesInFlight];
+            windowStagingCursors = new long[framesInFlight];
+        }
+        if (windowStaging[index] == null) {
+            windowStaging[index] = new PackGpuBuffer(context.physicalDevice(), context.device(),
+                    WINDOW_STAGING_BYTES, PackGpuBuffer.USAGE_VERTEX);
+        }
+        long cursor = (windowStagingCursors[index] + 15L) & ~15L;
+        if (cursor + data.length > WINDOW_STAGING_BYTES) {
+            return null;
+        }
+        java.lang.foreign.MemorySegment.copy(
+                java.lang.foreign.MemorySegment.ofArray(data), 0L,
+                windowStaging[index].mapped(), cursor, data.length);
+        windowStagingCursors[index] = cursor + data.length;
+        return new WindowVertices(windowStaging[index].bufferHandle(), cursor);
+    }
+
+    /**
+     * Allocates and writes one window draw's descriptor set: the program's resolved
+     * writes, with the uniform binding redirected to the draw's own slice and the
+     * diffuse texture binding ({@code texture}) redirected to the draw's captured
+     * texture when it has one. 0 when the window pool is exhausted for this frame.
+     */
+    long windowDrawSet(String programName, int slot, VkCommandBuffer cmd,
+                       PackFrameEnvironment env, WindowUbo ubo,
+                       PackFrameEnvironment.ResolvedTexture drawTexture) {
+        long set = descriptors.allocateWindowSet(programName);
+        if (set == 0L) {
+            return 0L;
+        }
+        descriptors.writeSet(set, resolveWrites(programName, slot, env, cmd,
+                new WindowDrawOverrides(ubo.buffer(), ubo.offset(), drawTexture)));
+        return set;
+    }
+
+    /** Per-draw redirections applied over a program's resolved descriptor writes. */
+    private record WindowDrawOverrides(long uboBuffer, long uboOffset,
+                                       PackFrameEnvironment.ResolvedTexture texture) {
     }
 
     // ------------------------------------------------------------------ timings
@@ -995,5 +1181,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         uniforms.close();
         ssboArena.close();
         textures.close();
+        if (windowStaging != null) {
+            for (PackGpuBuffer staging : windowStaging) {
+                if (staging != null) {
+                    staging.close();
+                }
+            }
+            windowStaging = null;
+        }
+        if (windowUboRing != null) {
+            windowUboRing.close();
+            windowUboRing = null;
+        }
     }
 }

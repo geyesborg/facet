@@ -353,6 +353,7 @@ public final class ShaderPackRuntime {
         seatSwapchain = null;
         seatTerrainDriverFactory = null;
         seatSink = null;
+        seatCapture = null;
         seatFrameSlot = -1;
     }
 
@@ -363,6 +364,9 @@ public final class ShaderPackRuntime {
      * pass, while the seat (and its frame) lives on to the frame's own end.
      */
     public static synchronized void endPackWindow() {
+        // A capture reference left by a pass whose return never ran is dropped here;
+        // the sink's own backstop has already settled that capture as failed.
+        seatCapture = null;
         if (seatSink != null) {
             seatSink.closePackWindow();
         }
@@ -387,18 +391,63 @@ public final class ShaderPackRuntime {
         return seatFrameSlot;
     }
 
+    /** The open Lane 2 capture of the seated frame (the HEAD/RETURN split's hand-off). */
+    private static Lane2CaptureSession seatCapture;
+
     /**
-     * Records the pack frame from the open native seat.
+     * The HEAD of the Lane2Windows wiring (Sol ruling): at the world pass' head -
+     * after the selection sync the caller already ran - this checks only that a pack
+     * frame is due and executable, and opens the Lane 2 capture on the sink. The
+     * frame's template stays FIXED_FOUR_STAGE; nothing is recorded here. The world
+     * pass that follows captures its main-target draw inputs into the returned
+     * session instead of drawing them.
+     *
+     * @return the open capture session, or null when no capture opens this pass
+     *         (no seat, no compiled pack, no attempt due, or the sink refused) -
+     *         the pass then renders exactly as a pack-less frame
+     */
+    public Lane2CaptureSession beginSeatedCapture() {
+        PackFrameSink sink;
+        long frameId;
+        synchronized (ShaderPackRuntime.class) {
+            sink = seatSink;
+            frameId = seatFrameId;
+        }
+        if (sink == null || compiledPack == null || !machine.frameAttemptDue(frameId)) {
+            return null;
+        }
+        Lane2CaptureSession session = sink.beginCapture(frameId);
+        synchronized (ShaderPackRuntime.class) {
+            seatCapture = session;
+        }
+        return session;
+    }
+
+    /** The capture the HEAD opened for the seated frame, or null (the feeder's read). */
+    public static synchronized Lane2CaptureSession seatCaptureSession() {
+        return seatCapture;
+    }
+
+    /**
+     * The RETURN of the Lane2Windows wiring: seals the capture the HEAD opened,
+     * records the pack frame from the open native seat with the capture feeding its
+     * Lane 2 windows, settles the capture on the recording's outcome, and promotes
+     * only on success. The promotion of the Q-B ruling, unchanged in substance: only
+     * a frame that was actually recorded AND whose final stage completed is
+     * promoted - a failed or final-skipped frame settles its capture as failed (the
+     * held work replays through the fixed path) and is drawn honestly as the vanilla
+     * frame it is.
      *
      * @return true when a pack frame was recorded; false when no seat is open
      */
-    public boolean recordSeatedFrame(FrameContext ctx, PackFrameEnvironment env) {
+    public boolean finishSeatedCapture(FrameContext ctx, PackFrameEnvironment env) {
         VulkanContext context;
         VkCommandBuffer cmd;
         Function<VulkanContext, PackTerrainDriver> factory;
         PackFrameSink sink;
         long frameId;
         int frameSlot;
+        Lane2CaptureSession session;
         synchronized (ShaderPackRuntime.class) {
             context = seatContext;
             cmd = seatCommandBuffer;
@@ -406,15 +455,26 @@ public final class ShaderPackRuntime {
             sink = seatSink;
             frameId = seatFrameId;
             frameSlot = seatFrameSlot;
+            session = seatCapture;
+            seatCapture = null;
         }
-        if (context == null || cmd == null || factory == null) {
+        if (context == null || cmd == null || factory == null || env == null) {
+            if (session != null && sink != null) {
+                // No recording can happen: the capture settles as failed so its held
+                // work is consumed through the fixed path, never stranded.
+                sink.settleCapture(frameId, false);
+            }
             return false;
         }
+        if (session != null) {
+            session.seal();
+        }
         boolean recorded = onFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
-        // The promotion of the Q-B ruling: only a frame that was actually recorded AND
-        // whose final stage completed is promoted - a failed or final-skipped frame is
-        // never promoted and is drawn honestly as the vanilla frame it is.
-        if (recorded && sink != null && executor != null && executor.lastFrameFinalCompleted()) {
+        boolean success = recorded && executor != null && executor.lastFrameFinalCompleted();
+        if (session != null && sink != null) {
+            sink.settleCapture(frameId, success);
+        }
+        if (success && sink != null) {
             sink.promote(frameId);
         }
         return recorded;

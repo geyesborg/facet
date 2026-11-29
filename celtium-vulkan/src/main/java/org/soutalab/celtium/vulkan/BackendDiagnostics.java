@@ -61,6 +61,35 @@ final class BackendDiagnostics {
      * never created (or the device/kill switch refused it) - the successor of the old textureArray
      * segment, in the same place on the line.
      */
+    /**
+     * The last settled Lane 2 capture's ledger counters, as one bracketed unit:
+     * captured inputs against the windows' real draws and skips, with the ledger's
+     * defect signals (duplicate / unmatched / pre-seal consumption, unconsumed
+     * inputs) kept beside them so a leg reads capture and drawing as separate units.
+     */
+    private static String lane2CaptureSummary(FrameCoordinator frame) {
+        org.soutalab.celtium.core.shader.Lane2CaptureLedger.Counters counters =
+                frame.lastCaptureCounters();
+        if (counters == null) {
+            return "none";
+        }
+        long skippedMain = counters.skippedMain().values().stream()
+                .mapToLong(Long::longValue).sum();
+        long skippedShadow = counters.skippedShadow().values().stream()
+                .mapToLong(Long::longValue).sum();
+        return "[captured=" + counters.captured()
+                + ",byKind=" + counters.capturedByKind()
+                + ",drawnMain=" + counters.drawnMain()
+                + ",drawnShadow=" + counters.drawnShadow()
+                + ",skippedMain=" + skippedMain + counters.skippedMain()
+                + ",skippedShadow=" + skippedShadow + counters.skippedShadow()
+                + ",unconsumedMain=" + counters.unconsumedMain()
+                + ",duplicates=" + counters.duplicateConsume()
+                + ",unmatched=" + counters.unmatchedConsume()
+                + ",beforeSeal=" + counters.consumeBeforeSeal()
+                + ",afterSeal=" + counters.captureAfterSeal() + "]";
+    }
+
     private String bindlessSummary() {
         org.soutalab.celtium.vulkan.bindless.BindlessTextureBinding binding =
                 frame.context == null ? null : frame.context.celtium$bindlessBindingOrNull();
@@ -597,6 +626,27 @@ final class BackendDiagnostics {
                 + " packWindowLane3Overlays=" + frame.packWindowLane3Overlays()
                 + " packPostFinalClears=" + frame.packPostFinalClears()
                 + " packPromotionMismatch=" + frame.packPromotionMismatch()
+                // The Lane 2 capture census (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29):
+                // captures and their settles, the hold queue's drops and replays, and -
+                // from the last settled session's ledger - capture and real draws as
+                // separate units: inputs captured, drawn in the main view and the
+                // shadow window, skipped per view, and the defect signals (duplicates,
+                // unmatched or pre-seal consumption, unconsumed inputs, replay misses).
+                + " lane2Captures=[opened=" + frame.lane2CapturesOpened()
+                + ",settledSuccess=" + frame.lane2CapturesSettledSuccess()
+                + ",settledFailure=" + frame.lane2CapturesSettledFailure()
+                + ",backstop=" + frame.lane2CapturesSettledByBackstop()
+                + ",carriedOver=" + frame.lane2CaptureCarriedOver()
+                + ",settleMismatch=" + frame.lane2CaptureSettleMismatch() + "]"
+                + " lane2Held=[clearDropped=" + frame.heldClearsDropped()
+                + ",lane1Dropped=" + frame.heldLane1Dropped()
+                + ",lane2Dropped=" + frame.heldLane2Dropped()
+                + ",replayed=" + frame.heldEntriesReplayed()
+                + ",lane3Held=" + frame.lane3HeldDraws()
+                + ",lane3SideFbo=" + frame.lane3SideFboDuringCapture() + "]"
+                + " lane2LastCapture=" + lane2CaptureSummary(frame)
+                + " lane2ReplayMisses=" + funnel.lane2ReplayMisses()
+                + " lane2ModelDrawRefusals=" + funnel.lane2ModelDrawRefusals()
                 + " offTargetRefusals=" + (funnel.offTargetRefusalsByReason.isEmpty()
                         ? "none" : funnel.offTargetRefusalsByReason.toString())
                 // Off-target passes whose routing failed and were redirected into the frame image

@@ -231,7 +231,47 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 refuseDraw(DESCRIPTOR_EXHAUSTED, failure.toString());
                 return;
             }
+            if (mainTarget && FrameCoordinator.captureActiveAny()) {
+                // The Lane 2 capture hold (Sol ruling): a main-target draw inside the
+                // capture zone is held with everything it resolved to - pipeline, the
+                // uniform snapshot (a dynamic-offset set over the frame ring, valid
+                // for the frame), the sampler set - and emitted once at the settle:
+                // on pack success as an overlay over the final (the Q-B overlay
+                // contract), on failure in capture order at this draw's own position.
+                final long heldPipeline = pipeline;
+                final UniformDraw heldUniforms = uniforms;
+                final long heldSamplerSet = samplerSet;
+                final BufferRec heldVertexBuffer = vertexBuffer;
+                final BufferRec heldIndexBuffer = indexBuffer;
+                boolean held = FrameCoordinator.holdEntryAny(new FrameCoordinator.HeldEntry() {
+                    @Override
+                    public FrameCoordinator.HeldKind kind() {
+                        return FrameCoordinator.HeldKind.LANE3;
+                    }
+
+                    @Override
+                    public void onPackSuccess() {
+                        emitHeldMainDraw(heldPipeline, heldUniforms, heldSamplerSet,
+                                heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                    }
+
+                    @Override
+                    public void onPackFailure() {
+                        emitHeldMainDraw(heldPipeline, heldUniforms, heldSamplerSet,
+                                heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                    }
+                });
+                if (held) {
+                    BackendCallCounters.noteLane3Draw();
+                    return;
+                }
+            }
             if (!mainTarget) {
+                // A side-FBO draw is not held: it executes now, during the capture,
+                // and is censused as such (the ruling's Lane 3 census).
+                if (FrameCoordinator.captureActiveAny()) {
+                    FrameCoordinator.noteLane3SideFboDuringCaptureAny();
+                }
                 suspendMain(cmd, main);
                 beginSideRendering(cmd, stack, fbo);
             } else {
@@ -277,6 +317,54 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
         }
         BackendCallCounters.noteLane3Draw();
+    }
+
+    /**
+     * Emits one main-target draw held by the Lane 2 capture, against the settle's
+     * live frame bridge: the same begin / bind / draw / end the immediate path
+     * records, counted as a Lane 3 overlay pass. A bridge that is no longer
+     * recording drops the draw silently - the settle runs inside the frame's own
+     * recording, so this is a guard, not an expected path.
+     */
+    private void emitHeldMainDraw(long pipeline, UniformDraw uniforms, long samplerSet,
+                                  BufferRec vertexBuffer, BufferRec indexBuffer,
+                                  VertexBindingSpan vertices, IndexSpan indices,
+                                  DrawCommand draw) {
+        VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
+        ActiveRenderTargets main = DirectGlFrameBridge.mainTargets();
+        if (cmd == null || main == null) {
+            return;
+        }
+        FrameCoordinator.notePackLane3OverlayAny();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginMainRendering(cmd, stack, main);
+            try {
+                VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                applyDynamicState(cmd, stack, main);
+                if (uniforms != null) {
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipelineLayout,
+                            UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
+                }
+                if (samplerSet != VK_NULL_HANDLE) {
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipelineLayout,
+                            SAMPLER_SET, stack.longs(samplerSet), null);
+                }
+                VK10.vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertexBuffer.buffer.buffer()),
+                        stack.longs(vertices.offsetBytes()));
+                if (draw.indexed()) {
+                    VK10.vkCmdBindIndexBuffer(cmd, indexBuffer.buffer.buffer(), indices.offsetBytes(),
+                            indices.indexType() == IndexSpan.IndexType.UINT32
+                                    ? VK10.VK_INDEX_TYPE_UINT32 : VK10.VK_INDEX_TYPE_UINT16);
+                    VK10.vkCmdDrawIndexed(cmd, draw.indexCount(), draw.instanceCount(), draw.firstIndex(),
+                            draw.vertexOffset(), draw.firstInstance());
+                } else {
+                    VK10.vkCmdDraw(cmd, draw.vertexCount(), draw.instanceCount(), draw.firstVertex(),
+                            draw.firstInstance());
+                }
+            } finally {
+                VulkanDynamicRendering.endRendering(cmd);
+            }
+        }
     }
 
     private VulkanGlTexture[] resolveSamplers(VkCommandBuffer cmd, ProgramRec program, FboRec fbo) {
