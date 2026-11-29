@@ -192,6 +192,39 @@ public final class VulkanImmediateFormats {
     public static final int COUNT = COMBINE4 + 1;
 
     /**
+     * {@return the byte offset of the colour element's alpha byte inside one vertex of layout
+     * {@code id}}, or -1 when the layout carries no colour element and so has no per-vertex
+     * alpha to read.
+     * <p>
+     * The colour element is four unsigned bytes in R, G, B, A order wherever it appears, so the
+     * alpha is the element's own offset plus three; what differs per layout is where the element
+     * sits: directly after the position in {@code POSITION_COLOR} (and its texgen twin),
+     * {@code BLOCK} and {@code ITEM}, and after the position and the texture coordinate in
+     * {@code POSITION_TEX_COLOR}, {@code PARTICLE} and {@code POSITION_TEX_COLOR_NORMAL}. The
+     * offsets are read off the element lists in this class's table, and the POSITION_COLOR one
+     * (15) is the value the line-stream dump verified against the game's own stream.
+     * <p>
+     * The consumer is the line expansion's fade-out rule
+     * ({@link org.soutalab.celtium.vulkan.TopologyIndexEmitter}): a layout answered -1 here
+     * cannot fade, so its strips and loops expand in full.
+     */
+    public static int alphaOffset(int id) {
+        switch (id) {
+            case POSITION_COLOR:            // 1: pos3f col4ub
+            case BLOCK:                     // 3: pos3f col4ub ...
+            case ITEM:                      // 4: pos3f col4ub ...
+            case POSITION_COLOR_TEXGEN:     // 12: the POSITION_COLOR layout under texgen
+                return 15;
+            case POSITION_TEX_COLOR:        // 2: pos3f tex2f col4ub
+            case PARTICLE:                  // 5: pos3f tex2f col4ub ...
+            case POSITION_TEX_COLOR_NORMAL: // 8: pos3f tex2f col4ub ...
+                return 23;
+            default:
+                return -1;
+        }
+    }
+
+    /**
      * The formats the immediate path accepts by default. Id 11 joined the list with the layout itself: a mapped but
      * unaccepted format is still refused, and the 268-mod E2E pack draws 24,143 batches in it.
      */
