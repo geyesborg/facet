@@ -122,7 +122,7 @@ public record PackExecutionPlan(
             FLOAT, INT, UINT,
             VEC2, VEC3, VEC4,
             IVEC2, IVEC3, IVEC4,
-            MAT3, MAT4
+            MAT2, MAT3, MAT4
         }
     }
 

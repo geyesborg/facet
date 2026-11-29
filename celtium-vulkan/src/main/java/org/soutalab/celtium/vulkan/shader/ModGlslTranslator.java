@@ -4,6 +4,7 @@ package org.soutalab.celtium.vulkan.shader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,6 +12,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout;
 
 /**
  * Lowers a mod's own legacy GLSL program (a vertex and a fragment source handed to {@code glShaderSource}) to Vulkan
@@ -249,12 +252,12 @@ public final class ModGlslTranslator {
      * one. Never throws: a source outside the subset comes back with {@link Result#failure}.
      */
     public static Result translate(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, false, true);
+        return translate(vertexSource, fragmentSource, false, true, null);
     }
 
     /** Lane 3 always declares the std140 block at set 0, binding 0. */
     public static Result translateDirect(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, true, false);
+        return translate(vertexSource, fragmentSource, true, false, null);
     }
 
     /**
@@ -272,13 +275,36 @@ public final class ModGlslTranslator {
      * block the executor does supply.
      */
     public static Result translatePack(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, false, false);
+        return translate(vertexSource, fragmentSource, false, false, null);
+    }
+
+    /**
+     * The pack entry with the plan's uniform layout: the executor binds ONE buffer,
+     * laid out by {@code Std140UniformPacker}, for every program of the pack, so the
+     * block this lowering emits must BE that layout for the members the program
+     * carries - the plan's offsets, in plan order, pinned with explicit
+     * {@code layout(offset = ...)} qualifiers - instead of the declaration-order
+     * packing the layout-free entry computes. Until the two agreed, a program read
+     * other fields' bytes wherever its declaration order diverged from the plan's
+     * registration order, and members the plan never registered (the
+     * transformer-injected {@code iris_ProjectionMatrix} / {@code iris_ModelViewMatrix}
+     * the fullscreen vertex transform reads) read unrelated matrices' fragments:
+     * the G3 fidelity seat (G3-FIDELITY-SEAT-HUNT-2026-11-30). Every member must be
+     * a plan field of the same std140 size; the pack compiler harvests all of the
+     * pack's members into the plan before translating with it, so a miss here is a
+     * compiler bug and fails the translation instead of shipping a shifted block.
+     * The block size becomes the plan's, which also settles the route: the block
+     * always travels as the bound buffer, never as push constants.
+     */
+    public static Result translatePack(String vertexSource, String fragmentSource,
+                                       PackUniformLayout packLayout) {
+        return translate(vertexSource, fragmentSource, false, false, packLayout);
     }
 
     private static Result translate(String vertexSource, String fragmentSource, boolean direct,
-                                    boolean extractShared) {
+                                    boolean extractShared, PackUniformLayout packLayout) {
         try {
-            return translateOrThrow(vertexSource, fragmentSource, direct, extractShared);
+            return translateOrThrow(vertexSource, fragmentSource, direct, extractShared, packLayout);
         } catch (IllegalArgumentException outside) {
             return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
                     Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of());
@@ -323,7 +349,7 @@ public final class ModGlslTranslator {
     }
 
     private static Result translateOrThrow(String vertexSource, String fragmentSource, boolean direct,
-                                           boolean extractShared) {
+                                           boolean extractShared, PackUniformLayout packLayout) {
         if (vertexSource == null) {
             vertexSource = FIXED_FUNCTION_VERTEX;
         }
@@ -498,7 +524,28 @@ public final class ModGlslTranslator {
                 uniformDefaults.putIfAbsent(member.name(), new float[] {1.0f});
             }
         }
-        int blockSize = align(offset, 16);
+        if (packLayout != null) {
+            // Plan agreement (see translatePack with a layout): re-seat every member
+            // at its plan offset and order the block by the plan. A member the plan
+            // does not carry, or carries at another size, refuses the translation.
+            List<UniformMember> laidOut = new ArrayList<>(members.size());
+            for (UniformMember member : members) {
+                PackUniformLayout.UniformField field = packLayout.fieldNamed(member.name)
+                        .orElseThrow(() -> new IllegalArgumentException(
+                                "uniform " + member.name + " is not a field of the pack plan layout"));
+                int[] geometry = std140(member.type, member.arrayLength);
+                if (field.sizeBytes() != geometry[1]) {
+                    throw new IllegalArgumentException("uniform " + member.name + " is declared as "
+                            + member.type + " (" + geometry[1] + " bytes) but the pack plan layout carries it as "
+                            + field.type() + " (" + field.sizeBytes() + " bytes)");
+                }
+                laidOut.add(new UniformMember(member.name, member.type, member.arrayLength,
+                        field.offsetBytes(), geometry[1]));
+            }
+            laidOut.sort(Comparator.comparingInt(member -> member.offset));
+            members = laidOut;
+        }
+        int blockSize = packLayout != null ? packLayout.blockSizeBytes() : align(offset, 16);
         // The block travels as push constants while it fits, and as a uniform buffer when it does not: the limit
         // is a property of the push route, not of the block, so a program above it (Demonica's deferred passes
         // carry 480/496 bytes, its gbuffers programs 1568) is lowered, not refused - the pipeline gives the
@@ -680,7 +727,14 @@ public final class ModGlslTranslator {
                 common.append("layout(push_constant, std140) uniform CeltiumModUniforms {\n");
             }
             for (UniformMember m : members) {
-                common.append("    ").append(m.type).append(' ')
+                common.append("    ");
+                if (packLayout != null) {
+                    // Pin the plan offset in the text itself: the compiled block then
+                    // carries the plan's offsets whatever order the members are in,
+                    // which the layout contract test reads back from the SPIR-V.
+                    common.append("layout(offset = ").append(m.offset).append(") ");
+                }
+                common.append(m.type).append(' ')
                         .append(uniformBlockRenames.getOrDefault(m.name(), glslName(m.name())))
                         .append(m.arrayLength > 0 ? "[" + m.arrayLength + "]" : "").append(";\n");
             }

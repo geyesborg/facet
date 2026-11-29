@@ -6,10 +6,14 @@
  */
 package org.soutalab.celtium.shader.uniforms;
 
+import org.joml.Matrix3f;
+import org.joml.Matrix3fc;
+import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector2f;
 import org.joml.Vector2i;
 import org.joml.Vector3d;
+import org.joml.Vector3f;
 import org.joml.Vector3fc;
 import org.joml.Vector4fc;
 import org.soutalab.celtium.core.frame.FrameContext;
@@ -85,6 +89,42 @@ public final class Std140UniformPacker {
     public static Std140UniformPacker buildStandard(
             CustomUniforms.Builder customUniformsBuilder,
             ShaderFrameState liveStateRef) {
+        return buildStandard(customUniformsBuilder, liveStateRef, List.of());
+    }
+
+    /**
+     * One uniform member a pack program carries that neither the standard set nor the
+     * pack's stareval exports cover: harvested from the program by the pack compiler
+     * and appended to the layout after the custom uniforms, in harvest order. The
+     * executor binds this one layout for every program of the pack, so a member the
+     * layout does not carry has no defined bytes at all; a harvested member's writer
+     * is the zero writer, the value GL itself presents for a uniform the host never
+     * sets (which is exactly a pack-declared uniform with no stareval definition).
+     * {@code alignmentBytes} / {@code sizeBytes} are the member's std140 geometry as
+     * the lowering computes it (arrays included), which the field type alone cannot
+     * express.
+     */
+    public record ExtraUniform(String name, UniformType type, int alignmentBytes, int sizeBytes) {
+        public ExtraUniform {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(type, "type");
+            if (alignmentBytes <= 0 || sizeBytes <= 0) {
+                throw new IllegalArgumentException("extra uniform extent must be positive");
+            }
+        }
+    }
+
+    /**
+     * As {@link #buildStandard(CustomUniforms.Builder, ShaderFrameState)}, with the
+     * pack's harvested extra members (see {@link ExtraUniform}) appended after the
+     * custom uniforms. An extra whose name a standard or custom field already
+     * carries is skipped: the registered writer wins, and the lowering's size check
+     * then holds the program's declaration to the registered field's size.
+     */
+    public static Std140UniformPacker buildStandard(
+            CustomUniforms.Builder customUniformsBuilder,
+            ShaderFrameState liveStateRef,
+            List<ExtraUniform> extraUniforms) {
         Builder b = new Builder();
         registerBuiltins(b);
 
@@ -93,6 +133,11 @@ public final class Std140UniformPacker {
             compiledCustom = customUniformsBuilder.build(holder -> registerBuiltinInputsForStareval(holder, liveStateRef));
             for (CachedUniform cu : compiledCustom.getExportedUniforms()) {
                 b.addCustom(cu);
+            }
+        }
+        if (extraUniforms != null) {
+            for (ExtraUniform extra : extraUniforms) {
+                b.addZeroSized(extra.name(), extra.type(), extra.alignmentBytes(), extra.sizeBytes());
             }
         }
         return b.build(compiledCustom);
@@ -250,13 +295,52 @@ public final class Std140UniformPacker {
         b.addInt("fogShape", (c, s) -> s.fogShape);
         b.addInt("hideGUI", (c, s) -> s.hideGUI ? 1 : 0);
         b.addInt("firstPersonCamera", (c, s) -> s.firstPersonCamera ? 1 : 0);
+
+        // The transformer-injected fixed-function names (CoreTransformHelper
+        // .injectMatrixUniforms declares them into every patched stage, and the
+        // translator's declaration supply can add the bare spellings). They are
+        // members of pack programs' blocks, so the plan must carry writers for
+        // them - until it did, they read unrelated fields' bytes at
+        // declaration-order offsets (G3-FIDELITY-SEAT-HUNT-2026-11-30). The values
+        // are the frame's gbuffer pair: terrain programs read the pair through
+        // the transformer's ftransform expansion (gl_ModelViewProjectionMatrix
+        // becomes iris_ProjectionMatrix * iris_ModelViewMatrix) and the
+        // vec4(worldpos, 0.0) idiom, where the gbuffer values are the Iris-true
+        // ones. Fullscreen passes do NOT take their vertex transform from these
+        // values: the composite patch's iris_ftransform is the identity, because
+        // the executor's quad is already in NDC - the Iris fullscreen supply form.
+        // The texture matrices are identity: pack execution tracks no host
+        // texture-matrix state, and identity is the state the vanilla passes a
+        // pack replaces run under.
+        b.addMat4("iris_ModelViewMatrix", (c, s) -> s.gbufferModelView());
+        b.addMat4("iris_ModelViewMatrixInverse", (c, s) -> s.gbufferModelViewInverse());
+        b.addMat4("iris_ProjectionMatrix", (c, s) -> s.gbufferProjection());
+        b.addMat4("iris_ProjectionMatrixInverse", (c, s) -> s.gbufferProjectionInverse());
+        b.addMat3("iris_NormalMatrix", (c, s) -> normalMatrixOf(s));
+        b.addMat4("iris_LightmapTextureMatrix", (c, s) -> IDENTITY_MATRIX);
+        b.addMat4("iris_TextureMatrix", (c, s) -> IDENTITY_MATRIX);
+        b.addMat4("textureMatrix", (c, s) -> IDENTITY_MATRIX);
+        b.addMat3("normalMatrix", (c, s) -> normalMatrixOf(s));
+        b.addVec3("cameraUp", (c, s) -> cameraUpOf(s));
+    }
+
+    private static final Matrix4f IDENTITY_MATRIX = new Matrix4f();
+
+    /** The GL normal matrix of the frame's model view: the inverse-transpose of its upper 3x3. */
+    private static Matrix3f normalMatrixOf(ShaderFrameState s) {
+        return new Matrix3f(s.gbufferModelViewInverse()).transpose();
+    }
+
+    /** The camera's world-space up axis: the view-space up carried back through the inverse view. */
+    private static Vector3f cameraUpOf(ShaderFrameState s) {
+        return new Matrix3f(s.gbufferModelViewInverse()).getColumn(1, new Vector3f());
     }
 
     public static int std140Alignment(UniformType type) {
         return switch (type) {
             case FLOAT, INT, UINT -> 4;
             case VEC2, IVEC2 -> 8;
-            case VEC3, VEC4, IVEC3, IVEC4, MAT3, MAT4 -> 16;
+            case VEC3, VEC4, IVEC3, IVEC4, MAT2, MAT3, MAT4 -> 16;
         };
     }
 
@@ -266,6 +350,7 @@ public final class Std140UniformPacker {
             case VEC2, IVEC2 -> 8;
             case VEC3, IVEC3 -> 12;
             case VEC4, IVEC4 -> 16;
+            case MAT2 -> 32;
             case MAT3 -> 48;
             case MAT4 -> 64;
         };
@@ -286,21 +371,26 @@ public final class Std140UniformPacker {
     private interface FrameVec4Fn { Vector4fc apply(FrameContext c, ShaderFrameState s); }
     @FunctionalInterface
     private interface FrameMat4Fn { Matrix4fc apply(FrameContext c, ShaderFrameState s); }
+    @FunctionalInterface
+    private interface FrameMat3Fn { Matrix3fc apply(FrameContext c, ShaderFrameState s); }
 
     public static final class Builder {
         private final Map<String, BoundField> fields = new LinkedHashMap<>();
         private int cursor = 0;
 
         private void register(String name, UniformType type, FieldWriter writer) {
+            registerSized(name, type, std140Alignment(type), std140Size(type), writer);
+        }
+
+        private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
+                                   FieldWriter writer) {
             if (fields.containsKey(name)) {
                 return;
             }
-            int align = std140Alignment(type);
-            int size = std140Size(type);
-            int offset = alignUp(cursor, align);
-            UniformField uf = new UniformField(name, type, offset, size);
+            int offset = alignUp(cursor, alignmentBytes);
+            UniformField uf = new UniformField(name, type, offset, sizeBytes);
             fields.put(name, new BoundField(uf, writer));
-            cursor = offset + size;
+            cursor = offset + sizeBytes;
         }
 
         public Builder addFloat(String name, FrameFloatFn fn) {
@@ -358,6 +448,39 @@ public final class Std140UniformPacker {
                 fn.apply(c, s).get(tmp);
                 for (int i = 0; i < 16; i++) {
                     seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + i * 4, tmp[i]);
+                }
+            });
+            return this;
+        }
+
+        public Builder addMat3(String name, FrameMat3Fn fn) {
+            register(name, UniformType.MAT3, (seg, off, c, s) -> {
+                Matrix3fc m = fn.apply(c, s);
+                // std140 mat3: three vec3 columns, each in a 16-byte column stride.
+                float[][] columns = {
+                        {m.m00(), m.m01(), m.m02()},
+                        {m.m10(), m.m11(), m.m12()},
+                        {m.m20(), m.m21(), m.m22()}};
+                for (int col = 0; col < 3; col++) {
+                    for (int row = 0; row < 3; row++) {
+                        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                                off + col * 16L + row * 4L, columns[col][row]);
+                    }
+                }
+            });
+            return this;
+        }
+
+        /**
+         * Registers a field whose value is defined as all-zero bytes (see
+         * {@link ExtraUniform}), with explicit std140 geometry the type alone
+         * cannot express (array members). A name already registered keeps its
+         * registered writer.
+         */
+        public Builder addZeroSized(String name, UniformType type, int alignmentBytes, int sizeBytes) {
+            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s) -> {
+                for (int i = 0; i < sizeBytes; i++) {
+                    seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
                 }
             });
             return this;
