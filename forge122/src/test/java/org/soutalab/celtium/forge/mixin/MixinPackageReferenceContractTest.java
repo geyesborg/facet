@@ -269,7 +269,9 @@ class MixinPackageReferenceContractTest {
 
     /** The repo root, derived from the mixin root so it holds under either working directory. */
     private static Path repoRoot() {
-        Path root = mixinRoot();
+        // Absolute first: a relative mixin root (the module working directory shape) runs
+        // out of parents before the repo root is reached.
+        Path root = mixinRoot().toAbsolutePath().normalize();
         for (int i = 0; i < 9; i++) {
             root = root.getParent();
         }
