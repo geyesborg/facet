@@ -724,6 +724,42 @@ final class DirectGlRuntime {
 
     // -- textures / samplers / buffers: DirectGlResourceStore (split stage 3) ---
 
+    void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+    }
+
+    void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, DoubleBuffer pixels) {
+        this.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+    }
+
+    void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, FloatBuffer pixels) {
+        this.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+    }
+
+    void texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, IntBuffer pixels) {
+        this.resourceStore.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+    }
+
+    void texImage3D(int target, int level, int internalFormat, int width, int height, int depth, int border, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, pixels);
+    }
+
+    void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+    }
+
+    void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
+        this.resourceStore.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+    }
+
+    void textureImage2DEXT(int texture, int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.textureImage2DEXT(texture, target, level, internalformat, width, height, border, format, type, pixels);
+    }
+
+    void textureSubImage2D(int texture, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
+        this.resourceStore.textureSubImage2D(texture, level, xoffset, yoffset, width, height, format, type, pixels);
+    }
+
     void bindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
         this.resourceStore.bindImageTexture(unit, texture, level, layered, layer, access, format);
     }
