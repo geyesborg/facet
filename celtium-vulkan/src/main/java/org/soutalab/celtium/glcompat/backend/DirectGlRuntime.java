@@ -1787,6 +1787,25 @@ final class DirectGlRuntime {
 
     // -- framebuffers / renderbuffers: DirectGlFramebufferController (split stage 2) ---
 
+    void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {
+        this.framebufferController.framebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+    }
+
+    void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0,
+                         int dstX1, int dstY1, int mask, int filter) {
+        this.framebufferController.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+    }
+
+    void blitNamedFramebuffer(int readFramebuffer, int drawFramebuffer, int srcX0, int srcY0,
+                              int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1,
+                              int mask, int filter) {
+        this.framebufferController.blitNamedFramebuffer(readFramebuffer, drawFramebuffer, srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+    }
+
+    void renderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) {
+        this.framebufferController.renderbufferStorageMultisample(target, samples, internalformat, width, height);
+    }
+
     void clear(int mask) {
         this.framebufferController.clear(mask);
     }
