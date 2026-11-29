@@ -108,7 +108,7 @@ class RingRecordsSeparationContractTest {
     @DisplayName("the records store defaults to the dedicated pool, shared ring kept as the named arm")
     void theStoreDefaultsToTheDedicatedPool() throws IOException {
         String body = methodBody(read(STORE), "static InstanceDataStore create(VulkanContext context)");
-        assertTrue(body.contains("\"celtium.vulkan.recordsDedicatedPool\", \"true\""),
+        assertTrue(body.contains("DebugProps.bool(\"celtium.vulkan.recordsDedicatedPool\", true)"),
                 "the dedicated pool is the default source; anything else re-shares the records'"
                         + " fate with the geometry ring");
         assertTrue(body.contains("new RecordsRingSource(new RecordsRing(context))"),
