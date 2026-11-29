@@ -1,6 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.pack.ShaderPackRuntime;
 import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 import static org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -1377,7 +1378,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * Forces the no-timestamp path, so the behaviour on a device whose queue cannot record timestamps can be measured
      * on hardware that can: {@code -Dceltium.vulkan.forceNoTimestamps=true}.
      */
-    static final boolean FORCE_NO_TIMESTAMPS = Boolean.getBoolean("celtium.vulkan.forceNoTimestamps");
+    static final boolean FORCE_NO_TIMESTAMPS = DebugProps.bool("celtium.vulkan.forceNoTimestamps");
 
     final Reference2ReferenceMap<String, Long> passTimings = new Reference2ReferenceOpenHashMap<>();
 
@@ -1558,9 +1559,9 @@ public void setLastFrameReachedQueue(boolean reached) {
     VulkanFrameArena frameArena;
 
     /** {@code -Dceltium.vulkan.skipPresent=true}: record and submit, never present (isolation for the Wayland fault). */
-    static final boolean SKIP_PRESENT = Boolean.getBoolean("celtium.vulkan.skipPresent");
+    static final boolean SKIP_PRESENT = DebugProps.bool("celtium.vulkan.skipPresent");
 
-    static final boolean SWAPCHAIN_PROBE = Boolean.getBoolean(VulkanContext.SWAPCHAIN_PROPERTY);
+    static final boolean SWAPCHAIN_PROBE = DebugProps.bool(VulkanContext.SWAPCHAIN_PROPERTY);
 
     /**
      * A real frame identity (audit S11).
@@ -2132,7 +2133,7 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     /** The vertex-level diagnostics (layout, drawn sections, GPU readback): one switch, quiet by default. */
     static final boolean VERTEX_DIAGNOSTICS =
-            Boolean.getBoolean("celtium.vulkan.vertexDiagnostics");
+            DebugProps.bool("celtium.vulkan.vertexDiagnostics");
 
 
     /**
@@ -2202,14 +2203,14 @@ public void setLastFrameReachedQueue(boolean reached) {
      * The wait it falsifies is the timeline await on a timeline device and the fence wait on the fallback path
      * (R-56: the exercise moved with the wait).
      */
-    static final boolean FENCE_WAIT_FAULT = Boolean.getBoolean("celtium.vulkan.failFenceWait");
+    static final boolean FENCE_WAIT_FAULT = DebugProps.bool("celtium.vulkan.failFenceWait");
 
     /**
      * Makes the slot wait report {@code VK_ERROR_DEVICE_LOST} instead of its real result - the case of a submission
      * that was queued and then lost with the device, which the pre-submit fault cannot produce. Lab switch. The
      * wait it falsifies is the timeline await on a timeline device and the fence wait on the fallback path (R-56).
      */
-    static final boolean DEVICE_LOST_FAULT = Boolean.getBoolean("celtium.vulkan.failDeviceLost");
+    static final boolean DEVICE_LOST_FAULT = DebugProps.bool("celtium.vulkan.failDeviceLost");
 
 
     // ------------------------------------------------------------------ command resources

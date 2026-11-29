@@ -419,7 +419,7 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
      * it bought nothing and cost a third of the frame. The route stays, behind this property, for the leg that fixes
      * the projection; the default path is the one that was measured good.
      */
-    private static final boolean MOD_MATRIX_ROUTES = Boolean.getBoolean("celtium.glless.modMatrixRoutes");
+    private static final boolean MOD_MATRIX_ROUTES = DebugProps.bool("celtium.glless.modMatrixRoutes");
 
     /**
      * Emits one legacy route whose native takes only integers: the int locals pass through unchanged and the hint
@@ -596,13 +596,13 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
      */
 
     /** {@code -Dceltium.glless.census=true} makes every rewritten native count its own calls; see the emitter. */
-    private static final boolean REWRITE_CENSUS = Boolean.getBoolean("celtium.glless.census");
+    private static final boolean REWRITE_CENSUS = DebugProps.bool("celtium.glless.census");
 
     /**
      * {@code -Dceltium.glless.callerCensus=true} makes every rewritten native also record who called it;
      * see the emitter and {@code CeltiumGllessHint.noteCaller}.
      */
-    private static final boolean CALLER_CENSUS = Boolean.getBoolean("celtium.glless.callerCensus");
+    private static final boolean CALLER_CENSUS = DebugProps.bool("celtium.glless.callerCensus");
 
     /** The raw GL raster ABI is forwarded as typed arguments, with no per-call array or libffi trampoline. */
     private static boolean emitNativeRasterAdapter(MethodVisitor method, String name, String descriptor) {

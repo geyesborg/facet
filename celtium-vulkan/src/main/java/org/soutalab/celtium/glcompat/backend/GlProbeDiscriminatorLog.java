@@ -1,5 +1,7 @@
 package org.soutalab.celtium.glcompat.backend;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * Bounded diagnostic log for the glprobe residual seats (R-117, seat A): a display-list
  * scene's draw dies at the assembler's attribute gate because the buffer the compiled
@@ -30,7 +32,7 @@ public final class GlProbeDiscriminatorLog {
     static final int MAX_COMPILE_LINES = 32;
     static final int MAX_PLAYBACK_VAOS = 32;
 
-    private static volatile boolean enabled = Boolean.getBoolean("celtium.debug.glprobeDiscriminator");
+    private static volatile boolean enabled = DebugProps.bool("celtium.debug.glprobeDiscriminator");
     private static int compileLines;
     private static final java.util.Set<Integer> PLAYBACK_SEEN = new java.util.HashSet<>();
 

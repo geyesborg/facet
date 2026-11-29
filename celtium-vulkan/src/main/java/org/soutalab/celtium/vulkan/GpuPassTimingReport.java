@@ -3,6 +3,7 @@ package org.soutalab.celtium.vulkan;
 import java.util.Map;
 
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.harness.HarnessConfig;
 
 /**
@@ -27,7 +28,7 @@ public final class GpuPassTimingReport {
     private static final int EVERY_FRAME = 200;
 
     private static final boolean ENABLED =
-            Boolean.getBoolean("celtium.gpuPassTimings") || HarnessConfig.bool("gpuPassTimings", false);
+            DebugProps.bool("celtium.gpuPassTimings") || HarnessConfig.bool("gpuPassTimings", false);
 
     /** {@return whether the GPU pass report is collecting}, which is also when its extra timestamps are written. */
     public static boolean enabled() {

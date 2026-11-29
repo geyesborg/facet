@@ -11,6 +11,7 @@ import org.lwjgl.system.APIUtil;
 import org.lwjgl.system.Configuration;
 import org.lwjgl.system.FunctionProvider;
 import org.lwjgl.system.MemoryUtil;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.glcompat.DisplayListManager;
 import org.soutalab.celtium.glcompat.DirectGlDispatcher;
 import org.soutalab.celtium.glcompat.backend.DirectGlExecutor;
@@ -401,7 +402,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return line.append(']').toString();
     }
 
-    private static final boolean FN_CENSUS = Boolean.getBoolean("celtium.debug.fnCensus");
+    private static final boolean FN_CENSUS = DebugProps.bool("celtium.debug.fnCensus");
 
     private static String fnCensusSummary() {
         java.util.List<GlFn> rows = new java.util.ArrayList<>(TABLE);

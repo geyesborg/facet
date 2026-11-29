@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import org.soutalab.celtium.core.DebugProps;
 
 import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
@@ -48,7 +49,7 @@ import static org.lwjgl.vulkan.VK10.vkCreateGraphicsPipelines;
  * the off path creates pipelines exactly as before; the only cost is one static-boolean read.
  */
 final class PipelineCreateCensus {
-    static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.pipelineCreateCensus");
+    static final boolean ENABLED = DebugProps.bool("celtium.vulkan.pipelineCreateCensus");
     /** A creation at or over this duration counts towards the slow subtotal. */
     static final long SLOW_NANOS =
             Long.getLong("celtium.vulkan.pipelineCreateCensusSlowMs", 10L).longValue() * 1_000_000L;

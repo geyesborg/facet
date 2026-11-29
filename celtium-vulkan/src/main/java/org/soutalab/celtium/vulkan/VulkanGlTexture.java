@@ -1,6 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
 import org.lwjgl.PointerBuffer;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.harness.HarnessConfig;
 import org.soutalab.celtium.vulkan.hal.SlabAllocator;
 import org.lwjgl.system.MemoryStack;
@@ -127,7 +128,7 @@ public final class VulkanGlTexture {
     /** GL's row order is bottom-up and Vulkan's is top-down, so the mirror has to flip. */
     private static final boolean FLIP_ROWS = false;
     private static final boolean SAMPLER_DIAGNOSTICS =
-            Boolean.getBoolean("celtium.vulkan.textureDiagnostics");
+            DebugProps.bool("celtium.vulkan.textureDiagnostics");
     /**
      * Where the mirror-content dump writes, or {@code null} when it is off.
      * <p>
@@ -1597,7 +1598,7 @@ public final class VulkanGlTexture {
     private static long capturedUploadBytes;
     private static long capturedUploadMisses;
     /** Whether a descriptor read of a null view/sampler handle is reported; see {@link #logZeroHandle}. */
-    private static final boolean HANDLE_LOG = Boolean.getBoolean("celtium.vulkan.handleLog");
+    private static final boolean HANDLE_LOG = DebugProps.bool("celtium.vulkan.handleLog");
     private static int zeroHandleLogs;
 
     /** The GL names each capture diagnostic has already named, so a per-frame light map cannot flood the log. */
@@ -4688,7 +4689,7 @@ public final class VulkanGlTexture {
      * named the 8192x8192 atlas with levels 0..4 left in TRANSFER_DST on the first world frame, and every upload path
      * reads as balanced; the order of the recordings and submissions is the evidence that is missing.
      */
-    static final boolean LAYOUT_TRACE = Boolean.getBoolean("celtium.vulkan.layoutTrace");
+    static final boolean LAYOUT_TRACE = DebugProps.bool("celtium.vulkan.layoutTrace");
     /** Per image handle, the last 48 events of that image: a long-lived state needs its own history, not a shared ring. */
     private static final java.util.Map<Long, java.util.ArrayDeque<String>> LAYOUT_HISTORY =
             new java.util.LinkedHashMap<Long, java.util.ArrayDeque<String>>();

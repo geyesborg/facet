@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Loads the SPIR-V modules of the native Vulkan terrain renderer from the classpath.
@@ -30,7 +31,7 @@ import java.nio.ByteOrder;
  */
 public final class SpirvShaders {
 
-    private static final boolean LOG_MODULES = Boolean.getBoolean("celtium.vulkan.shaderModules");
+    private static final boolean LOG_MODULES = DebugProps.bool("celtium.vulkan.shaderModules");
     private static final java.util.Set<String> LOGGED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Classpath name of the SOLID terrain pass vertex module. */
 

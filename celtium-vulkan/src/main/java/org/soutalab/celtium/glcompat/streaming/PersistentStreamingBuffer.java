@@ -10,6 +10,7 @@ package org.soutalab.celtium.glcompat.streaming;
  */
 
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.glcompat.backend.DirectGlExecutor;
 import org.soutalab.celtium.glcompat.debug.GLSMPerfDebug.FenceSource;
 import org.lwjgl.opengl.GL15;
@@ -30,7 +31,7 @@ public final class PersistentStreamingBuffer {
     }
 
     public static PersistentStreamingBuffer createOrNull(int capacity) {
-        return createOrNull(capacity, Boolean.getBoolean("celtium.glcompat.forceOrphanStreaming"));
+        return createOrNull(capacity, DebugProps.bool("celtium.glcompat.forceOrphanStreaming"));
     }
 
     public static PersistentStreamingBuffer createOrNull(int capacity, boolean forceOrphan) {
@@ -39,7 +40,7 @@ public final class PersistentStreamingBuffer {
 
     /** Creates a streaming buffer whose fence polls are attributed to the supplied owner. */
     public static PersistentStreamingBuffer createOrNull(int capacity, FenceSource fenceSource) {
-        return createOrNull(capacity, Boolean.getBoolean("celtium.glcompat.forceOrphanStreaming"), fenceSource);
+        return createOrNull(capacity, DebugProps.bool("celtium.glcompat.forceOrphanStreaming"), fenceSource);
     }
 
     private static PersistentStreamingBuffer createOrNull(int capacity, boolean forceOrphan, FenceSource fenceSource) {

@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.List;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * R3a: one owner for the compiled model geometry - the display-list meshes, their compile generation, the lending rule
@@ -29,8 +30,7 @@ import java.util.List;
 public final class ModelGeometryCache {
 
     /** Whether the meshes are built from the captured display lists (lab switch: off leaves GL drawing them). */
-    private static final boolean MODEL_MESH_BUILD = Boolean.parseBoolean(
-            System.getProperty("celtium.vulkan.modelMeshBuild", "true"));
+    private static final boolean MODEL_MESH_BUILD = DebugProps.bool("celtium.vulkan.modelMeshBuild", true);
     /** A limit on how many quads go into one mesh, so a single quad can be drawn on its own (0 = no limit). */
     private static final int MODEL_QUAD_LIMIT = Integer.getInteger("celtium.vulkan.modelQuadLimit", 0).intValue();
 

@@ -2,6 +2,7 @@ package org.soutalab.celtium.vulkan;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Counts the display-list replays the game performs, which is the drawing this renderer cannot see.
@@ -388,7 +389,7 @@ public final class VulkanDisplayListCensus {
      * is how the 2026-11-29 photo leg ended with proof of capture and no proof of replay.
      */
     static boolean enabled() {
-        return Boolean.getBoolean("celtium.debug.displayListCensus") || PeriodicLog.enabled();
+        return DebugProps.bool("celtium.debug.displayListCensus") || PeriodicLog.enabled();
     }
 
     public static void replay(int list) {

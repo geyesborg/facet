@@ -1,5 +1,7 @@
 package org.soutalab.celtium.impl.render.entity;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * Counters for the per-chunk entity cache, and the audit that checks its one assumption.
  * <p>
@@ -19,8 +21,8 @@ package org.soutalab.celtium.impl.render.entity;
  * Render thread only, so the counters are plain longs.
  */
 public final class EntityGatherCensus {
-    private static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.entityGatherCensus");
-    private static final boolean AUDIT = Boolean.getBoolean("celtium.vulkan.entityCacheAudit");
+    private static final boolean ENABLED = DebugProps.bool("celtium.vulkan.entityGatherCensus");
+    private static final boolean AUDIT = DebugProps.bool("celtium.vulkan.entityCacheAudit");
     private static final int EVERY = Math.max(1,
             Integer.getInteger("celtium.vulkan.entityGatherCensusEvery", 200).intValue());
 

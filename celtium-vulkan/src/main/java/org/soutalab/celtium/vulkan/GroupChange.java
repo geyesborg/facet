@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * Whether the open immediate group can take the next batch: the colour, texture matrix, scissor, fog and tex-gen
  * comparisons against what the group captured, and the texture-matrix reads they share. Moved out of {@link
@@ -89,7 +91,7 @@ final class GroupChange {
         return b.fog.movedFrom(b.currentGroupFog);
     }
 
-    static final boolean FORCE_IDENTITY_TEXMAT = Boolean.getBoolean("celtium.forceIdentityTexmat");
+    static final boolean FORCE_IDENTITY_TEXMAT = DebugProps.bool("celtium.forceIdentityTexmat");
 
     /** {@return {@code out}, filled with the live texgen eye rows under unit 0's texture matrix}. */
     float[] celtium$texGenEyeRows(float[] out) {

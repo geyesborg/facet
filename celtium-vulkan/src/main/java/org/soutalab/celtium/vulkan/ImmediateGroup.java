@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * One accepted batch of immediate geometry, held from queueing through recording, submission and completion.
  * <p>
@@ -282,7 +284,7 @@ public final class ImmediateGroup {
      * {@code -Dceltium.vulkan.groupPool=true}; the constructor path is untouched, so off is byte-for-byte the old
      * behaviour.
      */
-    static final boolean POOL = Boolean.getBoolean("celtium.vulkan.groupPool");
+    static final boolean POOL = DebugProps.bool("celtium.vulkan.groupPool");
     private static final java.util.ArrayDeque<ImmediateGroup> FREELIST =
             new java.util.ArrayDeque<ImmediateGroup>();
     /** Pool cap: beyond it the garbage collector takes the extra instances, so a frame spike cannot grow it forever. */

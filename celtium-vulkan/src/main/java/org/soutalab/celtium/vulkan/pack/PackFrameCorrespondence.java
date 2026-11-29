@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The frame correspondence read Q9-6 requires for proving a pack frame reached the
@@ -28,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class PackFrameCorrespondence {
 
     static final boolean PRINT =
-            Boolean.getBoolean("celtium.vulkan.packFrameCorrespondence");
+            DebugProps.bool("celtium.vulkan.packFrameCorrespondence");
 
     private static final int PENDING_CAP = 256;
     private static final Map<Long, String> PENDING = new LinkedHashMap<>();

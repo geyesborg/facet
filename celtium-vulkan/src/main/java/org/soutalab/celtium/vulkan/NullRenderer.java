@@ -1,6 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
 import java.util.concurrent.atomic.AtomicLong;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The null-renderer measurement mode (Stage 0 of the A-to-B overhaul): with
@@ -25,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class NullRenderer {
 
     /** Whether the null-renderer mode is on for this process. */
-    public static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.nullRenderer");
+    public static final boolean ENABLED = DebugProps.bool("celtium.vulkan.nullRenderer");
 
     private static final AtomicLong TERRAIN_PASSES_DROPPED = new AtomicLong();
     private static final AtomicLong IMMEDIATE_BATCHES_DROPPED = new AtomicLong();
