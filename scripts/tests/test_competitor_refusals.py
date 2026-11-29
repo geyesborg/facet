@@ -18,7 +18,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPETITORS = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumCompetitors.java"
-LOADING_PLUGIN = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeleritasLoadingPlugin.java"
+LOADING_PLUGIN = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java"
 COMPAT_DOC = ROOT / "docs/mod-compatibility.md"
 
 PHOSPHOR_MARKER = "me/jellysquid/mods/phosphor/core/PhosphorFMLLoadingPlugin.class"

@@ -41,15 +41,15 @@ def main():
     require('the early install is distinguishable in a leg log',
             'installed early' in plugin)
 
-    config = (ROOT / 'forge122/src/main/resources/mixins.celeritas.json').read_text(encoding='utf-8')
+    config = (ROOT / 'forge122/src/main/resources/mixins.facet.json').read_text(encoding='utf-8')
     require('the config JSON no longer claims to register the Display mixin',
             'LwjglxDisplayMixin' not in config)
     require('the dead Display mixin is gone', not (ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/LwjglxDisplayMixin.java').exists())
 
     require('the window hint and the stub no longer depend on that mixin',
-            'CeltiumGllessWindowTransformer' in (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeleritasLoadingPlugin.java').read_text(encoding='utf-8'))
+            'CeltiumGllessWindowTransformer' in (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java').read_text(encoding='utf-8'))
 
-    coremod = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeleritasLoadingPlugin.java').read_text(encoding='utf-8')
+    coremod = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java').read_text(encoding='utf-8')
     require('the coremod registers the GL-less transformer',
             'CeltiumGllessWindowTransformer' in coremod and 'getASMTransformerClass' in coremod)
     transformer = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessWindowTransformer.java').read_text(encoding='utf-8')

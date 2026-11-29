@@ -27,7 +27,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 import org.soutalab.celtium.impl.render.entity.EntityGatherer;
 import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
 
@@ -388,7 +388,7 @@ public abstract class RenderGlobalMixin {
      */
     @Inject(method = {"loadRenderers", "func_72712_a"}, at = @At("RETURN"))
     private void celtium$applyLeavesQuality(CallbackInfo ci) {
-        boolean fancy = CeleritasVintage.options().quality.leavesQuality.isFancy(this.mc.gameSettings.fancyGraphics);
+        boolean fancy = FacetMod.options().quality.leavesQuality.isFancy(this.mc.gameSettings.fancyGraphics);
         Blocks.LEAVES.setGraphicsLevel(fancy);
         Blocks.LEAVES2.setGraphicsLevel(fancy);
     }

@@ -3606,7 +3606,7 @@ public final class ValidationClient {
         // switch it on before the terrain renderer is created so both encodings can be compared from one scene.
         if (enabled && HarnessConfig.bool("compactVertexFormat", false)) {
             try {
-                Class<?> mod = Class.forName("org.taumc.celeritas.CeleritasVintage");
+                Class<?> mod = Class.forName("org.soutalab.celtium.FacetMod");
                 Object options = mod.getMethod("options").invoke(null);
                 Object performance = options.getClass().getField("performance").get(options);
                 performance.getClass().getField("useCompactVertexFormat").setBoolean(performance, true);

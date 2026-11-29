@@ -28,7 +28,7 @@ def read_manifest(data):
 
 
 def rebrand_errors(jar):
-    """The mod ID stays `celeritas` for compatibility; every user-visible name must be Celtium.
+    """The mod ID is `facet` (S6-8 independence); every user-visible name must be Facet.
 
     Translation values are checked, not keys: keys such as `celeritas.options...` are API for resource packs
     and existing overrides. Upstream attribution stays in the credits, licence notices and documentation.
@@ -148,12 +148,12 @@ def verify(path):
 
         required = {
             "META-INF/MANIFEST.MF", "META-INF/LICENSE", "mcmod.info", "icon.png",
-            "META-INF/celeritas_at.cfg", "mixins.celeritas.json",
+            "META-INF/facet_at.cfg", "mixins.facet.json",
             "COPYING", "COPYING.LESSER", "README.md", "docs/upstream-README.md",
             "licenses/lwjgl-LICENSE", "org/lwjgl/vulkan/VK.class",
             "org/lwjgl/vulkan/KHRWin32Surface.class",
-            "org/taumc/celeritas/CeleritasVintage.class",
-            "org/soutalab/celtium/core/CeleritasLoadingPlugin.class",
+            "org/soutalab/celtium/FacetMod.class",
+            "org/soutalab/celtium/core/CeltiumLoadingPlugin.class",
             "org/soutalab/celtium/forge/CeltiumCommand.class",
             "org/soutalab/celtium/impl/shadow/joml/Matrix4f.class",
         }
@@ -191,13 +191,12 @@ def verify(path):
         if manifest.get("Class-Path"):
             errors.append("Manifest names external jars although the dependencies are embedded")
         expected_manifest = {
-            "FMLAT": "celeritas_at.cfg",
-            "FMLCorePlugin": "org.soutalab.celtium.core.CeleritasLoadingPlugin",
+            "FMLAT": "facet_at.cfg",
+            "FMLCorePlugin": "org.soutalab.celtium.core.CeltiumLoadingPlugin",
             "FMLCorePluginContainsFMLMod": "true",
             "ForceLoadAsMod": "true",
             "Celtium-License": "LGPL-3.0",
             "Celtium-Vulkan-Minimum": "1.3",
-            "Celtium-Upstream-Commit": "989ebf2e52ceed052ec112a569e0c1d172095756",
         }
         for key, expected in expected_manifest.items():
             if manifest.get(key) != expected:
@@ -205,19 +204,22 @@ def verify(path):
         if "Celtium-Stage" in manifest:
             errors.append("Manifest Celtium-Stage is a stale 2026-10-09 label; replaced by Celtium-License and "
                           "Celtium-Vulkan-Minimum")
+        if "Celtium-Upstream-Commit" in manifest:
+            errors.append("Manifest Celtium-Upstream-Commit is the Celeritas fixed-reference pin; "
+                          "removed at the S6-8 independence slice")
 
         metadata = json.loads(jar.read("mcmod.info"))
-        if len(metadata) != 1 or metadata[0].get("modid") != "celeritas":
-            errors.append("mcmod.info must declare exactly one mod, with ID celeritas")
+        if len(metadata) != 1 or metadata[0].get("modid") != "facet":
+            errors.append("mcmod.info must declare exactly one mod, with ID facet")
         else:
             if metadata[0].get("mcversion") != "1.12.2":
                 errors.append("Unexpected Minecraft version")
             if not metadata[0].get("version") or "${" in metadata[0]["version"]:
                 errors.append("Unexpanded mod version")
-            # The mod ID stays `celeritas` so existing integrations keep working, but every user-visible name
-            # must be Celtium. Credits and the licence notices keep the upstream attribution.
-            if metadata[0].get("name") != "Celtium":
-                errors.append(f"Mod display name must be Celtium, got {metadata[0].get('name')!r}")
+            # The mod ID is `facet` since the S6-8 independence slice, and every user-visible name
+            # must be Facet. Credits and the licence notices keep the upstream attribution.
+            if metadata[0].get("name") != "Facet":
+                errors.append(f"Mod display name must be Facet, got {metadata[0].get('name')!r}")
 
         rebrand = rebrand_errors(jar)
         errors.extend(rebrand["errors"])

@@ -1,4 +1,4 @@
-package org.taumc.celeritas;
+package org.soutalab.celtium;
 
 import net.minecraft.launchwrapper.Launch;
 import net.minecraftforge.client.ClientCommandHandler;
@@ -10,14 +10,14 @@ import net.minecraftforge.fml.common.event.FMLConstructionEvent;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.soutalab.celtium.core.CeltiumCompetitors;
 import org.soutalab.celtium.forge.CeltiumCommand;
 import org.soutalab.celtium.forge.ui.CeltiumConfig;
 import org.soutalab.celtium.forge.ui.CeltiumF3Overlay;
-import org.soutalab.celtium.core.CeltiumCompetitors;
 
-@Mod(modid = CeleritasVintage.MODID, useMetadata = true, clientSideOnly = true, acceptableRemoteVersions = "*")
-public class CeleritasVintage {
-    public static final String MODID = "celeritas";
+@Mod(modid = FacetMod.MODID, useMetadata = true, clientSideOnly = true, acceptableRemoteVersions = "*")
+public class FacetMod {
+    public static final String MODID = "facet";
     private static final Logger LOGGER = LogManager.getLogger("Celtium");
     public static String VERSION;
     private static final CeltiumConfig CONFIG = loadConfig();
@@ -40,12 +40,15 @@ public class CeleritasVintage {
 
     @EventHandler
     public void onConstruct(FMLConstructionEvent event) {
-        // The startup refusal's second seat: if another jar won the CeleritasLoadingPlugin class name, the
-        // loader skipped Celtium's coremod silently and the first seat (the plugin's injectData) never ran.
+        // The startup refusal's second seat: if another jar won the CeltiumLoadingPlugin class name, the
+        // loader skipped Facet's coremod silently and the first seat (the plugin's injectData) never ran.
         // Construction is reached regardless of the coremod, so the shadowing detection runs first - its
         // refusal lists the known competitors and the shadowing together - and the shared check follows for
-        // the case the coremod ran but a competitor is only visible now.
-        ClassLoader loader = CeleritasVintage.class.getClassLoader();
+        // the case the coremod ran but a competitor is only visible now. The seat is defense-in-depth since
+        // the plugin's S6-8 rename: the name it watches was CeleritasLoadingPlugin, which collided with a
+        // marker class in Actinium's jar; the renamed name is Facet's alone, so that collision can no
+        // longer occur and the detection remains against any future claimant of the name.
+        ClassLoader loader = FacetMod.class.getClassLoader();
         CeltiumCompetitors.checkPluginShadowing(loader);
         CeltiumCompetitors.check(loader);
         VERSION = Loader.instance().getIndexedModList().get(MODID).getVersion();

@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 HANDLER = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumMixinErrorHandler.java"
-LOADING_PLUGIN = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeleritasLoadingPlugin.java"
+LOADING_PLUGIN = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java"
 RECORDER = ROOT / "celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchErrorRecorder.java"
 
 
@@ -54,7 +54,7 @@ class RegistrationTests(unittest.TestCase):
 
     def test_registration_precedes_the_config_list(self):
         registered = self.plugin.index("registerErrorHandlerClass")
-        configs = self.plugin.index('Collections.singletonList("mixins.celeritas.json")')
+        configs = self.plugin.index('Collections.singletonList("mixins.facet.json")')
         self.assertLess(registered, configs,
                         "registration must run before the configs are handed over, "
                         "so a failure in the first config is still recorded")

@@ -1,13 +1,13 @@
 [
   {
-    "modid": "celeritas",
-    "name": "Celtium",
-    "description": "Native Vulkan renderer for Minecraft 1.12.2 / CleanroomMC, forked from Celeritas. Creates the game window with no OpenGL context, draws terrain, entities, items, particles, sky, clouds and GUI into Vulkan images, presents via a Vulkan swapchain, and serves direct-GL mods through a GL-less compatibility layer (including runtime GLSL-to-SPIR-V compilation for mod programs). Verified on AMD RX 6400 (RADV) and Intel UHD 630 (ANV) on Linux/Mesa only; NVIDIA, other GPUs, Windows and macOS are unverified. See README.md and docs/modpacks.md in the repository for requirements, verified modpacks and known limits.",
+    "modid": "facet",
+    "name": "Facet",
+    "description": "Native Vulkan renderer for Minecraft 1.12.2 / CleanroomMC. Creates the game window with no OpenGL context, draws terrain, entities, items, particles, sky, clouds and GUI into Vulkan images, presents via a Vulkan swapchain, and serves direct-GL mods through a GL-less compatibility layer (including runtime GLSL-to-SPIR-V compilation for mod programs). Verified on AMD RX 6400 (RADV) and Intel UHD 630 (ANV) on Linux/Mesa only; NVIDIA, other GPUs, Windows and macOS are unverified. See README.md and docs/modpacks.md in the repository for requirements, verified modpacks and known limits.",
     "version": "${version}",
     "mcversion": "1.12.2",
-    "url": "https://github.com/souta-lab/celtium",
+    "url": "https://github.com/souta-lab/facet",
     "updateUrl": "",
-    "authorList": ["souta-lab", "embeddedt"],
+    "authorList": ["souta-lab"],
     "credits": "Celeritas, Embeddium, Sodium, Oculus and their contributors",
     "logoFile": "icon.png",
     "screenshots": [],

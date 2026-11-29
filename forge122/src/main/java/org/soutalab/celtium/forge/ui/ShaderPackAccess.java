@@ -34,7 +34,7 @@ public final class ShaderPackAccess {
     public static synchronized CeltiumConfig config() {
         if (config == null) {
             try {
-                config = org.taumc.celeritas.CeleritasVintage.options();
+                config = org.soutalab.celtium.FacetMod.options();
             } catch (IllegalStateException notYetAvailable) {
                 config = CeltiumConfig.load();
             }
