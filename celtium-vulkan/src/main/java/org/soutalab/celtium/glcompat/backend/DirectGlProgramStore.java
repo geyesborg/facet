@@ -288,6 +288,7 @@ final class DirectGlProgramStore {
                 if (rec.sinkHandle == 0) throw new IllegalStateException("invalid converter program handle");
                 this.shell.sink().shaderOps().registerProgramAttribs(rec.sinkHandle, attribDescs(compiled));
                 this.shell.sink().shaderOps().registerProgramResources(rec.sinkHandle, compiled.samplers().size(), compiled.fragmentOutputs());
+                this.shell.sink().shaderOps().registerProgramBlocks(rec.sinkHandle, blockDescs(compiled));
             } catch (RuntimeException | LinkageError failure) {
                 compiled = DirectGlShaderCompiler.refuse(PIPELINE_FAILED, failure.toString());
             }
@@ -327,6 +328,23 @@ final class DirectGlProgramStore {
             var attribute = attributes.get(i);
             out[i] = new DirectGlVulkanSink.AttribDesc(attribute.location(),
                     vkFormatFor(attribute.type()));
+        }
+        return out;
+    }
+
+    /**
+     * The compiled program's block table in the sink's descriptor vocabulary, in table
+     * order: the translator's resolved (set, binding) seats and storage kinds, carried
+     * verbatim - the sink plans its per-program layout from exactly this table.
+     */
+    static DirectGlVulkanSink.BlockDesc[] blockDescs(
+            DirectGlShaderCompiler.CompiledProgram compiled) {
+        var blocks = compiled.blocks();
+        DirectGlVulkanSink.BlockDesc[] out = new DirectGlVulkanSink.BlockDesc[blocks.size()];
+        for (int i = 0; i < blocks.size(); i++) {
+            var block = blocks.get(i);
+            out[i] = new DirectGlVulkanSink.BlockDesc(block.name(),
+                    "buffer".equals(block.storage()), block.set(), block.binding());
         }
         return out;
     }

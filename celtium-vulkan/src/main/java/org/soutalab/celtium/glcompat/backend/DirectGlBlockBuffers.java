@@ -1,0 +1,77 @@
+package org.soutalab.celtium.glcompat.backend;
+
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink.BlockBufferDesc;
+import org.soutalab.celtium.vulkan.shader.ModGlslTranslator.BlockBinding;
+
+/**
+ * Resolves a program's named blocks to the guest buffers that feed them at one draw:
+ * for each block in the translator's table order, the GL binding point the block
+ * listens to, the buffer bound at that point, and the range it was bound with -
+ * translated into sink buffer ids for {@code ShaderOps.setProgramBlockBuffers}.
+ * <p>
+ * The binding point a uniform block listens to is, in order: the point
+ * {@code glUniformBlockBinding} last assigned the block's index (the program record's
+ * ledger), the explicit {@code layout(binding = ...)} the source declared (the
+ * translator kept it as the block's seat), or 0 - desktop GL's own precedence. A
+ * storage block has no program-side binding call wired through this executor, so its
+ * point is the declared rule alone: the explicit binding, or 0.
+ */
+final class DirectGlBlockBuffers {
+
+    private static final int GL_UNIFORM_BUFFER = 0x8A11;
+    private static final int GL_SHADER_STORAGE_BUFFER = 0x90D2;
+
+    /** The GL binding point one block listens to, by the precedence in the class doc. */
+    static int guestBindingPoint(BlockBinding block, Integer ledgerPoint) {
+        if (ledgerPoint != null) {
+            return ledgerPoint;
+        }
+        return block.explicit() ? block.binding() : 0;
+    }
+
+    /**
+     * Resolves every block of the program against the resource store's current indexed
+     * bindings. A block whose point has no buffer, or whose buffer has no bytes anywhere
+     * (the sink gate cannot materialise it), resolves to handle 0: the sink reads the
+     * block through its zero stand-in rather than dropping the draw.
+     */
+    static BlockBufferDesc[] resolve(DirectGlRecords.Program program, DirectGlResourceStore store) {
+        var blocks = program.compiled.blocks();
+        BlockBufferDesc[] out = new BlockBufferDesc[blocks.size()];
+        int uniformIndex = 0;
+        for (int i = 0; i < blocks.size(); i++) {
+            BlockBinding block = blocks.get(i);
+            boolean storage = "buffer".equals(block.storage());
+            Integer ledgerPoint = null;
+            int target;
+            if (storage) {
+                target = GL_SHADER_STORAGE_BUFFER;
+            } else {
+                target = GL_UNIFORM_BUFFER;
+                ledgerPoint = program.uniformBlockBindingPoints.get(uniformIndex);
+                uniformIndex++;
+            }
+            int point = guestBindingPoint(block, ledgerPoint);
+            long sinkBuffer = 0L;
+            long offset = 0L;
+            long size = -1L;
+            int guestBuffer = store.getIndexedBufferBinding(target, point);
+            if (guestBuffer != 0 && store.ensureBufferInSink(guestBuffer)) {
+                DirectGlRecords.Buffer rec = store.buffers.get(guestBuffer);
+                if (rec != null && rec.sinkCreated) {
+                    sinkBuffer = rec.sinkId;
+                    long[] range = store.getIndexedBufferRange(target, point);
+                    if (range != null) {
+                        offset = range[0];
+                        size = range[1];
+                    }
+                }
+            }
+            out[i] = new BlockBufferDesc(i, sinkBuffer, offset, size);
+        }
+        return out;
+    }
+
+    private DirectGlBlockBuffers() {
+    }
+}

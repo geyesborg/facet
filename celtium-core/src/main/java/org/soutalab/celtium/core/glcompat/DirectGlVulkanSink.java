@@ -120,10 +120,46 @@ public interface DirectGlVulkanSink {
 
         /** Supplies resolved sink texture names in the linked program's sampler-binding order. */
         default void setProgramSamplerTextures(long programHandle, long[] textures) {}
+
+        /**
+         * Declares a linked program's named uniform/buffer blocks, in the translator's table
+         * order: each block's Vulkan seat (set, binding) and whether it is shader storage.
+         * A program with no named blocks never receives this call (or receives an empty
+         * table) and keeps the shared pipeline layout and the cached uniform set exactly.
+         */
+        default void registerProgramBlocks(long programHandle, BlockDesc[] blocks) {}
+
+        /**
+         * Supplies the guest buffer currently bound for each of the program's blocks, in the
+         * same table order {@link #registerProgramBlocks} declared: resolved by the executor
+         * before every draw, the way sampler textures are, so a guest rebind between draws
+         * takes effect on the next draw. A {@code bufferHandle} of 0 names no buffer: the
+         * block reads through the sink's zero stand-in.
+         */
+        default void setProgramBlockBuffers(long programHandle, BlockBufferDesc[] buffers) {}
     }
 
     /** One vertex attribute of a converted program: its location and its Vulkan format. */
     record AttribDesc(int location, int vkFormat) {
+    }
+
+    /**
+     * One named uniform/buffer block of a converted program, at the seat the translator
+     * assigned it: {@code storage} distinguishes a shader storage block (GL {@code buffer})
+     * from a uniform block; {@code set} and {@code binding} are the Vulkan descriptor seat
+     * the translated shader declares.
+     */
+    record BlockDesc(String name, boolean storage, int set, int binding) {
+    }
+
+    /**
+     * One block's resolved guest buffer for a draw: {@code blockIndex} is the block's index
+     * in the table {@link ShaderOps#registerProgramBlocks} declared, {@code bufferHandle} a
+     * sink buffer id (0 = nothing bound), and {@code offsetBytes}/{@code sizeBytes} the
+     * guest's bound range within it - a {@code sizeBytes} of -1 is the whole buffer, the
+     * {@code glBindBufferBase} form.
+     */
+    record BlockBufferDesc(int blockIndex, long bufferHandle, long offsetBytes, long sizeBytes) {
     }
 
     /**
