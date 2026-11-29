@@ -8476,6 +8476,23 @@ public final class Lane2ImmediateRecorder {
         if (this.currentImmediateMesh != null) {
             closeCurrentImmediateGroup();
         }
+        // Serve before drop (G2-21, the branch form of the XA row-8 prescription). A group can reach this
+        // boundary already closed yet never drained: the screen phase's production - a fullscreen GUI's
+        // composite and its own UI - closes after the frame's last drain opportunity (the present drain
+        // included), so the drop below was its first receiver and the picture never reached the frame
+        // image. Measured on the XA fullscreen map: the map target's tiles were drawn by the raw windows,
+        // while the composite group, closed for the main target inside the screen phase, was counted by
+        // this drop at ~269 batches a frame for the whole open interval. So the queue is served first,
+        // in the frame-end form the swap-point drain uses: the window the flush opens draws the bound
+        // target's groups and leaves every other target's groups queued, so what the drain cannot draw
+        // is still dropped below, under the same per-target count as before - the drop's safety purpose
+        // (no group outlives the frame it was accepted in) is kept for exactly the remainder. The
+        // entrance stamps no cause, so it reads as other, which the E2 exemption never exempts: this
+        // drain always attempts its window.
+        if (!this.immediateWindowBusy) {
+            this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
+            flushPendingBeforeGlDraw();
+        }
         celtium$dropUnflushedTargetGroups("menu frame boundary");
         // The run the replay appends to may be in the dropped set; the replay's extend check already rejects a group
         // that is not the last live one, but dropping the reference keeps the field from pinning a recycled object.
