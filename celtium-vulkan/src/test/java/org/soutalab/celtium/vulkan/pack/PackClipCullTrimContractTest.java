@@ -464,9 +464,10 @@ class PackClipCullTrimContractTest {
                 "the unrelated array still reads its original length");
         assertEquals(1, constantValueOf(trimmed, arrayLengthId(trimmed, ID_CLIP_ARRAY)),
                 "the built-in's array was repointed at a fresh constant of the trimmed length");
-        assertEquals(shared[3] + 2, trimmed[3],
-                "the header bound grew by exactly the two inserted constants");
-        assertEquals(shared.length + 8, trimmed.length);
+        assertEquals(shared[3] + 1, trimmed[3],
+                "the header bound grew by exactly the one inserted constant "
+                        + "(cull is declared 1 and cannot shrink below the floor)");
+        assertEquals(shared.length + 4, trimmed.length);
     }
 
     private static int arrayLengthId(int[] words, int arrayTypeId) {
