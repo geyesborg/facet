@@ -68,7 +68,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
      * (CleanMix prepares companion mixins with {@code ignorePlugin = true}), so this method is never consulted
      * for celtium's own mixins - the group gate therefore lives in {@code getMixins()} itself, which is the
      * only place a companion mixin can be refused before it is registered. What this {@code false} does decide
-     * is the fate of the two entries in {@code mixins.celeritas.json}'s {@code client} list
+     * is the fate of the two entries in {@code mixins.facet.json}'s {@code client} list
      * ({@code core.SplashProgressMixin} and {@code core.GLAllocationMixin}): the JSON arrays are prepared with
      * the plugin consulted, so both are refused here, and because the JSON pass runs first and claims their
      * names in the global mixin list, the companion pass then skips them as duplicates. The two are shadowed,
@@ -114,7 +114,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
 
         if (rootPaths.isEmpty()) {
             try {
-                URI uri = Objects.requireNonNull(CeleritasVintageMixinPlugin.class.getResource("/mixins.celeritas.json")).toURI();
+                URI uri = Objects.requireNonNull(CeleritasVintageMixinPlugin.class.getResource("/mixins.facet.json")).toURI();
                 FileSystem fs;
                 try {
                     fs = FileSystems.getFileSystem(uri);
@@ -143,7 +143,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
         if (possibleMixinClasses.size() == 0) {
             throw new IllegalStateException("Found no mixin classes, something went very wrong");
         }
-        // core.LwjglxDisplayMixin used to be excluded here because it was declared in mixins.celeritas.json's
+        // core.LwjglxDisplayMixin used to be excluded here because it was declared in mixins.facet.json's
         // `client` list instead. Measured 2026-10-15 (gpu-verifier, cohort + the fixed jar): the JSON entry
         // registers nothing - the list is parsed in the same deferred prepareConfigs pass as this one, which the
         // measured leg puts at 9.837 s, after Display is defined at 8.975 s - so with the exclusion in place the

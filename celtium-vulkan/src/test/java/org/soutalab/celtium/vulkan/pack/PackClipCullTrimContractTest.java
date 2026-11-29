@@ -29,8 +29,14 @@ import static org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
  * generation gate refuses them, and the packs end FAILED without ever
  * presenting. The trim is what lets a declaration that merely overstates
  * its use through; a declaration whose use cannot be bounded - a dynamic
- * index, a whole-block or whole-array copy, a full-range use - is left
- * exactly as compiled and the gate keeps refusing it.
+ * index, a whole-block or whole-array copy - is left exactly as compiled
+ * and the gate keeps refusing it. A full-range use cannot shrink either,
+ * but it can still pass when the other built-in's declaration is removed
+ * outright: a built-in the proof shows is never accessed at all, declared
+ * in the struct-member form at the struct's tail, is eliminated rather
+ * than floored at 1 - which is what the yardstick packs' shadow programs
+ * need, since their clip use is genuinely 8 and only glslang's placeholder
+ * cull member takes the combined declaration to 9.
  */
 class PackClipCullTrimContractTest {
 
@@ -57,6 +63,8 @@ class PackClipCullTrimContractTest {
     private static final int OP_FUNCTION_END = 56;
     private static final int OP_CAPABILITY = 17;
     private static final int OP_MEMORY_MODEL = 14;
+    private static final int OP_UNDEF = 1;
+    private static final int OP_COMPOSITE_EXTRACT = 81;
     private static final int OP_DECORATE = 71;
     private static final int OP_MEMBER_DECORATE = 72;
 
@@ -248,7 +256,7 @@ class PackClipCullTrimContractTest {
     // The proof: what may shrink, and to what.
 
     @Test
-    void aDeclarationNobodyAccessesTrimsToOneAndPassesTheGate() {
+    void aDeclarationNobodyAccessesIsEliminatedAndPassesTheGate() {
         int[] words = accessModule(8, 1, asm -> {
         });
         SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(words);
@@ -258,14 +266,17 @@ class PackClipCullTrimContractTest {
         assertEquals(0, shape.cullNeeded());
         assertTrue(shape.clipProvable());
         assertTrue(shape.cullProvable());
+        assertTrue(shape.clipEliminable(),
+                "a member-form declaration nobody accesses may be removed outright");
+        assertTrue(shape.cullEliminable());
         assertGateRejects(words);
 
         int[] trimmed = SpirvClipCullTrim.trimModule(words, 8, 8, 8);
         assertNotSame(words, trimmed);
         SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(trimmed);
-        assertEquals(1, usage.clipDistances(),
-                "the gate's own reflection reads the trimmed clip size");
-        assertEquals(1, usage.cullDistances());
+        assertEquals(0, usage.clipDistances(),
+                "the gate's own reflection reads no clip declaration after elimination");
+        assertEquals(0, usage.cullDistances());
         assertGateAccepts(trimmed);
     }
 
@@ -280,7 +291,8 @@ class PackClipCullTrimContractTest {
         int[] trimmed = SpirvClipCullTrim.trimModule(words, 8, 8, 8);
         SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(trimmed);
         assertEquals(7, usage.clipDistances());
-        assertEquals(1, usage.cullDistances());
+        assertEquals(0, usage.cullDistances(),
+                "the never-accessed cull member is eliminated, not floored at 1");
         assertGateAccepts(trimmed);
     }
 
@@ -377,7 +389,14 @@ class PackClipCullTrimContractTest {
         });
         SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(words);
         assertTrue(!shape.clipProvable(), "a dynamic index is exactly what the proof cannot bound");
-        assertSame(words, SpirvClipCullTrim.trimModule(words, 8, 8, 8));
+        // The refusal is per built-in: clip's declaration is left exactly as
+        // compiled, while the cull member - proven never accessed on its own
+        // proof - is still eliminated. What the gate refuses is a declaration
+        // past the limits, and 8 + 0 is not past them.
+        int[] trimmed = SpirvClipCullTrim.trimModule(words, 8, 8, 8);
+        SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(trimmed);
+        assertEquals(8, usage.clipDistances(), "the unproven clip declaration is never rewritten");
+        assertEquals(0, usage.cullDistances());
         assertGateRejects(words);
     }
 
@@ -395,18 +414,123 @@ class PackClipCullTrimContractTest {
             asm.op(OP_LOAD, ID_CLIP_ARRAY, 63, 100);
         });
         assertTrue(!SpirvClipCullTrim.analyze(words).clipProvable());
-        assertSame(words, SpirvClipCullTrim.trimModule(words, 8, 8, 8));
+        // Clip stays exactly as declared; the untouched cull member is
+        // eliminated on its own proof, as in the dynamic-index case.
+        int[] trimmed = SpirvClipCullTrim.trimModule(words, 8, 8, 8);
+        assertEquals(8, SpirvReflection.clipCullUsage(trimmed).clipDistances());
+        assertEquals(0, SpirvReflection.clipCullUsage(trimmed).cullDistances());
     }
 
     @Test
-    void aFullRangeUseCannotBeTrimmedIntoTheLimit() {
-        // Every clip element is written and cull is declared: the proven
-        // sizes are the declared ones, 8 + 1 still exceeds the combined
-        // limit, and the module is left for the gate to refuse.
+    void aFullRangeClipUseFitsOnceTheUnusedCullMemberIsEliminated() {
+        // The yardstick packs' shape (PACK-CONFIRM5-LEG-VERDICTS-2026-11-29):
+        // every clip element is written - the injection writes all 8 planes
+        // with literal indices - and the cull member is glslang's placeholder,
+        // declared but never accessed. Clip's proven size is its declared
+        // size and cannot shrink; the module fits the combined limit only
+        // because the cull declaration is removed outright.
         int[] words = accessModule(8, 1, clipStores(7));
         SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(words);
         assertEquals(8, shape.clipNeeded());
         assertTrue(shape.clipProvable());
+        assertTrue(!shape.clipEliminable(), "a fully used declaration is never removed");
+        assertTrue(shape.cullEliminable());
+        assertGateRejects(words);
+
+        int[] trimmed = SpirvClipCullTrim.trimModule(words, 8, 8, 8);
+        assertNotSame(words, trimmed);
+        SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(trimmed);
+        assertEquals(8, usage.clipDistances(), "the clip declaration is untouched");
+        assertEquals(0, usage.cullDistances());
+        assertGateAccepts(trimmed);
+    }
+
+    @Test
+    void anAccessedCullDistanceIsNotEliminated() {
+        // One constant store to gl_CullDistance[0]: the member is used, so
+        // its declaration is real and the combined 8 + 1 stays over the
+        // limit - the module is left for the gate to refuse.
+        int[] words = accessModule(8, 1, asm -> {
+            clipStores(7).accept(asm);
+            asm.op(OP_ACCESS_CHAIN, ID_PTR_FLOAT, 108,
+                    ID_VAR_BLOCK, ID_MEMBER_CULL, ID_INDEX_0);
+            asm.op(OP_STORE, 108, ID_HALF);
+        });
+        SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(words);
+        assertEquals(1, shape.cullNeeded());
+        assertTrue(!shape.cullEliminable(), "an accessed member is never removed");
+        assertSame(words, SpirvClipCullTrim.trimModule(words, 8, 8, 8));
+        assertGateRejects(words);
+    }
+
+    @Test
+    void aCullMemberThatIsNotTheStructTailIsNotEliminated() {
+        // The same declarations with the member order swapped (cull at
+        // index 1, clip at index 2): removing cull would renumber the clip
+        // member, so elimination is refused even though cull is never
+        // accessed, and the module stays over the limit.
+        Asm asm = new Asm();
+        asm.op(OP_CAPABILITY, CAPABILITY_SHADER);
+        asm.op(OP_CAPABILITY, CAPABILITY_CLIP_DISTANCE);
+        asm.op(OP_CAPABILITY, CAPABILITY_CULL_DISTANCE);
+        asm.op(OP_MEMORY_MODEL, 0, 1);
+        asm.entryPoint(0, 4, ID_VAR_BLOCK, ID_VAR_INPUT);
+        asm.op(OP_DECORATE, ID_STRUCT, DECORATION_BLOCK);
+        asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 1, DECORATION_BUILT_IN, BUILT_IN_CULL_DISTANCE);
+        asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 2, DECORATION_BUILT_IN, BUILT_IN_CLIP_DISTANCE);
+        asm.op(OP_TYPE_FLOAT, ID_FLOAT, 32);
+        asm.op(OP_TYPE_INT, ID_INT, 32, 0);
+        asm.op(OP_TYPE_VOID, ID_VOID);
+        asm.op(OP_TYPE_FUNCTION, ID_FUNCTION_TYPE, ID_VOID);
+        asm.op(OP_CONSTANT, ID_INT, ID_CLIP_LENGTH, 8);
+        asm.op(OP_CONSTANT, ID_INT, ID_CULL_LENGTH, 1);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CLIP, 2);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CULL, 1);
+        asm.op(OP_CONSTANT, ID_FLOAT, ID_HALF, 0x3F000000);
+        for (int k = 0; k < 8; k++) {
+            asm.op(OP_CONSTANT, ID_INT, ID_INDEX_0 + k, k);
+        }
+        asm.op(OP_TYPE_VECTOR, ID_VEC4, ID_FLOAT, 4);
+        asm.op(OP_TYPE_ARRAY, ID_CLIP_ARRAY, ID_FLOAT, ID_CLIP_LENGTH);
+        asm.op(OP_TYPE_ARRAY, ID_CULL_ARRAY, ID_FLOAT, ID_CULL_LENGTH);
+        asm.op(OP_TYPE_STRUCT, ID_STRUCT, ID_VEC4, ID_CULL_ARRAY, ID_CLIP_ARRAY);
+        asm.op(OP_TYPE_POINTER, ID_PTR_STRUCT, STORAGE_OUTPUT, ID_STRUCT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_FLOAT, STORAGE_OUTPUT, ID_FLOAT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_INPUT_INT, STORAGE_INPUT, ID_INT);
+        asm.op(OP_VARIABLE, ID_PTR_STRUCT, ID_VAR_BLOCK, STORAGE_OUTPUT);
+        asm.op(OP_VARIABLE, ID_PTR_INPUT_INT, ID_VAR_INPUT, STORAGE_INPUT);
+        asm.op(OP_FUNCTION, ID_VOID, 4, 0, ID_FUNCTION_TYPE);
+        asm.op(OP_LABEL, 60);
+        clipStores(7).accept(asm);
+        asm.op(OP_RETURN);
+        asm.op(OP_FUNCTION_END);
+        int[] words = asm.build();
+
+        SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(words);
+        assertEquals(8, shape.clipNeeded());
+        assertEquals(0, shape.cullNeeded());
+        assertTrue(!shape.cullEliminable(),
+                "a member that is not the struct's tail cannot be removed");
+        assertSame(words, SpirvClipCullTrim.trimModule(words, 8, 8, 8));
+        assertGateRejects(words);
+    }
+
+    @Test
+    void aWholeMemberExtractBlocksElimination() {
+        // An extract that takes the cull member out of a block value as a
+        // whole array records no element index - the needed size stays 0 -
+        // but its literal member index would dangle past the end of the
+        // shortened struct, so the member stays declared.
+        int[] words = accessModule(8, 1, asm -> {
+            clipStores(7).accept(asm);
+            asm.op(OP_UNDEF, ID_STRUCT, 70);
+            asm.op(OP_COMPOSITE_EXTRACT, ID_CULL_ARRAY, 71, 70, 2);
+        });
+        SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(words);
+        assertEquals(0, shape.cullNeeded());
+        assertTrue(shape.cullProvable());
+        assertTrue(!shape.cullEliminable(),
+                "a member spoken for as a whole value is never removed");
         assertSame(words, SpirvClipCullTrim.trimModule(words, 8, 8, 8));
         assertGateRejects(words);
     }
@@ -436,38 +560,57 @@ class PackClipCullTrimContractTest {
         // constant (SPIR-V types are unique, so equal arrays share the
         // constant): trimming must repoint the built-in's array at a fresh
         // constant and leave the shared one - and the other array - intact.
+        // The cull member is eliminated in the same pass; elimination
+        // creates no ids, so the bound still grows by exactly the one
+        // constant the shrink inserts.
         Asm asm = new Asm();
         asm.op(OP_CAPABILITY, CAPABILITY_SHADER);
         asm.op(OP_CAPABILITY, CAPABILITY_CLIP_DISTANCE);
         asm.op(OP_CAPABILITY, CAPABILITY_CULL_DISTANCE);
         asm.op(OP_MEMORY_MODEL, 0, 1);
-        asm.entryPoint(0, 4, ID_VAR_BLOCK);
+        asm.entryPoint(0, 4, ID_VAR_BLOCK, ID_VAR_INPUT);
         asm.op(OP_DECORATE, ID_STRUCT, DECORATION_BLOCK);
         asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 1, DECORATION_BUILT_IN, BUILT_IN_CLIP_DISTANCE);
         asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 2, DECORATION_BUILT_IN, BUILT_IN_CULL_DISTANCE);
         asm.op(OP_TYPE_FLOAT, ID_FLOAT, 32);
         asm.op(OP_TYPE_INT, ID_INT, 32, 0);
+        asm.op(OP_TYPE_VOID, ID_VOID);
+        asm.op(OP_TYPE_FUNCTION, ID_FUNCTION_TYPE, ID_VOID);
         asm.op(OP_CONSTANT, ID_INT, ID_CLIP_LENGTH, 8);
         asm.op(OP_CONSTANT, ID_INT, ID_CULL_LENGTH, 1);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CLIP, 1);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CULL, 2);
+        asm.op(OP_CONSTANT, ID_FLOAT, ID_HALF, 0x3F000000);
+        for (int k = 0; k < 8; k++) {
+            asm.op(OP_CONSTANT, ID_INT, ID_INDEX_0 + k, k);
+        }
         asm.op(OP_TYPE_VECTOR, ID_VEC4, ID_FLOAT, 4);
         asm.op(OP_TYPE_ARRAY, ID_CLIP_ARRAY, ID_FLOAT, ID_CLIP_LENGTH);
         asm.op(OP_TYPE_ARRAY, ID_CULL_ARRAY, ID_FLOAT, ID_CULL_LENGTH);
         asm.op(OP_TYPE_ARRAY, 43, ID_FLOAT, ID_CLIP_LENGTH); // the unrelated array
         asm.op(OP_TYPE_STRUCT, ID_STRUCT, ID_VEC4, ID_CLIP_ARRAY, ID_CULL_ARRAY);
         asm.op(OP_TYPE_POINTER, ID_PTR_STRUCT, STORAGE_OUTPUT, ID_STRUCT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_FLOAT, STORAGE_OUTPUT, ID_FLOAT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_INPUT_INT, STORAGE_INPUT, ID_INT);
         asm.op(OP_VARIABLE, ID_PTR_STRUCT, ID_VAR_BLOCK, STORAGE_OUTPUT);
+        asm.op(OP_VARIABLE, ID_PTR_INPUT_INT, ID_VAR_INPUT, STORAGE_INPUT);
+        asm.op(OP_FUNCTION, ID_VOID, 4, 0, ID_FUNCTION_TYPE);
+        asm.op(OP_LABEL, 60);
+        clipStores(6).accept(asm);
+        asm.op(OP_RETURN);
+        asm.op(OP_FUNCTION_END);
         int[] shared = asm.build();
 
         int[] trimmed = SpirvClipCullTrim.trimModule(shared, 8, 8, 8);
         assertNotSame(shared, trimmed);
         assertEquals(8, constantValueOf(trimmed, arrayLengthId(trimmed, 43)),
                 "the unrelated array still reads its original length");
-        assertEquals(1, constantValueOf(trimmed, arrayLengthId(trimmed, ID_CLIP_ARRAY)),
+        assertEquals(7, constantValueOf(trimmed, arrayLengthId(trimmed, ID_CLIP_ARRAY)),
                 "the built-in's array was repointed at a fresh constant of the trimmed length");
         assertEquals(shared[3] + 1, trimmed[3],
                 "the header bound grew by exactly the one inserted constant "
-                        + "(cull is declared 1 and cannot shrink below the floor)");
-        assertEquals(shared.length + 4, trimmed.length);
+                        + "(the cull elimination beside it creates no ids)");
+        assertEquals(0, SpirvReflection.clipCullUsage(trimmed).cullDistances());
     }
 
     private static int arrayLengthId(int[] words, int arrayTypeId) {
@@ -560,6 +703,79 @@ class PackClipCullTrimContractTest {
         asm.op(OP_RETURN);
         asm.op(OP_FUNCTION_END);
         int[] fragment = asm.build();
+
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, fragment, null);
+        assertSame(bundle, SpirvClipCullTrim.trim(bundle, 8, 8, 8));
+    }
+
+    @Test
+    void theBundleEliminatesTheUnusedCullMemberInEveryStage() {
+        int[] vertex = accessModule(8, 1, clipStores(7));
+        int[] geometry = accessModule(8, 1, clipStores(5));
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), geometry);
+        SpirvModuleBundle trimmed = SpirvClipCullTrim.trim(bundle, 8, 8, 8);
+        assertNotSame(bundle, trimmed);
+        assertEquals(8, SpirvReflection.clipCullUsage(trimmed.vertexWords()).clipDistances(),
+                "the bundle clip target is the largest proven need, so clip does not shrink");
+        assertEquals(0, SpirvReflection.clipCullUsage(trimmed.vertexWords()).cullDistances());
+        assertEquals(8, SpirvReflection.clipCullUsage(trimmed.geometryWords()).clipDistances());
+        assertEquals(0, SpirvReflection.clipCullUsage(trimmed.geometryWords()).cullDistances());
+        assertDoesNotThrow(() -> PackPipelineFactory.validateClipCullUsage(
+                new PackPipelineFactory.GraphicsRequest(
+                        "shadow@2048x2048/1/126", trimmed.vertexWords(), new int[0],
+                        trimmed.geometryWords(), 0L, List.of(), 0, null,
+                        true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
+                true, true, 8, 8, 8));
+    }
+
+    @Test
+    void aStandaloneCullDeclarationInTheFragmentBlocksBundleElimination() {
+        // Elimination is a bundle-wide decision: the vertex stage's cull
+        // member is removable on its own, but the fragment stage declares
+        // cull in the standalone variable form, which elimination never
+        // takes - so the built-in stays declared in every stage and the
+        // combined 8 + 1 keeps failing the gate.
+        int[] vertex = accessModule(8, 1, clipStores(7));
+        assertTrue(SpirvClipCullTrim.analyze(vertex).cullEliminable());
+
+        Asm asm = new Asm();
+        asm.op(OP_CAPABILITY, CAPABILITY_SHADER);
+        asm.op(OP_CAPABILITY, CAPABILITY_CLIP_DISTANCE);
+        asm.op(OP_CAPABILITY, CAPABILITY_CULL_DISTANCE);
+        asm.op(OP_MEMORY_MODEL, 0, 1);
+        asm.entryPoint(4, 4, ID_VAR_BLOCK, 11); // Fragment
+        asm.op(OP_DECORATE, ID_VAR_BLOCK, DECORATION_BUILT_IN, BUILT_IN_CLIP_DISTANCE);
+        asm.op(OP_DECORATE, 11, DECORATION_BUILT_IN, BUILT_IN_CULL_DISTANCE);
+        asm.op(OP_TYPE_FLOAT, ID_FLOAT, 32);
+        asm.op(OP_TYPE_INT, ID_INT, 32, 0);
+        asm.op(OP_TYPE_VOID, ID_VOID);
+        asm.op(OP_TYPE_FUNCTION, ID_FUNCTION_TYPE, ID_VOID);
+        asm.op(OP_CONSTANT, ID_INT, ID_CLIP_LENGTH, 8);
+        asm.op(OP_CONSTANT, ID_INT, ID_CULL_LENGTH, 1);
+        asm.op(OP_CONSTANT, ID_FLOAT, ID_HALF, 0x3F000000);
+        for (int k = 0; k < 8; k++) {
+            asm.op(OP_CONSTANT, ID_INT, ID_INDEX_0 + k, k);
+        }
+        asm.op(OP_TYPE_ARRAY, ID_CLIP_ARRAY, ID_FLOAT, ID_CLIP_LENGTH);
+        asm.op(OP_TYPE_ARRAY, ID_CULL_ARRAY, ID_FLOAT, ID_CULL_LENGTH);
+        asm.op(OP_TYPE_POINTER, ID_PTR_STRUCT, STORAGE_INPUT, ID_CLIP_ARRAY);
+        asm.op(OP_TYPE_POINTER, ID_PTR_ARRAY, STORAGE_INPUT, ID_CULL_ARRAY);
+        asm.op(OP_TYPE_POINTER, ID_PTR_FLOAT, STORAGE_INPUT, ID_FLOAT);
+        asm.op(OP_VARIABLE, ID_PTR_STRUCT, ID_VAR_BLOCK, STORAGE_INPUT);
+        asm.op(OP_VARIABLE, ID_PTR_ARRAY, 11, STORAGE_INPUT);
+        asm.op(OP_FUNCTION, ID_VOID, 4, 0, ID_FUNCTION_TYPE);
+        asm.op(OP_LABEL, 60);
+        for (int k = 0; k < 8; k++) {
+            asm.op(OP_ACCESS_CHAIN, ID_PTR_FLOAT, 100 + k, ID_VAR_BLOCK, ID_INDEX_0 + k);
+            asm.op(OP_LOAD, ID_FLOAT, 110 + k, 100 + k);
+        }
+        asm.op(OP_RETURN);
+        asm.op(OP_FUNCTION_END);
+        int[] fragment = asm.build();
+        SpirvClipCullTrim.ModuleShape fragmentShape = SpirvClipCullTrim.analyze(fragment);
+        assertEquals(8, fragmentShape.clipNeeded());
+        assertTrue(!fragmentShape.cullEliminable(),
+                "the standalone variable form is never eliminated");
 
         SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, fragment, null);
         assertSame(bundle, SpirvClipCullTrim.trim(bundle, 8, 8, 8));

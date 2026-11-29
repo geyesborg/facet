@@ -242,7 +242,7 @@ tasks.register<ShadowJar>("shadowRemapJar") {
 }
 
 tasks.named<JSTTransformerTask>("applyJST") {
-    accessTransformerFiles.from("src/main/resources/META-INF/celeritas_at.cfg")
+    accessTransformerFiles.from("src/main/resources/META-INF/facet_at.cfg")
 }
 
 tasks.named<Jar>("jar") {
@@ -268,15 +268,14 @@ tasks.named<Jar>("jar") {
         into("licenses")
     }
     manifest {
-        attributes["FMLAT"] = "celeritas_at.cfg"
-        attributes["FMLCorePlugin"] = "org.soutalab.celtium.core.CeleritasLoadingPlugin"
+        attributes["FMLAT"] = "facet_at.cfg"
+        attributes["FMLCorePlugin"] = "org.soutalab.celtium.core.CeltiumLoadingPlugin"
         attributes["FMLCorePluginContainsFMLMod"] = "true"
         attributes["ForceLoadAsMod"] = "true"
         // Replaces the stale `Celtium-Stage: backend-boundary` (a 2026-10-09 label). These two are true today
         // and each is enforced by code named in docs/history/scope-and-limits.md section 0.
         attributes["Celtium-License"] = "LGPL-3.0"
         attributes["Celtium-Vulkan-Minimum"] = "1.3"
-        attributes["Celtium-Upstream-Commit"] = "989ebf2e52ceed052ec112a569e0c1d172095756"
     }
 }
 

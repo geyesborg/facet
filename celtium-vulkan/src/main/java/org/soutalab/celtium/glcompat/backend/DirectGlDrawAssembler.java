@@ -819,6 +819,12 @@ final class DirectGlDrawAssembler {
         int[] out = new int[count];
         if (clientIndices != null) {
             ByteBuffer view = clientIndices.duplicate();
+            // duplicate() resets the byte order to BIG_ENDIAN on current JDKs (the same
+            // quirk DirectGlResourceStore.mapBuffer guards against); the typed reads
+            // below must run in the source buffer's order or every multi-byte index
+            // lands byte-swapped - a native-order {0,1,3,1,2,3} reads back as
+            // {0,0x1000000,0x3000000,...} and the span explodes (glprobe seat B).
+            view.order(clientIndices.order());
             for (int i = 0; i < count; i++) {
                 if (type == GL_UNSIGNED_INT) {
                     if (view.remaining() < 4) {
@@ -844,6 +850,10 @@ final class DirectGlDrawAssembler {
             return null;
         }
         ByteBuffer shadow = element.shadow.duplicate();
+        // Same duplicate() order reset as the client path above: the shadow's bytes
+        // are native-order index data, so restore the shadow's order before the
+        // typed reads or the span is computed from byte-swapped values.
+        shadow.order(element.shadow.order());
         for (int i = 0; i < count; i++) {
             long at = offset + (long) i * typeSize(type);
             if (at + typeSize(type) > shadow.capacity()) {

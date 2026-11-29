@@ -10,7 +10,7 @@ import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
 /**
  * Records a failed celtium mixin into the patch ledger (item 356-C), so the next launch skips the failing
  * group by name instead of dying the same way at the same class. Registered from
- * {@link CeleritasLoadingPlugin#getMixinConfigs()}, before any config is prepared, so a failure while the
+ * {@link CeltiumLoadingPlugin#getMixinConfigs()}, before any config is prepared, so a failure while the
  * very first config is prepared is still caught.
  * <p>
  * This handler is <b>record-only</b>. Both entry points return the {@code ErrorAction} they were handed,

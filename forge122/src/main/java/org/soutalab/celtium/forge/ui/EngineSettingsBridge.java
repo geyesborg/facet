@@ -18,7 +18,7 @@ import org.soutalab.celtium.vulkan.hal.RecordsRing;
  * Vulkan module and the terrain driver, so each consumer exposes a static request seat
  * and this bridge is the only caller that translates config into those requests.
  *
- * <p>Called in full at config load (from {@code CeleritasVintage}'s class init, before
+ * <p>Called in full at config load (from {@code FacetMod}'s class init, before
  * any backend exists) and per setting from the video settings pages when a value is
  * applied, so a value the player sets is the value the engine holds from then on.
  */

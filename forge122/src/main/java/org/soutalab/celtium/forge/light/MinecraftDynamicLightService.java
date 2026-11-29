@@ -42,7 +42,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
 
     /**
      * Optional system-property override for A/B fixture legs ({@code -Dceltium.dynamicLights=true|false}).
-     * When unset, defers to {@code CeleritasVintage.options().lighting.enableDynamicLights} (default ON).
+     * When unset, defers to {@code FacetMod.options().lighting.enableDynamicLights} (default ON).
      */
     private static final String SYSTEM_OVERRIDE = System.getProperty("celtium.dynamicLights");
 
@@ -50,7 +50,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
         if (SYSTEM_OVERRIDE != null) {
             return Boolean.parseBoolean(SYSTEM_OVERRIDE);
         }
-        return org.taumc.celeritas.CeleritasVintage.options().lighting.enableDynamicLights;
+        return org.soutalab.celtium.FacetMod.options().lighting.enableDynamicLights;
     }
 
     private final DynamicLightAccumulator accumulator = new DynamicLightAccumulator();

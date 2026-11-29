@@ -3,7 +3,7 @@ package org.soutalab.celtium.core.state;
 /**
  * The installed {@link RecordedListProbe} (E5 seat C, Neon E4 ruling 2026-11-28).
  * <p>
- * The composition root - today {@code CeleritasLoadingPlugin}, which installs the capture layer
+ * The composition root - today {@code CeltiumLoadingPlugin}, which installs the capture layer
  * itself - installs the query over the capture layer's recorded-list store at startup. Until
  * then {@link #current()} answers {@link RecordedListProbe#NONE}, which is also the correct
  * answer in unit tests and in any embedding without a capture layer: no list is recorded and

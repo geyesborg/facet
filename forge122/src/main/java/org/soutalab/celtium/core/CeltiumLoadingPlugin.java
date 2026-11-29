@@ -8,9 +8,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-@IFMLLoadingPlugin.Name("Celeritas")
+@IFMLLoadingPlugin.Name("Facet")
 @IFMLLoadingPlugin.MCVersion("1.12.2")
-public class CeleritasLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader {
+public class CeltiumLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader {
     /**
      * The GL-less window hint is set from a transformer rather than only from a mixin, because a mixin can lose a
      * race it cannot see: measured 2026-10-15, RandomPatches' tweak defines {@code org.lwjgl.opengl.Display} at
@@ -81,7 +81,7 @@ public class CeleritasLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoa
     @Override
     public void injectData(Map<String, Object> map) {
         Object loader = map.get("classLoader");
-        CeltiumCompetitors.check(loader instanceof ClassLoader cl ? cl : CeleritasLoadingPlugin.class.getClassLoader());
+        CeltiumCompetitors.check(loader instanceof ClassLoader cl ? cl : CeltiumLoadingPlugin.class.getClassLoader());
     }
 
     @Override
@@ -103,6 +103,6 @@ public class CeleritasLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoa
                     "Failed to register the celtium mixin error handler; patch failures will not be recorded: {}",
                     error.toString());
         }
-        return Collections.singletonList("mixins.celeritas.json");
+        return Collections.singletonList("mixins.facet.json");
     }
 }

@@ -17,7 +17,7 @@ import org.soutalab.celtium.forge.ui.OptionEntry.SliderOption;
 import org.soutalab.celtium.forge.ui.OptionEntry.ToggleOption;
 import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
 import org.soutalab.celtium.vulkan.pack.ShaderPackRuntime;
-import org.taumc.celeritas.CeleritasVintage;
+import org.soutalab.celtium.FacetMod;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -102,7 +102,7 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
 
     public CeltiumVideoSettingsScreen(GuiScreen prevScreen) {
         this.prevScreen = prevScreen;
-        this.celtiumOpts = CeleritasVintage.options();
+        this.celtiumOpts = FacetMod.options();
         this.vanillaOpts = new MinecraftOptionsStorage();
         this.pages = CeltiumVideoSettingsPages.createPages(this.celtiumOpts, this.vanillaOpts);
     }
@@ -599,7 +599,7 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
 
         // The sidebar's foot, in its reserved band: what this build is, and what renders it.
         int footY = sidebarFooterTop(top, panelH);
-        String version = CeleritasVintage.VERSION;
+        String version = FacetMod.VERSION;
         this.fontRenderer.drawStringWithShadow("Facet " + (version == null ? "" : version),
                 left + 10, footY, TEXT_MUTED);
         this.fontRenderer.drawStringWithShadow(I18n.format("celtium.options.sidebar.backend"),

@@ -9,7 +9,7 @@ item 4 addendum for ``org.taumc:glsl-transformation-lib``):
 2. Banned identifiers occur 0 times in sources and build files.
 3. The shipped jar's entries and class constant pools reference no banned
    package (the refusal string constants of ``CeltiumCompetitors`` excepted).
-4. The shipped jar's ``mcmod.info`` / MANIFEST carry the celtium identity.
+4. The shipped jar's ``mcmod.info`` / MANIFEST carry the facet identity.
 5. The provenance ledger of every production ``.java`` / ``.kt`` file consists
    only of the approved origins, with 0 GPL-3.0 contamination and 0 files of
    Celeritas / Embeddium / Sodium / Bitraster provenance.
@@ -327,7 +327,7 @@ def check3_jar_references(jars):
 
 EXPECTED_MANIFEST = {
     "FMLCorePlugin": "org.soutalab.celtium.core.CeltiumLoadingPlugin",
-    "FMLAT": "celtium_at.cfg",
+    "FMLAT": "facet_at.cfg",
     "Celtium-Vulkan-Minimum": "1.3",
     "Celtium-License": "LGPL-3.0",
 }
@@ -372,8 +372,8 @@ def check4_jar_metadata(jars):
             except (ValueError, UnicodeDecodeError) as exc:
                 failures.append(f"{jar.name}: mcmod.info unparsable ({exc})")
                 modids = []
-            if "celtium" not in modids:
-                failures.append(f"{jar.name}: mcmod.info modid is not \"celtium\" (found: {modids})")
+            if "facet" not in modids:
+                failures.append(f"{jar.name}: mcmod.info modid is not \"facet\" (found: {modids})")
             if "celeritas" in modids:
                 failures.append(f"{jar.name}: mcmod.info still carries modid \"celeritas\"")
         if "META-INF/MANIFEST.MF" not in names:
@@ -462,7 +462,7 @@ def run_checks(root, jar_arg=None):
         ("Check 1: banned paths absent", check1_banned_paths(root, files), []),
         ("Check 2: banned identifiers at zero", c2_failures, c2_notes),
         ("Check 3: shipped jar references no banned package", check3_jar_references(jars), []),
-        ("Check 4: jar metadata carries the celtium identity", check4_jar_metadata(jars), []),
+        ("Check 4: jar metadata carries the facet identity", check4_jar_metadata(jars), []),
         ("Check 5: provenance ledger is approved-only, GPL-3.0 contamination zero", c5_failures, c5_notes),
     ]
     return results
