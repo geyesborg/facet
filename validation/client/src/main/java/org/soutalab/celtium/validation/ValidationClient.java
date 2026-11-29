@@ -13986,7 +13986,7 @@ public final class ValidationClient {
         snap.addProperty("presentedFrames", Integer.valueOf(celtium$presentedFrameCount()));
         snap.addProperty("wallEpochMs", Long.valueOf(System.currentTimeMillis()));
         try {
-            Class<?> timing = Class.forName("org.taumc.celeritas.impl.profile.GameLoopTiming");
+            Class<?> timing = Class.forName("org.soutalab.celtium.impl.profile.GameLoopTiming");
             snap.addProperty("gameTicks",
                     Long.valueOf(((Number) timing.getMethod("ticks").invoke(null)).longValue()));
             snap.addProperty("gameTickMillisTotal",
