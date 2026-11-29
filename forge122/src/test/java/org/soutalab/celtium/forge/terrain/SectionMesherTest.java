@@ -58,6 +58,8 @@ class SectionMesherTest {
             float ao = 1.0f;
             boolean translucent = false;
             int emission = 0;
+            /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
+            int[] quadNormals = null;
         }
 
         final Row[] rows = new Row[16];
@@ -207,7 +209,9 @@ class SectionMesherTest {
         @Override
         public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
             System.arraycopy(rows[state].quads[quadIndex], 0, out.positions, 0, 12);
-            out.normalPacked = GeneralQuad.packNormal(0, 1, 0);
+            out.normalPacked = rows[state].quadNormals != null
+                    ? rows[state].quadNormals[quadIndex]
+                    : GeneralQuad.packNormal(0, 1, 0);
             out.textureIndex = rows[state].quadTexture;
             out.usesTint = false;
             out.noGreedyWhenPack = rows[state].noGreedy;
@@ -689,7 +693,12 @@ class SectionMesherTest {
         // corner 2 (at (1, 1, 1)) stays at 60.
         snap.skyLight()[WorldSectionSnapshot.index(3, 6, 6)] = 7;
         snap.skyLight()[WorldSectionSnapshot.index(3, 6, 5)] = 7;
-        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        // The quad is a boundary-face quad (its intent: the face cell above), so it
+        // carries its UP cull facing explicitly - an internal quad (cullFace -1)
+        // takes the flat own-cell corner form instead (R-116 synthesis ruling).
+        Stub stub = new Stub();
+        stub.rows[MODEL].quadCullFaces = new int[]{TerrainDirs.UP};
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
         assertEquals(1, out.generalTotal());
         int layer = TerrainLayer.SOLID.ordinal();
         assertEquals(44, skySum(cornerField(out, layer, 0, true, 0)));

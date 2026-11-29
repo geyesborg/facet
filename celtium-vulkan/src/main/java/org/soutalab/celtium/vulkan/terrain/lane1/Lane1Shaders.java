@@ -263,6 +263,34 @@ public final class Lane1Shaders {
             layout(location = 3) out vec3 fragWorldPos;
             layout(location = 4) out vec3 fragDynamicLight;
             const int CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
+            float unpackNormalComponent(int packed, int shift) {
+                int raw = (packed >> shift) & 0x3FF;
+                int signedValue = raw >= 512 ? raw - 1024 : raw;
+                return float(signedValue) / 511.0;
+            }
+            // The vanilla directional shade of a general quad, from its packed
+            // normal (L-1b): the axis path bakes TerrainDirs.SHADE into every
+            // quad, and the general path derives the same table here from the
+            // normal's dominant axis - X wins ties, then Y over Z. The shade
+            // bytes are TerrainDirs.SHADE over 255: DOWN 128, UP 255,
+            // NORTH/SOUTH 204, WEST/EAST 153. A degenerate (near-zero) normal
+            // takes no shade.
+            float generalShade(int normalPacked) {
+                float nx = unpackNormalComponent(normalPacked, 0);
+                float ny = unpackNormalComponent(normalPacked, 10);
+                float nz = unpackNormalComponent(normalPacked, 20);
+                float ax = abs(nx);
+                float ay = abs(ny);
+                float az = abs(nz);
+                if (ax >= ay && ax >= az) {
+                    if (ax < 0.01) return 1.0;
+                    return 153.0 / 255.0;
+                }
+                if (ay >= az) {
+                    return (ny > 0.0 ? 255.0 : 128.0) / 255.0;
+                }
+                return 204.0 / 255.0;
+            }
             void main() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
                 int corner = CORNER_INDEX[gl_VertexIndex % 6];
@@ -301,7 +329,8 @@ public final class Lane1Shaders {
                         + (uint(d.axisCount) + localQuad) * 2u + (gslot >> 1u)];
                 uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((gfield >> 12) & 15u) / 15.0;
-                fragColor = vec4(tint * aoFactor, 1.0);
+                int normalPacked = floatBitsToInt(generalWords[wordBase + 14u]);
+                fragColor = vec4(tint * aoFactor * generalShade(normalPacked), 1.0);
                 fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
                 fragWorldPos = worldPos;
                 fragDynamicLight = vec3(0.0);

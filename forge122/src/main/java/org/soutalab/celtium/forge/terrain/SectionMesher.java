@@ -602,9 +602,12 @@ public final class SectionMesher {
                                      int originX, int originY, int originZ) {
         if (dir < 0) {
             int center = sampleLight(snapshot, faceIndex, emission);
-            int ao = Math.max(0, Math.min(15, Math.round(
-                    data.aoLightValue(snapshot.stateAt(faceIndex)) * 15.0f)));
-            int flat = ((center & 0xFF) * 4) | (((center >> 8) * 4) << 6) | (ao << 12);
+            // The flat form's AO step is 15 (unoccluded 1.0), fixed - not the cell's
+            // aoLightValue: that value is the occlusion weight this block casts on its
+            // neighbours, and on an opaque full cube it reads 0.2f, which multiplied
+            // the quad's own colour down (the self-darkening the R-116 synthesis
+            // ruling corrected; vanilla's flat renderer applies no self AO factor).
+            int flat = ((center & 0xFF) * 4) | (((center >> 8) * 4) << 6) | (15 << 12);
             cornerFields[0] = cornerFields[1] = cornerFields[2] = cornerFields[3] = flat;
             return;
         }
@@ -668,7 +671,18 @@ public final class SectionMesher {
                                         cullFace)) {
                             continue;
                         }
-                        int faceDir = dominantDir(quadView.normalPacked);
+                        // Light sampling (L-1a; synthesis ruling 2026-11-29, form (b)):
+                        // a quad baked for a facing takes the light of the cell that
+                        // facing points into - the vanilla BlockModelRenderer rule -
+                        // and its corner fields sample around that same cell, while an
+                        // internal quad (cullFace -1: cross plants, flowers, the
+                        // null-facing pool) takes its own cell's light with flat corner
+                        // fields (dir -1; the directional difference is the shader's
+                        // generalShade). The pre-fix form derived the cell from the
+                        // quad normal's dominant axis instead, so a cross quad on a
+                        // slope read the (sky=0, block=0) interior of the hill its
+                        // diagonal normal pointed into and rendered pitch black.
+                        int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace : -1;
                         int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
                         int sky = snapshot.skyLightAt(lightIndex);
                         int block = snapshot.blockLightAt(lightIndex);
@@ -725,30 +739,6 @@ public final class SectionMesher {
             return true;
         }
         return data.occludes(neighbor, TerrainDirs.opposite(cullFace));
-    }
-
-    /**
-     * The face direction a general quad's light is read along: the dominant axis of its
-     * normal, or -1 when the normal is (near-)zero and the quad takes its own cell's light.
-     * The light cell is the neighbour in this direction - the cell the quad's face points
-     * into.
-     */
-    private static int dominantDir(int normalPacked) {
-        float nx = GeneralQuad.unpackNormalComponent(normalPacked, 0);
-        float ny = GeneralQuad.unpackNormalComponent(normalPacked, 10);
-        float nz = GeneralQuad.unpackNormalComponent(normalPacked, 20);
-        float ax = Math.abs(nx);
-        float ay = Math.abs(ny);
-        float az = Math.abs(nz);
-        if (ax >= ay && ax >= az) {
-            if (ax < 0.01f) {
-                return -1;
-            }
-            return nx > 0 ? TerrainDirs.EAST : TerrainDirs.WEST;
-        } else if (ay >= az) {
-            return ny > 0 ? TerrainDirs.UP : TerrainDirs.DOWN;
-        }
-        return nz > 0 ? TerrainDirs.SOUTH : TerrainDirs.NORTH;
     }
 
     /**
