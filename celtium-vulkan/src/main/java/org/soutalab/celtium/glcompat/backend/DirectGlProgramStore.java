@@ -44,6 +44,22 @@ final class DirectGlProgramStore {
     final Map<Integer, DirectGlRecords.Shader> shaders = new HashMap<>();
     final Map<Integer, DirectGlRecords.Program> programs = new HashMap<>();
     int currentProgram;
+    /**
+     * The program the guest itself last selected with {@code glUseProgram} (0 = the
+     * fixed-function pipeline), kept apart from {@link #currentProgram}: the converter's
+     * own machinery also binds programs - the FFP emulation binds its generated programs,
+     * a generated program's creation binds it briefly to seed its sampler uniforms, a
+     * state replay re-binds the tracked program - and those internal binds move
+     * {@code currentProgram} (the draw assembler resolves against it) but must never move
+     * the guest selection, because the guest selection is what the register publishes as
+     * {@code LightStateRegister.activeProgramId} (the Lane 2 / Lane 3 boundary gate).
+     * Publishing the internal value instead made the gate refuse every Lane 2 batch once
+     * an excursion ended with an FFP program bound (the Colored Lux blackout: the refusal
+     * fallthrough re-synced the same internal value, so the cascade never recovered).
+     * Writers are only the guest path ({@link #useGuestProgram} / {@link #setGuestProgram}),
+     * the register seed at excursion entry, and {@link #deleteProgram}'s reset.
+     */
+    int guestProgram;
 
     DirectGlProgramStore(DirectGlRuntime shell) {
         this.shell = shell;
@@ -180,6 +196,9 @@ final class DirectGlProgramStore {
         }
         if (this.currentProgram == program) {
             this.currentProgram = 0;
+        }
+        if (this.guestProgram == program) {
+            this.guestProgram = 0;
         }
     }
 
@@ -353,8 +372,29 @@ final class DirectGlProgramStore {
                                  ByteBuffer binary) {
     }
 
+    /** Converter-internal bind: moves only the program draws resolve against. */
     public void useProgram(int program) {
         this.currentProgram = program;
+    }
+
+    /**
+     * The guest's own {@code glUseProgram}: moves the converter's current program and the
+     * guest selection together. Only the guest entry ({@code GLSMPrograms.glUseProgram})
+     * calls this; the converter's internal binds go through {@link #useProgram}.
+     */
+    public void useGuestProgram(int program) {
+        this.currentProgram = program;
+        this.guestProgram = program;
+    }
+
+    /**
+     * Records the guest's selection without moving the converter's current program: the
+     * guest's {@code glUseProgram(0)} under FFP emulation, where the emulation's generated
+     * program is what stays bound internally while the guest's selection is the fixed
+     * pipeline.
+     */
+    public void setGuestProgram(int program) {
+        this.guestProgram = program;
     }
 
     public String getProgramInfoLog(int program, int maxLength) {

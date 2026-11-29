@@ -66,6 +66,11 @@ public final class GLSMPrograms {
 
         final ShaderManager ffp = ShaderManager.getInstance();
         if (program == 0 && ffp.isEnabled()) {
+            // The guest selected the fixed pipeline. The emulation's generated program is
+            // what activate() binds internally; the guest selection is 0 and is recorded
+            // apart, so an excursion exit publishes 0 - not the generated program's id -
+            // to the register (the register contract is the guest's program only).
+            EXECUTOR.setGuestProgram(0);
             final int prev = ctx().activeProgram;
             final boolean caching = isCachingEnabled();
             if (caching && prev == 0 && ffp.isActive()) {
@@ -97,7 +102,7 @@ public final class GLSMPrograms {
                 GLDebug.debugMessage("Activating Program - " + program + ":" + programName);
             }
             recordGpuCommand(GpuCommandType.PROGRAM_USE, program, 0);
-            EXECUTOR.useProgram(program);
+            EXECUTOR.useGuestProgram(program);
             CompatUniformManager.onUseProgram(program);
         }
     }

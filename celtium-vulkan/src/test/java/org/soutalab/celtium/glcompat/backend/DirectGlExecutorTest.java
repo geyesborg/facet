@@ -421,13 +421,60 @@ final class DirectGlExecutorTest {
         DirectGlExecutor executor = executorWith(sink);
         LightStateRegister register = new LightStateRegister();
         int program = executor.createProgram();
-        executor.useProgram(program);
+        executor.useGuestProgram(program);
         executor.syncToRegister(register);
         assertEquals(program, register.activeProgramId());
         executor.deleteProgram(program);
         executor.syncToRegister(register);
         assertEquals(0, register.activeProgramId(),
                 "deleting the bound program unbinds it (ruling item 21 publish contract)");
+    }
+
+    @Test
+    void internalBindsDoNotMoveThePublishedGuestProgram() {
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        LightStateRegister register = new LightStateRegister();
+        int guest = executor.createProgram();
+        int generated = executor.createProgram();
+        // The guest binds its own program; the converter's machinery then binds its
+        // generated FFP program internally (the ShaderManager shape). The register
+        // contract is the guest's program, so the internal bind must not publish.
+        executor.useGuestProgram(guest);
+        executor.useProgram(generated);
+        executor.syncToRegister(register);
+        assertEquals(guest, register.activeProgramId(),
+                "an internal bind must not overwrite the guest's published program");
+        assertEquals(generated, executor.currentProgram(),
+                "draws still resolve against the internally bound program");
+        // The guest then selects the fixed pipeline (the FFP path records the
+        // selection apart); the generated program stays bound internally, and the
+        // published value is the guest's 0 - the Colored Lux cascade seat, where the
+        // generated id published instead and the boundary gate refused every batch.
+        executor.setGuestProgram(0);
+        executor.syncToRegister(register);
+        assertEquals(0, register.activeProgramId(),
+                "the guest's fixed-pipeline selection publishes as 0, not the generated id");
+        assertEquals(generated, executor.currentProgram());
+    }
+
+    @Test
+    void guestProgramSurvivesAnExcursionSeededFromTheRegister() {
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        LightStateRegister register = new LightStateRegister();
+        int guest = executor.createProgram();
+        int generated = executor.createProgram();
+        register.setActiveProgramId(guest);
+        // Excursion entry seeds the guest selection from the register; internal binds
+        // during the excursion move only the converter's current program; the exit
+        // publish hands the guest's value back unchanged.
+        executor.syncFromRegister(register);
+        executor.useProgram(generated);
+        executor.syncToRegister(register);
+        assertEquals(guest, register.activeProgramId(),
+                "an excursion that only binds internally leaves the guest program intact");
+        assertEquals(guest, executor.guestProgram());
     }
 
     @Test
