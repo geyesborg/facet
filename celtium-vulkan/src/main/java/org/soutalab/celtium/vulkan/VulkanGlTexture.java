@@ -3802,6 +3802,44 @@ public final class VulkanGlTexture {
     }
 
     /**
+     * Any level of this mirror as tightly packed RGBA8 rows, for the atlas establishment
+     * readback instrument in {@link AtlasEstablishmentReadback} - the same readback the mirror
+     * dump uses, exposed per level so the instrument can read the whole chain of the image the
+     * terrain pass samples at the moment its establishment completes. The caller owns the
+     * returned buffer and frees it with {@code MemoryUtil.memFree}.
+     *
+     * @return the level's pixels, or {@code null} when there is nothing to read
+     */
+    java.nio.ByteBuffer celtium$readLevel(int level) {
+        return readMirrorLevel(level);
+    }
+
+    /** {@return the layout this mirror records for one level}, for the establishment readback's per-level line. */
+    int celtium$levelLayout(int level) {
+        return levelLayout(level);
+    }
+
+    /** {@return how many writes one level has received}, for the establishment readback's per-level line. */
+    long celtium$levelWrites(int level) {
+        return levelWrites(level);
+    }
+
+    /** {@return whether one level's last write predates the newest level-0 write}, for the readback's line. */
+    boolean celtium$levelBehind(int level) {
+        return levelBehind(level);
+    }
+
+    /** {@return this image's generation}, the establishment readback's one-shot key beside the image handle. */
+    long celtium$generation() {
+        return this.generation;
+    }
+
+    /** {@return the recorded name of a layout}, so the readback's lines name states like the mirror dump's do. */
+    static String celtium$layoutName(int layout) {
+        return layoutName(layout);
+    }
+
+    /**
      * Copies one mip level of this image into host memory.
      * <p>
      * Reuses the staging buffer the uploads already own, copies it into a fresh Java-owned buffer before returning so a
