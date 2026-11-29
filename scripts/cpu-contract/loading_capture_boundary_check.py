@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java"
-HOOK = ROOT / "forge122/src/main/java/org/taumc/celeritas/mixin/core/LoadingScreenRendererMixin.java"
+HOOK = ROOT / "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/LoadingScreenRendererMixin.java"
 
 
 def method(source, signature):

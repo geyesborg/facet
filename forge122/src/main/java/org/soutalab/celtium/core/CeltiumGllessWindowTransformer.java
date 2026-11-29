@@ -6,7 +6,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
 
 /**
  * Sets {@code GLFW_CLIENT_API = GLFW_NO_API} immediately before the window is created, from the transformer chain.

@@ -55,7 +55,7 @@ public class CeleritasLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoa
             org.soutalab.celtium.core.CeltiumLightmapIdInstaller.install();
             org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry.installFirstCapabilities();
         } catch (Throwable error) {
-            org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
+            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
                     "CELTIUM_GLSTUB early capabilities install failed: {}", error.toString());
         }
 
@@ -99,7 +99,7 @@ public class CeleritasLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoa
             org.spongepowered.asm.mixin.Mixins.registerErrorHandlerClass(
                     CeltiumMixinErrorHandler.class.getName());
         } catch (Throwable error) {
-            org.taumc.celeritas.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
+            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
                     "Failed to register the celtium mixin error handler; patch failures will not be recorded: {}",
                     error.toString());
         }

@@ -50,7 +50,7 @@ class CeltiumFramePacingTest {
     private static final String PRESENT_SWAPCHAIN =
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java";
     private static final String MINECRAFT_MIXIN =
-            "forge122/src/main/java/org/taumc/celeritas/mixin/core/MinecraftMixin.java";
+            "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");

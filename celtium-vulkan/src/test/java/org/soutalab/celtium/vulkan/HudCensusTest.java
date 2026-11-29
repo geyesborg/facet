@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class HudCensusTest {
 
     private static final String MAIN = "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/";
-    private static final String FORGE = "forge122/src/main/java/org/taumc/celeritas/mixin/core/";
+    private static final String FORGE = "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/";
 
     private static ImmediateGroup group(boolean closedInUiSection) {
         ImmediateGroup group = ImmediateGroup.obtain(null, null, null, 0, 0, 0L, null, 0L);

@@ -12,8 +12,8 @@ import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 import org.soutalab.celtium.vulkan.CeltiumBackend;
 import org.soutalab.celtium.vulkan.CeltiumBackends;
 import org.soutalab.celtium.vulkan.terrain.lane1.SectionGeometryRaw;
-import org.taumc.celeritas.mixin.core.terrain.ActiveRenderInfoAccessor;
-import org.taumc.celeritas.mixin.core.terrain.ChunkProviderClientAccessor;
+import org.soutalab.celtium.forge.mixin.core.terrain.ActiveRenderInfoAccessor;
+import org.soutalab.celtium.forge.mixin.core.terrain.ChunkProviderClientAccessor;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;

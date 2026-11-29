@@ -41,8 +41,8 @@ class CeltiumFunnelSummaryPrintSiteTest {
     @Test
     void loadWorldMixinPrintsOnNullWorldOnly() throws Exception {
         String mixin = Files.readString(findRepoFile(
-                "forge122/src/main/java/org/taumc/celeritas/mixin/core/MinecraftFunnelSummaryMixin.java",
-                "src/main/java/org/taumc/celeritas/mixin/core/MinecraftFunnelSummaryMixin.java"));
+                "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftFunnelSummaryMixin.java",
+                "src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftFunnelSummaryMixin.java"));
         assertTrue(mixin.contains("\"func_71403_a\""),
                 "the one-argument loadWorld overload is hooked");
         assertTrue(mixin.contains("\"func_71353_a\""),

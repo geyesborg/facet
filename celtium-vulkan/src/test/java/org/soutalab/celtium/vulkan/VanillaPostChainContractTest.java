@@ -90,7 +90,7 @@ class VanillaPostChainContractTest {
     @Test
     void theMixinCallsTheCoordinatorEntrancesNotTheRetiredChain() throws IOException {
         String mixin = Files.readString(findRepoFile(
-                "forge122/src/main/java/org/taumc/celeritas/mixin/core/ShaderGroupMixin.java"));
+                "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/ShaderGroupMixin.java"));
         assertTrue(mixin.contains("coordinator.runVanillaPostChain(passes)"),
                 "the chain runs through the frame coordinator's entrance (ruling 5.2)");
         assertTrue(mixin.contains("FrameCoordinator.isBundledVanillaPostChain(passes)"),

@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class PatchGroupsTest {
 
     @Test
-    void theTableHasElevenGroupsAndSeventyNineMembersWithNoDuplicates() {
+    void theTableHasElevenGroupsAndEightyMembersWithNoDuplicates() {
         assertEquals(11, PatchGroups.groups().size());
         int members = 0;
         Set<String> seen = new HashSet<>();
@@ -29,8 +29,8 @@ class PatchGroupsTest {
                 assertTrue(seen.add(member), member + " is listed twice");
             }
         }
-        assertEquals(79, members);
-        assertEquals(79, seen.size());
+        assertEquals(80, members);
+        assertEquals(80, seen.size());
     }
 
     @Test
@@ -61,7 +61,7 @@ class PatchGroupsTest {
 
     @Test
     void ofStripsThePackagePrefixAndFallsBackToMechanism() {
-        assertEquals("sky", PatchGroups.of("org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin"));
+        assertEquals("sky", PatchGroups.of("org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin"));
         assertEquals("mechanism", PatchGroups.of("core.NotInTheTableMixin"),
                 "an unlisted name falls to the group that is never skipped");
         assertEquals("mechanism", PatchGroups.of(null));

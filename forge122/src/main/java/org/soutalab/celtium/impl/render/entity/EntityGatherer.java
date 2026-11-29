@@ -4,7 +4,7 @@ import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.ClassInheritanceMultiMap;
 import net.minecraft.world.chunk.Chunk;
-import org.taumc.celeritas.mixin.core.terrain.ChunkProviderClientAccessor;
+import org.soutalab.celtium.forge.mixin.core.terrain.ChunkProviderClientAccessor;
 
 import java.util.ArrayList;
 import java.util.Arrays;

@@ -54,7 +54,7 @@ class PatchErrorRecorderTest {
     @Test
     void aQuarantinableApplyFailureIsFiledUnderItsGroup() throws IOException {
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(ledger(), "apply",
-                "org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin",
+                "org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin",
                 new IllegalStateException("@Inject could not find the anchor"));
 
         assertEquals(PatchErrorRecorder.Outcome.QUARANTINED, result.outcome());
@@ -71,7 +71,7 @@ class PatchErrorRecorderTest {
     @Test
     void aPrepareFailureCarriesThePreparePhase() {
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(ledger(), "prepare",
-                "org.taumc.celeritas.mixin.core.MixinDirection",
+                "org.soutalab.celtium.forge.mixin.core.MixinDirection",
                 new IllegalArgumentException("no such target"));
 
         assertEquals(PatchErrorRecorder.Outcome.QUARANTINED, result.outcome());
@@ -84,7 +84,7 @@ class PatchErrorRecorderTest {
     @Test
     void anEssentialFailureFilesNothingAndSaysItCannotBeSwitchedOff() {
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(ledger(), "apply",
-                "org.taumc.celeritas.mixin.core.GlStateManagerMixin",
+                "org.soutalab.celtium.forge.mixin.core.GlStateManagerMixin",
                 new IllegalStateException("gone"));
 
         assertEquals(PatchErrorRecorder.Outcome.ESSENTIAL, result.outcome());
@@ -99,7 +99,7 @@ class PatchErrorRecorderTest {
     @Test
     void anAuditedEssentialGroupIsEssentialToo() {
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(ledger(), "apply",
-                "org.taumc.celeritas.mixin.features.textures.TextureAtlasMixin",
+                "org.soutalab.celtium.forge.mixin.features.textures.TextureAtlasMixin",
                 new IllegalStateException("gone"));
 
         assertEquals(PatchErrorRecorder.Outcome.ESSENTIAL, result.outcome());
@@ -110,7 +110,7 @@ class PatchErrorRecorderTest {
     @Test
     void anUnlistedOwnMixinFallsToMechanismAndIsEssential() {
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(ledger(), "apply",
-                "org.taumc.celeritas.mixin.core.BrandNewMixin", new IllegalStateException("gone"));
+                "org.soutalab.celtium.forge.mixin.core.BrandNewMixin", new IllegalStateException("gone"));
 
         assertEquals(PatchErrorRecorder.Outcome.ESSENTIAL, result.outcome(),
                 "a mixin the table has not caught up with takes the safe side, like the gate");
@@ -120,7 +120,7 @@ class PatchErrorRecorderTest {
     @Test
     void aMissingLedgerIsReportedAsAFailedRecord() {
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(null, "apply",
-                "org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin", new IllegalStateException("gone"));
+                "org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin", new IllegalStateException("gone"));
 
         assertEquals(PatchErrorRecorder.Outcome.RECORD_FAILED, result.outcome());
         assertEquals("sky", result.group());
@@ -135,7 +135,7 @@ class PatchErrorRecorderTest {
         PatchLedger ledger = PatchLedger.load(directory, Map.of(), false);
 
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(ledger, "apply",
-                "org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin", new IllegalStateException("gone"));
+                "org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin", new IllegalStateException("gone"));
 
         assertEquals(PatchErrorRecorder.Outcome.RECORD_FAILED, result.outcome(),
                 "the ledger path is a directory, so the atomic move cannot land: " + result.line());
@@ -144,7 +144,7 @@ class PatchErrorRecorderTest {
     @Test
     void aNullErrorIsRecordedAsNone() {
         PatchErrorRecorder.Result result = PatchErrorRecorder.record(ledger(), "apply",
-                "org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin", null);
+                "org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin", null);
 
         assertEquals(PatchErrorRecorder.Outcome.QUARANTINED, result.outcome());
         assertTrue(result.line().endsWith("error=none"), result.line());
@@ -154,10 +154,10 @@ class PatchErrorRecorderTest {
 
     @Test
     void isOwnMixinMatchesOnlyTheMixinPackage() {
-        assertTrue(PatchErrorRecorder.isOwnMixin("org.taumc.celeritas.mixin.core.ParticleMixin"));
-        assertFalse(PatchErrorRecorder.isOwnMixin("org.taumc.celeritas.mixin2.ParticleMixin"));
+        assertTrue(PatchErrorRecorder.isOwnMixin("org.soutalab.celtium.forge.mixin.core.ParticleMixin"));
+        assertFalse(PatchErrorRecorder.isOwnMixin("org.soutalab.celtium.forge.mixin2.ParticleMixin"));
         assertFalse(PatchErrorRecorder.isOwnMixin(null));
-        assertEquals("ParticleMixin", PatchErrorRecorder.simpleName("org.taumc.celeritas.mixin.core.ParticleMixin"));
+        assertEquals("ParticleMixin", PatchErrorRecorder.simpleName("org.soutalab.celtium.forge.mixin.core.ParticleMixin"));
         assertEquals("ParticleMixin", PatchErrorRecorder.simpleName("ParticleMixin"));
     }
 }

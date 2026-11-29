@@ -37,7 +37,7 @@ class PatchGateTest {
 
         assertEquals(snapshot, registered);
         assertEquals(snapshot, discovered, "the input list is not modified");
-        assertEquals(79, registered.size());
+        assertEquals(80, registered.size());
     }
 
     @Test
@@ -54,7 +54,7 @@ class PatchGateTest {
 
         List<String> registered = PatchGate.register(discovered, ledger);
 
-        assertEquals(66, registered.size());
+        assertEquals(67, registered.size());
         for (String member : PatchGroups.get("tweaks").members()) {
             assertFalse(registered.contains(member), member + " should have been filtered with its group");
         }
@@ -88,7 +88,7 @@ class PatchGateTest {
     void fullyQualifiedNamesAreGroupedByTheirRelativeName() {
         PatchLedger ledger = ledger(new Properties(), Map.of("celtium.patch.sky", "off"));
         List<String> discovered = List.of(
-                "org.taumc.celeritas.mixin.core.ForgeCloudCellsMixin", "core.FontRendererMixin");
+                "org.soutalab.celtium.forge.mixin.core.ForgeCloudCellsMixin", "core.FontRendererMixin");
 
         assertEquals(List.of("core.FontRendererMixin"), PatchGate.register(discovered, ledger));
     }

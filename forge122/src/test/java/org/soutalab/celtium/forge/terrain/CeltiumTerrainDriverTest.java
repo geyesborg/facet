@@ -77,7 +77,7 @@ class CeltiumTerrainDriverTest {
         // scheduleTerrainUpdate entry, and dirty.addAll(resident) survives
         // in reload() only.
         String mixin = readMainSource(
-                "org/taumc/celeritas/mixin/core/terrain/RenderGlobalMixin.java");
+                "org/soutalab/celtium/forge/mixin/core/terrain/RenderGlobalMixin.java");
         assertFalse(mixin.contains("setDisplayListEntitiesDirty"),
                 "the notification injection is gone");
         assertFalse(mixin.contains("scheduleTerrainUpdate"),
