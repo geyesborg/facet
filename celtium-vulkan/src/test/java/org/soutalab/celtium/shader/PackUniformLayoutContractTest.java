@@ -234,14 +234,15 @@ class PackUniformLayoutContractTest {
         assertEquals(members.size(), reflected.size(),
                 () -> stage + " stage block member count differs from the lowering's");
         for (int i = 0; i < members.size(); i++) {
-            ModGlslTranslator.UniformMember member = members.get(i);
-            int spirvOffset = info.memberOffset(struct, i);
+            final int index = i;
+            ModGlslTranslator.UniformMember member = members.get(index);
+            int spirvOffset = info.memberOffset(struct, index);
             assertEquals(member.offset(), spirvOffset,
-                    () -> stage + " member " + i + " (" + member.name() + ") sits at a SPIR-V offset "
+                    () -> stage + " member " + index + " (" + member.name() + ") sits at a SPIR-V offset "
                             + "other than the lowering's");
             assertEquals(plan.uniformLayout().fieldNamed(member.name()).orElseThrow().offsetBytes(),
                     spirvOffset,
-                    () -> stage + " member " + i + " (" + member.name() + ") sits at a SPIR-V offset "
+                    () -> stage + " member " + index + " (" + member.name() + ") sits at a SPIR-V offset "
                             + "other than the plan's");
         }
     }
