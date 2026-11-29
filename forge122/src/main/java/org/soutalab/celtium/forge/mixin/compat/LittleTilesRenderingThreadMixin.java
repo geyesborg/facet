@@ -22,7 +22,10 @@ import java.lang.reflect.Method;
  *
  * <p>The target is named as a string and nothing in this class references an LT type, so
  * the mixin costs nothing when LittleTiles is absent: the target class simply never
- * loads. The real lookup is replicated reflectively because {@code
+ * loads. The redirect is {@code require = 0}: an LT build whose {@code addCoordToUpdate}
+ * no longer carries this exact call degrades to the unpatched behaviour (no tokens, LT
+ * structures do not present) instead of failing LT's own class. The real lookup is
+ * replicated reflectively because {@code
  * ViewFrustum.getRenderChunk} is protected (the reason LT itself calls it through
  * reflection); both the MCP and SRG names are tried, and any failure reads as "no real
  * chunk", exactly LT's own semantics.
@@ -32,7 +35,7 @@ public class LittleTilesRenderingThreadMixin {
 
     private static volatile Method celtium$getRenderChunk;
 
-    @Redirect(method = "addCoordToUpdate", remap = false,
+    @Redirect(method = "addCoordToUpdate", remap = false, require = 0,
             at = @At(value = "INVOKE",
                     target = "Lcom/creativemd/littletiles/client/render/world/RenderUtils;"
                             + "getRenderChunk(Lnet/minecraft/client/renderer/ViewFrustum;"
