@@ -19,6 +19,13 @@ import java.util.Locale;
  * index and buffer - in a bounded ring of preallocated primitive arrays, so recording a
  * drop allocates nothing on the draw path. The verify summary aggregates the ring by
  * reason and vertex array and prints its tail with the full context.
+ *
+ * <p>A {@code repack_failed} drop additionally records the extent the bounds check
+ * failed on - the attribute's offset and effective stride, the shadow's capacity, and
+ * the vertex range the repack was copying (glprobe residual diagnosis, seat B): the
+ * three shapes that can overflow the check (a raw-address offset, an oversized stride,
+ * a tiny shadow) are indistinguishable without those numbers, and the failing
+ * attribute's identity alone cannot split them. Non-repack drops record -1 there.
  */
 public final class DirectGlDropCensus {
     public enum Reason {
@@ -51,12 +58,22 @@ public final class DirectGlDropCensus {
     private static final int[] RING_PROGRAMS = new int[CONTEXT_RING_CAPACITY];
     private static final int[] RING_ATTRIBS = new int[CONTEXT_RING_CAPACITY];
     private static final int[] RING_BUFFERS = new int[CONTEXT_RING_CAPACITY];
+    // The repack extent, recorded for repack_failed drops only (-1 elsewhere): the
+    // offset is a long because the raw-address shape it exists to expose is one.
+    private static final long[] RING_REPACK_OFFSETS = new long[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_REPACK_STRIDES = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_REPACK_CAPACITIES = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_REPACK_RANGE_STARTS = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_REPACK_RANGE_COUNTS = new int[CONTEXT_RING_CAPACITY];
     private static int ringWrite;
     private static long contextsRecorded;
 
-    /** One drop's context, as the ring retains it. */
+    /** One drop's context, as the ring retains it. The repack extent fields are -1
+     *  unless the drop is a {@code repack_failed} whose bounds check recorded them. */
     public record DropContext(Reason reason, int vertexArray, int currentProgram,
-                              int attribIndex, int attribBuffer) {}
+                              int attribIndex, int attribBuffer,
+                              long repackOffset, int repackStride, int repackShadowCapacity,
+                              int repackRangeStart, int repackRangeCount) {}
 
     private DirectGlDropCensus() {}
 
@@ -73,6 +90,21 @@ public final class DirectGlDropCensus {
      */
     public static void note(Reason reason, int vertexArray, int currentProgram,
                             int attribIndex, int attribBuffer) {
+        note(reason, vertexArray, currentProgram, attribIndex, attribBuffer,
+                -1L, -1, -1, -1, -1);
+    }
+
+    /**
+     * Counts one drop and records its context with the repack extent the bounds check
+     * failed on: the failing attribute's {@code offset} and {@code effectiveStride}, the
+     * shadow's {@code capacity}, and the {@code rangeStart} / {@code rangeCount} of the
+     * vertex range being copied. Only a {@code repack_failed} note carries real values
+     * here; every other drop records -1 (see the class comment).
+     */
+    public static void note(Reason reason, int vertexArray, int currentProgram,
+                            int attribIndex, int attribBuffer,
+                            long repackOffset, int repackStride, int repackShadowCapacity,
+                            int repackRangeStart, int repackRangeCount) {
         synchronized (COUNTS) {
             COUNTS[reason.ordinal()]++;
             int slot = ringWrite;
@@ -81,6 +113,11 @@ public final class DirectGlDropCensus {
             RING_PROGRAMS[slot] = currentProgram;
             RING_ATTRIBS[slot] = attribIndex;
             RING_BUFFERS[slot] = attribBuffer;
+            RING_REPACK_OFFSETS[slot] = repackOffset;
+            RING_REPACK_STRIDES[slot] = repackStride;
+            RING_REPACK_CAPACITIES[slot] = repackShadowCapacity;
+            RING_REPACK_RANGE_STARTS[slot] = repackRangeStart;
+            RING_REPACK_RANGE_COUNTS[slot] = repackRangeCount;
             ringWrite = (slot + 1) % CONTEXT_RING_CAPACITY;
             contextsRecorded++;
         }
@@ -102,7 +139,10 @@ public final class DirectGlDropCensus {
             for (int i = 0; i < size; i++) {
                 int slot = (oldest + i) % CONTEXT_RING_CAPACITY;
                 out.add(new DropContext(REASONS[RING_REASONS[slot]], RING_VERTEX_ARRAYS[slot],
-                        RING_PROGRAMS[slot], RING_ATTRIBS[slot], RING_BUFFERS[slot]));
+                        RING_PROGRAMS[slot], RING_ATTRIBS[slot], RING_BUFFERS[slot],
+                        RING_REPACK_OFFSETS[slot], RING_REPACK_STRIDES[slot],
+                        RING_REPACK_CAPACITIES[slot], RING_REPACK_RANGE_STARTS[slot],
+                        RING_REPACK_RANGE_COUNTS[slot]));
             }
             return out;
         }
@@ -170,6 +210,16 @@ public final class DirectGlDropCensus {
                     .append(" prog=").append(RING_PROGRAMS[slot])
                     .append(" attrib=").append(RING_ATTRIBS[slot])
                     .append(" buf=").append(RING_BUFFERS[slot]);
+            if (RING_REPACK_OFFSETS[slot] != -1L) {
+                // The repack extent: offset/stride/capacity/range are what split the
+                // three overflow shapes (raw-address offset, oversized stride, tiny
+                // shadow), so a repack tail entry is incomplete without them.
+                tail.append(" off=").append(RING_REPACK_OFFSETS[slot])
+                        .append(" stride=").append(RING_REPACK_STRIDES[slot])
+                        .append(" cap=").append(RING_REPACK_CAPACITIES[slot])
+                        .append(" range=").append(RING_REPACK_RANGE_STARTS[slot])
+                        .append('+').append(RING_REPACK_RANGE_COUNTS[slot]);
+            }
         }
         return "directGlDropContexts=" + contextsRecorded
                 + " directGlDropContextByReasonVao[" + aggregate + ']'

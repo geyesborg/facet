@@ -52,6 +52,14 @@ final class DirectGlDrawAssembler {
     // -1 when that failure was not an attribute bounds failure.
     private int lastRepackAttribIndex = -1;
     private int lastRepackAttribBuffer = -1;
+    // The extent that attribute's bounds check failed on (glprobe residual diagnosis,
+    // seat B): the three overflow shapes - a raw-address offset, an oversized stride, a
+    // tiny shadow - are only separable with these numbers in the drop context.
+    private long lastRepackOffset = -1L;
+    private int lastRepackStride = -1;
+    private int lastRepackShadowCapacity = -1;
+    private int lastRepackRangeStart = -1;
+    private int lastRepackRangeCount = -1;
 
     /** Every assembler drop counts in the total and in the reason census together. */
     private void noteDrop(DirectGlDropCensus.Reason reason) {
@@ -69,6 +77,17 @@ final class DirectGlDrawAssembler {
         this.droppedDraws++;
         DirectGlDropCensus.note(reason, this.boundVertexArray,
                 this.shell.programStore.currentProgram, attribIndex, attribBuffer);
+    }
+
+    /** A drop carrying the repack extent the bounds check failed on beside the attribute. */
+    private void noteDrop(DirectGlDropCensus.Reason reason, int attribIndex, int attribBuffer,
+                          long repackOffset, int repackStride, int repackShadowCapacity,
+                          int repackRangeStart, int repackRangeCount) {
+        this.droppedDraws++;
+        DirectGlDropCensus.note(reason, this.boundVertexArray,
+                this.shell.programStore.currentProgram, attribIndex, attribBuffer,
+                repackOffset, repackStride, repackShadowCapacity,
+                repackRangeStart, repackRangeCount);
     }
 
     DirectGlDrawAssembler(DirectGlRuntime shell) {
@@ -480,6 +499,23 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.NO_ATTRIBS);
             return;
         }
+        if (GlProbeDiscriminatorLog.firstPlayback(this.boundVertexArray)) {
+            // The glprobe seat-A discriminator's playback observation, read before the
+            // readiness gate below syncs anything: this array's attribute -> buffer
+            // map with each buffer's record / shadow state as the gate is about to
+            // find it. Paired with the compile line, it splits "the compile-time data
+            // never reached the store" from "the playback array names another id".
+            StringBuilder playback = new StringBuilder("vao=").append(this.boundVertexArray);
+            for (ResolvedAttrib attrib : attribs) {
+                DirectGlRecords.Buffer rec = this.shell.resourceStore.buffers.get(attrib.buffer());
+                playback.append(" attrib=").append(attrib.index())
+                        .append(" buf=").append(attrib.buffer())
+                        .append(" record=").append(rec != null ? "present" : "absent")
+                        .append(" shadowCap=")
+                        .append(rec == null || rec.shadow == null ? -1 : rec.shadow.capacity());
+            }
+            GlProbeDiscriminatorLog.playbackLine(playback.toString());
+        }
         for (ResolvedAttrib attrib : attribs) {
             // Readiness goes through the store's lazy sync: a buffer whose data arrived
             // while no sink was connected holds a shadow but no sink buffer, and the gate
@@ -541,7 +577,10 @@ final class DirectGlDrawAssembler {
             span = repack(attribs, canonicalStride, rangeStart, rangeCount);
             if (span == null) {
                 noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
-                        this.lastRepackAttribIndex, this.lastRepackAttribBuffer);
+                        this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
+                        this.lastRepackOffset, this.lastRepackStride,
+                        this.lastRepackShadowCapacity, this.lastRepackRangeStart,
+                        this.lastRepackRangeCount);
                 return;
             }
             drawFirstVertex = 0;
@@ -679,6 +718,11 @@ final class DirectGlDrawAssembler {
                                      int rangeStart, int rangeCount) {
         this.lastRepackAttribIndex = -1;
         this.lastRepackAttribBuffer = -1;
+        this.lastRepackOffset = -1L;
+        this.lastRepackStride = -1;
+        this.lastRepackShadowCapacity = -1;
+        this.lastRepackRangeStart = -1;
+        this.lastRepackRangeCount = -1;
         long needed = (long) canonicalStride * rangeCount;
         ByteBuffer stream = streamVertexShadow(needed);
         if (stream == null) {
@@ -695,6 +739,11 @@ final class DirectGlDrawAssembler {
                 if (src + attrib.byteSize() > shadow.capacity()) {
                     this.lastRepackAttribIndex = attrib.index();
                     this.lastRepackAttribBuffer = attrib.buffer();
+                    this.lastRepackOffset = attrib.offset();
+                    this.lastRepackStride = attrib.effectiveStride();
+                    this.lastRepackShadowCapacity = shadow.capacity();
+                    this.lastRepackRangeStart = rangeStart;
+                    this.lastRepackRangeCount = rangeCount;
                     return null;
                 }
                 for (int i = 0; i < attrib.byteSize(); i++) {
