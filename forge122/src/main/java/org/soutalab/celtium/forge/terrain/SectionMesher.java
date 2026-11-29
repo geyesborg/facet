@@ -312,7 +312,21 @@ public final class SectionMesher {
                 int bit = Long.numberOfTrailingZeros(candidates);
                 candidates &= candidates - 1;
                 int i = (w << 6) + bit;
-                if (i < WorldSectionSnapshot.VOLUME && states[i + offset] == states[i]) {
+                // The candidate boards span the whole 18^3 snapshot, apron included,
+                // but an apron cell's outward neighbour is outside the snapshot: the
+                // unguarded read threw ArrayIndexOutOfBoundsException for any
+                // same-state-culling full cube (glass and its kin) sitting in the
+                // apron layer a direction points out of - the top and bottom layers
+                // above all - and the whole build completed exceptionally (R-124
+                // path 3: in a built world with glass spanning section borders,
+                // most sections carry such a cell, so most builds died here).
+                // Skipping the out-of-range neighbour is output-neutral: apron
+                // faces are never emitted (emission is inner-only), and every
+                // inner cell's neighbour is in range by construction.
+                int neighbor = i + offset;
+                if (i < WorldSectionSnapshot.VOLUME && neighbor >= 0
+                        && neighbor < WorldSectionSnapshot.VOLUME
+                        && states[neighbor] == states[i]) {
                     mask[w] &= ~(1L << bit);
                 }
             }
