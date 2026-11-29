@@ -11,10 +11,10 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.taumc.celeritas.impl.render.entity.ChunkEntityCache;
-import org.taumc.celeritas.impl.render.entity.EntityBearingChunks;
-import org.taumc.celeritas.impl.render.entity.EntityGatherCensus;
-import org.taumc.celeritas.impl.render.entity.EntityMembershipEpoch;
+import org.soutalab.celtium.impl.render.entity.ChunkEntityCache;
+import org.soutalab.celtium.impl.render.entity.EntityBearingChunks;
+import org.soutalab.celtium.impl.render.entity.EntityGatherCensus;
+import org.soutalab.celtium.impl.render.entity.EntityMembershipEpoch;
 
 import java.util.Arrays;
 

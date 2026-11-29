@@ -5,7 +5,7 @@ import net.minecraft.client.renderer.RenderItem;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.taumc.celeritas.impl.render.terrain.sprite.SpriteUtil;
+import org.soutalab.celtium.impl.render.terrain.sprite.SpriteUtil;
 
 @Mixin(RenderItem.class)
 public class RenderItemMixin {

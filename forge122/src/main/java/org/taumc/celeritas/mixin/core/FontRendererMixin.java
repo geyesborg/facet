@@ -247,6 +247,6 @@ public abstract class FontRendererMixin {
     /** A font reload can change character widths, so the sign renderer's cached line splits are dropped. */
     @Inject(method = "func_110549_a", at = @At("RETURN"), require = 0)
     private void celtium$dropSignTextCache(net.minecraft.client.resources.IResourceManager manager, CallbackInfo info) {
-        org.taumc.celeritas.impl.render.producer.SignTextCache.invalidate();
+        org.soutalab.celtium.impl.render.producer.SignTextCache.invalidate();
     }
 }

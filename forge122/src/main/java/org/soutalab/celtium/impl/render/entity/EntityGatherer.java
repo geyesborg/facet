@@ -1,4 +1,4 @@
-package org.taumc.celeritas.impl.render.entity;
+package org.soutalab.celtium.impl.render.entity;
 
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.Entity;

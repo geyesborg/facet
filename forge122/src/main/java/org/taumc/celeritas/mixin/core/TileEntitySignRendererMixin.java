@@ -6,7 +6,7 @@ import net.minecraft.util.text.ITextComponent;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
-import org.taumc.celeritas.impl.render.producer.SignTextCache;
+import org.soutalab.celtium.impl.render.producer.SignTextCache;
 
 import java.util.List;
 
