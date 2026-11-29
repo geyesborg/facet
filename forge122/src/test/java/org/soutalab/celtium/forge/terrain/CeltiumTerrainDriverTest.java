@@ -35,6 +35,12 @@ class CeltiumTerrainDriverTest {
         stats.noteFrame(false, 5, 1, 0, 20, 6);
         stats.noteMarkArea(7);
         stats.noteMarkArea(0);
+        stats.noteDirtyAddedByDiff(4);
+        stats.noteDirtyAddedByDiff(1);
+        stats.noteDirtyAddedBySweep(2);
+        stats.noteBuildFailure(true);
+        stats.noteBuildFailure(false);
+        stats.noteBuildFailure(false);
         stats.noteTerrainUpdateAll();
         String line = stats.drainLine(11L, 2_500_000L);
         assertTrue(line.contains("frames=2"), line);
@@ -49,10 +55,63 @@ class CeltiumTerrainDriverTest {
         assertTrue(line.contains("refusedUploads=1"), line);
         assertTrue(line.contains("markAreaCalls=2"), line);
         assertTrue(line.contains("markAreaAdded=7"), line);
+        assertTrue(line.contains("dirtyAddedByDiff=5"), line);
+        assertTrue(line.contains("dirtyAddedBySweep=2"), line);
+        assertTrue(line.contains("buildFailures=3"), line);
+        assertTrue(line.contains("buildFailuresExceptional=1"), line);
+        assertTrue(line.contains("buildFailuresCancelled=2"), line);
         assertTrue(line.contains("terrainUpdateAllCalls=1"), line);
         assertTrue(line.contains("tintCells=11"), line);
         assertTrue(line.contains("tintMs=2.500"), line);
         assertNull(stats.drainLine(0L, 0L), "the drain reset the window");
+    }
+
+    @Test
+    void dirtyAgeTracksTheCurrentStayAndTheCensusLineCarriesTheR124Readouts() {
+        // R-124: the oldest dirty age is the tail-starvation evidence, and the census
+        // line is the terminal seat for the call count, the failure split and the
+        // awaiting-light population. A section queued at frame 0 ages with the frame
+        // counter; the readout keys must all be present even at zero.
+        CeltiumTerrainDriver driver = driverWithPresentShell();
+        driver.scheduleRebuildForBlockArea(5, 5, 5, 5, 5, 5, false);
+        assertEquals(0L, driver.oldestDirtyAgeFrames(), "queued this frame: no age yet");
+        setLongField(driver, "frameCounter", 25L);
+        assertEquals(25L, driver.oldestDirtyAgeFrames());
+        String line = driver.censusLine();
+        assertTrue(line.contains("awaitingLight=0"), line);
+        assertTrue(line.contains("terrainSetupCalls=0"), line);
+        assertTrue(line.contains("buildFailures=0"), line);
+        assertTrue(line.contains("buildFailuresExceptional=0"), line);
+        assertTrue(line.contains("buildFailuresCancelled=0"), line);
+        assertTrue(line.contains("oldestDirtyAgeFrames=25"), line);
+        assertTrue(line.contains("oldestPendingAgeMs=0"), line);
+    }
+
+    @Test
+    void pendingAgeReadsTheIssueStamp() {
+        // R-124: the pending reading's cross-check - an in-flight build issued five
+        // seconds ago must report an age in that neighbourhood, not the constant 12
+        // the tick-phase census used to show.
+        CeltiumTerrainDriver driver = new CeltiumTerrainDriver();
+        @SuppressWarnings("unchecked")
+        Map<Long, CompletableFuture<?>> pending =
+                (Map<Long, CompletableFuture<?>>) field(driver, "pending");
+        pending.put(key(0, 0, 0), CompletableFuture.completedFuture(null));
+        it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap stamps =
+                (it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap) field(driver, "pendingSinceMillis");
+        stamps.put(key(0, 0, 0), System.currentTimeMillis() - 5_000L);
+        long age = driver.oldestPendingAgeMillis();
+        assertTrue(age >= 4_000L && age < 60_000L, "age was " + age);
+    }
+
+    private static void setLongField(Object target, String fieldName, long value) {
+        try {
+            Field field = target.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            field.setLong(target, value);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
     }
 
     @Test

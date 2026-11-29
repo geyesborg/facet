@@ -16,6 +16,7 @@ import org.soutalab.celtium.forge.mixin.core.terrain.ActiveRenderInfoAccessor;
 import org.soutalab.celtium.forge.mixin.core.terrain.ChunkProviderClientAccessor;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
@@ -81,6 +82,15 @@ public final class CeltiumTerrainDriver {
     /** Gates the per-tick bookkeeping (diff, light promotion, fingerprint sweep) to client ticks. */
     private final TickGate tickGate = new TickGate();
     private final Map<Long, CompletableFuture<MeshBuffers>> pending = new HashMap<>();
+    /** Frame-counter stamp of each dirty key's current stay in {@link #dirty} (R-124 oldest-age readout). */
+    private final Long2LongOpenHashMap dirtySinceFrame = new Long2LongOpenHashMap();
+    /** Wall-clock stamp (millis) of each pending key's build issue (R-124 oldest-age readout). */
+    private final Long2LongOpenHashMap pendingSinceMillis = new Long2LongOpenHashMap();
+    /** setupTerrain calls so far, counted at entry (R-124 layer (i): pairs with the harness's worldFrames). */
+    private long setupTerrainCalls;
+    /** Builds the drain dropped as failures so far, split by completion shape (R-124 path 3). */
+    private long buildFailuresExceptional;
+    private long buildFailuresCancelled;
 
     private int visibleSectionCount;
 
@@ -126,10 +136,28 @@ public final class CeltiumTerrainDriver {
                 lines.add(diagnostics);
             }
         }
-        lines.add("driver resident=" + resident.size() + " present=" + present.size()
-                + " pending=" + pending.size() + " dirty=" + dirty.size()
-                + " visible=" + visibleSectionCount);
+        lines.add(censusLine());
         return lines;
+    }
+
+    /**
+     * The driver's census line: set sizes plus the R-124 terminal readouts - the
+     * awaiting-light population no census used to print, the setupTerrain call count
+     * (read against the harness's world-frame count to tell a stopped world renderer
+     * from a stopped call path), the cumulative build-failure split, and the oldest
+     * queue ages (tail starvation and the pending reading's cross-check).
+     */
+    String censusLine() {
+        return "driver resident=" + resident.size() + " present=" + present.size()
+                + " pending=" + pending.size() + " dirty=" + dirty.size()
+                + " visible=" + visibleSectionCount
+                + " awaitingLight=" + awaitingLight.size()
+                + " terrainSetupCalls=" + setupTerrainCalls
+                + " buildFailures=" + (buildFailuresExceptional + buildFailuresCancelled)
+                + " buildFailuresExceptional=" + buildFailuresExceptional
+                + " buildFailuresCancelled=" + buildFailuresCancelled
+                + " oldestDirtyAgeFrames=" + oldestDirtyAgeFrames()
+                + " oldestPendingAgeMs=" + oldestPendingAgeMillis();
     }
 
 
@@ -149,6 +177,62 @@ public final class CeltiumTerrainDriver {
 
     private static int keyY(long key) {
         return (int) (key & 0xFFFFF);
+    }
+
+    /**
+     * Queues a section for (re)build, stamping the start of its current stay in
+     * {@link #dirty} for the oldest-age readout.
+     *
+     * @return true when the section was newly queued (a supply event for the caller's census)
+     */
+    private boolean markDirty(long k) {
+        boolean added = dirty.add(k);
+        if (added) {
+            dirtySinceFrame.put(k, frameCounter);
+        }
+        return added;
+    }
+
+    /** Removes a section from the build queue and from the age stamps with it. */
+    private void unmarkDirty(long k) {
+        dirty.remove(k);
+        dirtySinceFrame.remove(k);
+    }
+
+    /** Frames since the longest-waiting dirty section entered the queue; 0 when the queue is empty. */
+    long oldestDirtyAgeFrames() {
+        if (dirtySinceFrame.isEmpty()) {
+            return 0L;
+        }
+        long oldest = Long.MAX_VALUE;
+        for (long stamp : dirtySinceFrame.values()) {
+            oldest = Math.min(oldest, stamp);
+        }
+        return Math.max(0L, frameCounter - oldest);
+    }
+
+    /** Milliseconds since the oldest in-flight build was issued; 0 when nothing is in flight. */
+    long oldestPendingAgeMillis() {
+        if (pendingSinceMillis.isEmpty()) {
+            return 0L;
+        }
+        long oldest = Long.MAX_VALUE;
+        for (long stamp : pendingSinceMillis.values()) {
+            oldest = Math.min(oldest, stamp);
+        }
+        return Math.max(0L, System.currentTimeMillis() - oldest);
+    }
+
+    /** Counts one build the drain is dropping, split by how its future completed. */
+    private void noteBuildFailure(boolean exceptional) {
+        if (exceptional) {
+            buildFailuresExceptional++;
+        } else {
+            buildFailuresCancelled++;
+        }
+        if (statsActive) {
+            setupStats.noteBuildFailure(exceptional);
+        }
     }
 
     /**
@@ -184,7 +268,11 @@ public final class CeltiumTerrainDriver {
      * notification path that used to trigger it was cut by P0-1, so the count
      * now reads only genuine reloads),
      * {@code refusedUploads} for the slab completion currency - and {@code tint*} carries
-     * the scanner's tint share, accumulated there without brackets.
+     * the scanner's tint share, accumulated there without brackets. The R-124 additions
+     * split the dirty queue's supply by source ({@code dirtyAddedByDiff} for the loaded-set
+     * diff, {@code dirtyAddedBySweep} for the light-fingerprint sweep; {@code markAreaAdded}
+     * was already here) against the window's {@code snapshots} outflow, and count the builds
+     * the drain dropped ({@code buildFailures*}) that used to leave no trace at all.
      */
     static final class SetupStats {
         private long frames;
@@ -199,6 +287,10 @@ public final class CeltiumTerrainDriver {
         private long refusedUploads;
         private long markAreaCalls;
         private long markAreaAdded;
+        private long dirtyAddedByDiff;
+        private long dirtyAddedBySweep;
+        private long buildFailuresExceptional;
+        private long buildFailuresCancelled;
         private long terrainUpdateAllCalls;
 
         void noteFrame(boolean tick, int frameSnapshots, int frameUploads, int frameRefusals,
@@ -222,6 +314,22 @@ public final class CeltiumTerrainDriver {
             markAreaAdded += added;
         }
 
+        void noteDirtyAddedByDiff(int added) {
+            dirtyAddedByDiff += added;
+        }
+
+        void noteDirtyAddedBySweep(int added) {
+            dirtyAddedBySweep += added;
+        }
+
+        void noteBuildFailure(boolean exceptional) {
+            if (exceptional) {
+                buildFailuresExceptional++;
+            } else {
+                buildFailuresCancelled++;
+            }
+        }
+
         void noteTerrainUpdateAll() {
             terrainUpdateAllCalls++;
         }
@@ -243,6 +351,11 @@ public final class CeltiumTerrainDriver {
                     + " refusedUploads=" + refusedUploads
                     + " markAreaCalls=" + markAreaCalls
                     + " markAreaAdded=" + markAreaAdded
+                    + " dirtyAddedByDiff=" + dirtyAddedByDiff
+                    + " dirtyAddedBySweep=" + dirtyAddedBySweep
+                    + " buildFailures=" + (buildFailuresExceptional + buildFailuresCancelled)
+                    + " buildFailuresExceptional=" + buildFailuresExceptional
+                    + " buildFailuresCancelled=" + buildFailuresCancelled
                     + " terrainUpdateAllCalls=" + terrainUpdateAllCalls
                     + " tintCells=" + tintCells
                     + " tintMs=" + String.format(java.util.Locale.ROOT, "%.3f", tintNanos / 1_000_000.0);
@@ -258,6 +371,10 @@ public final class CeltiumTerrainDriver {
             refusedUploads = 0L;
             markAreaCalls = 0L;
             markAreaAdded = 0L;
+            dirtyAddedByDiff = 0L;
+            dirtyAddedBySweep = 0L;
+            buildFailuresExceptional = 0L;
+            buildFailuresCancelled = 0L;
             terrainUpdateAllCalls = 0L;
             return line;
         }
@@ -281,12 +398,14 @@ public final class CeltiumTerrainDriver {
         lightFingerprints.clear();
         present.clear();
         dirty.clear();
+        dirtySinceFrame.clear();
         tickGate.reset();
         sweepKeysDirty = true;
         for (CompletableFuture<MeshBuffers> future : pending.values()) {
             future.cancel(false);
         }
         pending.clear();
+        pendingSinceMillis.clear();
         this.world = world;
     }
 
@@ -297,6 +416,11 @@ public final class CeltiumTerrainDriver {
         }
         faceData = null;
         dirty.addAll(resident);
+        for (long k : resident) {
+            if (!dirtySinceFrame.containsKey(k)) {
+                dirtySinceFrame.put(k, frameCounter);
+            }
+        }
     }
 
     public void scheduleRebuildForBlockArea(int minX, int minY, int minZ,
@@ -324,7 +448,7 @@ public final class CeltiumTerrainDriver {
                     // A section already queued - in dirty, or with its build in
                     // flight in pending - is not re-queued: the queued build is
                     // the rebuild.
-                    if (present.contains(k) && !pending.containsKey(k) && dirty.add(k)) {
+                    if (present.contains(k) && !pending.containsKey(k) && markDirty(k)) {
                         added++;
                     }
                 }
@@ -373,6 +497,7 @@ public final class CeltiumTerrainDriver {
      * upload what finished. Runs on the render thread before the layer draws.
      */
     public void setupTerrain(double cameraX, double cameraY, double cameraZ) {
+        setupTerrainCalls++;
         if (world == null) {
             return;
         }
@@ -515,20 +640,25 @@ public final class CeltiumTerrainDriver {
                 residentIt.remove();
                 sweepKeysDirty = true;
                 lightFingerprints.remove(k);
-                dirty.remove(k);
+                unmarkDirty(k);
                 CompletableFuture<MeshBuffers> stale = pending.remove(k);
                 if (stale != null) {
+                    pendingSinceMillis.remove(k);
                     stale.cancel(false);
                 }
             }
         }
         // Sections that appeared: build.
+        int addedByDiff = 0;
         LongIterator presentIt = present.iterator();
         while (presentIt.hasNext()) {
             long k = presentIt.nextLong();
-            if (!resident.contains(k) && !pending.containsKey(k)) {
-                dirty.add(k);
+            if (!resident.contains(k) && !pending.containsKey(k) && markDirty(k)) {
+                addedByDiff++;
             }
+        }
+        if (statsActive && addedByDiff > 0) {
+            setupStats.noteDirtyAddedByDiff(addedByDiff);
         }
     }
 
@@ -545,7 +675,7 @@ public final class CeltiumTerrainDriver {
                 continue;
             }
             if (populatedChunks.contains(net.minecraft.util.math.ChunkPos.asLong(keyX(k), keyZ(k)))) {
-                dirty.add(k);
+                markDirty(k);
                 it.remove();
             }
         }
@@ -663,6 +793,7 @@ public final class CeltiumTerrainDriver {
         }
         int n = sweepKeys.length;
         int batch = Math.min(n, 96);
+        int addedBySweep = 0;
         for (int i = 0; i < batch; i++) {
             long k = sweepKeys[(lightSweepCursor + i) % n];
             if (pending.containsKey(k) || dirty.contains(k)) {
@@ -675,8 +806,13 @@ public final class CeltiumTerrainDriver {
             int current = lightFingerprint(keyX(k), keyY(k), keyZ(k));
             if (current != recorded) {
                 lightFingerprints.put(k, current);
-                dirty.add(k);
+                if (markDirty(k)) {
+                    addedBySweep++;
+                }
             }
+        }
+        if (statsActive && addedBySweep > 0) {
+            setupStats.noteDirtyAddedBySweep(addedBySweep);
         }
         lightSweepCursor = (lightSweepCursor + batch) % n;
     }
@@ -705,7 +841,7 @@ public final class CeltiumTerrainDriver {
                 // snapshot+mesh cost is what starves the frame. Retry on the cooldown.
                 continue;
             }
-            dirty.remove(k);
+            unmarkDirty(k);
             snapshots++;
             int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
             WorldSectionSnapshot snapshot = scheduler.acquireSnapshot();
@@ -733,6 +869,7 @@ public final class CeltiumTerrainDriver {
                     scheduler.build(snapshot, faceData, MesherOptions.packOffFromProperty());
             future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
             pending.put(k, future);
+            pendingSinceMillis.put(k, System.currentTimeMillis());
         }
         frameSnapshots = snapshots;
     }
@@ -758,7 +895,17 @@ public final class CeltiumTerrainDriver {
                 continue;
             }
             it.remove();
-            if (future.isCancelled() || future.isCompletedExceptionally()) {
+            pendingSinceMillis.remove(entry.getKey());
+            if (future.isCancelled()) {
+                // The silent drop, counted (R-124 path 3): a cancelled or
+                // exception-completed build used to vanish here with no counter,
+                // no re-dirty and no log, so a section whose mesh always throws
+                // looped diff -> issue -> drop forever, invisible to every readout.
+                noteBuildFailure(false);
+                continue;
+            }
+            if (future.isCompletedExceptionally()) {
+                noteBuildFailure(true);
                 continue;
             }
             MeshBuffers buffers = future.getNow(null);
@@ -780,7 +927,7 @@ public final class CeltiumTerrainDriver {
                         // marking a residency that does not exist (a permanent hole). The
                         // retry waits out a cooldown so a full slab cannot turn into a
                         // rebuild-every-frame churn (Gate G1 measured 8,146 refusals).
-                        dirty.add(k);
+                        markDirty(k);
                         starvedUntil.put(k, frameCounter + 30L);
                         frameRefusals++;
                     }
