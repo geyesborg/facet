@@ -32,7 +32,14 @@ import java.util.List;
  * Name notes: {@code loadTexture(Stitcher,...)} and {@code finishLoading} are Forge-added methods - they have
  * no SRG name, so their member references carry {@code remap = false}. Vanilla privates carry their SRG names.
  */
-@Mixin(TextureMap.class)
+// Priority far above the default 1000, as in every mixin class whose body anchors sit in a
+// method other mods overwrite: a foreign @Overwrite only spares a body-anchor injection when
+// the injector's priority is strictly greater than the priority the overwrite merged with
+// (Mixin's merged-priority gate), so the classes anchoring into loadTexture sit high - the
+// mirror image of the low seat the overwriting mixins take. The shape is pinned by
+// InjectorPriorityContractTest; the per-case reasoning is in
+// COMPAT-FP2-INJECTOR-TRIAGE-2026-11-30.
+@Mixin(value = TextureMap.class, priority = 2000)
 public class TextureMapParallelMixin {
     @Shadow
     private int field_147636_j; // mipmapLevels

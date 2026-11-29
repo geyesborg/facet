@@ -25,7 +25,14 @@ import java.util.Set;
  * {@code ModelLoader}. The bake loop calls {@code IModel.bake} directly (Forge ModelLoader source,
  * setupModelRegistry), so the bake phase is accumulated at that invocation point.
  */
-@Mixin(ModelLoader.class)
+// Priority far above the default 1000, as in every mixin class whose body anchors sit in a
+// method other mods overwrite: a foreign @Overwrite only spares a body-anchor injection when
+// the injector's priority is strictly greater than the priority the overwrite merged with
+// (Mixin's merged-priority gate), so the classes anchoring into setupModelRegistry sit high -
+// the mirror image of the low seat the overwriting mixins take. The shape is pinned by
+// InjectorPriorityContractTest; the per-case reasoning is in
+// COMPAT-FP2-INJECTOR-TRIAGE-2026-11-30.
+@Mixin(value = ModelLoader.class, priority = 2000)
 public class ModelLoaderPhaseMixin {
     @Shadow
     private Map<ModelResourceLocation, IModel> stateModels;

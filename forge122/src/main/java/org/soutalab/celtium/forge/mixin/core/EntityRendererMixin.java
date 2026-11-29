@@ -22,7 +22,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * This is the shape the direction asks for: a renderer that knows what a world projection is, rather than a layer that
  * mirrors a GL call it cannot reach.
  */
-@Mixin(EntityRenderer.class)
+// Priority far above the default 1000, as in every mixin class whose body anchors sit in a
+// method other mods overwrite: a foreign @Overwrite only spares a body-anchor injection when
+// the injector's priority is strictly greater than the priority the overwrite merged with
+// (Mixin's merged-priority gate), so the classes anchoring into renderWorldPass sit high -
+// the mirror image of the low seat the overwriting mixins take. The shape is pinned by
+// InjectorPriorityContractTest; the per-case reasoning is in
+// COMPAT-FP2-INJECTOR-TRIAGE-2026-11-30.
+@Mixin(value = EntityRenderer.class, priority = 2000)
 public abstract class EntityRendererMixin {
 
     /**
