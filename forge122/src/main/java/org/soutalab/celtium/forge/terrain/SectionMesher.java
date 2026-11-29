@@ -640,6 +640,22 @@ public final class SectionMesher {
     // General quads: baked-model geometry and fluidlogged surfaces
     // ---------------------------------------------------------------------------------------------
 
+    /**
+     * The general quad's flags word for a resolved tint: bit 0 marks the tint
+     * present, then the R / G / B bytes at bits 8..15 / 16..23 / 24..31 - the
+     * order the general vertex shader decodes them in, and the same component
+     * order the axis path's {@code PackedAxisQuad} word 3 uses. The snapshot
+     * tint is {@code 0xRRGGBB}, so the components are re-placed byte by byte:
+     * shifting the whole word left by 8 (the pre-fix form) puts the blue byte
+     * where the shader reads red, and every general-path tint rendered with
+     * its red and blue channels exchanged.
+     */
+    static int tintFlags(int tint) {
+        return 1 | (((tint >>> 16) & 0xFF) << 8)
+                | (((tint >>> 8) & 0xFF) << 16)
+                | ((tint & 0xFF) << 24);
+    }
+
     private void emitGeneralQuads(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out) {
         for (int y = 1; y <= WorldSectionSnapshot.INNER; y++) {
             for (int z = 1; z <= WorldSectionSnapshot.INNER; z++) {
@@ -694,7 +710,7 @@ public final class SectionMesher {
                         // never carry a tint index for usesTint to see.
                         if ((quadView.usesTint || data.isLiquid(state))
                                 && tint != WorldSectionSnapshot.NO_TINT) {
-                            flags = 1 | ((tint & 0xFFFFFF) << 8);
+                            flags = tintFlags(tint);
                         }
                         for (int c = 0; c < 4; c++) {
                             generalPositions[c * 3] = quadView.positions[c * 3] + (x - 1);
@@ -771,7 +787,7 @@ public final class SectionMesher {
                     }
                     int layer = data.layer(fluid);
                     int tint = snapshot.tintAt(i);
-                    int flags = tint != WorldSectionSnapshot.NO_TINT ? 1 | ((tint & 0xFFFFFF) << 8) : 0;
+                    int flags = tint != WorldSectionSnapshot.NO_TINT ? tintFlags(tint) : 0;
                     boolean sameAbove = fluids[i + WorldSectionSnapshot.offset(TerrainDirs.UP)] == fluid;
                     float top = sameAbove ? 1.0f : FLUID_SURFACE;
                     for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {

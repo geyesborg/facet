@@ -562,7 +562,10 @@ class SectionMesherTest {
         MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
         assertEquals(1, out.generalCount(TerrainLayer.TRANSLUCENT.ordinal()));
         GeneralQuad quad = out.generalQuad(TerrainLayer.TRANSLUCENT.ordinal(), 0);
-        assertEquals(1 | (0x617B64 << 8), quad.flags());
+        // The flags layout the general vertex shader decodes: bit 0 present,
+        // then R / G / B bytes ascending (0x61 / 0x7B / 0x64 for this tint) -
+        // the whole-word shift the pre-fix form used put blue in red's byte.
+        assertEquals(1 | (0x61 << 8) | (0x7B << 16) | (0x64 << 24), quad.flags());
     }
 
     @Test

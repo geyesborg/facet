@@ -12,23 +12,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The last-mile contract of the liquid tint (ledger R-106): the mesher packs a
- * general quad's resolved tint into the record's flags word as
- * {@code 1 | (tint << 8)} (forge122 SectionMesher, both the general-quad gate
- * and the fluid emitter), and the general vertex shader reads that word back
- * as bit 0 = present, bits 8..15 / 16..23 / 24..31 = R / G / B. The scanner
- * mapping (which colour a liquid resolves to) is pinned in forge122's
+ * general quad's resolved tint into the record's flags word (forge122
+ * SectionMesher.tintFlags, used by both the general-quad gate and the fluid
+ * emitter), and the general vertex shader reads that word back as bit 0 =
+ * present, bits 8..15 / 16..23 / 24..31 = R / G / B. The scanner mapping
+ * (which colour a liquid resolves to) is pinned in forge122's
  * ForgeSectionScannerTest and the mesher gate in SectionMesherTest; what no
  * test pinned was this packing-to-decode agreement and the record offset it
- * rides on - a drift in any of the three places (mesher shift, record layout,
- * shader word index) would silently return every liquid to untinted while
- * each side's own tests stayed green. The decode below is transcribed from
- * the shader exactly, and the source pins keep the transcription honest.
+ * rides on. The gap was live: the mesher's original whole-word shift
+ * ({@code 1 | (tint << 8)} of a {@code 0xRRGGBB} tint) put the blue byte
+ * where the shader reads red, so every general-path tint rendered with its
+ * red and blue channels exchanged - invisible for the swamp colour
+ * (0x617B64, whose R and B bytes nearly agree), wrong for any tint whose
+ * channels differ. The decode below is transcribed from the shader exactly,
+ * and the source pins keep the transcription honest.
  */
 class GeneralTintDecodeContractTest {
 
-    /** The mesher's packing, transcribed from SectionMesher's two flag seats. */
+    /** The mesher's packing, transcribed from SectionMesher.tintFlags. */
     private static int packFlags(int tint) {
-        return tint == -1 ? 0 : 1 | ((tint & 0xFFFFFF) << 8);
+        return tint == -1 ? 0
+                : 1 | (((tint >>> 16) & 0xFF) << 8)
+                        | (((tint >>> 8) & 0xFF) << 16)
+                        | ((tint & 0xFF) << 24);
     }
 
     /** The shader's decode, transcribed from Lane1Shaders.GENERAL_VERTEX. */
@@ -66,7 +72,7 @@ class GeneralTintDecodeContractTest {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment segment = arena.allocate(GeneralQuad.BYTE_SIZE);
             quad.writeTo(segment, 0L);
-            assertEquals(0x617B6401,
+            assertEquals(0x647B6101,
                     segment.get(ValueLayout.JAVA_INT, 15L * Integer.BYTES),
                     "the flags word sits at word 15 of the record");
             assertEquals(20L, GeneralQuad.BYTE_SIZE / Integer.BYTES,
