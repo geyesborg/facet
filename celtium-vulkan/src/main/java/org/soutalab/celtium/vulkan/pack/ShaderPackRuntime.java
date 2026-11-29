@@ -37,9 +37,12 @@ import static org.lwjgl.vulkan.VK13.*;
 /**
  * The pack runtime: discovery, selection, compilation and the frame entry of the active
  * pack. One instance lives for the process; the frame's owner calls {@link #onFrame} once per
- * frame and the runtime no-ops when no pack is active. A pack that fails to compile or throws
- * during a frame is deactivated with a logged reason - a broken pack must never take the
- * frame loop down with it.
+ * frame and the runtime no-ops when no pack is active. A broken pack must never take the
+ * frame loop down with it - and must not die silently either: activation and frame
+ * failures run through {@link PackActivationMachine} (Opus window ruling Q-A,
+ * 2026-11-29), which retries a failed pack on a seat-frame budget, terminates into
+ * FAILED when the budget is spent, and reports every transition and counter to the
+ * verification summary.
  *
  * <p>Option wiring (the S5-a handover): the runtime owns the pending-values map the option
  * menu edits; applying it recompiles the pack with those values as option overrides.
@@ -52,15 +55,36 @@ public final class ShaderPackRuntime {
     private final Path shaderpacksRoot;
     private final CeltiumPackCompiler compiler = new CeltiumPackCompiler();
     private final Map<String, String> pendingOptionValues = new LinkedHashMap<>();
+    private final PackActivationMachine machine;
 
     private String activePackName;
     private Path activePackShadersRoot;
     private CompiledShaderPack compiledPack;
     private PackFrameExecutor executor;
-    private int frameFailures;
+    /** The device the live executor was built on; its destruction is retired against it. */
+    private long executorDevice;
+    /** Frame attempts of the current activation, and the attempt the fault injection fires on. */
+    private long frameAttempts;
+    private int faultInjectAt;
+
+    /** The machine the verification summary reads; the process has one live runtime. */
+    private static volatile PackActivationMachine reportedMachine;
 
     public ShaderPackRuntime(Path shaderpacksRoot) {
         this.shaderpacksRoot = shaderpacksRoot;
+        this.machine = new PackActivationMachine((packName, from, to, reason, failures, frame) -> {
+            builtInPackActive = to == PackActivationMachine.State.ACTIVE;
+            System.out.println("[Celtium] CELTIUM_PACK_STATE pack="
+                    + (packName == null ? "none" : packName.replace(' ', '_'))
+                    + " from=" + from + " to=" + to + " reason=" + reason
+                    + " failures=" + failures + " frame=" + frame);
+        });
+        reportedMachine = this.machine;
+    }
+
+    /** The activation state machine driving this runtime (state, budget, counters). */
+    public PackActivationMachine activationMachine() {
+        return machine;
     }
 
     public Path shaderpacksRoot() {
@@ -121,6 +145,7 @@ public final class ShaderPackRuntime {
         Path packDir = shaderpacksRoot.resolve(packName);
         Path shadersRoot = packDir.resolve("shaders");
         if (!Files.isDirectory(shadersRoot)) {
+            machine.compileFailed(packName, seatFrameId);
             ShaderLogger.LOGGER.warn("Shader pack '{}' has no shaders/ directory at {}", packName, shadersRoot);
             return false;
         }
@@ -128,35 +153,40 @@ public final class ShaderPackRuntime {
             CompiledShaderPack compiled = compiler.compile(shadersRoot,
                     Map.copyOf(pendingOptionValues), PackCompilerCapabilities.DEFAULT_VULKAN_13);
             this.compiledPack = compiled;
-            builtInPackActive = true;
             this.activePackName = packName;
             this.activePackShadersRoot = shadersRoot;
-            this.frameFailures = 0;
+            this.frameAttempts = 0L;
+            Integer inject = Integer.getInteger("celtium.vulkan.packFaultInject");
+            this.faultInjectAt = inject == null ? 0 : Math.max(0, inject);
+            machine.activated(packName, seatFrameId);
             ShaderLogger.LOGGER.info("Activated shader pack '{}': {} ordered passes, {} render targets",
                     packName, compiled.executionPlan().passes().size(),
                     compiled.executionPlan().renderTargets().size());
             return true;
         } catch (IOException | RuntimeException e) {
-            ShaderLogger.LOGGER.warn("Failed to compile shader pack '{}': {}", packName, e.toString());
+            machine.compileFailed(packName, seatFrameId);
+            ShaderLogger.LOGGER.warn("Failed to compile shader pack '{}'", packName, e);
             return false;
         }
     }
 
-    /** Recompiles the active pack with the pending option values as overrides. */
+    /**
+     * Recompiles the selected pack with the pending option values as overrides. An
+     * option apply is one of the three explicit releases of FAILED / COMPILE_FAILED,
+     * so the name comes from the machine's retained selection when no compiled pack
+     * is currently held.
+     */
     public boolean applyPendingOptions() {
-        if (activePackName == null) {
+        String name = activePackName != null ? activePackName : machine.selectedName();
+        if (name == null) {
             return false;
         }
-        String name = activePackName;
         return activate(name);
     }
 
     public void deactivate() {
-        builtInPackActive = false;
-        if (executor != null) {
-            executor.close();
-            executor = null;
-        }
+        machine.cleared(seatFrameId);
+        retireExecutor();
         if (compiledPack != null) {
             compiledPack.close();
             compiledPack = null;
@@ -166,8 +196,30 @@ public final class ShaderPackRuntime {
     }
 
     /**
+     * Hands the live executor's destruction to the retire queue instead of destroying
+     * it here: the executor's pipelines, images and query pool may still be referenced
+     * by a recorded command buffer that has not been submitted yet, so an immediate
+     * {@code close()} on a failure path would destroy live objects (ruling Q-A section
+     * 2). The queue drains only after a wait that actually succeeded.
+     */
+    private void retireExecutor() {
+        if (executor != null) {
+            PackFrameExecutor doomed = executor;
+            executor = null;
+            org.soutalab.celtium.vulkan.VulkanRetireQueue.retire(executorDevice, doomed::close);
+        }
+    }
+
+    /**
      * The frame entry. Builds the executor on first use (it needs the live context and the
      * terrain driver the frame owner supplies), then records the pack frame.
+     *
+     * <p>The activation machine decides whether this seat frame attempts at all: in
+     * BACKOFF the entry returns without touching the GPU until the retry frame, and in
+     * FAILED / COMPILE_FAILED / OFF it never attempts. A failed attempt keeps the
+     * compiled pack, retires the executor's destruction (never an immediate close -
+     * the failing frame's command buffer may still reference its objects) and lets
+     * the machine apply the failure budget.
      *
      * @return true when a pack frame was recorded
      */
@@ -175,7 +227,7 @@ public final class ShaderPackRuntime {
                            PackFrameEnvironment env,
                            Function<VulkanContext, PackTerrainDriver> terrainDriverFactory,
                            long seatFrameId, int seatFrameSlot) {
-        if (compiledPack == null) {
+        if (!machine.frameAttemptDue(seatFrameId)) {
             return false;
         }
         try {
@@ -184,18 +236,56 @@ public final class ShaderPackRuntime {
                 int shadowExtent = shadowExtentOf(compiledPack);
                 executor = new PackFrameExecutor(context, compiledPack, driver,
                         oneShotSubmitter(context), FRAMES_IN_FLIGHT, shadowExtent);
+                executorDevice = context.device().address();
+            }
+            frameAttempts++;
+            if (faultInjectAt > 0 && frameAttempts == faultInjectAt) {
+                throw new IllegalStateException(
+                        "injected pack frame fault (celtium.vulkan.packFaultInject=" + faultInjectAt + ")");
             }
             executor.notePackIdentity(activePackName);
             executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());
+            machine.frameSucceeded(seatFrameId);
             return true;
         } catch (RuntimeException e) {
-            frameFailures++;
-            ShaderLogger.LOGGER.warn("Shader pack frame failed ({}): {}; deactivating pack",
-                    frameFailures, e.toString());
-            deactivate();
+            boolean firstFailure = machine.frameFailed(seatFrameId);
+            if (firstFailure) {
+                // The activation's first failure keeps its stack trace: a summary-only
+                // line is how the old trap hid the seat of the failure entirely.
+                ShaderLogger.LOGGER.warn("Shader pack '{}' frame failed (activation failures={})",
+                        activePackName, machine.cumulativeFailures(), e);
+            } else {
+                ShaderLogger.LOGGER.warn("Shader pack '{}' frame failed (activation failures={}): {}",
+                        activePackName, machine.cumulativeFailures(), e.toString());
+            }
+            retireExecutor();
             return false;
         }
+    }
+
+    /**
+     * The pack readings of the CELTIUM_VERIFY summary, printed unconditionally (ruling
+     * Q-A section 5): the selection and state, the machine's lifetime counters, and
+     * the frame-correspondence counters promoted from the executor's diagnostics.
+     * A run whose pack was selected but never reached ACTIVE - or failed on the way -
+     * is visible in this fragment alone; the loss gate fails such a run.
+     */
+    public static String verifySummary() {
+        PackActivationMachine m = reportedMachine;
+        String selected = m == null || m.selectedName() == null
+                ? "OFF" : m.selectedName().replace(' ', '_');
+        return "packSelected=" + selected
+                + " packState=" + (m == null ? "OFF" : m.state().name())
+                + " packActivations=" + (m == null ? 0L : m.activations())
+                + " packCompileFailures=" + (m == null ? 0L : m.compileFailures())
+                + " packFrameFailures=" + (m == null ? 0L : m.frameFailures())
+                + " packRetries=" + (m == null ? 0L : m.retries())
+                + " packFailedTerminal=" + (m == null ? 0L : m.failedTerminal())
+                + " packFrames=" + PackFrameCorrespondence.packFrames()
+                + " finalSkipped=" + PackFrameCorrespondence.finalSkipped()
+                + " presentPack=" + PackFrameCorrespondence.presentPack()
+                + " presentNormal=" + PackFrameCorrespondence.presentNormal();
     }
 
     /** The executor of the active pack, once built (integration + diagnostics seat). */

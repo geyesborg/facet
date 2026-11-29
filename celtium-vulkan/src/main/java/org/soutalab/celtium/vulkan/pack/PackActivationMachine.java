@@ -1,0 +1,261 @@
+/*
+ * Built-in shader pack engine for Celtium (LGPL-3.0).
+ */
+package org.soutalab.celtium.vulkan.pack;
+
+/**
+ * The pack activation state machine (Opus window ruling Q-A, 2026-11-29): a pack that
+ * fails once must not stay dead for the whole session, and a pack that keeps failing
+ * must not be retried every frame either. This class owns the states, the failure
+ * budget and the counters; {@link ShaderPackRuntime} owns the GPU objects and drives
+ * the machine from its compile and frame seats. The machine is pure logic - no Vulkan,
+ * no IO - so the transition contract is unit-testable without a device.
+ *
+ * <p>States: {@code OFF} (no selection), {@code COMPILE_FAILED} (the selected pack did
+ * not compile), {@code ACTIVE} (frames are being recorded), {@code BACKOFF} (a frame
+ * failed; waiting out a seat-frame budget before one retry), {@code FAILED} (the budget
+ * is exhausted; terminal until the user acts). {@code FAILED} and
+ * {@code COMPILE_FAILED} are released only by an explicit re-activation - a selection
+ * change, an option apply, or an explicit re-selection of the same pack on the shader
+ * pack screen - which all funnel into {@link #activated(String, long)} or
+ * {@link #compileFailed(String, long)} through a fresh compile. Nothing in the
+ * per-frame path releases them: {@link #frameAttemptDue(long)} is a pure query and
+ * never changes a terminal state.
+ *
+ * <p>The budget numbers are the ruling's uncalibrated [見積] values, named constants
+ * here; changing one takes a new ruling, not a code review opinion.
+ */
+public final class PackActivationMachine {
+
+    public enum State {
+        OFF, COMPILE_FAILED, ACTIVE, BACKOFF, FAILED
+    }
+
+    /** Notified on every actual state change, after the change has been applied. */
+    public interface TransitionListener {
+        /**
+         * @param packName    the selection the transition concerns (null when none)
+         * @param from        the state before the transition
+         * @param to          the state after the transition
+         * @param reason      a short machine-stable reason token
+         * @param failures    the activation's cumulative frame-failure count after the transition
+         * @param frame       the seat frame the transition happened on
+         */
+        void onTransition(String packName, State from, State to, String reason,
+                          long failures, long frame);
+    }
+
+    /** Seat frames to wait after the 1st consecutive frame failure. */
+    public static final long FIRST_BACKOFF_FRAMES = 60L;
+    /** Seat frames to wait after the 2nd consecutive frame failure. */
+    public static final long SECOND_BACKOFF_FRAMES = 600L;
+    /** The 3rd consecutive frame failure is terminal. */
+    public static final int CONSECUTIVE_FAILURE_LIMIT = 3;
+    /** Five frame failures within one activation are terminal regardless of streaks. */
+    public static final int CUMULATIVE_FAILURE_LIMIT = 5;
+    /** Consecutive successful frames that reset the consecutive-failure counter (only). */
+    public static final long SUCCESS_STREAK_RESET_FRAMES = 1_200L;
+
+    private final TransitionListener listener;
+
+    private State state = State.OFF;
+    private String selectedName;
+
+    // Per-activation budget.
+    private int consecutiveFailures;
+    private int cumulativeFailures;
+    private long successStreak;
+    private long backoffFramesRemaining;
+    private boolean retryOutstanding;
+    private boolean firstFailurePending = true;
+
+    // Lifetime counters (the VERIFY readings).
+    private long activations;
+    private long compileFailures;
+    private long frameFailures;
+    private long retries;
+    private long failedTerminal;
+
+    public PackActivationMachine(TransitionListener listener) {
+        this.listener = listener == null ? (pack, from, to, reason, failures, frame) -> {
+        } : listener;
+    }
+
+    public State state() {
+        return state;
+    }
+
+    /** The selected pack's name, retained through BACKOFF / FAILED / COMPILE_FAILED. */
+    public String selectedName() {
+        return selectedName;
+    }
+
+    public long activations() {
+        return activations;
+    }
+
+    public long compileFailures() {
+        return compileFailures;
+    }
+
+    public long frameFailures() {
+        return frameFailures;
+    }
+
+    public long retries() {
+        return retries;
+    }
+
+    /** How many times a pack has entered the terminal FAILED state. */
+    public long failedTerminal() {
+        return failedTerminal;
+    }
+
+    /** The current activation's cumulative frame failures (the budget consumption). */
+    public int cumulativeFailures() {
+        return cumulativeFailures;
+    }
+
+    /**
+     * A compile succeeded and the pack is live. This is also the release seat for
+     * FAILED / COMPILE_FAILED: every explicit user route (selection change, option
+     * apply, explicit re-selection) recompiles through here.
+     */
+    public void activated(String packName, long frame) {
+        State from = state;
+        selectedName = packName;
+        activations++;
+        consecutiveFailures = 0;
+        cumulativeFailures = 0;
+        successStreak = 0L;
+        backoffFramesRemaining = 0L;
+        retryOutstanding = false;
+        firstFailurePending = true;
+        state = State.ACTIVE;
+        fire(packName, from, State.ACTIVE, "activated", frame);
+    }
+
+    /** A compile attempt failed; the selection is retained so the state stays visible. */
+    public void compileFailed(String packName, long frame) {
+        State from = state;
+        selectedName = packName;
+        compileFailures++;
+        consecutiveFailures = 0;
+        cumulativeFailures = 0;
+        successStreak = 0L;
+        backoffFramesRemaining = 0L;
+        retryOutstanding = false;
+        firstFailurePending = true;
+        state = State.COMPILE_FAILED;
+        fire(packName, from, State.COMPILE_FAILED, "compile_failed", frame);
+    }
+
+    /** The selection was cleared (packs off). No transition fires when already OFF. */
+    public void cleared(long frame) {
+        State from = state;
+        String was = selectedName;
+        int endedFailures = cumulativeFailures;
+        selectedName = null;
+        consecutiveFailures = 0;
+        cumulativeFailures = 0;
+        successStreak = 0L;
+        backoffFramesRemaining = 0L;
+        retryOutstanding = false;
+        firstFailurePending = true;
+        state = State.OFF;
+        if (from != State.OFF) {
+            // The log line reports the activation that just ended, not the reset budget.
+            listener.onTransition(was, from, State.OFF, "selection_cleared", endedFailures, frame);
+        }
+    }
+
+    /**
+     * The frame-entry query, called once per seat frame while a selection exists.
+     * In ACTIVE every frame is due. In BACKOFF each call consumes one seat frame of
+     * the wait; the call that completes the wait is the single retry attempt (counted
+     * in {@link #retries()}) and is due. In OFF / COMPILE_FAILED / FAILED no frame is
+     * ever due - in particular, polling this method cannot release a terminal state.
+     *
+     * @return true when this seat frame must attempt a pack frame
+     */
+    public boolean frameAttemptDue(long frame) {
+        switch (state) {
+            case ACTIVE:
+                return true;
+            case BACKOFF:
+                if (retryOutstanding) {
+                    return false;
+                }
+                if (backoffFramesRemaining > 0L) {
+                    backoffFramesRemaining--;
+                }
+                if (backoffFramesRemaining == 0L) {
+                    retries++;
+                    retryOutstanding = true;
+                    return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    /** A pack frame was recorded successfully. */
+    public void frameSucceeded(long frame) {
+        retryOutstanding = false;
+        if (state == State.BACKOFF) {
+            State from = state;
+            state = State.ACTIVE;
+            fire(selectedName, from, State.ACTIVE, "retry_succeeded", frame);
+        }
+        if (state != State.ACTIVE) {
+            return;
+        }
+        successStreak++;
+        if (successStreak >= SUCCESS_STREAK_RESET_FRAMES) {
+            consecutiveFailures = 0;
+            successStreak = 0L;
+        }
+    }
+
+    /**
+     * A pack frame attempt threw. Applies the budget: the 1st consecutive failure
+     * waits {@link #FIRST_BACKOFF_FRAMES} seat frames, the 2nd waits
+     * {@link #SECOND_BACKOFF_FRAMES}, the 3rd consecutive - or the 5th cumulative of
+     * the activation - is terminal FAILED.
+     *
+     * @return true when this is the activation's first frame failure (the caller logs
+     *         it with a full stack trace; later failures log the summary only)
+     */
+    public boolean frameFailed(long frame) {
+        retryOutstanding = false;
+        frameFailures++;
+        consecutiveFailures++;
+        cumulativeFailures++;
+        successStreak = 0L;
+        boolean first = firstFailurePending;
+        firstFailurePending = false;
+        State from = state;
+        if (consecutiveFailures >= CONSECUTIVE_FAILURE_LIMIT
+                || cumulativeFailures >= CUMULATIVE_FAILURE_LIMIT) {
+            state = State.FAILED;
+            failedTerminal++;
+            fire(selectedName, from, State.FAILED,
+                    consecutiveFailures >= CONSECUTIVE_FAILURE_LIMIT
+                            ? "consecutive_failure_limit" : "cumulative_failure_limit", frame);
+        } else {
+            backoffFramesRemaining = consecutiveFailures == 1
+                    ? FIRST_BACKOFF_FRAMES : SECOND_BACKOFF_FRAMES;
+            state = State.BACKOFF;
+            fire(selectedName, from, State.BACKOFF, "frame_failed", frame);
+        }
+        return first;
+    }
+
+    private void fire(String packName, State from, State to, String reason, long frame) {
+        if (from == to) {
+            return;
+        }
+        listener.onTransition(packName, from, to, reason, cumulativeFailures, frame);
+    }
+}
