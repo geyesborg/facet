@@ -1760,4 +1760,80 @@ class ModGlslTranslatorTest {
             ModPushConstantLimit.forgetDeviceForTest();
         }
     }
+
+    /**
+     * The Complementary shape (PACK-CONFIRM7-LEG-VERDICTS-2026-11-30): the pack's line
+     * branch of gbuffers_basic reads {@code projectionMatrix} and {@code modelViewMatrix}
+     * and declares neither anywhere in the pack - Iris declares the standard per-frame set
+     * for the program, and the pack is written against that premise. The pack entry must
+     * supply the declarations itself, as members of the program's own block: while GLSM
+     * stage 1 ran on this route its shared per-frame header declared the full set as a
+     * side effect, and removing the extraction without replacing the supply made the
+     * whole pack fail shaderc with 'undeclared identifier'.
+     */
+    private static final String LINE_BRANCH_VERTEX = """
+            #version 120
+            attribute vec3 vaPosition;
+            uniform float frameTimeCounter;
+            void main() {
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0)
+                        + vec4(frameTimeCounter * 0.0);
+            }
+            """;
+
+    private static final String LINE_BRANCH_FRAGMENT = """
+            #version 120
+            uniform float frameTimeCounter;
+            void main() { gl_FragColor = vec4(frameTimeCounter * 0.0 + 1.0); }
+            """;
+
+    @Test
+    void packTranslationDeclaresReferencedButUndeclaredStandardMatrices() {
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(
+                    LINE_BRANCH_VERTEX, LINE_BRANCH_FRAGMENT);
+            assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
+            List<String> memberNames = pack.uniforms().stream()
+                    .map(ModGlslTranslator.UniformMember::name).toList();
+            assertTrue(memberNames.contains("modelViewMatrix"),
+                    "the referenced-but-undeclared modelViewMatrix is declared: " + memberNames);
+            assertTrue(memberNames.contains("projectionMatrix"),
+                    "the referenced-but-undeclared projectionMatrix is declared: " + memberNames);
+            assertTrue(pack.uniforms().stream().anyMatch(m -> m.name().equals("modelViewMatrix")
+                    && m.type().equals("mat4")));
+            assertTrue(pack.uniforms().stream().anyMatch(m -> m.name().equals("projectionMatrix")
+                    && m.type().equals("mat4")));
+            assertTrue(pack.uniformsViaBuffer(),
+                    "the declared matrices travel in the program's own uniform block");
+            assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
+            assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
+
+    @Test
+    void packTranslationDoesNotInventUnreferencedStandardUniforms() {
+        ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(QUAD_VERTEX, COMBINE_FRAGMENT);
+        assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
+        List<String> memberNames = pack.uniforms().stream()
+                .map(ModGlslTranslator.UniformMember::name).toList();
+        assertFalse(memberNames.contains("modelViewMatrix"), "no reference, no declaration");
+        assertFalse(memberNames.contains("projectionMatrix"), "no reference, no declaration");
+        assertEquals(List.of("strength", "texel", "direction", "weights"), memberNames);
+    }
+
+    @Test
+    void directTranslationDoesNotDeclareUndeclaredStandardMatrices() {
+        ModGlslTranslator.Result direct = ModGlslTranslator.translateDirect(
+                LINE_BRANCH_VERTEX, LINE_BRANCH_FRAGMENT);
+        assertNull(direct.failure(), () -> "unexpected failure: " + direct.failure());
+        List<String> memberNames = direct.uniforms().stream()
+                .map(ModGlslTranslator.UniformMember::name).toList();
+        assertFalse(memberNames.contains("modelViewMatrix"),
+                "the direct route keeps the mod's own declaration contract");
+        assertFalse(memberNames.contains("projectionMatrix"),
+                "the direct route keeps the mod's own declaration contract");
+    }
 }
