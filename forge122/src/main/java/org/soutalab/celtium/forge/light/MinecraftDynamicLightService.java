@@ -12,6 +12,7 @@ import net.minecraft.init.Items;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.world.World;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.DynamicLightService;
 import org.soutalab.celtium.impl.CeltiumLightCache;
 
@@ -48,7 +49,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
 
     private static boolean isEnabled() {
         if (SYSTEM_OVERRIDE != null) {
-            return Boolean.parseBoolean(SYSTEM_OVERRIDE);
+            return DebugProps.parse(SYSTEM_OVERRIDE, false);
         }
         return org.soutalab.celtium.FacetMod.options().lighting.enableDynamicLights;
     }

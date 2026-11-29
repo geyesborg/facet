@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * The hovered-slot highlight probe (-Dceltium.vulkan.probeHighlight=true): poisons one small group's vertex colours
  * at accept, reads them back at the draw, and can borrow the neighbour's pipeline, so a missing GUI overlay can be
@@ -31,12 +33,12 @@ final class HighlightProbe {
      * Off by default, bounded to three groups, and only from {@code probeHighlightMinFrame} on (default 8, the frame the
      * group census uses: the loading screen and the menu own the earlier ones).
      */
-    static final boolean PROBE_HIGHLIGHT = Boolean.getBoolean("celtium.vulkan.probeHighlight");
+    static final boolean PROBE_HIGHLIGHT = DebugProps.bool("celtium.vulkan.probeHighlight");
     static final long PROBE_HIGHLIGHT_MIN_FRAME =
             Long.getLong("celtium.vulkan.probeHighlightMinFrame", 8L).longValue();
     /** {@code -Dceltium.vulkan.probeHighlightBorrow=true}: draw the poisoned group with its neighbour's pipeline. */
     static final boolean PROBE_HIGHLIGHT_BORROW =
-            Boolean.getBoolean("celtium.vulkan.probeHighlightBorrow");
+            DebugProps.bool("celtium.vulkan.probeHighlightBorrow");
     /** The prepared material of the last group drawn before the poisoned one; the borrow probe's source. */
     PreparedImmediate probeLastPrepared;
     /** How many groups the highlight probe has rewritten, so an accidental match cannot repaint a whole frame. */

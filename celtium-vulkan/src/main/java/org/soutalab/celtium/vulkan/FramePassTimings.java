@@ -1,5 +1,6 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.harness.HarnessConfig;
 
 import java.util.Arrays;
@@ -311,7 +312,7 @@ public final class FramePassTimings {
      * initialises and re-taken at every {@link #beginFrame()}; see {@link #resolveSwitches()} for why the re-take
      * exists.
      * <p>
-     * This switch used to be the family's exception, a raw {@code Boolean.getBoolean("celtium.vulkan.passSplit")}:
+     * This switch used to be the family's exception, a raw {@code DebugProps.bool("celtium.vulkan.passSplit")}:
      * the harness file could not name it at all, and the legacy command-line layer in {@link HarnessConfig} only
      * serves keys it is asked for, so the present fix never reached it. A pass-split leg on the validation harness
      * (FB2, 2026-11-22) ran with the switch set the way its launcher carries switches and the instrument's own

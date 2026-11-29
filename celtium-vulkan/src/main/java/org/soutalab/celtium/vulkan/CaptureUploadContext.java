@@ -2,6 +2,7 @@ package org.soutalab.celtium.vulkan;
 
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The production {@link TextureUploadContext} (S3-b E4-b2, door ruling family 3): the capture
@@ -23,7 +24,7 @@ public final class CaptureUploadContext implements TextureUploadContext {
         return CURRENT;
     }
 
-    private static final boolean TARGET_FORMAT_CENSUS = Boolean.getBoolean("celtium.vulkan.targetFormatCensus");
+    private static final boolean TARGET_FORMAT_CENSUS = DebugProps.bool("celtium.vulkan.targetFormatCensus");
 
     /** Bounded: a run reports the first few large re-specifications and deletions. */
     private static final AtomicInteger RESPECIFIED_LINES = new AtomicInteger(8);

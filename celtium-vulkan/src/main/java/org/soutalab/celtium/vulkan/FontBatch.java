@@ -3,6 +3,7 @@ package org.soutalab.celtium.vulkan;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The coalesced font run: the pending glyph vertices, the buffer that holds them, the run key that closes a run, and
@@ -345,7 +346,7 @@ public final class FontBatch {
     private int pendingDrawMode;
     /** The cheap state witnesses a run was started with: a change in any of them flushes it through the normal path. */
     private int pendingTexture = -1;
-    private static final boolean APPEND_DEBUG = Boolean.getBoolean("celtium.fontAppend.debug");
+    private static final boolean APPEND_DEBUG = DebugProps.bool("celtium.fontAppend.debug");
     private int appendLogged;
     private long pendingColorBits;
     /**
@@ -415,8 +416,8 @@ public final class FontBatch {
      */
     private long atlasAggregatedSegments;
     /** Property switch for the atlas aggregation: {@code =false} restores the per-page run keying for A/B work. */
-    private static final boolean ATLAS_AGGREGATION = Boolean
-            .parseBoolean(System.getProperty("celtium.vulkan.fontAtlasAggregation", "true"));
+    private static final boolean ATLAS_AGGREGATION =
+            DebugProps.bool("celtium.vulkan.fontAtlasAggregation", true);
     private long appendNanos;
     /**
      * Degenerate separator vertices inserted between glyphs of a strip run (see {@link #celtium$fontAppend}): the

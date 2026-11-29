@@ -2,6 +2,7 @@ package org.soutalab.celtium.vulkan;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The item-695 (E2) census: which call point opened each immediate window, with the
@@ -53,7 +54,7 @@ import java.util.List;
 public final class GlDrawWindowCensus {
 
     /** The census switch; default off. */
-    static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.glDrawWindowCensus");
+    static final boolean ENABLED = DebugProps.bool("celtium.vulkan.glDrawWindowCensus");
 
     /** No entrance stamped a cause: pre-terrain, frame-boundary, present and pass-end flushes. */
     public static final int CAUSE_OTHER = 0;

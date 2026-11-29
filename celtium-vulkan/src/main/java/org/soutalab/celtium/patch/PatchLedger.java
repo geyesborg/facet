@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The persistent patch ledger: which patch groups are switched off or quarantined, read from
@@ -130,7 +131,7 @@ public final class PatchLedger {
         Path file = relocated == null || relocated.trim().isEmpty()
                 ? Paths.get("config", FILE_NAME)
                 : Paths.get(relocated.trim());
-        boolean census = Boolean.getBoolean(CENSUS_PROPERTY);
+        boolean census = DebugProps.bool(CENSUS_PROPERTY);
         Map<String, String> switches = new LinkedHashMap<String, String>();
         for (String name : System.getProperties().stringPropertyNames()) {
             if (name.startsWith(SWITCH_PREFIX)) {

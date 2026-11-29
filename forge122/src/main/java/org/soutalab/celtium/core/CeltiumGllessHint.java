@@ -2088,7 +2088,7 @@ public final class CeltiumGllessHint {
         if (backend != null) backend.popMatrix();
     }
 
-    private static final boolean HINT_MATRIX_TRACE = Boolean.getBoolean("celtium.vulkan.matrixTrace");
+    private static final boolean HINT_MATRIX_TRACE = DebugProps.bool("celtium.vulkan.matrixTrace");
     private static int hintMultiplyDumps;
     /**
      * {@code GL_MATRIX_MODE}, kept here as well as in the mirror.
@@ -2109,7 +2109,7 @@ public final class CeltiumGllessHint {
      * 2.54 -> 3.49 ms and ATM3 4.25 -> 6.07 ms, because each mod multiply also allocates a float view and multiplies
      * the mirror. The route is correct and cheap to enable for a leg that needs it; it is not a default.
      */
-    private static final boolean MOD_MATRIX_ROUTES = Boolean.getBoolean("celtium.glless.modMatrixRoutes");
+    private static final boolean MOD_MATRIX_ROUTES = DebugProps.bool("celtium.glless.modMatrixRoutes");
     /** The GlStateManager multMatrix kind, so its mirrored call is not applied twice. */
     public static final int MATRIX_MULT = 6;
     private static int hintMatrixDumps;

@@ -1,6 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
 import org.lwjgl.system.MemoryUtil;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The received-stream dump for line batches (R-134, the selection outline's diagonal):
@@ -35,7 +36,7 @@ public final class LineStreamDump {
     static final int MAX_GROUPS = 48;
     static final int MAX_VERTICES = 64;
 
-    private static volatile boolean enabled = Boolean.getBoolean("celtium.debug.lineStreamDump");
+    private static volatile boolean enabled = DebugProps.bool("celtium.debug.lineStreamDump");
     private static int groups;
 
     private LineStreamDump() {}

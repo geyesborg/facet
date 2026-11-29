@@ -3,6 +3,7 @@ package org.soutalab.celtium.vulkan;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkCommandBuffer;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.batch.SharedQuadIndex;
 
 import java.nio.LongBuffer;
@@ -857,7 +858,7 @@ public final class VulkanDynamicMesh {
      * {@code vkCmdDrawIndexed}, so the difference against a normal leg is the cost of the draw call itself. The
      * picture is wrong by construction and no leg with it on is evidence of anything but timing.
      */
-    private static final boolean SKIP_DRAW_CALLS = Boolean.getBoolean("celtium.debug.skipDrawCalls");
+    private static final boolean SKIP_DRAW_CALLS = DebugProps.bool("celtium.debug.skipDrawCalls");
 
     /** Set by the backend's parity A/B ({@code -Dceltium.debug.abParity=skipDraw}) so one arm skips the call. */
     public static boolean abSkipDraw;

@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * Where one immediate draw packet's time goes, split at the only boundary every family shares.
  * <p>
@@ -24,7 +26,7 @@ final class PacketCost {
      * different path, so this bracket set has its own property and costs ~6 {@code System.nanoTime()} calls per packet
      * (17 ns each on this machine, measured).
      */
-    private static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.packetTimings");
+    private static final boolean ENABLED = DebugProps.bool("celtium.vulkan.packetTimings");
 
     private static long bindNanos;
     private static long drawNanos;

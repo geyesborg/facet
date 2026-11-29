@@ -1,6 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
 import org.lwjgl.PointerBuffer;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.harness.HarnessConfig;
 import org.soutalab.celtium.vulkan.batch.SharedQuadIndexBuffer;
 import org.soutalab.celtium.vulkan.bindless.BindlessTextureBinding;
@@ -110,11 +111,11 @@ public final class VulkanContext {
         Boolean override = validationOverride;
         return override != null ? override.booleanValue() : VALIDATION_REQUESTED;
     }
-    private static final boolean SWAPCHAIN_REQUESTED = Boolean.getBoolean(SWAPCHAIN_PROPERTY);
+    private static final boolean SWAPCHAIN_REQUESTED = DebugProps.bool(SWAPCHAIN_PROPERTY);
     private static final boolean PRESENT_FROM_COMPOSITE =
             !"false".equalsIgnoreCase(System.getProperty("celtium.vulkan.presentFromComposite", "true"));
     private static final boolean HIDE_FD_EXTENSIONS =
-            Boolean.getBoolean(VulkanContext.HIDE_FD_EXTENSIONS_PROPERTY);
+            DebugProps.bool(VulkanContext.HIDE_FD_EXTENSIONS_PROPERTY);
     private static final boolean PIPELINE_CACHE_DISABLED =
             "false".equalsIgnoreCase(System.getProperty("celtium.vulkan.pipelineCache"));
 
@@ -130,7 +131,7 @@ public final class VulkanContext {
      * no-matching-device failure. {@code -Dceltium.vulkan.allowCpuDevice=true} is for test legs on hosts with no
      * DRM device at all, where the software rasterizer is the intended device.
      */
-    private static final boolean ALLOW_CPU_DEVICE = Boolean.getBoolean("celtium.vulkan.allowCpuDevice");
+    private static final boolean ALLOW_CPU_DEVICE = DebugProps.bool("celtium.vulkan.allowCpuDevice");
 
     static final String VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
 
@@ -486,7 +487,7 @@ public final class VulkanContext {
     private long batchSerialSequence;
     /** Batched deferred submits are unconditional: every deferred submit joins the batch. */
     /** Lab switch: {@code -Dceltium.vulkan.pollUploadsAlways=true} polls in flushUploads even with nothing to copy. */
-    static final boolean POLL_UPLOADS_ALWAYS = Boolean.getBoolean("celtium.vulkan.pollUploadsAlways");
+    static final boolean POLL_UPLOADS_ALWAYS = DebugProps.bool("celtium.vulkan.pollUploadsAlways");
     private static final boolean BATCHED_SUBMITS = true;
     private int batchedFlushes;
     private int batchedSubmissions;
@@ -612,7 +613,7 @@ public final class VulkanContext {
     private long uploadRecordNanos;
     private long uploadSubmitNanos;
     /** One-line-per-flush trace, for reading what a flush cost without a profiler. */
-    private static final boolean UPLOAD_TRACE = Boolean.getBoolean("celtium.vulkan.uploadTrace");
+    private static final boolean UPLOAD_TRACE = DebugProps.bool("celtium.vulkan.uploadTrace");
     /** Copies whose destination was destroyed before the flush: nothing reads it, so the copy is skipped. */
     private long uploadSkippedDeletedDestinations;
     private long stagingCapacityBytes;

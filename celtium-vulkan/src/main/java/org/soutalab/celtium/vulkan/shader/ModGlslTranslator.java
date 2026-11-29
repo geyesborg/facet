@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout;
 
 /**
@@ -2662,12 +2663,12 @@ public final class ModGlslTranslator {
 
     /** {@return whether uniform {@code 0.5}/{@code 0.25} guarded pow calls use the {@code sqrt} fast path (default off)}. */
     private static boolean fractionalPowGuardFastSqrtEnabled() {
-        return Boolean.getBoolean("celtium.vulkan.fractionalPowGuard.fastSqrt");
+        return DebugProps.bool("celtium.vulkan.fractionalPowGuard.fastSqrt");
     }
 
     /** {@return whether each stage with guarded pow rewrites logs its rewrite counts (default off)}. */
     private static boolean fractionalPowGuardCensusEnabled() {
-        return Boolean.getBoolean("celtium.vulkan.fractionalPowGuard.census");
+        return DebugProps.bool("celtium.vulkan.fractionalPowGuard.census");
     }
 
     private static final class PowRewriteStats {

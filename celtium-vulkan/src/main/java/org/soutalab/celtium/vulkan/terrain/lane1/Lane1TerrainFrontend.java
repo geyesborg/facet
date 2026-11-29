@@ -35,6 +35,7 @@ import org.lwjgl.vulkan.VkSamplerCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.core.frame.ActiveRenderTargets;
 import org.soutalab.celtium.core.frame.CameraPose;
 import org.soutalab.celtium.core.frame.FrustumPlanes;
@@ -138,7 +139,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     static boolean celtium$gpuFeatureDefault(String explicitValue, int deviceType) {
         if (explicitValue != null) {
-            return Boolean.parseBoolean(explicitValue);
+            return DebugProps.parse(explicitValue, false);
         }
         return deviceType != VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     }
