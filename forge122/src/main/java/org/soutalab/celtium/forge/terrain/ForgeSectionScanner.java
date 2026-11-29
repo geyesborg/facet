@@ -19,7 +19,12 @@ import java.util.Arrays;
  * once per (column, state) per fill and cached for the column's other cells - the client's block
  * colour handlers first (they cover biome grass/foliage/water and every modded handler), with
  * the biome's grass colour as the fallback when a handler answers "no tint" for a state the
- * model marks as tinted.
+ * model marks as tinted. Liquid states resolve through {@link #resolveLiquidTint} instead:
+ * vanilla's fluid renderer applies the handlers to fluids unconditionally (keyed by block,
+ * never by model tint index - a liquid's model quads carry none), so a liquid is resolved
+ * whether or not its model marks it, and a handler answering "no tint" means no tint, not
+ * the grass fallback. Liquid resolutions stay outside the (column, state) cache: the cache
+ * holds only resolutions established as pure functions of (column, state).
  */
 public final class ForgeSectionScanner {
     private ForgeSectionScanner() {
@@ -194,7 +199,14 @@ public final class ForgeSectionScanner {
                     byte[] skyData = skyLightData[cx][cz][sy];
                     int skyLight = skyData == null ? 0 : lightNibble(skyData, lx, ly, lz);
                     int tint = WorldSectionSnapshot.NO_TINT;
-                    if (table.stateUsesTint(id)) {
+                    if (table.isLiquid(id)) {
+                        // R-106: liquids resolve on every cell, outside the (column,
+                        // state) cache below - the cache holds only resolutions
+                        // established as pure functions of (column, state), and the
+                        // liquid tint's purity is not established (ruling #16289).
+                        pos.setPos(wx, wy, wz);
+                        tint = resolveLiquidTint(world, pos, state);
+                    } else if (table.stateUsesTint(id)) {
                         // P1-1: one resolution per (column, state) per fill. The probe
                         // walks the open-addressed scratch; a full walk without a hit
                         // or an empty slot resolves directly and is not cached.
@@ -265,6 +277,28 @@ public final class ForgeSectionScanner {
         int index = (y << 8) | (z << 4) | x;
         int b = data[index >> 1];
         return (index & 1) == 0 ? b & 15 : (b >> 4) & 15;
+    }
+
+    /**
+     * The tint of a liquid cell: the block colour handlers' answer, taken as-is. Vanilla's
+     * fluid renderer multiplies the fluid texel by the answer's channels, so an answer of
+     * -1 (no handler registered for the block, or the handler declining) renders as white -
+     * which is {@link WorldSectionSnapshot#NO_TINT} here. The grass fallback of
+     * {@link #resolveTint} must never apply to liquids: it would dye handler-less liquids
+     * grass-green.
+     */
+    private static int resolveLiquidTint(IBlockAccess world, BlockPos pos, IBlockState state) {
+        try {
+            return liquidTintFromColor(
+                    Minecraft.getMinecraft().getBlockColors().colorMultiplier(state, world, pos, 0));
+        } catch (Throwable ignored) {
+            return WorldSectionSnapshot.NO_TINT;
+        }
+    }
+
+    /** Maps a {@code BlockColors.colorMultiplier} answer to a liquid cell's snapshot tint. */
+    static int liquidTintFromColor(int color) {
+        return color == -1 ? WorldSectionSnapshot.NO_TINT : color & 0xFFFFFF;
     }
 
     private static int resolveTint(IBlockAccess world, BlockPos pos, IBlockState state) {
