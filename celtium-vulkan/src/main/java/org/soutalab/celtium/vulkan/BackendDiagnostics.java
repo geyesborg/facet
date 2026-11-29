@@ -693,6 +693,11 @@ final class BackendDiagnostics {
                 + " shaderProgramRefusals=" + funnel.immediateStatistics.shaderProgramRefusals()
                 // Lane 3 reports its refusal total and the fixed categories consumed by the loss gate.
                 + " " + org.soutalab.celtium.glcompat.backend.DirectGlRefusalCensus.refusalSummary()
+                // The draw assembler's own drop census, beside the refusal census: the
+                // assembler's drops sit outside the sink refusals above, and their bare
+                // total had no readout on this line at all, so a draw lost at program
+                // resolution (glprobe (b)) was invisible in the summary the fixture reads.
+                + " " + org.soutalab.celtium.glcompat.backend.DirectGlDropCensus.dropSummary()
                 // The native-pass refusals (DP-37): until now they existed only in the
                 // CELTIUM_NATIVE_PASS census line at snapshot time, outside this verify body.
                 + " nativePassExecRefusals=" + funnel.nativePassRegistry.executionRefusalCount()
