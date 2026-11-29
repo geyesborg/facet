@@ -31,6 +31,7 @@ public final class Lane2StateMirror {
     public static final int GL_ZERO = 0;
     public static final int GL_ONE = 1;
     public static final int GL_ALWAYS = 519;
+    public static final int GL_LESS = 513;
     public static final int GL_LEQUAL = 515;
     public static final int GL_GREATER = 516;
     public static final int GL_FRONT = 1028;
@@ -58,7 +59,9 @@ public final class Lane2StateMirror {
     private int blendDstRgb = GL_ZERO;
     private int blendSrcAlpha = GL_ONE;
     private int blendDstAlpha = GL_ZERO;
-    private int depthFunc = GL_LEQUAL;
+    // GL's initial depth function is GL_LESS (513), as in GlStateManager's own DepthState: the mirror
+    // starts there and only moves when the game sets a function (R-136; this was GL_LEQUAL).
+    private int depthFunc = GL_LESS;
     private int alphaFunc = GL_ALWAYS;
     private float alphaRef;
     private boolean texture2dEnabled = true;
@@ -462,7 +465,7 @@ public final class Lane2StateMirror {
         this.blendDstRgb = GL_ZERO;
         this.blendSrcAlpha = GL_ONE;
         this.blendDstAlpha = GL_ZERO;
-        this.depthFunc = GL_LEQUAL;
+        this.depthFunc = GL_LESS;
         this.alphaFunc = GL_ALWAYS;
         this.alphaRef = 0.0f;
         this.texture2dEnabled = true;

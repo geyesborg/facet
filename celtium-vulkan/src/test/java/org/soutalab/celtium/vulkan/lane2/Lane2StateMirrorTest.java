@@ -20,6 +20,18 @@ class Lane2StateMirrorTest {
     }
 
     @Test
+    void resetRestoresTheGlLessDepthFunc() {
+        // R-136: the mirror's depth function starts (and resets) at GL's initial GL_LESS (513),
+        // matching GlStateManager's own DepthState; it was GL_LEQUAL (515) in both places.
+        assertEquals(513, this.mirror.depthFunc());
+        assertEquals(Lane2StateMirror.GL_LESS, this.mirror.depthFunc());
+        this.mirror.setDepthFunc(515);
+        assertEquals(515, this.mirror.depthFunc());
+        this.mirror.reset();
+        assertEquals(513, this.mirror.depthFunc());
+    }
+
+    @Test
     void defaultStatePublishesTheDefaultKey() {
         assertEquals(RenderStateKey.DEFAULT, this.mirror.register().key());
         assertEquals(0, this.mirror.register().boundTextureId());

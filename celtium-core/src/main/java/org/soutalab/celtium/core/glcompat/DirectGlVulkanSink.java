@@ -137,7 +137,7 @@ public interface DirectGlVulkanSink {
      * this contract already uses for buffer usage flags and texture formats), so this core type
      * stays free of any Vulkan binding dependency. The {@link #DEFAULT} constants below are the
      * Vulkan values: blend factor ZERO = 0 / ONE = 1, blend op ADD = 0, compare op
-     * LESS_OR_EQUAL = 3 / ALWAYS = 7, logic op COPY = 3, stencil op KEEP = 0.
+     * LESS = 1 / ALWAYS = 7, logic op COPY = 3, stencil op KEEP = 0.
      */
     record ExtendedFixedState(
             int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
@@ -157,7 +157,7 @@ public interface DirectGlVulkanSink {
                 1, 0,
                 0, 0,
                 0.0f, 0.0f, 0.0f, 0.0f,
-                3,
+                1,
                 3,
                 7, 0, 0xFFFFFFFF, 0xFFFFFFFF,
                 0, 0,
