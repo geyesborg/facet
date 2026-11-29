@@ -113,7 +113,7 @@
 | `celtium.debug.noAffineBake` | `Boolean.getBoolean` | [Lane2ImmediateRecorder.java:11638](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L11638>) |
 | `celtium.debug.periodicLogs` | `Boolean.getBoolean`, `System.getProperty` | [PeriodicLog.java:12](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PeriodicLog.java#L12>), [PeriodicLog.java:32](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PeriodicLog.java#L32>) |
 | `celtium.debug.pushComponentCensus` | `Boolean.getBoolean` | [Lane2ImmediateRecorder.java:18891](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L18891>) |
-| `celtium.debug.quadCensusSections` | `System.getProperty` | [SectionQuadCensus.java:42](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/SectionQuadCensus.java#L42>) |
+| `celtium.debug.quadCensusSections` | `System.getProperty` | [SectionQuadCensus.java:46](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/SectionQuadCensus.java#L46>) |
 | `celtium.debug.replaceTextures` | `System.getProperty` | [Lane2ImmediateRecorder.java:4090](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4090>) |
 | `celtium.debug.retainedCensus` | `Boolean.getBoolean` | [Lane2ImmediateRecorder.java:18781](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L18781>) |
 | `celtium.debug.sampleWindowImages` | `Boolean.getBoolean` | [Lane2ImmediateRecorder.java:4047](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4047>) |

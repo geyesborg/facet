@@ -19,7 +19,11 @@ import java.util.TreeSet;
  *   This is candidate B's discriminator: the face table says which cell a (state, dir)
  *   must carry, so a slab whose aggregation names a different cell - above all the missing
  *   sprite's cell - proves the stored geometry disagrees with the table, while agreement
- *   clears the whole baking side on data, not on argument.</li>
+ *   clears the whole baking side on data, not on argument. The same read-back also
+ *   aggregates the quads' position shape - (texture, axis, negativeFacing, minY,
+ *   extentV) - because the stone-wall defect (a placed block drawn displaced and
+ *   stretched while its cell aggregation stayed correct) is invisible to the cell
+ *   aggregation alone: the position fields are exactly what it never recorded.</li>
  *   <li><b>Build generation stamp (instrument 4).</b> The driver notes the face-table
  *   generation and the world tick at each accepted upload of a watched section, so a
  *   claim that one resident section mixes geometry from two face-table generations
@@ -43,6 +47,8 @@ public final class SectionQuadCensus {
 
     /** Slab aggregation per section key: aggKey -> quad count. */
     private static final Map<Long, Map<Long, Integer>> SLABS = new HashMap<>();
+    /** Slab position-shape aggregation per section key: shapeKey -> quad count. */
+    private static final Map<Long, Map<Long, Integer>> SLAB_SHAPES = new HashMap<>();
     /** Total axis quads in the slab reading, per section key. */
     private static final Map<Long, Integer> SLAB_TOTALS = new HashMap<>();
     /** {faceDataGen, worldTick} per section key. */
@@ -99,6 +105,20 @@ public final class SectionQuadCensus {
         SLAB_TOTALS.put(k, totalQuads);
     }
 
+    /** The position-shape key for one quad: texture, axis, facing, minY and V extent. */
+    public static long shapeKey(int texture, int axis, boolean negativeFacing, int minY,
+                                int extentV) {
+        return ((long) texture << 24) | ((long) (axis & 3) << 22)
+                | ((long) (negativeFacing ? 1 : 0) << 21) | ((long) (minY & 63) << 15)
+                | ((long) ((extentV - 1) & 63) << 9);
+    }
+
+    /** Records the position-shape aggregation of the same read-back as {@link #noteSlab}. */
+    public static synchronized void noteSlabShape(int x, int y, int z,
+                                                  Map<Long, Integer> shapeAggregation) {
+        SLAB_SHAPES.put(key(x, y, z), new HashMap<>(shapeAggregation));
+    }
+
     /** Records the build stamp of one accepted upload of a watched section. */
     public static synchronized void noteBuildStamp(int x, int y, int z, int faceDataGen, long worldTick) {
         STAMPS.put(key(x, y, z), new long[]{faceDataGen, worldTick});
@@ -117,6 +137,7 @@ public final class SectionQuadCensus {
     public static synchronized void clearSection(int x, int y, int z) {
         long k = key(x, y, z);
         SLABS.remove(k);
+        SLAB_SHAPES.remove(k);
         SLAB_TOTALS.remove(k);
         STAMPS.remove(k);
         PATHS.remove(k);
@@ -182,6 +203,31 @@ public final class SectionQuadCensus {
                             .append(entries.get(i).getValue());
                 }
                 out.append("]]");
+            }
+            Map<Long, Integer> shapes = SLAB_SHAPES.get(k);
+            if (shapes == null) {
+                out.append(" shape=[absent]");
+            } else {
+                out.append(" shape=[");
+                List<Map.Entry<Long, Integer>> shapeEntries = new ArrayList<>(shapes.entrySet());
+                shapeEntries.sort((a, b) -> {
+                    int byCount = Integer.compare(b.getValue(), a.getValue());
+                    return byCount != 0 ? byCount : Long.compare(a.getKey(), b.getKey());
+                });
+                int shownShapes = Math.min(shapeEntries.size(), TOP_ENTRIES);
+                for (int i = 0; i < shownShapes; i++) {
+                    if (i > 0) {
+                        out.append(' ');
+                    }
+                    long shape = shapeEntries.get(i).getKey();
+                    out.append("tex=").append((int) (shape >>> 24))
+                            .append("/axis=").append((int) ((shape >>> 22) & 3))
+                            .append("/neg=").append((int) ((shape >>> 21) & 1))
+                            .append("/minY=").append((int) ((shape >>> 15) & 63))
+                            .append("/extV=").append((int) ((shape >>> 9) & 63) + 1)
+                            .append(':').append(shapeEntries.get(i).getValue());
+                }
+                out.append(']');
             }
             long[] stamp = STAMPS.get(k);
             if (stamp == null) {
