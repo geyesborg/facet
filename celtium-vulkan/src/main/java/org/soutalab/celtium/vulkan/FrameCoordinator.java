@@ -379,23 +379,19 @@ public final class FrameCoordinator {
                                         : null,
                                 frameTarget.width(), frameTarget.height());
                 // The main images ride with the publication for the sink's LOAD resume:
-                // the target's tracked layouts where they already name the layouts its
-                // own rendering keeps (colour COLOR_RENDER_LAYOUT, depth
-                // DEPTH_RENDER_LAYOUT); any other tracked value is a resting layout the
-                // resume must not be declared in, so the sink's own no-images default
-                // pair stands in for it - no other values are invented here.
-                int colorLayout = frameTarget.colorImageLayout();
-                if (colorLayout != GllessFrameTarget.COLOR_RENDER_LAYOUT) {
-                    colorLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-                }
-                int depthLayout = frameTarget.depthLayout();
-                if (depthLayout != GllessFrameTarget.DEPTH_RENDER_LAYOUT) {
-                    depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-                }
+                // the layouts its own rendering keeps, unconditionally - colour
+                // COLOR_RENDER_LAYOUT, depth DEPTH_RENDER_LAYOUT. The frame target's
+                // tracked layout at this frame-head snapshot is a resting value from
+                // before the frame's own rendering; the owner holds the main images in
+                // the render layouts at every point a resume can run and no seat moves
+                // them anywhere else, so a resume declared in any other layout names a
+                // layout the image never has (the confirmation leg measured exactly
+                // that as VUID-vkCmdBeginRendering-pRenderingInfo-09592). The tracked
+                // snapshot is therefore not consulted for the published pair at all.
                 DirectGlFrameBridge.bindFrame(this.commandBuffer, mainTargets,
                         new DirectGlFrameBridge.MainImages(
-                                frameTarget.colorImage(), colorLayout,
-                                frameTarget.depthImage(), depthLayout,
+                                frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT,
+                                frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT,
                                 false));
             }
             // N05(2): bind every foreign-image transition recorded into this buffer to this recording. It becomes

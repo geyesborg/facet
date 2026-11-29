@@ -53,6 +53,9 @@ class DirectGlMainTargetBracketContractTest {
     private static final String SINK_SOURCE =
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanDirectGlSink.java";
 
+    private static final String COORDINATOR_SOURCE =
+            "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java";
+
     @BeforeEach
     void unbindBefore() {
         DirectGlFrameBridge.unbindFrame();
@@ -110,6 +113,31 @@ class DirectGlMainTargetBracketContractTest {
                 "the main begin reuses the resume's barrier-plus-LOAD construction");
         int calls = source.split("beginMainRendering\\(cmd, stack, main\\)", -1).length - 1;
         assertEquals(2, calls, "exactly the draw and the clear open the main target");
+    }
+
+    @Test
+    void thePublishedMainImagesCarryTheRenderLayoutsUnconditionally() throws IOException {
+        String source = Files.readString(findRepoFile(COORDINATOR_SOURCE));
+        int start = source.indexOf("// Lane 3 frame publication");
+        assertTrue(start >= 0, "the frame publication seat is present");
+        int end = source.indexOf("VulkanGlTexture.beginLayoutRecording", start);
+        assertTrue(end > start, "the publication block ends before layout recording begins");
+        String seat = source.substring(start, end);
+        assertTrue(seat.contains("frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT"),
+                "the published colour layout is the owner's render layout");
+        assertTrue(seat.contains("frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT"),
+                "the published depth layout is the owner's render layout");
+        // The defect this pins: the seat once read the frame-head tracked snapshot and
+        // substituted VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL whenever it differed,
+        // declaring at every resume a layout the main colour image never has - the owner
+        // holds it in GENERAL at all times. The confirmation leg measured that as
+        // VUID-vkCmdBeginRendering-pRenderingInfo-09592, and the probe families recorded
+        // under the invalid begin never landed in the image. The published pair therefore
+        // derives from the owner's render layouts, never from the tracked snapshot.
+        assertTrue(!seat.contains("colorImageLayout()") && !seat.contains(".depthLayout()"),
+                "the published pair does not derive from the tracked snapshot");
+        assertTrue(!seat.contains("VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL"),
+                "no substitution toward an attachment-optimal layout at the publication seat");
     }
 
     // -- behavioural half -------------------------------------------------------
