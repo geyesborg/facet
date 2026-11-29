@@ -160,7 +160,7 @@ final class DirectGlStateTracker {
     }
 
     /** Pushes the extended fixed state to the sink when it (or the dynamic rects) changed. */
-    private void pushExtendedState() {
+    void pushExtendedState() {
         if (this.shell.sink() == null) {
             return;
         }

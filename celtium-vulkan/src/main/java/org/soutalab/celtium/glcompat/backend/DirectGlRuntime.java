@@ -191,6 +191,10 @@ final class DirectGlRuntime {
     int logicOpVk(int gl) {
         return this.stateTracker.logicOpVk(gl);
     }
+    private void pushExtendedState() {
+        this.stateTracker.pushExtendedState();
+    }
+
     long textureKey(int unit, int target) {
         return this.stateTracker.textureKey(unit, target);
     }
