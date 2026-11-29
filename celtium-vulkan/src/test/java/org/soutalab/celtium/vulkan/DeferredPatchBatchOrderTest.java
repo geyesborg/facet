@@ -32,6 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * whole-write guards never face: they run while the texture lives and the next flush would record the regions
  * first.
  * <p>
+ * The read entry broke the same order from the other side (R-125). {@code readMirrorLevel} - the readback
+ * behind the atlas establishment instrument and the bindless slot dump - called {@code ensureStaging} first
+ * and submitted the pending batch only afterwards, so when the read's own demand outgrew the staging ring,
+ * the growth path destroyed and reallocated the buffer the pending copies still read, and the late flush
+ * copied the replacement buffer's unwritten bytes over the deferred rectangles: the R-125 poison cells and
+ * one animated sprite landed as zeros in the very image the readback then reported. Its guard now precedes
+ * {@code ensureStaging} like every other entry's.
+ * <p>
  * The orderings live behind a live device, which the device-free drive cannot reach, so they are pinned as
  * source contracts in the shape {@code TextureUploadFaultTest} established.
  */
@@ -95,6 +103,21 @@ class DeferredPatchBatchOrderTest {
                 "the submission precedes destroyStaging, whose buffer the batch's copies still read");
         assertTrue(image > guard,
                 "the submission precedes destroyImageResources, whose image the batch's copies still name");
+    }
+
+    @Test
+    void aMirrorLevelReadSubmitsThePendingBatchBeforeItReusesTheStagingRing() throws IOException {
+        String source = textureSource();
+        int entry = source.indexOf("private java.nio.ByteBuffer readMirrorLevel(int level)");
+        assertTrue(entry >= 0, "readMirrorLevel is declared");
+        String body = source.substring(entry, Math.min(source.length(), entry + 3000));
+        int guard = body.indexOf(GUARD);
+        int staging = body.indexOf("ensureStaging(bytes);");
+        assertTrue(guard >= 0, "readMirrorLevel submits a pending deferred batch");
+        assertTrue(staging > guard,
+                "the submission precedes ensureStaging, whose growth path destroys and reallocates the staging"
+                        + " buffer the pending copies still read (R-125: the establishment readback flushed"
+                        + " the pending poison cells from the replacement buffer and landed zeros over them)");
     }
 
     @Test
