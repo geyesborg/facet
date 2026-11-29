@@ -849,14 +849,68 @@ final class DirectGlResourceStore {
     }
 
     public boolean ensureBufferInSink(int buffer) {
-        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
-        if (rec == null || rec.shadow == null) {
+        DirectGlRecords.Buffer rec = recordWithShadow(buffer);
+        if (rec == null) {
             return false;
         }
         if (!rec.sinkCreated) {
             syncBufferToSink(rec);
         }
         return rec.sinkCreated;
+    }
+
+    /**
+     * The buffer's record with a shadow present, materialising one from the capture
+     * mirror when the buffer's data never passed this store (see
+     * {@link #materializeMirrorShadow}); null when the buffer has no bytes anywhere.
+     * Readers that need the bytes ahead of the draw gate - the assembler's index
+     * reader, which runs before the gate on every indexed draw - go through here so
+     * the point-of-need rule holds for them as well.
+     */
+    public DirectGlRecords.Buffer recordWithShadow(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        if (rec == null || rec.shadow == null) {
+            rec = materializeMirrorShadow(buffer, rec);
+        }
+        return rec;
+    }
+
+    /**
+     * Point-of-need shadow for a buffer whose data never passed this store. Names minted
+     * on the transformer's raw-LWJGL route come from the shared RenderObjectIds window,
+     * not from {@link #genBuffers}, so no record exists for them here, and that route's
+     * buffer-data handler only mirrors the bytes into the capture layer's byte store
+     * ({@link org.soutalab.celtium.vulkan.GlsmBufferState}) without forwarding them to
+     * this store - the display-list VBOs and EBOs the renderer's own VAO helpers build
+     * take exactly that route, so their draws fell at this gate with every byte present
+     * in the mirror (glprobe seat A: record absent at compile time and at every playback,
+     * unaffected by recording pauses, which govern a different layer). When the mirror
+     * holds the buffer's bytes, adopt them as the shadow; a buffer the mirror does not
+     * know stays unready, so the gate still creates nothing from nothing.
+     */
+    private DirectGlRecords.Buffer materializeMirrorShadow(int buffer, DirectGlRecords.Buffer rec) {
+        ByteBuffer mirror = org.soutalab.celtium.vulkan.GlsmBufferState.current().storage(buffer);
+        if (mirror == null) {
+            return null;
+        }
+        int size = org.soutalab.celtium.vulkan.BufferStorageRecord.current()
+                .logicalSizeOf(buffer, mirror.capacity());
+        if (size <= 0) {
+            return null;
+        }
+        ByteBuffer shadow = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder());
+        ByteBuffer view = mirror.duplicate();
+        view.position(0);
+        view.limit(Math.min(size, view.capacity()));
+        shadow.put(view);
+        shadow.position(0);
+        shadow.limit(shadow.capacity());
+        if (rec == null) {
+            rec = new DirectGlRecords.Buffer();
+            this.buffers.put(buffer, rec);
+        }
+        rec.shadow = shadow;
+        return rec;
     }
 
     private void syncBufferToSink(DirectGlRecords.Buffer rec) {
