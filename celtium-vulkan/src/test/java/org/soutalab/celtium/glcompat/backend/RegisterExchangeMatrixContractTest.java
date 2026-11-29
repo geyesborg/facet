@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.celtium.glcompat.DirectGlDispatcher;
 import org.soutalab.celtium.glcompat.GLSMMatrices;
 import org.soutalab.celtium.glcompat.GLStateManager;
+import org.soutalab.celtium.vulkan.lane2.Lane2ImmediateState;
 import org.soutalab.celtium.vulkan.lane2.Lane2StateMirror;
 
 /**
@@ -22,25 +23,28 @@ import org.soutalab.celtium.vulkan.lane2.Lane2StateMirror;
  * its contract tests yet the reproof legs still read both FFP tracked stacks identity
  * on all 64 dump lines.
  * <p>
- * The real run's camera traffic never reaches the capture entry's dispatch: the
- * GlStateManager mixin hooks and the transformer's raw routes write the Lane 2 mirror
- * (its register for the model-view, its own stack for the projection), and the FFP
- * upload reads the converter's tracked stacks, which only an excursion's entry sync
- * seeds from Lane 2's truth. Two halves of that bridge were missing in production:
+ * The real run's camera traffic never reaches the capture entry's dispatch. It lands,
+ * by two different routes, on two different Lane 2 stores: GlStateManager calls are
+ * dual-written by the mixin to the mirror household (the register's model-view stack,
+ * the mirror's own projection stack) and to the backend funnel; raw GL11 calls and
+ * gluPerspective are written by the hint's routes and the projection mixin to the
+ * funnel only - the mirror-owned {@link Lane2ImmediateState}, the store Lane 2's own
+ * draws upload. The FFP upload reads the converter's tracked stacks, which only an
+ * excursion's entry sync seeds. That bridge was missing in three places:
  * {@code DirectGlDispatcher.attachRegister} had no production caller at all (the
- * dispatcher's own contract names the frame owner as the attacher, and only tests
- * ever called it), so the entry sync never ran; and the exchange carried only the
- * model-view - the projection has no register field - so the tracked projection had
- * no supply path even with the register attached. A third gap sat on the probe's own
- * path: the hint's singular {@code glCallList} reached DisplayListManager without
- * opening an excursion, unlike the batched route.
+ * dispatcher's contract names the frame owner as the attacher, and only tests ever
+ * called it - which is why the wiring tests could not see its absence), so the entry
+ * sync never ran; the exchange carried only the model-view, and read even that from
+ * the register's stack, the half of the truth the raw routes never write; and the
+ * hint's singular {@code glCallList} reached DisplayListManager without opening an
+ * excursion, unlike the batched route.
  * <p>
- * These tests drive the traffic in the real run's shape - camera writes land on the
- * mirror, never on the stub dispatch - and pin the repaired bridge: the excursion
- * seeds both tracked stacks, a converter-side projection change inside the excursion
- * is written back to the mirror, the unattached shape (the legs' identity result)
- * stays reproducible as the negative case, and the production attach/wrap seats are
- * pinned in source form where a CPU-only JVM cannot drive them.
+ * These tests drive the traffic in the real run's shape - the camera is written the
+ * way production writes it, never through the stub dispatch - and pin the repaired
+ * bridge: the excursion seeds both tracked stacks from the complete store, the
+ * unattached negative case reproduces the legs' identity result, an excursion's
+ * matrix outcome is written back to every Lane 2 store, and the production
+ * attach/wrap seats are pinned in source form where a CPU-only JVM cannot drive them.
  */
 final class RegisterExchangeMatrixContractTest {
 
@@ -57,10 +61,10 @@ final class RegisterExchangeMatrixContractTest {
     void attachAndReset() {
         GLStateManager.setDrawableGLHolder(Thread.currentThread());
         Lane2StateMirror.current().reset();
+        resetImmediateStacks();
         resetTrackedStacks();
         // The attachment the backend's constructor now performs at renderer start;
-        // the wiring tests have always done it by hand, which is exactly why they
-        // could not see its production absence.
+        // the wiring tests have always done it by hand.
         DirectGlDispatcher.attachRegister(Lane2StateMirror.current().register());
     }
 
@@ -68,6 +72,7 @@ final class RegisterExchangeMatrixContractTest {
     void detachAndReset() {
         DirectGlDispatcher.attachRegister(null);
         Lane2StateMirror.current().reset();
+        resetImmediateStacks();
         resetTrackedStacks();
     }
 
@@ -78,23 +83,40 @@ final class RegisterExchangeMatrixContractTest {
         GLSMMatrices.glLoadIdentity();
     }
 
+    private static void resetImmediateStacks() {
+        Lane2ImmediateState immediate = Lane2StateMirror.current().immediate();
+        float[] identity = new float[16];
+        new Matrix4f().get(identity);
+        immediate.copyMatricesFrom(identity, identity);
+    }
+
     /**
-     * The camera setup in the shape the real run issues it: the mixin hooks and the
-     * raw transformer routes write the mirror (projection on its own stack,
-     * model-view on the register), never the converter's tracked stacks.
+     * The camera setup in the shape the real run issues it. The GlStateManager half
+     * (matrix modes, loadIdentity, the orientCamera transforms) is dual-written to
+     * the mirror and the funnel; the perspective itself - gluPerspective - and any
+     * raw GL11 transform reach the funnel's immediate state only, so the mirror's
+     * own projection stack keeps the identity its loadIdentity left, exactly as in
+     * the legs.
      */
-    private static void writeCameraIntoMirror() {
+    private static void writeCameraTheProductionWay() {
         Lane2StateMirror mirror = Lane2StateMirror.current();
+        Lane2ImmediateState immediate = mirror.immediate();
         float[] projection = new float[16];
         CAMERA_PROJECTION.get(projection);
-        mirror.setMatrixMode(GL_PROJECTION);
-        mirror.loadIdentity();
-        mirror.multMatrix(projection);
         float[] view = new float[16];
         CAMERA_VIEW.get(view);
+
+        mirror.setMatrixMode(GL_PROJECTION);
+        mirror.loadIdentity();
+        immediate.loadIdentity();
+        // gluPerspective: the funnel is its only destination.
+        immediate.multiplyMatrix(projection);
+
         mirror.setMatrixMode(GL_MODELVIEW);
         mirror.loadIdentity();
         mirror.multMatrix(view);
+        immediate.loadIdentity();
+        immediate.multiplyMatrix(view);
     }
 
     private static void assertMatrixEquals(Matrix4f expected, Matrix4f actual, String what) {
@@ -107,6 +129,14 @@ final class RegisterExchangeMatrixContractTest {
         }
     }
 
+    private static void assertMatrixEquals(Matrix4f expected, float[] actual, String what) {
+        float[] e = new float[16];
+        expected.get(e);
+        for (int i = 0; i < 16; i++) {
+            assertEquals(e[i], actual[i], EPS, what + " element " + i);
+        }
+    }
+
     private static void assertTrackedIdentity(String what) {
         assertMatrixEquals(new Matrix4f(), GLStateManager.getModelViewMatrix(), what + " model-view");
         assertMatrixEquals(new Matrix4f(), GLStateManager.getProjectionMatrix(), what + " projection");
@@ -115,11 +145,16 @@ final class RegisterExchangeMatrixContractTest {
     // ------------------------------------------------------------ the bridge
 
     @Test
-    void mirrorWrittenCameraReachesTheTrackedStacksAcrossAnExcursion() {
-        writeCameraIntoMirror();
-        // The two-store shape the legs measured: mirror writes alone never touch
-        // the tracked stacks, so before any excursion the upload still reads
-        // identity - the supply is the excursion's entry sync, not the writes.
+    void productionShapedCameraReachesTheTrackedStacksAcrossAnExcursion() {
+        writeCameraTheProductionWay();
+        // The trap a register-side seed falls into, pinned as the production shape:
+        // the mirror's own projection stack never received the perspective.
+        float[] mirrorProjection = new float[16];
+        Lane2StateMirror.current().projectionMatrix(mirrorProjection);
+        assertMatrixEquals(new Matrix4f(), mirrorProjection,
+                "the mirror's own projection stack holds identity - the perspective went to the funnel only");
+        // And before any excursion the tracked stacks are untouched either way:
+        // the supply is the excursion's entry sync, not the camera writes.
         assertTrackedIdentity("before the excursion the tracked stacks are untouched:");
 
         int projGenBefore = GLSMMatrices.getProjGeneration();
@@ -127,9 +162,9 @@ final class RegisterExchangeMatrixContractTest {
         DirectGlDispatcher.enterLane3();
         try {
             assertMatrixEquals(CAMERA_VIEW, GLStateManager.getModelViewMatrix(),
-                    "the entry sync seeds the tracked model-view from the register");
+                    "the entry sync seeds the tracked model-view with the camera view");
             assertMatrixEquals(CAMERA_PROJECTION, GLStateManager.getProjectionMatrix(),
-                    "the entry sync seeds the tracked projection from the mirror");
+                    "the entry sync seeds the tracked projection with the game's perspective");
         } finally {
             DirectGlDispatcher.exitLane3();
         }
@@ -146,7 +181,7 @@ final class RegisterExchangeMatrixContractTest {
         // contract), the exchange simply has no Lane 2 side - and the tracked
         // stacks keep the identity the dump read on all 64 lines.
         DirectGlDispatcher.attachRegister(null);
-        writeCameraIntoMirror();
+        writeCameraTheProductionWay();
         DirectGlDispatcher.enterLane3();
         try {
             assertTrackedIdentity("unattached, the excursion seeds nothing:");
@@ -156,8 +191,8 @@ final class RegisterExchangeMatrixContractTest {
     }
 
     @Test
-    void excursionProjectionChangesAreWrittenBackToTheMirror() {
-        writeCameraIntoMirror();
+    void excursionMatrixChangesAreWrittenBackToEveryLane2Store() {
+        writeCameraTheProductionWay();
         Matrix4f inside = new Matrix4f().ortho(0.0f, 854.0f, 480.0f, 0.0f, 0.1f, 1000.0f);
         DirectGlDispatcher.enterLane3();
         try {
@@ -170,13 +205,14 @@ final class RegisterExchangeMatrixContractTest {
         } finally {
             DirectGlDispatcher.exitLane3();
         }
-        float[] projection = new float[16];
-        Lane2StateMirror.current().projectionMatrix(projection);
-        assertMatrixEquals(inside, new Matrix4f().set(projection),
-                "the exit sync writes the tracked projection back to the mirror");
-        float[] view = new float[16];
-        Lane2StateMirror.current().modelViewMatrix(view);
-        assertMatrixEquals(CAMERA_VIEW, new Matrix4f().set(view),
+        float[] mirrorProjection = new float[16];
+        Lane2StateMirror.current().projectionMatrix(mirrorProjection);
+        assertMatrixEquals(inside, mirrorProjection,
+                "the exit sync writes the tracked projection back to the mirror's own stack");
+        Lane2ImmediateState immediate = Lane2StateMirror.current().immediate();
+        assertMatrixEquals(inside, immediate.matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION),
+                "and to the funnel's immediate state, the store Lane 2's draws read");
+        assertMatrixEquals(CAMERA_VIEW, immediate.matrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW),
                 "and the model-view write-back leaves the camera view in place");
     }
 
