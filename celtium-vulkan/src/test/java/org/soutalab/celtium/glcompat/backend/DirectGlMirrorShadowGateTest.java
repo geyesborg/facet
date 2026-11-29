@@ -70,7 +70,7 @@ class DirectGlMirrorShadowGateTest {
 
     /** Writes bytes exactly where the raw-LWJGL route writes them: the capture mirror. */
     private static void mirrorOnlyUpload(int name, ByteBuffer bytes) {
-        BufferStorageRecord.bufferDataFor(name, bytes.remaining(), MemoryUtil.memAddress(bytes));
+        BufferStorageRecord.current().bufferDataFor(name, bytes.remaining(), MemoryUtil.memAddress(bytes));
     }
 
     @Test
