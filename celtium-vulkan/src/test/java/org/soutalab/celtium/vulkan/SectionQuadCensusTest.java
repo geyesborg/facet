@@ -53,13 +53,13 @@ class SectionQuadCensusTest {
             assertTrue(summary.contains("stamp=[gen=2 tick=123456]"), summary);
             assertTrue(summary.contains("path=[state=1234 axis=980 general=0]"), summary);
             // The neighbour section was never noted: its readings are absent, not stale.
-            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent]]"),
+            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
                     summary);
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
         }
         String cleared = SectionQuadCensus.summary();
-        assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent]]"),
+        assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
                 cleared);
     }
 

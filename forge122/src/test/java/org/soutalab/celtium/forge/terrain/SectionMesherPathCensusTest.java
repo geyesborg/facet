@@ -57,7 +57,7 @@ class SectionMesherPathCensusTest {
                     new MeshBuffers());
             String summary = SectionQuadCensus.summary();
             assertTrue(!summary.contains("sectionCensus[0,0,0]"), summary);
-            assertTrue(summary.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent]]"),
+            assertTrue(summary.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
                     summary);
         } finally {
             SectionQuadCensus.noteWatchedStates(new int[0]);

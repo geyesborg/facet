@@ -1,0 +1,160 @@
+package org.soutalab.celtium.vulkan.terrain.lane1;
+
+import org.junit.jupiter.api.Test;
+import org.soutalab.celtium.vulkan.shader.ModShaderCompiler;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Source contracts for the R-125 sampling instrument (Parts A-C): the one switch gates
+ * all three parts, the production fragment stages and the production binding plan carry
+ * no capture machinery (the default-OFF identity), the capture variants write the
+ * pre-registered triple (cell, returned texel, computed LOD) through binding 10 before
+ * the alpha discard, and the frontend / store / census seats the spec names are the
+ * ones wired. The device-bound halves cannot run in a unit test, so - like the other
+ * R-125 wiring tests - these pins are by source shape, with the pure halves covered by
+ * {@link SampledTexelCaptureTest} and {@link PresentedGeneralSlabStoreTest}.
+ */
+class SampledTexelCaptureWiringTest {
+
+    private static final String FRONTEND =
+            "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
+    private static final String STORE =
+            "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/TerrainSectionStore.java";
+    private static final String CENSUS =
+            "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/SectionQuadCensus.java";
+
+    private static String read(String repoRelative) throws IOException {
+        return Files.readString(findRepoFile(repoRelative));
+    }
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from "
+                + Paths.get("").toAbsolutePath());
+    }
+
+    @Test
+    void theSwitchIsTheRegisteredProperty() {
+        assertEquals("celtium.debug.sampledTexelCapture", SampledTexelCapture.PROPERTY);
+        assertEquals(10, SampledTexelCapture.CAPTURE_BINDING);
+    }
+
+    @Test
+    void productionFragmentStagesCarryNoCaptureMachinery() {
+        assertFalse(Lane1Shaders.TERRAIN_FRAGMENT.contains("sampledTexelEntries"),
+                "the production axis fragment is the uninstrumented stage");
+        assertFalse(Lane1Shaders.GENERAL_FRAGMENT.contains("sampledTexelEntries"),
+                "the production general fragment is the uninstrumented stage");
+        assertFalse(Lane1Shaders.TERRAIN_FRAGMENT.contains("binding = 10"));
+        assertFalse(Lane1Shaders.GENERAL_FRAGMENT.contains("binding = 10"));
+    }
+
+    @Test
+    void captureVariantsWriteTheRegisteredTripleBeforeTheDiscard() {
+        for (String variant : new String[]{
+                Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE, Lane1Shaders.GENERAL_FRAGMENT_CAPTURE}) {
+            assertTrue(variant.contains("binding = 10"), "the capture buffer binding");
+            assertTrue(variant.contains("packUnorm4x8(texel)"),
+                    "the returned texel is recorded");
+            assertTrue(variant.contains("textureQueryLod(atlas,"),
+                    "the computed LOD is recorded");
+            int fetch = variant.indexOf("texture(atlas,");
+            int capture = variant.indexOf("sampledTexelEntries[px.y * 2048 + px.x]");
+            int discard = variant.indexOf("if (texel.a < fog.alphaCutoff) discard;");
+            assertTrue(fetch >= 0 && capture > fetch,
+                    "the capture write sits after the atlas fetch it reports on");
+            assertTrue(discard > capture,
+                    "the capture write sits before the alpha discard, so discarded fragments still report");
+        }
+        // The axis variant records the delivered cell input; the general variant
+        // reverse-derives its cell from the composed UV, as the spec prescribes.
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains(
+                "uint(fragCell.x) | (uint(fragCell.y) << 16u)"));
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains("1u);"),
+                "the axis stream marker");
+        assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains(
+                "vec2 cell = floor(fragAtlasUv * fog.atlasCellsAcross);"));
+        assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains("2u);"),
+                "the general stream marker");
+    }
+
+    @Test
+    void captureVariantsCompileToSpirV() {
+        assertTrue(ModShaderCompiler.available(),
+                "shaderc must be available in test runtime: " + ModShaderCompiler.unavailableReason());
+        for (String variant : new String[]{
+                Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE, Lane1Shaders.GENERAL_FRAGMENT_CAPTURE}) {
+            byte[] words = ModShaderCompiler.compile(variant, false);
+            assertTrue(words != null && words.length > 4, "the capture variant compiles");
+            int magic = java.nio.ByteBuffer.wrap(words)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(0);
+            assertEquals(0x07230203, magic, "the compiled module carries the SPIR-V magic word");
+        }
+    }
+
+    @Test
+    void frontendSwapsProgramsSetsAndLayoutOnlyWhenArmed() throws IOException {
+        String frontend = read(FRONTEND);
+        assertTrue(frontend.contains("this.sampleCaptureArmed = SampledTexelCapture.armed();"),
+                "the frontend arms from the instrument's own gate");
+        assertTrue(frontend.contains("? Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE : Lane1Shaders.TERRAIN_FRAGMENT"),
+                "the axis fragment source is chosen by the gate");
+        assertTrue(frontend.contains("? Lane1Shaders.GENERAL_FRAGMENT_CAPTURE : Lane1Shaders.GENERAL_FRAGMENT"),
+                "the general fragment source is chosen by the gate");
+        assertTrue(frontend.contains("sampleCaptureArmed ? captureBindingPlan() : bindingPlan()"),
+                "the binding plan gains binding 10 only when armed");
+        assertTrue(frontend.contains("sampleCaptureArmed ? capturePipelineLayout : pipelineLayout"),
+                "pipelines are built against the capture layout only when armed");
+        assertTrue(frontend.contains("? captureSets[slot][kindOrdinal][general ? 1 : 0]"),
+                "armed draws bind the capture set family");
+        // Part A: the per-frame zero-fill ahead of the frame's first pass.
+        assertTrue(frontend.contains("VK10.vkCmdFillBuffer(commandBuffer, sampleCaptureBuffer.buffer()"),
+                "the capture buffer is zero-filled per frame while armed");
+        // Part A's drain and Part C's trigger ride the census' print seat.
+        int refresh = frontend.indexOf("public void refreshPresentedSlabReadings()");
+        int drain = frontend.indexOf("dumpSampledTexelCapture();", refresh);
+        int general = frontend.indexOf("capturePresentedGeneralSlab", refresh);
+        assertTrue(drain > refresh, "the capture drain is called from the print seat");
+        assertTrue(general > refresh, "the general presented re-read is called from the print seat");
+    }
+
+    @Test
+    void partBReadsTheStagedBufferBackInTheSink() throws IOException {
+        String frontend = read(FRONTEND);
+        assertTrue(frontend.contains("readBackStagedRun(segment, base, count, packed, index,"),
+                "the sink reads each staged run back before issuing it");
+        assertTrue(frontend.contains("CELTIUM_INDIRECT_READBACK_SUMMARY"),
+                "each sink call ends with the readback summary while armed");
+        assertTrue(frontend.contains("SampledTexelCapture.stagedMatches(staged, i * 4,"),
+                "the readback is compared against the packed command's transform");
+    }
+
+    @Test
+    void partCSeatsAreWired() throws IOException {
+        String store = read(STORE);
+        assertTrue(store.contains("public synchronized boolean capturePresentedGeneralSlab("),
+                "the store exposes the general presented re-read");
+        assertTrue(store.contains("SectionQuadCensus.noteSlabGeneration("),
+                "uploads note the generation their residency was established under");
+        String census = read(CENSUS);
+        assertTrue(census.contains("notePresentedGeneralSlab"), "the census records the general re-read");
+        assertTrue(census.contains("\"presentedGeneral\""), "the summary prints the general re-read");
+        assertTrue(census.contains("gens=[slab="), "the summary prints the generation correspondence");
+        assertTrue(census.contains("store=[refusedAxis="), "the summary tail carries the store state");
+    }
+}

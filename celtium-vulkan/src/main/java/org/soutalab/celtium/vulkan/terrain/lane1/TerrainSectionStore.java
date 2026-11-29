@@ -176,6 +176,59 @@ public final class TerrainSectionStore {
             }
         }
         SectionQuadCensus.notePresentedSlab(sectionX, sectionY, sectionZ, aggregation, axisCount);
+        SectionQuadCensus.notePresentedGeneration(sectionX, sectionY, sectionZ, generation);
+        return true;
+    }
+
+    /**
+     * R-125 sampling instrument Part C: the general stream's presented re-read, the
+     * counterpart of {@link #capturePresentedSlab} for the range the axis-only census
+     * never observed. General quads carry no cell of their own - the vertex stage
+     * restores atlas UVs from the sprite-rectangle table - so each quad's cell is
+     * resolved here from the same table the frontend last pushed ({@code rectSnapshot},
+     * four floats per index): the rect index follows the vertex stage's own rule
+     * (index 0 is the fallback for any index outside the table), and the cell is the
+     * rect's uvMin scaled by {@code cellsAcross} and floored, the same reverse
+     * derivation the sampling capture's general variant applies to the composed UV.
+     * A path-census build whose general quads never reached residency - or a residency
+     * whose generation moved past the build's - shows up as a divergence between this
+     * reading, the path counts and the generation correspondence the census prints
+     * beside them. Called from the census' print seat through the frontend, and only
+     * while the sampling instrument is armed; returns false when the section is not
+     * resident.
+     */
+    public synchronized boolean capturePresentedGeneralSlab(int sectionX, int sectionY, int sectionZ,
+                                                            float[] rectSnapshot, float cellsAcross) {
+        Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));
+        if (resident == null || resident.desc == null) {
+            return false;
+        }
+        int generalCount = resident.desc.generalQuadCount();
+        java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
+        if (generalCount > 0) {
+            MemorySegment segment = generalSpace.segment(resident.desc.generalSlabOffset(),
+                    (long) generalCount * GeneralQuad.BYTE_SIZE);
+            int rectCount = rectSnapshot == null ? 0 : rectSnapshot.length / 4;
+            for (int i = 0; i < generalCount; i++) {
+                // The textureIndex word sits at byte offset 48 of the 84-byte record
+                // (GeneralQuad.writeTo); reading the word directly keeps the re-read
+                // a pure census of the stored bytes.
+                int textureIndex = segment.get(ValueLayout.JAVA_INT,
+                        (long) i * GeneralQuad.BYTE_SIZE + 48L);
+                int cellU = 0;
+                int cellV = 0;
+                if (rectCount > 0) {
+                    int rectIndex = textureIndex > 0 && textureIndex < rectCount ? textureIndex : 0;
+                    cellU = Math.max(0, (int) Math.floor(rectSnapshot[rectIndex * 4] * cellsAcross));
+                    cellV = Math.max(0, (int) Math.floor(rectSnapshot[rectIndex * 4 + 1] * cellsAcross));
+                }
+                aggregation.merge(SectionQuadCensus.aggKey(textureIndex, cellU, cellV),
+                        1, Integer::sum);
+            }
+        }
+        SectionQuadCensus.notePresentedGeneralSlab(sectionX, sectionY, sectionZ,
+                aggregation, generalCount);
+        SectionQuadCensus.notePresentedGeneration(sectionX, sectionY, sectionZ, generation);
         return true;
     }
 
@@ -380,6 +433,13 @@ public final class TerrainSectionStore {
                 axisOffset, generalOffset, axisCount, generalCount, lightDataBase, mcEntityBase);
 
         generation++;
+        if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
+            // R-125 sampling instrument Part C: the store generation this residency was
+            // established under, so the census can print it against the generation the
+            // presented re-reads later observe (a build that never reached residency,
+            // or a residency replaced after the build, separates the two).
+            SectionQuadCensus.noteSlabGeneration(sectionX, sectionY, sectionZ, generation);
+        }
         cachedDescriptors = null;
         Resident previous = sections.put(key, resident);
         sortedPut(key, resident.desc);
