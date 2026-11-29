@@ -17,6 +17,7 @@ import org.soutalab.celtium.core.shader.PackExecutionPlan;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.RenderTargetSpec;
+import org.soutalab.celtium.core.shader.SpirvModuleBundle;
 import org.soutalab.celtium.core.shader.TerrainPackProgramSet;
 import org.soutalab.celtium.core.shader.TerrainPassKind;
 import org.soutalab.celtium.core.shader.TerrainStageProgram;
@@ -244,8 +245,9 @@ public final class CeltiumPackCompiler {
                 continue;
             }
 
-            PackSpirvCompiler.CompiledProgram compiled = spirvCompiler.compileGraphics(
-                    src.getName(), patchedVsh, patchedFsh, patchedGsh);
+            PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
+                    spirvCompiler.compileGraphics(src.getName(), patchedVsh, patchedFsh, patchedGsh),
+                    caps);
             namedBindings.put("terrain:" + kind.name(), compiled.namedBindings());
 
             boolean isShadowKind = isShadowPass(kind);
@@ -296,8 +298,9 @@ public final class CeltiumPackCompiler {
             if (patchedVsh == null || patchedFsh == null) {
                 continue;
             }
-            PackSpirvCompiler.CompiledProgram compiled = spirvCompiler.compileGraphics(
-                    id.getSourceName(), patchedVsh, patchedFsh, patchedGsh);
+            PackSpirvCompiler.CompiledProgram compiled = trimToLimits(id.getSourceName(),
+                    spirvCompiler.compileGraphics(id.getSourceName(), patchedVsh, patchedFsh, patchedGsh),
+                    caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
             boolean isShadow = id.getSourceName().startsWith("shadow");
@@ -644,7 +647,46 @@ public final class CeltiumPackCompiler {
         if (patchedVsh == null || patchedFsh == null) {
             return Optional.empty();
         }
-        return Optional.of(spirvCompiler.compileGraphics(src.getName(), patchedVsh, patchedFsh, patchedGsh));
+        return Optional.of(trimToLimits(src.getName(),
+                spirvCompiler.compileGraphics(src.getName(), patchedVsh, patchedFsh, patchedGsh),
+                caps));
+    }
+
+    /**
+     * Applies the compiler-seat clip/cull trim to one compiled program: when
+     * reflection proves the module's accesses stay inside a smaller size, the
+     * declared ClipDistance / CullDistance array lengths are rewritten to fit
+     * the capabilities' device limits, so the generation gate's composition
+     * accepts the program instead of refusing it (the packs' shadow programs
+     * declare clip 8 + cull 1 against a combined limit of 8 while touching
+     * far less - PACK-CONFIRM4-LEG-VERDICTS-2026-11-29). An unproven or
+     * still-oversize declaration passes through untouched and the gate's
+     * refusal stands. Compute modules are not trimmed: the built-ins are
+     * vertex-processing outputs and cannot be declared there.
+     */
+    private PackSpirvCompiler.CompiledProgram trimToLimits(
+            String programName,
+            PackSpirvCompiler.CompiledProgram compiled,
+            PackCompilerCapabilities caps) {
+        SpirvModuleBundle bundle = compiled.spirv();
+        SpirvModuleBundle trimmed = SpirvClipCullTrim.trim(bundle,
+                caps.maxClipDistances(), caps.maxCullDistances(),
+                caps.maxCombinedClipAndCullDistances());
+        if (trimmed == bundle) {
+            return compiled;
+        }
+        SpirvClipCullTrim.ModuleShape vertexBefore = SpirvClipCullTrim.analyze(bundle.vertexWords());
+        SpirvClipCullTrim.ModuleShape vertexAfter = SpirvClipCullTrim.analyze(trimmed.vertexWords());
+        ShaderLogger.LOGGER.info(
+                "Trimmed clip/cull declarations of '{}' to the device limits:"
+                        + " vertex clip {} -> {}, cull {} -> {} (limits clip {}, cull {}, combined {})",
+                programName,
+                vertexBefore.clipDeclared(), vertexAfter.clipDeclared(),
+                vertexBefore.cullDeclared(), vertexAfter.cullDeclared(),
+                caps.maxClipDistances(), caps.maxCullDistances(),
+                caps.maxCombinedClipAndCullDistances());
+        return new PackSpirvCompiler.CompiledProgram(
+                trimmed, compiled.bindings(), compiled.namedBindings());
     }
 
     private static List<String> drawBufferNames(ProgramDirectives directives) {
