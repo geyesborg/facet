@@ -36,6 +36,28 @@ import java.util.TreeSet;
  * All three readings are replaced wholesale by the next build/upload of the section and
  * cleared when the store removes it, so what prints is always the resident section's own
  * latest state - never an accumulation across builds.
+ * <p>
+ * The R-125 sampling diagnosis (R125-SAMPLING-DIAGNOSIS-2026-11-29 section 4) added three
+ * presentation-time readings on the same watch list, because every static link of the
+ * sampling chain proved consistent and the seat can only live in a quantity no existing
+ * instrument observed at presentation time:
+ * <ul>
+ *   <li><b>Presented slab re-read.</b> At the census' print seat the store re-reads the
+ *   range the section's <em>current</em> descriptor points at and aggregates it with the
+ *   same key as the upload reading. A bucket the upload reading does not have proves an
+ *   overwrite after upload (the slab itself changed under the descriptor); agreement
+ *   clears the slab at presentation time, not just at upload time.</li>
+ *   <li><b>Issued commands.</b> The commands actually issued for the watched section's
+ *   slot - (firstQuad, quadCount, stream) per layer - captured on the CPU path at the
+ *   draw stage's emit loop and on the GPU cull path by reading the previous dispatch's
+ *   command buffer back. A firstQuad/count that disagrees with the descriptor and its
+ *   layer ranges names the command generation as the seat.</li>
+ *   <li><b>Atlas bind record.</b> Every image-descriptor write the terrain frontend
+ *   performs, as (slot, atlas view handle, atlas key, sampler maxLod), beside the latest
+ *   (view, key) pair the passes observed. The key carries the texture's generation, so a
+ *   generation change with no following rewrite for a slot is the raw-handle-only
+ *   rewrite key of Lane1TerrainFrontend firing as a live defect.</li>
+ * </ul>
  */
 public final class SectionQuadCensus {
 
@@ -55,6 +77,27 @@ public final class SectionQuadCensus {
     private static final Map<Long, long[]> STAMPS = new HashMap<>();
     /** Path counts per section key: stateId -> {axis, general}. */
     private static final Map<Long, Map<Integer, long[]>> PATHS = new HashMap<>();
+    /** Presented re-read aggregation per section key: aggKey -> quad count. */
+    private static final Map<Long, Map<Long, Integer>> PRESENTED = new HashMap<>();
+    /** Total axis quads in the presented re-read, per section key. */
+    private static final Map<Long, Integer> PRESENTED_TOTALS = new HashMap<>();
+    /** Issued commands per section key: (layer * 2 + stream) -> {firstQuad, quadCount, slot}. */
+    private static final Map<Long, Map<Integer, long[]>> COMMANDS = new HashMap<>();
+    /** Whether a section's issued commands came from the GPU cull path (else the CPU path). */
+    private static final Map<Long, Boolean> COMMAND_GPU = new HashMap<>();
+
+    /** How many atlas bind writes the summary keeps verbatim (the head, like the write journal). */
+    private static final int BIND_HEAD_CAPACITY = 32;
+    /** Atlas bind writes in order: {slot, view, key, samplerMaxLod}; only the head is kept. */
+    private static final List<long[]> BINDS = new ArrayList<>();
+    /** Total atlas bind writes, including the ones past the kept head. */
+    private static long bindCount;
+    /** The most recent atlas bind write, kept even after the head fills. */
+    private static long[] lastBind;
+    /** The latest (view, key) a terrain pass observed, beside the bind record. */
+    private static long observedView;
+    private static long observedKey;
+    private static boolean observedSet;
 
     /** The watched state ids the mesher counts (instrument 5), replaced at each face build. */
     private static volatile int[] watchedStates = new int[0];
@@ -103,6 +146,84 @@ public final class SectionQuadCensus {
         long k = key(x, y, z);
         SLABS.put(k, new HashMap<>(aggregation));
         SLAB_TOTALS.put(k, totalQuads);
+        // A new residency invalidates the issued commands of the previous one: they named
+        // the old descriptor's ranges, so the reading returns to absent until a pass
+        // issues commands against the new descriptor.
+        COMMANDS.remove(k);
+        COMMAND_GPU.remove(k);
+    }
+
+    /**
+     * Records the presented re-read: the aggregation of the range the section's current
+     * descriptor points at, taken at the census' print seat (the store's
+     * {@code capturePresentedSlab}).
+     */
+    public static synchronized void notePresentedSlab(int x, int y, int z,
+                                                      Map<Long, Integer> aggregation, int totalQuads) {
+        long k = key(x, y, z);
+        PRESENTED.put(k, new HashMap<>(aggregation));
+        PRESENTED_TOTALS.put(k, totalQuads);
+    }
+
+    /**
+     * Records one issued command for a watched section's slot. {@code stream} is 0 for the
+     * axis stream and 1 for the general stream; {@code gpu} marks the GPU cull path (the
+     * command was read back from the cull dispatch's buffer) against the CPU path (the
+     * draw stage's emit loop). Entries replace per (layer, stream), so the reading is the
+     * latest frame's issuance.
+     */
+    public static synchronized void noteIssuedCommand(int x, int y, int z, int layer, int stream,
+                                                      int firstQuad, int quadCount, int slot,
+                                                      boolean gpu) {
+        long k = key(x, y, z);
+        COMMANDS.computeIfAbsent(k, ignored -> new HashMap<>())
+                .put(layer * 2 + stream, new long[]{firstQuad, quadCount, slot});
+        COMMAND_GPU.put(k, gpu);
+    }
+
+    /**
+     * Records one atlas image-descriptor write (the terrain frontend's
+     * {@code writeImageDescriptors}): the frame slot, the atlas view handle, the atlas
+     * texture's key at that moment (the key carries the texture's generation) and the
+     * maxLod of the sampler the write bound.
+     */
+    public static synchronized void noteAtlasBind(int slot, long view, long key, int samplerMaxLod) {
+        long[] entry = {slot, view, key, samplerMaxLod};
+        bindCount++;
+        lastBind = entry;
+        if (BINDS.size() < BIND_HEAD_CAPACITY) {
+            BINDS.add(entry);
+        }
+    }
+
+    /** Records the (view, key) pair the latest terrain pass was handed, beside the bind record. */
+    public static synchronized void noteAtlasObserved(long view, long key) {
+        observedView = view;
+        observedKey = key;
+        observedSet = true;
+    }
+
+    /** The watched sections as {x, y, z} triples (sign-extended back to section coordinates). */
+    public static synchronized List<int[]> watchedSections() {
+        List<int[]> out = new ArrayList<>();
+        for (long k : WATCHED) {
+            out.add(decode(k));
+        }
+        return out;
+    }
+
+    /** One watched key decoded back to section coordinates. */
+    private static int[] decode(long k) {
+        int x = (int) (k >> 42);
+        int y = (int) ((k >> 22) & 0xFFFFF);
+        int z = (int) (k & 0x3FFFFF);
+        if (x >= (1 << 21)) {
+            x -= (1 << 22);
+        }
+        if (z >= (1 << 21)) {
+            z -= (1 << 22);
+        }
+        return new int[]{x, y, z};
     }
 
     /** The position-shape key for one quad: texture, axis, facing, minY and V extent. */
@@ -141,6 +262,20 @@ public final class SectionQuadCensus {
         SLAB_TOTALS.remove(k);
         STAMPS.remove(k);
         PATHS.remove(k);
+        PRESENTED.remove(k);
+        PRESENTED_TOTALS.remove(k);
+        COMMANDS.remove(k);
+        COMMAND_GPU.remove(k);
+    }
+
+    /** Drops the atlas bind record (test seam: the record is process-global). */
+    public static synchronized void clearAtlasBinds() {
+        BINDS.clear();
+        bindCount = 0L;
+        lastBind = null;
+        observedSet = false;
+        observedView = 0L;
+        observedKey = 0L;
     }
 
     /** Replaces the watched state ids (instrument 5), noted by the driver at each face build. */
@@ -167,43 +302,12 @@ public final class SectionQuadCensus {
             if (out.length() > 0) {
                 out.append(' ');
             }
-            int x = (int) (k >> 42);
-            int y = (int) ((k >> 22) & 0xFFFFF);
-            int z = (int) (k & 0x3FFFFF);
-            // Sign-extend the packed fields back to section coordinates.
-            if (x >= (1 << 21)) {
-                x -= (1 << 22);
-            }
-            if (z >= (1 << 21)) {
-                z -= (1 << 22);
-            }
+            int[] coords = decode(k);
+            int x = coords[0];
+            int y = coords[1];
+            int z = coords[2];
             out.append("sectionCensus[").append(x).append(',').append(y).append(',').append(z).append("]=[");
-            Map<Long, Integer> slab = SLABS.get(k);
-            if (slab == null) {
-                out.append("slab=[absent]");
-            } else {
-                out.append("slab=[quads=").append(SLAB_TOTALS.getOrDefault(k, 0))
-                        .append(" distinct=").append(slab.size()).append(" top=[");
-                List<Map.Entry<Long, Integer>> entries = new ArrayList<>(slab.entrySet());
-                entries.sort((a, b) -> {
-                    int byCount = Integer.compare(b.getValue(), a.getValue());
-                    return byCount != 0 ? byCount : Long.compare(a.getKey(), b.getKey());
-                });
-                int shown = Math.min(entries.size(), TOP_ENTRIES);
-                for (int i = 0; i < shown; i++) {
-                    if (i > 0) {
-                        out.append(' ');
-                    }
-                    long agg = entries.get(i).getKey();
-                    int texture = (int) (agg >> 16);
-                    int cell = (int) (agg & 0xFFFF);
-                    out.append("tex=").append(texture)
-                            .append("/cell=(").append(cell & 0xFF).append(',')
-                            .append((cell >>> 8) & 0xFF).append("):")
-                            .append(entries.get(i).getValue());
-                }
-                out.append("]]");
-            }
+            appendAggregation(out, "slab", SLABS.get(k), SLAB_TOTALS.getOrDefault(k, 0), null);
             Map<Long, Integer> shapes = SLAB_SHAPES.get(k);
             if (shapes == null) {
                 out.append(" shape=[absent]");
@@ -253,8 +357,99 @@ public final class SectionQuadCensus {
                 }
                 out.append(']');
             }
+            out.append(' ');
+            Map<Long, Integer> presented = PRESENTED.get(k);
+            Boolean match = presented == null || SLABS.get(k) == null
+                    ? null : presented.equals(SLABS.get(k));
+            appendAggregation(out, "presented", presented,
+                    PRESENTED_TOTALS.getOrDefault(k, 0), match);
+            Map<Integer, long[]> commands = COMMANDS.get(k);
+            if (commands == null || commands.isEmpty()) {
+                out.append(" cmds=[absent]");
+            } else {
+                out.append(" cmds=[path=").append(Boolean.TRUE.equals(COMMAND_GPU.get(k)) ? "gpu" : "cpu");
+                List<Integer> keys = new ArrayList<>(commands.keySet());
+                keys.sort(Integer::compareTo);
+                for (int keyPart : keys) {
+                    long[] command = commands.get(keyPart);
+                    out.append(" l").append(keyPart / 2)
+                            .append(keyPart % 2 == 0 ? "/axis" : "/general")
+                            .append(" fq=").append(command[0])
+                            .append(" n=").append(command[1])
+                            .append(" slot=").append(command[2]);
+                }
+                out.append(']');
+            }
             out.append(']');
         }
+        out.append(' ').append(bindSummary());
         return out.toString();
+    }
+
+    /** Renders one (cellU, cellV, texture) aggregation in the slab reading's shape. */
+    private static void appendAggregation(StringBuilder out, String name,
+                                          Map<Long, Integer> aggregation, int total, Boolean match) {
+        if (aggregation == null) {
+            out.append(name).append("=[absent]");
+            return;
+        }
+        out.append(name).append("=[quads=").append(total)
+                .append(" distinct=").append(aggregation.size());
+        if (match != null) {
+            out.append(" match=").append(match);
+        }
+        out.append(" top=[");
+        List<Map.Entry<Long, Integer>> entries = new ArrayList<>(aggregation.entrySet());
+        entries.sort((a, b) -> {
+            int byCount = Integer.compare(b.getValue(), a.getValue());
+            return byCount != 0 ? byCount : Long.compare(a.getKey(), b.getKey());
+        });
+        int shown = Math.min(entries.size(), TOP_ENTRIES);
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) {
+                out.append(' ');
+            }
+            long agg = entries.get(i).getKey();
+            int texture = (int) (agg >> 16);
+            int cell = (int) (agg & 0xFFFF);
+            out.append("tex=").append(texture)
+                    .append("/cell=(").append(cell & 0xFF).append(',')
+                    .append((cell >>> 8) & 0xFF).append("):")
+                    .append(entries.get(i).getValue());
+        }
+        out.append("]]");
+    }
+
+    /** The atlas bind record: the latest observed (view, key) and the writes that were made. */
+    private static String bindSummary() {
+        if (!observedSet && bindCount == 0L) {
+            return "atlasBind=[none]";
+        }
+        StringBuilder out = new StringBuilder("atlasBind=[");
+        if (observedSet) {
+            out.append("observed view=").append(Long.toHexString(observedView))
+                    .append(" key=").append(Long.toHexString(observedKey)).append(' ');
+        }
+        out.append("writes=").append(bindCount).append(" head=[");
+        for (int i = 0; i < BINDS.size(); i++) {
+            if (i > 0) {
+                out.append(' ');
+            }
+            appendBind(out, BINDS.get(i));
+        }
+        out.append(']');
+        if (lastBind != null && (BINDS.isEmpty() || BINDS.get(BINDS.size() - 1) != lastBind)) {
+            out.append(" last=[");
+            appendBind(out, lastBind);
+            out.append(']');
+        }
+        return out.append(']').toString();
+    }
+
+    private static void appendBind(StringBuilder out, long[] bind) {
+        out.append("slot=").append(bind[0])
+                .append("/view=").append(Long.toHexString(bind[1]))
+                .append("/key=").append(Long.toHexString(bind[2]))
+                .append("/lod=").append(bind[3]);
     }
 }

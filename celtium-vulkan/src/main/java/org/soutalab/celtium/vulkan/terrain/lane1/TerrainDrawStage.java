@@ -197,16 +197,31 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             SectionDesc desc = cacheDescs[i];
             int slot = cacheSlots[i];
             TerrainSectionStore.LayerRange range = cacheRanges[i][layer];
+            // R-125 discriminator instrument 2 (CPU path): the commands actually issued
+            // for a watched section's slot, captured where they are emitted - the packed
+            // array the sink consumes is exactly this (firstQuad, count, slot, stream).
+            boolean watched = org.soutalab.celtium.vulkan.SectionQuadCensus.isWatched(
+                    desc.sectionX(), desc.sectionY(), desc.sectionZ());
             if (range.axisQuadCount() > 0) {
-                emit(count++, range.axisQuadCount(),
-                        (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset(), slot, 0);
+                int firstQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
+                emit(count++, range.axisQuadCount(), firstQuad, slot, 0);
+                if (watched) {
+                    org.soutalab.celtium.vulkan.SectionQuadCensus.noteIssuedCommand(
+                            desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer, 0,
+                            firstQuad, range.axisQuadCount(), slot, false);
+                }
                 quads += range.axisQuadCount();
             }
             if (range.generalQuadCount() > 0) {
                 int index = groupStreams ? cacheCount + generalCount++ : count++;
-                emit(index, range.generalQuadCount(),
-                        (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE) + range.generalQuadOffset(),
-                        slot, 1);
+                int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
+                        + range.generalQuadOffset();
+                emit(index, range.generalQuadCount(), firstQuad, slot, 1);
+                if (watched) {
+                    org.soutalab.celtium.vulkan.SectionQuadCensus.noteIssuedCommand(
+                            desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer, 1,
+                            firstQuad, range.generalQuadCount(), slot, false);
+                }
                 quads += range.generalQuadCount();
             }
         }

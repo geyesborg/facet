@@ -503,7 +503,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                             kind,
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
-                            this.atlasTexture.width() / 16.0f, this.atlasTexture.samplerMaxLod());
+                            this.atlasTexture.width() / 16.0f, this.atlasTexture.samplerMaxLod(),
+                            this.atlasTexture.key());
                 } finally {
                     FramePassTimings.end("terrainRecord");
                 }

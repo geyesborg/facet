@@ -119,6 +119,128 @@ final class AtlasWriteJournal {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Poison control (R125-SAMPLING-DIAGNOSIS-2026-11-29 section 4, pre-registered):
+    // when all three presentation-time readings agree and the seat is still not split,
+    // the next leg writes two unique colours into two atlas cells after establishment
+    // and photographs one frame. The wall then names what the presentation samples:
+    // the second cell's colour means the bound program reads that cell of this image,
+    // the first cell's colour means sampling was right and the frame reading was wrong,
+    // and neither means the bound image is not this image at all.
+    // ------------------------------------------------------------------
+
+    /** Arms the poison control: {@code -Dceltium.debug.atlasPoisonCells=true} for the default pair, or {@code u,v:u,v}. */
+    static final String POISON_PROPERTY = "celtium.debug.atlasPoisonCells";
+    /** The default poison cells: the concrete cell and the missingno cell of the R-125 symptom. */
+    private static final int[][] DEFAULT_POISON_CELLS = {{11, 6}, {26, 25}};
+    /** Poison colours as AARRGGBB, one per cell in order: green, then orange. */
+    static final int[] POISON_COLORS = {0xFF00FF00, 0xFFFF8000};
+    /** Atlas cell extent in level-0 pixels (the sprite size the rect table is built on). */
+    private static final int CELL_PIXELS = 16;
+
+    /**
+     * Parses the poison property: {@code null} (unarmed) for an unset, empty or malformed
+     * value, the default pair for {@code "true"}, and the parsed cells for
+     * {@code "u,v"} / {@code "u,v:u,v"} (at most two cells - there are two colours).
+     */
+    static int[][] parsePoisonCells(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String value = raw.trim();
+        if (value.isEmpty()) {
+            return null;
+        }
+        if (value.equalsIgnoreCase("true")) {
+            return new int[][]{DEFAULT_POISON_CELLS[0].clone(), DEFAULT_POISON_CELLS[1].clone()};
+        }
+        String[] parts = value.split(":");
+        if (parts.length < 1 || parts.length > 2) {
+            return null;
+        }
+        int[][] cells = new int[parts.length][];
+        for (int i = 0; i < parts.length; i++) {
+            String[] coords = parts[i].trim().split(",");
+            if (coords.length != 2) {
+                return null;
+            }
+            try {
+                int u = Integer.parseInt(coords[0].trim());
+                int v = Integer.parseInt(coords[1].trim());
+                if (u < 0 || v < 0) {
+                    return null;
+                }
+                cells[i] = new int[]{u, v};
+            } catch (NumberFormatException notANumber) {
+                return null;
+            }
+        }
+        return cells;
+    }
+
+    /**
+     * The poison door: when the poison property is armed and the journal watches this
+     * image, writes each poison cell's unique colour into the established mirror through
+     * the ordinary patch seat ({@link VulkanGlTexture#uploadPatchedLevels}), so the
+     * writes land in this journal as post-establishment {@code patch} entries with the
+     * cells' own rectangles - the control is part of the record, not a side channel.
+     * Called from the atlas refresh immediately after {@link #markEstablished()}. A
+     * failure is reported on its own line and never disturbs the establishment.
+     */
+    static void firePoisonIfArmed(VulkanGlTexture image, int glTextureId) {
+        int[][] cells = parsePoisonCells(System.getProperty(POISON_PROPERTY));
+        if (cells == null || image == null || !armedFor(glTextureId)) {
+            return;
+        }
+        synchronized (AtlasWriteJournal.class) {
+            if (image != watched) {
+                return;
+            }
+        }
+        try {
+            StringBuilder fired = new StringBuilder();
+            for (int i = 0; i < cells.length; i++) {
+                int argb = POISON_COLORS[i];
+                int x = cells[i][0] * CELL_PIXELS;
+                int y = cells[i][1] * CELL_PIXELS;
+                if (x + CELL_PIXELS > image.width() || y + CELL_PIXELS > image.height()) {
+                    continue;
+                }
+                int depth = 0;
+                while (depth < image.mipLevels() && (CELL_PIXELS >> depth) >= 1) {
+                    depth++;
+                }
+                java.nio.ByteBuffer[] levels = new java.nio.ByteBuffer[depth];
+                for (int level = 0; level < depth; level++) {
+                    int extent = Math.max(1, CELL_PIXELS >> level);
+                    java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(extent * extent * 4);
+                    for (int texel = 0; texel < extent * extent; texel++) {
+                        buffer.put((byte) ((argb >> 16) & 0xFF));
+                        buffer.put((byte) ((argb >> 8) & 0xFF));
+                        buffer.put((byte) (argb & 0xFF));
+                        buffer.put((byte) ((argb >> 24) & 0xFF));
+                    }
+                    buffer.flip();
+                    levels[level] = buffer;
+                }
+                if (image.uploadPatchedLevels(CELL_PIXELS, CELL_PIXELS, x, y, levels, depth, glTextureId)) {
+                    if (fired.length() > 0) {
+                        fired.append(' ');
+                    }
+                    fired.append('(').append(cells[i][0]).append(',').append(cells[i][1])
+                            .append(")=#").append(Integer.toHexString(argb));
+                }
+            }
+            if (fired.length() > 0) {
+                System.out.println("[Celtium] CELTIUM_ATLAS_POISON fired " + fired
+                        + " through the patch seat after establishment"
+                        + " (the journal carries the writes as post-establishment patch entries)");
+            }
+        } catch (RuntimeException | LinkageError error) {
+            System.out.println("[Celtium] CELTIUM_ATLAS_POISON failed: " + error);
+        }
+    }
+
     /**
      * Notes one write into {@code image}. Called from the {@link VulkanGlTexture} write
      * seats through the texture's own flag, so an unwatched image never reaches the lock.

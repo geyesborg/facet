@@ -140,6 +140,11 @@ final class BackendDiagnostics {
      * the texture diagnostics flag is on.
      */
     private String textureCensusSummary() {
+        // R-125 discriminator instrument 1: the presented slab re-read is taken here, at
+        // the census' print seat, so the reading is a presentation-time one.
+        if (seatOwner.lane1 != null) {
+            seatOwner.lane1.refreshPresentedSlabReadings();
+        }
         float[] rects = seatOwner.lane1 == null ? null : seatOwner.lane1.textureRectTableSnapshot();
         return FaceTableCensus.summary()
                 + " " + SectionQuadCensus.summary()
