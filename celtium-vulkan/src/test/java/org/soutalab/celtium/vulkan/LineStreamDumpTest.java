@@ -3,6 +3,7 @@ package org.soutalab.celtium.vulkan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.ByteBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.system.MemoryUtil;
@@ -23,9 +24,10 @@ final class LineStreamDumpTest {
         LineStreamDump.resetForTest();
     }
 
-    /** {@return the address of a two-vertex POSITION_COLOR block with known contents}. */
-    private static long twoVertexBlock() {
-        long address = MemoryUtil.memAlloc(32);
+    /** {@return a two-vertex POSITION_COLOR block with known contents}. */
+    private static ByteBuffer twoVertexBlock() {
+        ByteBuffer block = MemoryUtil.memAlloc(32);
+        long address = MemoryUtil.memAddress(block);
         // v0: the fade-in end of the selection strip - black at alpha 102 (0.4 * 255).
         MemoryUtil.memPutFloat(address, 1.5F);
         MemoryUtil.memPutFloat(address + 4, -2.25F);
@@ -43,71 +45,72 @@ final class LineStreamDumpTest {
         MemoryUtil.memPutByte(address + 29, (byte) 20);
         MemoryUtil.memPutByte(address + 30, (byte) 30);
         MemoryUtil.memPutByte(address + 31, (byte) 0);
-        return address;
+        return block;
     }
 
     @Test
     void disarmedDumpRecordsNothing() {
-        long address = twoVertexBlock();
+        ByteBuffer block = twoVertexBlock();
         try {
             LineStreamDump.resetForTest();
             LineStreamDump.setEnabledForTest(false);
 
-            LineStreamDump.noteLineBatch(3, 2, 16, address, "depthTest=1");
+            LineStreamDump.noteLineBatch(3, 2, 16, MemoryUtil.memAddress(block), "depthTest=1");
 
             assertEquals(0, LineStreamDump.groupsForTest(),
                     "a disarmed dump counts no batches");
         } finally {
-            MemoryUtil.memFree(address);
+            MemoryUtil.memFree(block);
         }
     }
 
     @Test
     void vertexBytesAreReadVerbatim() {
-        long address = twoVertexBlock();
+        ByteBuffer block = twoVertexBlock();
         try {
-            String formatted = LineStreamDump.formatVertices(address, 16, 2);
+            String formatted = LineStreamDump.formatVertices(MemoryUtil.memAddress(block), 16, 2);
 
             assertTrue(formatted.contains("v0=(1.5,-2.25,3.0,0,0,0,102)"),
                     "the first vertex reads as written, alpha at byte 15: " + formatted);
             assertTrue(formatted.contains("v1=(4.0,5.0,6.0,10,20,30,0)"),
                     "the second vertex reads as written, colour bytes in memory order: " + formatted);
         } finally {
-            MemoryUtil.memFree(address);
+            MemoryUtil.memFree(block);
         }
     }
 
     @Test
     void groupCapBinds() {
-        long address = twoVertexBlock();
+        ByteBuffer block = twoVertexBlock();
         try {
             LineStreamDump.resetForTest();
             LineStreamDump.setEnabledForTest(true);
 
             for (int i = 0; i < LineStreamDump.MAX_GROUPS + 5; i++) {
-                LineStreamDump.noteLineBatch(3, 2, 16, address, "depthTest=1");
+                LineStreamDump.noteLineBatch(3, 2, 16, MemoryUtil.memAddress(block), "depthTest=1");
             }
 
             assertEquals(LineStreamDump.MAX_GROUPS, LineStreamDump.groupsForTest(),
                     "dumped batches stop at the bound, however many are offered");
         } finally {
-            MemoryUtil.memFree(address);
+            MemoryUtil.memFree(block);
         }
     }
 
     @Test
     void vertexCapTruncatesWithACount() {
         int vertices = LineStreamDump.MAX_VERTICES;
-        long address = MemoryUtil.memAlloc(vertices * 16);
+        ByteBuffer block = MemoryUtil.memAlloc(vertices * 16);
         try {
-            String formatted = LineStreamDump.formatVertices(address, 16, vertices + 3);
+            String formatted = LineStreamDump.formatVertices(
+                    MemoryUtil.memAddress(block), 16, vertices + 3);
 
             assertTrue(formatted.contains("v" + (vertices - 1) + "=("),
-                    "the last in-bound vertex is shown: " + formatted);
+                    "the last in-bound vertex is shown");
             assertTrue(formatted.endsWith("+3more"),
                     "the truncated tail is counted, not silently dropped: " + formatted);
         } finally {
-            MemoryUtil.memFree(address);
+            MemoryUtil.memFree(block);
         }
     }
 }
