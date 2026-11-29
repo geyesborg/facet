@@ -115,11 +115,15 @@ import org.soutalab.celtium.vulkan.hal.VulkanDynamicRendering;
  *   bytes into its own aligned slice at set 0, binding 0.</li>
  * </ul>
  * Draws record into the frame's own command buffer, published per frame through
- * {@link DirectGlFrameBridge}: a draw whose target is the frame's main target continues the
- * active rendering in place (the P-5 structural-identity shortcut - no begin/end pair at all);
- * a draw into a mod framebuffer ends the main rendering, renders into the side target, and
- * resumes the main rendering with a load, so a custom FBO never hijacks the frame structure.
- * When no frame is bound the draw is counted as dropped and nothing is recorded.
+ * {@link DirectGlFrameBridge}: the bridge publishes a recording buffer, not an open rendering
+ * instance - the frame's stage machinery opens and closes its own instances around its own
+ * recording, and converter submissions arrive between stages, so every draw brackets its own
+ * recording. A draw into a mod framebuffer ends the main rendering, renders into the side
+ * target, and resumes the main rendering with a load; a draw whose target is the frame's main
+ * target opens that target's rendering with a load (the resume's begin construction), records,
+ * and ends it, so a custom FBO never hijacks the frame structure and a main-target draw never
+ * lands outside an instance. When no frame is bound the draw is counted as dropped and nothing
+ * is recorded.
  * <p>
  * Render-thread only, like everything it touches.
  */
@@ -230,6 +234,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSin
             if (!mainTarget) {
                 suspendMain(cmd, main);
                 beginSideRendering(cmd, stack, fbo);
+            } else {
+                beginMainRendering(cmd, stack, main);
             }
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -255,7 +261,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSin
                             draw.firstInstance());
                 }
             } finally {
-                if (!mainTarget) finishSideRendering(cmd, stack, fbo, main);
+                if (!mainTarget) {
+                    finishSideRendering(cmd, stack, fbo, main);
+                } else {
+                    VulkanDynamicRendering.endRendering(cmd);
+                }
             }
         }
         BackendCallCounters.noteLane3Draw();
@@ -361,6 +371,25 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSin
         if (main != null) {
             VulkanDynamicRendering.endRendering(cmd);
         }
+    }
+
+    /**
+     * Opens the published main target's rendering instance for a converter recording that names
+     * the main target itself (a draw in {@link #submitDraw}, a clear in
+     * {@link #recordFramebufferClear}). No frame code keeps an instance open on the converter's
+     * behalf: the stage machinery opens and closes its own instances around its own recording
+     * and never re-enters the converter while one is open - the converter's only entrance is the
+     * runtime's interception of game GL calls, which arrive in game phases (RenderWorldLast,
+     * entity, GUI), never inside a stage's recording. So the main path brackets its recording
+     * exactly like the side path does. The begin is {@link #resumeMain}'s construction - the
+     * memory barrier plus a LOAD begin in the published images' layouts - so the recording
+     * continues the main target's contents rather than discarding them; the caller closes the
+     * instance with {@code endRendering} in a finally. Callers reach here only with a non-null
+     * main (the target resolution above refuses or returns otherwise), so the pair is balanced.
+     * The bracket's shape is pinned by the DirectGlMainTargetBracketContractTest contract test.
+     */
+    private void beginMainRendering(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets main) {
+        resumeMain(cmd, stack, main);
     }
 
     private void resumeMain(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets main) {
@@ -1035,10 +1064,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink, DirectGlSin
             if (fbo != null) {
                 suspendMain(cmd, main);
                 beginSideRendering(cmd, stack, fbo);
+            } else {
+                beginMainRendering(cmd, stack, main);
             }
-            VK10.vkCmdClearAttachments(cmd, attachments, rectangles);
-            if (fbo != null) {
-                finishSideRendering(cmd, stack, fbo, main);
+            try {
+                VK10.vkCmdClearAttachments(cmd, attachments, rectangles);
+            } finally {
+                if (fbo != null) {
+                    finishSideRendering(cmd, stack, fbo, main);
+                } else {
+                    VulkanDynamicRendering.endRendering(cmd);
+                }
             }
         }
     }
