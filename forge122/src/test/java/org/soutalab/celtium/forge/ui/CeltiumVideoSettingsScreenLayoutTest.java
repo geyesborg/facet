@@ -85,6 +85,59 @@ class CeltiumVideoSettingsScreenLayoutTest {
         assertEquals(82 + 5 * 24, CeltiumVideoSettingsScreen.packContentHeight(5));
     }
 
+    @Test
+    void packContentHeightReservesRoomForWrappedStatusLines() {
+        // The one-line form is the historical height; each extra wrapped
+        // status line reserves one more 10px text line in the status block.
+        assertEquals(82, CeltiumVideoSettingsScreen.packContentHeight(0, 1));
+        assertEquals(82 + 10, CeltiumVideoSettingsScreen.packContentHeight(0, 2));
+        assertEquals(82 + 5 * 24 + 20, CeltiumVideoSettingsScreen.packContentHeight(5, 3));
+    }
+
+    @Test
+    void textWrapWidthLeavesTheContainerPadding() {
+        assertEquals(448, CeltiumVideoSettingsScreen.textWrapWidth(460));
+        assertEquals(259, CeltiumVideoSettingsScreen.textWrapWidth(271));
+    }
+
+    @Test
+    void rowsAreDrawnOnlyWhenFullyInsideTheViewport() {
+        // Fully inside: drawn. Straddling either edge: not drawn, so the pane
+        // scissor can never slice a row's glyphs at the viewport's edge.
+        assertTrue(CeltiumVideoSettingsScreen.rowFullyVisible(100, 22, 100, 200));
+        assertTrue(CeltiumVideoSettingsScreen.rowFullyVisible(178, 22, 100, 200));
+        assertTrue(!CeltiumVideoSettingsScreen.rowFullyVisible(99, 22, 100, 200));
+        assertTrue(!CeltiumVideoSettingsScreen.rowFullyVisible(179, 22, 100, 200));
+        assertTrue(!CeltiumVideoSettingsScreen.rowFullyVisible(200, 22, 100, 200));
+    }
+
+    /**
+     * No line may enter the description field unwrapped, and the pack status
+     * text may not be drawn raw: an unwrapped line runs past the field's (or
+     * the pane's) right edge and is cut mid-word, which is the overflow the
+     * tour photos showed on the hints and the pack state. The seat is which
+     * draw calls a method makes, so it is pinned on the source.
+     */
+    @Test
+    void descriptionLinesAndPackStatusAreNeverDrawnUnwrapped() throws IOException {
+        String source = screenSource();
+        int descStart = source.indexOf("private void drawDescription");
+        int descEnd = source.indexOf("private void drawScrollbar", descStart);
+        assertTrue(descStart >= 0 && descEnd > descStart, "drawDescription must exist");
+        String description = source.substring(descStart, descEnd);
+        assertTrue(!description.contains("lines.add(I18n.format"),
+                "description lines must be wrapped before they are added");
+        assertTrue(!description.contains("lines.add(packStateText())"),
+                "the pack state must be wrapped before it is added");
+
+        int packStart = source.indexOf("private void drawPackPage");
+        int packEnd = source.indexOf("private int addPackRow", packStart);
+        assertTrue(packStart >= 0 && packEnd > packStart, "drawPackPage must exist");
+        String packPage = source.substring(packStart, packEnd);
+        assertTrue(!packPage.contains("drawStringWithShadow(packStateText()"),
+                "the pack status text must be wrapped before it is drawn");
+    }
+
     private static String screenSource() throws IOException {
         String relative = "org/soutalab/celtium/forge/ui/CeltiumVideoSettingsScreen.java";
         Path direct = Path.of("src/main/java").resolve(relative);

@@ -133,10 +133,37 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
      * the status block, one row per pack plus the Off row, and the editor button row.
      */
     static int packContentHeight(int packCount) {
-        int y = 4 + 26;
+        return packContentHeight(packCount, 1);
+    }
+
+    /**
+     * As above, with the pack status text wrapped to the given number of lines:
+     * the status block grows by one text line per extra wrapped line, so the
+     * scrollable height the layout reserves always matches what is drawn.
+     */
+    static int packContentHeight(int packCount, int statusLines) {
+        int y = 4 + 26 + Math.max(0, statusLines - 1) * 10;
         y += (packCount + 1) * (ROW_HEIGHT + ROW_GAP);
         y += ROW_HEIGHT + ROW_GAP + 4;
         return y;
+    }
+
+    /**
+     * The width long text is wrapped to inside a container of the given width:
+     * the container's width minus padding, the one wrapping rule every text
+     * block on this screen shares (row descriptions, page hints, pack status).
+     */
+    static int textWrapWidth(int containerWidth) {
+        return containerWidth - 12;
+    }
+
+    /**
+     * Whether a row of the given height at y lies fully inside the scroll
+     * viewport. Rows are only drawn whole: a row straddling an edge would be
+     * sliced mid-glyph by the pane scissor, so it waits until it fits.
+     */
+    static boolean rowFullyVisible(int y, int height, int top, int bottom) {
+        return y >= top && y + height <= bottom;
     }
 
     /** The sidebar's own minimum: one item per section plus the version block. */
@@ -275,9 +302,21 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     private int activeContentHeight() {
         OptionPage page = this.pages.get(this.activePageIndex);
         if (page.getKind() == OptionPage.Kind.SHADER_PACKS) {
-            return packContentHeight(ShaderPackAccess.runtime().availablePacks().size());
+            int statusLines = this.fontRenderer == null
+                    ? 1 : Math.max(1, packStatusLines(paneWidth(this.width) - 8).size());
+            return packContentHeight(ShaderPackAccess.runtime().availablePacks().size(), statusLines);
         }
         return contentHeight(page);
+    }
+
+    /** Wraps one text block to the shared rule: the container's width minus padding. */
+    private List<String> wrap(String text, int containerWidth) {
+        return this.fontRenderer.listFormattedStringToWidth(text, textWrapWidth(containerWidth));
+    }
+
+    /** The pack status text, wrapped to the pack pane's content width. */
+    private List<String> packStatusLines(int contentWidth) {
+        return wrap(packStateText(), contentWidth);
     }
 
     private int panelHeight() {
@@ -406,14 +445,14 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
 
         for (OptionGroup group : page.getGroups()) {
             String title = group.getTitle();
-            if (!title.isEmpty() && y + GROUP_HEADER_HEIGHT >= top && y <= bottom) {
+            if (!title.isEmpty() && rowFullyVisible(y, GROUP_HEADER_HEIGHT, top, bottom)) {
                 this.fontRenderer.drawStringWithShadow(title, rowX + 4, y + 5, ACCENT);
                 Gui.drawRect(rowX + 2, y + GROUP_HEADER_HEIGHT - 2, rowX + contentWidth - 2, y + GROUP_HEADER_HEIGHT - 1, BORDER);
             }
             y += GROUP_HEADER_HEIGHT;
 
             for (OptionEntry<?> entry : group.getOptions()) {
-                if (y + ROW_HEIGHT >= top && y <= bottom) {
+                if (rowFullyVisible(y, ROW_HEIGHT, top, bottom)) {
                     int controlW = Math.min(CONTROL_WIDTH, Math.max(120, contentWidth / 3));
                     int controlX = rowX + contentWidth - controlW - 6;
                     RowLayout layout = new RowLayout(entry, rowX, y, contentWidth, ROW_HEIGHT, controlX, controlW);
@@ -522,14 +561,25 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         int y = top + 4 - this.scrollOffset;
 
         // Status block: the selection and whether the runtime is actually running it.
+        // The selection is a one-line label and is trimmed like the other labels on
+        // this screen; the state text is a sentence and wraps to the content width
+        // instead of running past the pane's right edge.
         String selected = this.celtiumOpts.shaders.shaderPack;
         String selectedLabel = selected == null || selected.isEmpty()
                 ? I18n.format("celtium.options.shaders.off") : selected;
-        this.fontRenderer.drawStringWithShadow(
-                I18n.format("celtium.options.shaders.selected", selectedLabel), rowX + 4, y, TEXT_MUTED);
+        String selectedText = this.fontRenderer.trimStringToWidth(
+                I18n.format("celtium.options.shaders.selected", selectedLabel), contentWidth - 8);
+        if (rowFullyVisible(y, 11, top, bottom)) {
+            this.fontRenderer.drawStringWithShadow(selectedText, rowX + 4, y, TEXT_MUTED);
+        }
         y += 11;
-        this.fontRenderer.drawStringWithShadow(packStateText(), rowX + 4, y, ACCENT);
-        y += 15;
+        for (String line : packStatusLines(contentWidth)) {
+            if (rowFullyVisible(y, 10, top, bottom)) {
+                this.fontRenderer.drawStringWithShadow(line, rowX + 4, y, ACCENT);
+            }
+            y += 10;
+        }
+        y += 5;
 
         ShaderPackRuntime runtime = ShaderPackAccess.runtime();
         y = addPackRow(rowX, y, contentWidth, I18n.format("celtium.options.shaders.off"),
@@ -541,24 +591,28 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
                     () -> ShaderPackAccess.selectPack(pack));
         }
         if (packs.isEmpty()) {
-            this.fontRenderer.drawStringWithShadow(I18n.format("celtium.options.shaders.none"),
-                    rowX + 4, y + 5, TEXT_MUTED);
+            if (rowFullyVisible(y, ROW_HEIGHT, top, bottom)) {
+                String noneText = this.fontRenderer.trimStringToWidth(
+                        I18n.format("celtium.options.shaders.none"), contentWidth - 8);
+                this.fontRenderer.drawStringWithShadow(noneText, rowX + 4, y + 5, TEXT_MUTED);
+            }
             y += ROW_HEIGHT;
         }
 
         // The per-pack option editor keeps its own screen; the section links to it.
         if (selected != null && !selected.isEmpty()) {
             y += 4;
-            boolean hovered = mouseX >= rowX && mouseX < rowX + contentWidth
-                    && mouseY >= y && mouseY < y + ROW_HEIGHT && mouseY >= top && mouseY <= bottom;
-            Gui.drawRect(rowX, y, rowX + contentWidth, y + ROW_HEIGHT, BORDER);
-            Gui.drawRect(rowX + 1, y + 1, rowX + contentWidth - 1, y + ROW_HEIGHT - 1,
-                    hovered ? BG_ITEM_ACTIVE : BG_ROW);
-            String label = I18n.format("celtium.options.shaders.openPacks");
-            this.fontRenderer.drawStringWithShadow(label,
-                    rowX + (contentWidth - this.fontRenderer.getStringWidth(label)) / 2,
-                    y + (ROW_HEIGHT - this.fontRenderer.FONT_HEIGHT) / 2, TEXT_PRIMARY);
-            if (mouseY >= top && mouseY <= bottom) {
+            if (rowFullyVisible(y, ROW_HEIGHT, top, bottom)) {
+                boolean hovered = mouseX >= rowX && mouseX < rowX + contentWidth
+                        && mouseY >= y && mouseY < y + ROW_HEIGHT;
+                Gui.drawRect(rowX, y, rowX + contentWidth, y + ROW_HEIGHT, BORDER);
+                Gui.drawRect(rowX + 1, y + 1, rowX + contentWidth - 1, y + ROW_HEIGHT - 1,
+                        hovered ? BG_ITEM_ACTIVE : BG_ROW);
+                String label = this.fontRenderer.trimStringToWidth(
+                        I18n.format("celtium.options.shaders.openPacks"), contentWidth - 16);
+                this.fontRenderer.drawStringWithShadow(label,
+                        rowX + (contentWidth - this.fontRenderer.getStringWidth(label)) / 2,
+                        y + (ROW_HEIGHT - this.fontRenderer.FONT_HEIGHT) / 2, TEXT_PRIMARY);
                 this.packRows.add(new PackRow(rowX, y, contentWidth, ROW_HEIGHT,
                         () -> this.mc.displayGuiScreen(new CeltiumShaderPackScreen(this))));
             }
@@ -567,7 +621,7 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
 
     private int addPackRow(int rowX, int y, int contentWidth, String label, boolean selected,
                            int mouseX, int mouseY, int top, int bottom, Runnable action) {
-        if (y + ROW_HEIGHT >= top && y <= bottom) {
+        if (rowFullyVisible(y, ROW_HEIGHT, top, bottom)) {
             boolean hovered = mouseX >= rowX && mouseX < rowX + contentWidth
                     && mouseY >= y && mouseY < y + ROW_HEIGHT;
             int bg = selected ? BG_ITEM_ACTIVE : (hovered ? BG_ROW_HOVER : BG_ROW);
@@ -611,24 +665,28 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         Gui.drawRect(x, y, x + w, y + h, BG_SIDEBAR);
         Gui.drawRect(x, y, x + w, y + 1, BORDER);
 
+        // Every line the field shows goes through the same wrap: the hovered
+        // entry's description, the timing line, the pack state and the page
+        // hints. A line added raw would run past the field's right edge on one
+        // unwrapped line, which is how the hints and the pack state overflowed.
         List<String> lines = new ArrayList<>();
         int textColor = TEXT_MUTED;
         if (hoveredEntry != null) {
             for (String paragraph : hoveredEntry.getTooltip().split("\n")) {
                 if (!paragraph.isEmpty()) {
-                    lines.addAll(this.fontRenderer.listFormattedStringToWidth(paragraph, w - 12));
+                    lines.addAll(wrap(paragraph, w));
                 }
             }
             if (lines.size() > 2) {
                 lines = new ArrayList<>(lines.subList(0, 2));
             }
-            lines.add(I18n.format(timingKey(hoveredEntry)));
+            lines.addAll(wrap(I18n.format(timingKey(hoveredEntry)), w));
             textColor = TEXT_PRIMARY;
         } else if (page.getKind() == OptionPage.Kind.SHADER_PACKS) {
-            lines.add(packStateText());
-            lines.add(I18n.format("celtium.options.shaders.description_hint"));
+            lines.addAll(wrap(packStateText(), w));
+            lines.addAll(wrap(I18n.format("celtium.options.shaders.description_hint"), w));
         } else {
-            lines.add(I18n.format("celtium.options.description.hint"));
+            lines.addAll(wrap(I18n.format("celtium.options.description.hint"), w));
         }
 
         int ty = y + 5;
