@@ -188,6 +188,7 @@ public final class PatchGroups {
               "core.EntityRendererSkipWorldWithoutCameraMixin",
               "core.EntityRendererMixin",
               "core.terrain.RenderGlobalMixin",
+              "core.terrain.RenderGlobalAnchorMixin",
               "core.terrain.ActiveRenderInfoAccessor",
               "core.terrain.BlockColorsAccessor",
               "terrain.BlockColorsAccessor",

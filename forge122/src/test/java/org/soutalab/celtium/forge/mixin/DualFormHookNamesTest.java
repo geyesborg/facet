@@ -36,38 +36,45 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DualFormHookNamesTest {
 
     /** Mixin class resource -> the (MCP, SRG) method-hook pairs the sweep wrote into it. */
-    private static final Map<String, String[][]> METHOD_PAIRS = Map.of(
-            "/org/soutalab/celtium/forge/mixin/core/DynamicTextureMixin.class",
-            new String[][]{{"updateDynamicTexture", "func_110564_a"}},
-            "/org/soutalab/celtium/forge/mixin/core/GlStateManagerMixin.class",
-            new String[][]{{"matrixMode", "func_179128_n"}},
-            "/org/soutalab/celtium/forge/mixin/core/LightmapCoordsMixin.class",
-            new String[][]{{"setLightmapTextureCoords", "func_77475_a"}},
-            "/org/soutalab/celtium/forge/mixin/core/OpenGlHelperMixin.class",
-            new String[][]{{"glFramebufferRenderbuffer", "func_153190_b"}},
-            "/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.class",
-            new String[][]{
-                    {"runGameLoop", "func_71411_J"},
-                    {"updateDisplay", "func_175601_h"},
-                    {"runTick", "func_71407_l"},
-                    {"createDisplay", "func_175609_am"},
-                    {"refreshResources", "func_110436_a"},
-                    {"drawSplashScreen", "func_180510_a"},
-                    {"resize", "func_71370_a"},
-                    {"init", "func_71384_a"}},
-            "/org/soutalab/celtium/forge/mixin/core/MinecraftTickSplitMixin.class",
-            new String[][]{{"runTick", "func_71407_l"}},
-            "/org/soutalab/celtium/forge/mixin/core/MinecraftTickTimingMixin.class",
-            new String[][]{{"runTick", "func_71407_l"}},
-            "/org/soutalab/celtium/forge/mixin/core/WorldTickSplitMixin.class",
-            new String[][]{{"updateEntities", "func_72939_s"}},
-            "/org/soutalab/celtium/forge/mixin/core/terrain/RenderGlobalMixin.class",
-            new String[][]{
-                    {"renderEntities", "func_180446_a"},
-                    {"loadRenderers", "func_72712_a"},
-                    {"updateClouds", "func_72734_e"}},
-            "/org/soutalab/celtium/forge/mixin/features/options/MixinGuiIngameForge.class",
-            new String[][]{{"renderGameOverlay", "func_175180_a"}});
+    private static final Map<String, String[][]> METHOD_PAIRS = Map.ofEntries(
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/DynamicTextureMixin.class",
+                    new String[][]{{"updateDynamicTexture", "func_110564_a"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/GlStateManagerMixin.class",
+                    new String[][]{{"matrixMode", "func_179128_n"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/LightmapCoordsMixin.class",
+                    new String[][]{{"setLightmapTextureCoords", "func_77475_a"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/OpenGlHelperMixin.class",
+                    new String[][]{{"glFramebufferRenderbuffer", "func_153190_b"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.class",
+                    new String[][]{
+                            {"runGameLoop", "func_71411_J"},
+                            {"updateDisplay", "func_175601_h"},
+                            {"runTick", "func_71407_l"},
+                            {"createDisplay", "func_175609_am"},
+                            {"refreshResources", "func_110436_a"},
+                            {"drawSplashScreen", "func_180510_a"},
+                            {"resize", "func_71370_a"},
+                            {"init", "func_71384_a"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/MinecraftTickSplitMixin.class",
+                    new String[][]{{"runTick", "func_71407_l"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/MinecraftTickTimingMixin.class",
+                    new String[][]{{"runTick", "func_71407_l"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/WorldTickSplitMixin.class",
+                    new String[][]{{"updateEntities", "func_72939_s"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/terrain/RenderGlobalMixin.class",
+                    new String[][]{
+                            {"renderEntities", "func_180446_a"},
+                            {"loadRenderers", "func_72712_a"}}),
+            // The updateClouds pair moved with RenderGlobal's body anchors into the split
+            // class (COMPAT-FP2-INJECTOR-TRIAGE-2026-11-30); the anchor class carries all
+            // three pairs, and RenderGlobalMixin keeps the two its boundary hooks still name.
+            Map.entry("/org/soutalab/celtium/forge/mixin/core/terrain/RenderGlobalAnchorMixin.class",
+                    new String[][]{
+                            {"renderEntities", "func_180446_a"},
+                            {"loadRenderers", "func_72712_a"},
+                            {"updateClouds", "func_72734_e"}}),
+            Map.entry("/org/soutalab/celtium/forge/mixin/features/options/MixinGuiIngameForge.class",
+                    new String[][]{{"renderGameOverlay", "func_175180_a"}}));
 
     @Test
     void everySweptMethodHookNamesBothForms() throws IOException {

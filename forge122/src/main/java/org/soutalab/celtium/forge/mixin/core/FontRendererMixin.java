@@ -28,7 +28,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * {@code require = 0} on every injection: a method this build does not have must degrade to "not captured", never to
  * a client that will not start.
  */
-@Mixin(FontRenderer.class)
+// Priority far above the default 1000, as in every mixin class whose body anchors sit in a
+// method other mods overwrite: a foreign @Overwrite only spares a body-anchor injection when
+// the injector's priority is strictly greater than the priority the overwrite merged with
+// (Mixin's merged-priority gate), so the classes anchoring into the string-draw methods sit
+// high - the mirror image of the low seat the overwriting mixins take. The shape is pinned
+// by InjectorPriorityContractTest; the per-case reasoning is in
+// COMPAT-FP2-INJECTOR-TRIAGE-2026-11-30.
+@Mixin(value = FontRenderer.class, priority = 2000)
 public abstract class FontRendererMixin {
 
     /** The sheet's own width table, the pen position and the sheet's location: the four inputs the fast path needs. */
