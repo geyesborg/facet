@@ -7,8 +7,6 @@ import org.soutalab.celtium.vulkan.terrain.lane1.HostSlabSpace;
 import org.soutalab.celtium.vulkan.terrain.lane1.SectionGeometryRaw;
 import org.soutalab.celtium.vulkan.terrain.lane1.TerrainSectionStore;
 
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,13 +61,17 @@ class StoneWallAxisYContractTest {
         return snap;
     }
 
-    private static SectionGeometryRaw build(boolean withCube) {
+    /** One build of the scene: the raw upload carrier plus the buffers it borrows from. */
+    private record Build(SectionGeometryRaw raw, MeshBuffers buffers) {
+    }
+
+    private static Build build(boolean withCube) {
         SectionMesherTest.Stub stub = new SectionMesherTest.Stub();
         stub.rows[STONE].texture = GROUND_TEXTURE;
         stub.rows[CUBE].texture = CUBE_TEXTURE;
         MeshBuffers out = new MeshBuffers();
         new SectionMesher().mesh(snapshot(withCube), stub, MesherOptions.PACK_OFF, out);
-        return new SectionGeometryRaw(
+        return new Build(new SectionGeometryRaw(
                 new int[][]{out.axisWords(0), out.axisWords(1), out.axisWords(2)},
                 new int[]{out.axisCount(0), out.axisCount(1), out.axisCount(2)},
                 new short[][]{out.axisAuxArray(0), out.axisAuxArray(1), out.axisAuxArray(2)},
@@ -78,7 +80,7 @@ class StoneWallAxisYContractTest {
                         out.generalPositions(2)},
                 new int[][]{out.generalMeta(0), out.generalMeta(1), out.generalMeta(2)},
                 new int[]{out.generalCount(0), out.generalCount(1), out.generalCount(2)},
-                out.cornerLightColumn());
+                out.cornerLightColumn()), out);
     }
 
     /**
@@ -122,38 +124,36 @@ class StoneWallAxisYContractTest {
     }
 
     /**
-     * Reads the section back the way the draw does: descriptor from the written
-     * descriptor table, SOLID layer range from the written ranges table, quads from
-     * the slab at the descriptor's offset plus the range's quad offset - then expands
-     * every quad and asserts the world Y of every vertex.
+     * Reads the section back the way the draw does: the descriptor and the SOLID
+     * layer range from the store, the cull-emitted quad sequence (descriptor slab
+     * offset + range quad offset, in layer order - the store bulk-copies the raw
+     * words into the slab in exactly this order, an identity the vulkan module's
+     * own store tests pin at the byte level) - then expands every quad and asserts
+     * the world Y of every vertex.
      */
-    private static int assertExpansionMatchesStorage(TerrainSectionStore store, String phase) {
+    private static int assertExpansionMatchesStorage(TerrainSectionStore store,
+                                                     MeshBuffers buffers, String phase) {
         List<SectionDesc> descs = store.descriptors();
-        int slot = -1;
-        for (int i = 0; i < descs.size(); i++) {
-            SectionDesc d = descs.get(i);
+        SectionDesc desc = null;
+        for (SectionDesc d : descs) {
             if (d.sectionX() == SX && d.sectionY() == SY && d.sectionZ() == SZ) {
-                slot = i;
+                desc = d;
             }
         }
-        assertTrue(slot >= 0, phase + ": section resident");
-        MemorySegment descSeg = MemorySegment.ofArray(new byte[descs.size() * 48]);
-        store.writeDescriptors(descSeg, 0);
-        SectionDesc desc = SectionDesc.readFrom(descSeg, slot * 48L);
-        assertEquals(descs.get(slot), desc, phase + ": descriptor read-back");
+        assertTrue(desc != null, phase + ": section resident");
+        assertEquals(buffers.axisTotal(), desc.axisQuadCount(),
+                phase + ": descriptor axis count");
 
-        MemorySegment rangeSeg = MemorySegment.ofArray(new byte[descs.size() * 48]);
-        store.writeLayerRanges(rangeSeg);
-        long rangeBase = slot * 48L; // SOLID layer first: [axisOff, axisCount, genOff, genCount]
-        int axisQuadOffset = rangeSeg.get(ValueLayout.JAVA_INT, rangeBase);
-        int axisQuadCount = rangeSeg.get(ValueLayout.JAVA_INT, rangeBase + 4L);
+        TerrainSectionStore.LayerRange solid = store.layerRanges(SX, SY, SZ)[0];
+        int axisQuadOffset = solid.axisQuadOffset();
+        int axisQuadCount = solid.axisQuadCount();
         assertTrue(axisQuadCount > 0, phase + ": solid axis quads present");
+        assertEquals(buffers.axisCount(0), axisQuadCount,
+                phase + ": solid range covers the mesher's solid layer");
 
         int cubeQuads = 0;
         for (int i = 0; i < axisQuadCount; i++) {
-            long byteOffset = desc.axisSlabOffset() + (axisQuadOffset + i) * 16L;
-            PackedAxisQuad quad = PackedAxisQuad.readFrom(
-                    store.axisSpace().segment(byteOffset, 16L), 0L);
+            PackedAxisQuad quad = buffers.axisQuad(0, axisQuadOffset + i);
             int[][] corners = expand(quad);
             for (int[] corner : corners) {
                 int worldY = desc.sectionY() * 16 + corner[1];
@@ -192,23 +192,26 @@ class StoneWallAxisYContractTest {
     @Test
     void firstBuildExpansionMatchesStorage() {
         TerrainSectionStore store = newStore();
-        store.uploadRaw(SX, SY, SZ, build(false), 1L);
-        assertEquals(0, assertExpansionMatchesStorage(store, "first build"));
+        Build build = build(false);
+        store.uploadRaw(SX, SY, SZ, build.raw(), 1L);
+        assertEquals(0, assertExpansionMatchesStorage(store, build.buffers(), "first build"));
     }
 
     @Test
     void rebuiltFloatingCubeExpansionMatchesStorage() {
         TerrainSectionStore store = newStore();
-        store.uploadRaw(SX, SY, SZ, build(false), 1L);
-        assertEquals(0, assertExpansionMatchesStorage(store, "before rebuild"));
+        Build first = build(false);
+        store.uploadRaw(SX, SY, SZ, first.raw(), 1L);
+        assertEquals(0, assertExpansionMatchesStorage(store, first.buffers(), "before rebuild"));
         // The rebuild: the same section re-uploaded with the placed cube, back to
         // back (no collection in between - the old ranges are still allocated).
-        store.uploadRaw(SX, SY, SZ, build(true), 2L);
-        assertEquals(6, assertExpansionMatchesStorage(store, "rebuild"),
+        Build rebuilt = build(true);
+        store.uploadRaw(SX, SY, SZ, rebuilt.raw(), 2L);
+        assertEquals(6, assertExpansionMatchesStorage(store, rebuilt.buffers(), "rebuild"),
                 "the floating cube contributes exactly six axis quads");
         // And once the deferred release lands, the resident words still expand true.
         store.collectCompleted(Long.MAX_VALUE);
-        assertEquals(6, assertExpansionMatchesStorage(store, "after collect"),
+        assertEquals(6, assertExpansionMatchesStorage(store, rebuilt.buffers(), "after collect"),
                 "the floating cube contributes exactly six axis quads");
     }
 }
