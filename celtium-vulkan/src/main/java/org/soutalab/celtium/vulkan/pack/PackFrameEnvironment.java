@@ -40,6 +40,15 @@ public interface PackFrameEnvironment {
         void drawShadow(VkCommandBuffer cmd, NonTerrainPackTarget target,
                         List<ShadowBlockEntity> blockEntities);
 
+        /**
+         * The sky inside the gbuffer stage, ahead of every terrain kind (the opaque side,
+         * before TRANSLUCENT): the seat the Sol ruling (SOL-LANE2WINDOWS-RULING-2026-11-29)
+         * found empty - sky programs compiled but nothing emitted sky geometry into them.
+         * Captured sky draws map to {@code gbuffers_skybasic} (untextured: dome, horizon)
+         * and {@code gbuffers_skytextured} (sun, moon, stars).
+         */
+        void drawMainSky(VkCommandBuffer cmd, NonTerrainPackTarget target);
+
         /** Entities and block entities inside the gbuffer stage, between CUTOUT and TRANSLUCENT. */
         void drawMainEntities(VkCommandBuffer cmd, NonTerrainPackTarget target);
 
@@ -50,6 +59,10 @@ public interface PackFrameEnvironment {
             @Override
             public void drawShadow(VkCommandBuffer cmd, NonTerrainPackTarget target,
                                    List<ShadowBlockEntity> blockEntities) {
+            }
+
+            @Override
+            public void drawMainSky(VkCommandBuffer cmd, NonTerrainPackTarget target) {
             }
 
             @Override

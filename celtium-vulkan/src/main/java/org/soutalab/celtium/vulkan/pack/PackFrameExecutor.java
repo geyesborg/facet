@@ -337,6 +337,7 @@ public final class PackFrameExecutor implements AutoCloseable {
 
         List<String> stagesRan = new ArrayList<>();
         int skippedFinalBefore = skippedFinalPasses;
+        boolean finalDrawn = false;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
@@ -365,10 +366,17 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
                 if (swapchain == null) {
                     skippedFinalPasses++;
+                } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
+                        finalPass.program().orElse(null),
+                        finalPass.inputTargets(), List.of(), finalPass.barrier(),
+                        slot, env, swapchain, false)) {
+                    finalDrawn = true;
                 } else {
-                    runFullscreenPass(cmd, passKey(finalPass.name()), finalPass.program().orElse(null),
-                            finalPass.inputTargets(), List.of(), finalPass.barrier(),
-                            slot, env, swapchain, false);
+                    // The stage was reached but its program is absent: the final write
+                    // did not happen, which the Q-B promotion contract must see as a
+                    // skip, not as a completion (Sol ruling: promotion only when the
+                    // final was actually drawn).
+                    skippedFinalPasses++;
                 }
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
@@ -379,14 +387,18 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         boolean finalSkipped = skippedFinalPasses > skippedFinalBefore;
         PackFrameCorrespondence.notePackFrame(ctx.frameId(), stagesRan, finalSkipped);
-        lastFinalCompleted = stagesRan.contains("final") && !finalSkipped;
+        // The explicit form (Sol ruling): the final stage's own pass reports whether
+        // its draw was recorded. A plan without a final stage, a missing swapchain
+        // target and a missing final program all leave this false.
+        lastFinalCompleted = finalDrawn;
         return true;
     }
 
     /**
      * Whether the most recent {@link #executeFrame} call completed its final stage:
-     * the stage ran (the pack's plan has one and it was reached) and it was not
-     * skipped for a missing swapchain target.
+     * the stage ran (the pack's plan has one and it was reached), it was not skipped
+     * for a missing swapchain target, and its program existed so the final draw was
+     * actually recorded into the frame target.
      */
     public boolean lastFrameFinalCompleted() {
         return lastFinalCompleted;
@@ -479,6 +491,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env, seatFrameId, seatFrameSlot);
         boolean first = true;
         boolean entitiesDone = false;
+        if (env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
+            // The sky window (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): ahead of
+            // every terrain kind on the opaque side, taking the stage's clear - the sky
+            // is the frame's first writer, as in the fixed path's order. With the NONE
+            // windows (no capture session bound) the seat does not exist and the first
+            // terrain kind keeps the clear, exactly as before this window was added.
+            runSkyWindow(cmd, clear, slot, env);
+            first = false;
+        }
         for (TerrainPassKind kind : pass.terrainKinds()) {
             if (kind == TerrainPassKind.MAIN_TRANSLUCENT && !entitiesDone) {
                 runLane2Window(cmd, load, slot, env, true);
@@ -502,6 +523,18 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         if (attachments.has("depthtex2")) {
             attachments.copyReadToWrite(cmd, "depthtex0", "depthtex2");
+        }
+    }
+
+    private void runSkyWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
+                              int slot, PackFrameEnvironment env) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginRendering(cmd, stack, targets, null);
+            try {
+                env.lane2().drawMainSky(cmd, stageTarget("gbuffers", targets, slot));
+            } finally {
+                endRendering(cmd);
+            }
         }
     }
 
@@ -612,14 +645,21 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     // ------------------------------------------------------------------ fullscreen + compute
 
-    private void runFullscreenPass(VkCommandBuffer cmd, String key,
+    /**
+     * Records one fullscreen pass.
+     *
+     * @return true when the pass' draw was actually recorded; false when the pass has
+     *         no program and recorded nothing - the distinction the final stage's
+     *         completion signal (and with it the Q-B promotion) is built on
+     */
+    private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
                                    org.soutalab.celtium.core.shader.SpirvModuleBundle program,
                                    List<String> inputs, List<String> outputs,
                                    PackExecutionPlan.BarrierSpec barrier,
                                    int slot, PackFrameEnvironment env,
                                    ActiveRenderTargets swapchain, boolean flip) {
         if (program == null) {
-            return;
+            return false;
         }
         applyBarrier(cmd, barrier);
         ProgramInfo info = programs.get(key);
@@ -670,6 +710,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 attachments.flip(output);
             }
         }
+        return true;
     }
 
     private float[][] clearColorsOf(List<String> outputs) {
