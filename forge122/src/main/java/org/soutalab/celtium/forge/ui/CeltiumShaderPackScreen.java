@@ -156,7 +156,8 @@ public class CeltiumShaderPackScreen extends GuiScreen {
             OptionValues values = bool.getPendingOptionValues(pending);
             boolean on = values.getBooleanValueOrDefault(bool.optionId);
             boolean changed = pending.containsKey(bool.optionId);
-            return addRow(px, pw, y, contentBottom, bool.option.getName(), on ? "ON" : "OFF",
+            return addRow(px, pw, y, contentBottom, bool.option.getName(),
+                    I18n.format(on ? "options.on" : "options.off"),
                     false, changed,
                     () -> pending.put(bool.optionId, Boolean.toString(!on)));
         }
