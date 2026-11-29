@@ -36,7 +36,16 @@ import java.util.Map;
  *
  * <p>Arming is by {@code -Dceltium.vulkan.atlasWriteJournal=<glTextureId>} (the atlas is
  * GL texture 13 in the fixtures). Unarmed, nothing is watched and the hooks cost one boolean
- * read per write. The journal keeps per-site totals for the whole run and the first
+ * read per write. The watching itself is armed by {@link VulkanTextureRegistry} at every
+ * door that creates or fills a mirror - {@code imageFor}, {@code createTexture2d},
+ * {@code materializeAllocated}, {@code fillFromCapture}, {@code fromImage},
+ * {@code announceFullPixels} and {@code applyAnnouncedTo} - always before that door's fill
+ * runs, and again by the atlas refresh before the establishment supply. That coverage is
+ * the contract the record stands on: it used to arm only in {@code imageFor} and the atlas
+ * refresh, but a mirror is normally established through the fill doors first, so the whole
+ * supply flowed in before either seat ran and the journal recorded {@code writes=0} for a
+ * run whose symptom had reproduced - silence that could not be read as "no write landed"
+ * (XA-DISCRIMINATOR-VERDICTS-2026-11-29, judgment 1). The journal keeps per-site totals for the whole run and the first
  * {@value #HEAD_CAPACITY} entries verbatim (the head never churns, so the establishment
  * window survives to the verification summary however long the run continues). The summary
  * prints the entries recorded after the establishment mark separately: a leg reads the seat

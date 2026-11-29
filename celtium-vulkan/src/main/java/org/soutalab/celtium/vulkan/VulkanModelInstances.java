@@ -98,6 +98,25 @@ final class VulkanModelInstances {
      */
     private static final int RECORD_CENSUS_LINES = Integer.getInteger("celtium.debug.modelRecords", 0).intValue();
 
+    /**
+     * {@code -Dceltium.debug.modelPerCommandDraw=true}: force every model run's indirect draw into the
+     * per-command loop form (one {@code vkCmdDrawIndexedIndirect} of count 1 per command) even on a device
+     * whose {@code multiDrawIndirect} is enabled. A diagnostic variant, off by default; the product form is
+     * untouched while it is off. The seat it splits: the 2026-11-29 entity legs closed every CPU-side
+     * account (records appended == draws, {@code modelRunDropped=0}, no capacity refusals) while model parts
+     * stayed missing from the frame, which leaves the GPU execution of the multi-draw form itself - if the
+     * parts return under the loop form, the multi-draw form is the seat; if they do not, the instance data
+     * the commands point at is. {@link #describe()} tallies both forms' runs and commands so a leg can
+     * reconcile what was issued each way against the runs the recorder says it drew.
+     */
+    private static final boolean FORCE_PER_COMMAND_DRAW =
+            Boolean.parseBoolean(System.getProperty("celtium.debug.modelPerCommandDraw", "false"));
+
+    /** The form a run's commands go out in: the loop whenever the device cannot multi-draw, or the variant forces it. */
+    static boolean celtium$perCommandLoop(boolean multiDraw, boolean forcePerCommand) {
+        return !multiDraw || forcePerCommand;
+    }
+
     /** A run of instances that draw with one pipeline: one indirect call. */
     static final class Run {
         final Pipeline pipeline;
@@ -202,6 +221,12 @@ final class VulkanModelInstances {
     private long declinedFull;
     private long declinedMissing;
     private long runs;
+    /** Runs issued as one multi-draw call, and the commands those calls covered (the product form). */
+    private long multiDrawRuns;
+    private long multiDrawCommands;
+    /** Runs issued through the per-command loop, and the single draws the loop made (fallback and variant form). */
+    private long perCommandRuns;
+    private long perCommandCommands;
     private long poolBuilds;
     /** Counters at the last frame boundary, so the per-frame census is a subtraction and not a second hot counter. */
     private long censusAppendedMark;
@@ -625,15 +650,24 @@ final class VulkanModelInstances {
             vkCmdBindIndexBuffer(commandBuffer, run.indexBuffer, 0L, VK_INDEX_TYPE_UINT32);
             this.lastVertexBuffer = run.vertexBuffer;
             this.lastIndexBuffer = run.indexBuffer;
-            long offset = (long) run.firstCommand * COMMAND_BYTES;
-            if (multiDraw) {
-                vkCmdDrawIndexedIndirect(commandBuffer, run.commandBuffer, offset, run.count, COMMAND_BYTES);
-            } else {
-                for (int i = 0; i < run.count; i++) {
-                    vkCmdDrawIndexedIndirect(commandBuffer, run.commandBuffer, offset + (long) i * COMMAND_BYTES, 1,
-                            COMMAND_BYTES);
-                }
+            celtium$issueRun(commandBuffer, run, multiDraw);
+        }
+    }
+
+    /** Issues a run's indirect commands in the resolved form and tallies what went out each way. */
+    private void celtium$issueRun(VkCommandBuffer commandBuffer, Run run, boolean multiDraw) {
+        long offset = (long) run.firstCommand * COMMAND_BYTES;
+        if (celtium$perCommandLoop(multiDraw, FORCE_PER_COMMAND_DRAW)) {
+            for (int i = 0; i < run.count; i++) {
+                vkCmdDrawIndexedIndirect(commandBuffer, run.commandBuffer, offset + (long) i * COMMAND_BYTES, 1,
+                        COMMAND_BYTES);
             }
+            this.perCommandRuns++;
+            this.perCommandCommands += run.count;
+        } else {
+            vkCmdDrawIndexedIndirect(commandBuffer, run.commandBuffer, offset, run.count, COMMAND_BYTES);
+            this.multiDrawRuns++;
+            this.multiDrawCommands += run.count;
         }
     }
 
@@ -673,20 +707,15 @@ final class VulkanModelInstances {
                 vkCmdBindIndexBuffer(commandBuffer, run.indexBuffer, 0L, VK_INDEX_TYPE_UINT32);
                 this.lastIndexBuffer = run.indexBuffer;
             }
-            long offset = (long) run.firstCommand * COMMAND_BYTES;
-            if (multiDraw) {
-                vkCmdDrawIndexedIndirect(commandBuffer, run.commandBuffer, offset, run.count, COMMAND_BYTES);
-            } else {
-                for (int i = 0; i < run.count; i++) {
-                    vkCmdDrawIndexedIndirect(commandBuffer, run.commandBuffer, offset + (long) i * COMMAND_BYTES, 1,
-                            COMMAND_BYTES);
-                }
-            }
+            celtium$issueRun(commandBuffer, run, multiDraw);
         }
     }
 
     String describe() {
-        return "modelInstances[appended=" + this.appended + " unlitAppended=" + this.unlitAppended + " runs=" + this.runs + " declinedFull=" + this.declinedFull
+        return "modelInstances[appended=" + this.appended + " unlitAppended=" + this.unlitAppended + " runs=" + this.runs
+                + " multiDrawRuns=" + this.multiDrawRuns + " multiDrawCommands=" + this.multiDrawCommands
+                + " perCommandRuns=" + this.perCommandRuns + " perCommandCommands=" + this.perCommandCommands
+                + " declinedFull=" + this.declinedFull
                 + " declinedMissing=" + this.declinedMissing + " poolBuilds=" + this.poolBuilds
                 + " poolAppends=" + this.poolAppends + " poolGrowths=" + this.poolGrowths
                 + " poolLists=" + this.poolEntries.size() + " pipelines=" + this.pipelines.size()
