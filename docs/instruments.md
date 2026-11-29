@@ -626,9 +626,9 @@
 | `CELTIUM_ALLOCATION_FAULT` | [VulkanAllocationFault.java:46](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanAllocationFault.java#L46>), [VulkanAllocationFault.java:60](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanAllocationFault.java#L60>) |
 | `CELTIUM_ALL_BLOCKS` | [ValidationClient.java:4144](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L4144>) |
 | `CELTIUM_ANIM` | [Lane2ImmediateRecorder.java:5758](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L5758>) |
-| `CELTIUM_ANIMATION_BATCH_FAILURE` | [TextureAtlasMixin.java:108](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java#L108>) |
+| `CELTIUM_ANIMATION_BATCH_FAILURE` | [TextureAtlasMixin.java:125](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java#L125>) |
 | `CELTIUM_ANIM_ANNOUNCE` | [Lane2ImmediateRecorder.java:5427](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L5427>) |
-| `CELTIUM_ANIM_TICK` | [TextureAtlasMixin.java:191](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java#L191>) |
+| `CELTIUM_ANIM_TICK` | [TextureAtlasMixin.java:215](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java#L215>) |
 | `CELTIUM_ANNOUNCE_EXTENT` | [VulkanTextureRegistry.java:1673](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1673>) |
 | `CELTIUM_ARENA_FRAGMENTATION` | [VulkanArena.java:814](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanArena.java#L814>) |
 | `CELTIUM_ARENA_UPLOAD` | [VulkanArena.java:632](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanArena.java#L632>) |

@@ -61,7 +61,9 @@ public class TextureAtlasMixin implements TextureMapExtension {
     /**
      * One batch for the tick's animated sprites: each sprite's frame reaches the backend as its own patch upload, and
      * submitting them one by one put ~0.3 ms on every tick frame (r69prof). The end runs at RETURN; a throw leaves the
-     * batch to the staging ring's own submit-before-wrap and the next tick's begin, which does not reopen it.
+     * batch to the staging ring's own submit-before-wrap and the next tick's begin, which does not reopen it. A cancel
+     * reaches RETURN just as little as a throw does, so the visible-only gate below - the one handler that cancels -
+     * closes the bracket itself, at the end of the pass it ran in the body's place (R-125 audit, §7-1).
      */
     @Inject(method = "updateAnimations", at = @At("HEAD"))
     private void celtium$beginAnimationUploads(CallbackInfo ci) {
@@ -83,6 +85,21 @@ public class TextureAtlasMixin implements TextureMapExtension {
 
     @Inject(method = "updateAnimations", at = @At("RETURN"))
     private void celtium$endAnimationUploads(CallbackInfo ci) {
+        celtium$closeAnimationUploads();
+    }
+
+    /**
+     * The close of the bracket the HEAD begin opened: end the backend's batch, then close the
+     * {@code anim} span after its submission. Shared between the RETURN handler above and the
+     * visible-only gate, because a HEAD cancel reaches a RETURN handler no more than a throw
+     * does - measured on the R-125 legs with the gate on, where this end never ran: the batch
+     * stayed open across ticks, and a patch deferred outside the animation pass then waited
+     * for the staging ring to wrap before it could land. The recorder's end is a no-op when
+     * its bracket is not open, so a close that finds nothing open - the begin failed, or the
+     * pairing ever changes - submits nothing twice.
+     */
+    @Unique
+    private void celtium$closeAnimationUploads() {
         try {
             org.soutalab.celtium.vulkan.CeltiumBackend backend =
                     org.soutalab.celtium.vulkan.CeltiumBackends.current();
@@ -130,6 +147,8 @@ public class TextureAtlasMixin implements TextureMapExtension {
      * replaces the pass outright while enabled. That also replaces VanillaFix's own
      * visible-texture pass while the option is on; the outcome that pass exists for - only visible
      * sprites tick - is this gate's own contract, kept with celtium's visibility predicate.
+     * Cancelling also skips the RETURN handlers, the batch close among them, so the gate closes
+     * the bracket the HEAD begin opened itself, at the end of its pass.
      */
     @Inject(method = "updateAnimations", at = @At("HEAD"), cancellable = true)
     private void celtium$animateOnlyVisible(CallbackInfo ci) {
@@ -150,6 +169,11 @@ public class TextureAtlasMixin implements TextureMapExtension {
                 sprite.updateAnimation();
             }
         }
+        // The cancel above skips the RETURN batch close along with the body, so the bracket the
+        // HEAD begin opened for this pass is closed here, at the end of the pass that replaced
+        // the body. Left open, it would hold every later patch deferred until the staging ring
+        // wrapped (R-125 audit, §7-1).
+        celtium$closeAnimationUploads();
     }
 
     // ------------------------------------------------------------------

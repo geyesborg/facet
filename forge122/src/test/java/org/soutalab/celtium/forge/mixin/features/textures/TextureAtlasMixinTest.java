@@ -7,6 +7,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -26,6 +29,13 @@ import static org.junit.jupiter.api.Assertions.*;
  * pass itself while the option is on - the method boundary is the only aim that applied in both
  * body shapes - and these tests hold that shape, plus the private-static rule the second death
  * taught. Shapes are read by reflection; the class is loaded but not initialized.
+ * <p>
+ * Two further pins read the source, in the shape {@code DeferredPatchBatchOrderTest}
+ * established: the gate's cancel also cancels the RETURN handlers, the animation batch's
+ * close among them, so with the option on the bracket the HEAD begin opens was never
+ * closed and every later patch stayed deferred until the staging ring wrapped (R-125
+ * audit, §7-1). The gate therefore closes the bracket itself at the end of its own pass,
+ * through the same close the RETURN handler delegates to.
  */
 class TextureAtlasMixinTest {
 
@@ -103,6 +113,69 @@ class TextureAtlasMixinTest {
             }
         }
         assertTrue(foundHelper, "the celtium$reportAnimationFailure helper is expected to exist");
+    }
+
+    @Test
+    void theGateClosesTheBatchBracketAtTheEndOfItsOwnPass() throws Exception {
+        String gate = methodBody(mixinSource(),
+                "private void celtium$animateOnlyVisible(CallbackInfo ci) {");
+        int pass = gate.indexOf("sprite.updateAnimation();");
+        int close = gate.indexOf("celtium$closeAnimationUploads();");
+        assertTrue(pass >= 0, "the gate runs the sprite pass itself");
+        assertTrue(close > pass,
+                "the gate closes the batch bracket after its own pass: the cancel skips the "
+                        + "RETURN close along with the body, and a bracket left open holds "
+                        + "later patches deferred until the staging ring wraps (R-125 "
+                        + "audit, §7-1)");
+    }
+
+    @Test
+    void theReturnCloseAndTheGateShareTheSameBatchClose() throws Exception {
+        String source = mixinSource();
+        String end = methodBody(source,
+                "private void celtium$endAnimationUploads(CallbackInfo ci) {");
+        assertTrue(end.contains("celtium$closeAnimationUploads();"),
+                "the RETURN close delegates to the shared close, so the gated and ungated "
+                        + "paths cannot drift apart");
+        String close = methodBody(source, "private void celtium$closeAnimationUploads() {");
+        assertTrue(close.contains("backend.endAnimationUploads();"),
+                "the shared close ends the backend's animation bracket");
+        assertTrue(close.contains("FramePassTimings.end(\"anim\")"),
+                "the shared close ends the anim span the HEAD begin opened, after the "
+                        + "batch's submission");
+    }
+
+    private static String mixinSource() throws Exception {
+        return Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java",
+                "src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java"))
+                .replace("\r\n", "\n");
+    }
+
+    /** One handler's body, from its declaration to its closing brace at mixin-member indent. */
+    private static String methodBody(String source, String declaration) {
+        int start = source.indexOf(declaration);
+        assertTrue(start >= 0, declaration + " is declared");
+        int end = source.indexOf("\n    }\n", start);
+        assertTrue(end > start, declaration + " closes");
+        return source.substring(start, end);
+    }
+
+    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
+    private static Path findRepoFile(String repoRelative, String moduleRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get(moduleRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        Path up = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(up)) {
+            return up;
+        }
+        return direct;
     }
 
     private static Class<?> mixinClass() throws Exception {
