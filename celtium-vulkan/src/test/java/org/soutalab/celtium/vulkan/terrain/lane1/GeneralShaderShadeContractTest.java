@@ -4,42 +4,28 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.celtium.core.geometry.GeneralQuad;
 import org.soutalab.celtium.vulkan.shader.ModShaderCompiler;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The L-1b contract (Neon culling review, 2026-11-29; ledger R-116): the
- * general vertex shader applies the vanilla directional shade derived from
- * the quad's packed normal, the same table the axis path bakes into every
- * PackedAxisQuad (TerrainDirs.SHADE: DOWN 0.5, UP 1.0, NORTH/SOUTH 0.8,
- * WEST/EAST 0.6). Before the fix the general path emitted
- * {@code fragColor = vec4(tint, 1.0)} - no shade at all - so general-path
- * surfaces (grass_side among them) sat a full shade step off their axis-path
- * neighbours. The shade selection runs on the GPU, so the table is pinned
- * here by transcribing the shader's selection exactly and evaluating it
- * against the vanilla table; the source pins keep the transcription honest.
+ * The baked-shade contract (GRASS-SHADE-ORIGIN-CHECK-2026-11-29 section 6, closing the
+ * L-1b line of ledger R-116): the general vertex shader multiplies the record's shade
+ * word - the grey FaceBakery baked into the quad's vertex colour, captured at table
+ * build - into fragColor beside the tint and the corner AO factor. The pre-fix form
+ * derived the shade from the packed normal's dominant axis (the L-1b transcription
+ * this test used to pin): axis normals agreed with vanilla's table, but a cross
+ * quad's 45-degree normal tied to the X shade 0.6 where vanilla applies no shade at
+ * all ({@code shade: false} bakes white), so every cross plant rendered a uniform
+ * 0.6 darker. The derivation is deleted, not adjusted: these pins hold the shader to
+ * the record word and forbid the derivation's return. The face table itself is
+ * pinned beside its definition (forge122's shade-capture test).
  */
 class GeneralShaderShadeContractTest {
-
-    /** The shader's generalShade selection, transcribed. */
-    private static float generalShade(int normalPacked) {
-        float nx = GeneralQuad.unpackNormalComponent(normalPacked, 0);
-        float ny = GeneralQuad.unpackNormalComponent(normalPacked, 10);
-        float nz = GeneralQuad.unpackNormalComponent(normalPacked, 20);
-        float ax = Math.abs(nx);
-        float ay = Math.abs(ny);
-        float az = Math.abs(nz);
-        if (ax >= ay && ax >= az) {
-            if (ax < 0.01f) {
-                return 1.0f;
-            }
-            return 153f / 255f;
-        }
-        if (ay >= az) {
-            return (ny > 0 ? 255f : 128f) / 255f;
-        }
-        return 204f / 255f;
-    }
 
     @Test
     void generalVertexCompilesToSpirV() {
@@ -53,43 +39,39 @@ class GeneralShaderShadeContractTest {
     }
 
     @Test
-    void shadeSelectionIsInTheShader() {
+    void shadeComesFromTheRecordWord() {
         String shader = Lane1Shaders.GENERAL_VERTEX;
-        assertTrue(shader.contains("float generalShade(int normalPacked) {"),
-                "the general vertex shader carries the shade selection");
-        assertTrue(shader.contains("return 153.0 / 255.0;"),
-                "west/east shade is TerrainDirs.SHADE 153 over 255");
-        assertTrue(shader.contains("return (ny > 0.0 ? 255.0 : 128.0) / 255.0;"),
-                "up/down shades are TerrainDirs.SHADE 255 / 128 over 255");
-        assertTrue(shader.contains("return 204.0 / 255.0;"),
-                "north/south shade is TerrainDirs.SHADE 204 over 255");
         assertTrue(shader.contains(
-                        "fragColor = vec4(tint * aoFactor * generalShade(normalPacked), 1.0);"),
+                        "int shadeWord = floatBitsToInt(generalWords[wordBase + 20u]);"),
+                "the shade is read from record word 20, the baked shade word");
+        assertTrue(shader.contains("float shade = float(shadeWord & 255) / 255.0;"),
+                "the shade word's low byte decodes over 255");
+        assertTrue(shader.contains("fragColor = vec4(tint * aoFactor * shade, 1.0);"),
                 "the shade multiplies the tint into fragColor, beside the corner AO factor");
     }
 
     @Test
-    void shadeTableMatchesVanillaDirectionalShade() {
-        // Indexed by TerrainDirs direction: DOWN, UP, NORTH, SOUTH, WEST, EAST.
-        float[][] normals = {
-                {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
-        int[] shadeBytes = {128, 255, 204, 204, 153, 153};
-        for (int dir = 0; dir < 6; dir++) {
-            float[] n = normals[dir];
-            float shade = generalShade(GeneralQuad.packNormal(n[0], n[1], n[2]));
-            assertEquals(shadeBytes[dir] / 255f, shade, 1e-6f,
-                    "direction " + dir + " takes the vanilla directional shade");
-        }
+    void normalDerivedShadeIsGone() {
+        String shader = Lane1Shaders.GENERAL_VERTEX;
+        assertFalse(shader.contains("generalShade"),
+                "no shade may be derived from the geometric normal anymore");
+        assertFalse(shader.contains("153.0 / 255.0"),
+                "the derived table's west/east value must not survive in the shader");
     }
 
     @Test
-    void diagonalNormalTakesTheXShadeAndDegenerateNormalTakesNone() {
-        // A cross quad's diagonal normal: |nx| == |nz| ties break to X, the
-        // convention the mesher's light sampling used - shade 0.6, not 0.8.
-        assertEquals(153f / 255f,
-                generalShade(GeneralQuad.packNormal(0.7071f, 0, 0.7071f)), 1e-6f,
-                "a diagonal normal takes the west/east shade");
-        assertEquals(1.0f, generalShade(GeneralQuad.packNormal(0, 0, 0)), 1e-6f,
-                "a degenerate normal takes no shade");
+    void shadeRidesAtRecordWord20() {
+        // GeneralQuad.writeTo places the shade byte at byte offset 80 of the 84 B
+        // record; the shader's wordBase + 20 must be that same word.
+        GeneralQuad quad = new GeneralQuad(new float[12], 0, 0, 0, 0,
+                GeneralQuad.FULL_SPRITE_UV_PACKED, 153);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment segment = arena.allocate(GeneralQuad.BYTE_SIZE);
+            quad.writeTo(segment, 0L);
+            assertEquals(153, segment.get(ValueLayout.JAVA_INT, 20L * Integer.BYTES),
+                    "the shade byte sits at word 20 of the record");
+            assertEquals(21L, GeneralQuad.BYTE_SIZE / Integer.BYTES,
+                    "the record is 21 words, so wordBase + 20 stays inside it");
+        }
     }
 }

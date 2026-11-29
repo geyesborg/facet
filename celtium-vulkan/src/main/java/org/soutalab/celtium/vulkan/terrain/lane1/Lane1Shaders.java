@@ -3,7 +3,7 @@ package org.soutalab.celtium.vulkan.terrain.lane1;
 /**
  * The Lane 1 terrain shaders (design V040-FINAL-PLAN section 2.1): the GPU frustum cull,
  * the Hi-Z pyramid build, and the vertex-pulling draw pair (K1). The draw shaders unpack the
- * 16 B {@code PackedAxisQuad} and 80 B {@code GeneralQuad} directly from storage buffers.
+ * 16 B {@code PackedAxisQuad} and 84 B {@code GeneralQuad} directly from storage buffers.
  * The dynamic-light evaluation walks the cluster
  * mask with {@code findLSB} (V2-5), so per-vertex light cost tracks local density.
  * <p>
@@ -92,7 +92,7 @@ public final class Lane1Shaders {
                     emitCommand(layer * 2u, ranges[range + 1u],
                             uint(d.axisOffset / 16u) + ranges[range], slot);
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
-                            uint(d.generalOffset / 80u) + ranges[range + 2u], slot);
+                            uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
                 }
             }
             """;
@@ -232,15 +232,16 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Vertex-pulling general draw: reads the 80 B GeneralQuad stream. */
+    /** Vertex-pulling general draw: reads the 84 B GeneralQuad stream. */
     public static final String GENERAL_VERTEX = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
             layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
-            // Flat word stream, 20 words per GeneralQuad (12 position floats, then
-            // textureIndex / lightWord / normalPacked / flags as bit-cast ints). A struct
+            // Flat word stream, 21 words per GeneralQuad (12 position floats, then
+            // textureIndex / lightWord / normalPacked / flags as bit-cast ints, the four
+            // packed UV words, and the baked shade word). A struct
             // array member cannot be indexed dynamically without GL_EXT_nonuniform_qualifier,
-            // so the shader reads the same 80 B record through a flat float array instead.
+            // so the shader reads the same 84 B record through a flat float array instead.
             layout(std430, set = 0, binding = 1) readonly buffer GeneralQuads { float generalWords[]; };
             layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
             // Per-sprite atlas rectangles (uvMin.xy, uvSize.zw), in the same index space as
@@ -263,46 +264,18 @@ public final class Lane1Shaders {
             layout(location = 3) out vec3 fragWorldPos;
             layout(location = 4) out vec3 fragDynamicLight;
             const int CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
-            float unpackNormalComponent(int packed, int shift) {
-                int raw = (packed >> shift) & 0x3FF;
-                int signedValue = raw >= 512 ? raw - 1024 : raw;
-                return float(signedValue) / 511.0;
-            }
-            // The vanilla directional shade of a general quad, from its packed
-            // normal (L-1b): the axis path bakes TerrainDirs.SHADE into every
-            // quad, and the general path derives the same table here from the
-            // normal's dominant axis - X wins ties, then Y over Z. The shade
-            // bytes are TerrainDirs.SHADE over 255: DOWN 128, UP 255,
-            // NORTH/SOUTH 204, WEST/EAST 153. A degenerate (near-zero) normal
-            // takes no shade.
-            float generalShade(int normalPacked) {
-                float nx = unpackNormalComponent(normalPacked, 0);
-                float ny = unpackNormalComponent(normalPacked, 10);
-                float nz = unpackNormalComponent(normalPacked, 20);
-                float ax = abs(nx);
-                float ay = abs(ny);
-                float az = abs(nz);
-                if (ax >= ay && ax >= az) {
-                    if (ax < 0.01) return 1.0;
-                    return 153.0 / 255.0;
-                }
-                if (ay >= az) {
-                    return (ny > 0.0 ? 255.0 : 128.0) / 255.0;
-                }
-                return 204.0 / 255.0;
-            }
             void main() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
                 int corner = CORNER_INDEX[gl_VertexIndex % 6];
                 SectionDesc d = descs[gl_InstanceIndex];
-                uint wordBase = quadIndex * 20u;
+                uint wordBase = quadIndex * 21u;
                 vec3 local = vec3(generalWords[wordBase + uint(corner * 3)],
                                   generalWords[wordBase + uint(corner * 3) + 1u],
                                   generalWords[wordBase + uint(corner * 3) + 2u]);
                 vec3 worldPos = vec3(d.section) * 16.0 + local;
                 vec3 relative = relativeSectionOrigin(d.section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
                 gl_Position = pc.viewProj * vec4(relative, 1.0);
-                // The 80 B record's per-corner sprite-local UVs (words 16..19, Q1.15 packed:
+                // The 84 B record's per-corner sprite-local UVs (words 16..19, Q1.15 packed:
                 // u in bits 0..15, v in bits 16..31) composed with the sprite's real atlas
                 // rectangle: atlasUv = uvMin + localUv * uvSize (UV ruling 5.4-2 / 5.4-3).
                 // Out-of-range indices fall back to entry 0, the first cell's rectangle,
@@ -323,14 +296,20 @@ public final class Lane1Shaders {
                 // general quads' words follow all axis quads; the slot is the model corner
                 // index itself. Sums and AO step as in the axis shader (sum/60, step/15).
                 // (The record's per-quad lightWord stays for the pack path.)
-                uint localQuad = quadIndex - uint(d.generalOffset / 80u);
+                uint localQuad = quadIndex - uint(d.generalOffset / 84u);
                 uint gslot = uint(corner);
                 uint glightWord = auxWords[uint(d.lightBase)
                         + (uint(d.axisCount) + localQuad) * 2u + (gslot >> 1u)];
                 uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((gfield >> 12) & 15u) / 15.0;
-                int normalPacked = floatBitsToInt(generalWords[wordBase + 14u]);
-                fragColor = vec4(tint * aoFactor * generalShade(normalPacked), 1.0);
+                // The directional shade is the record's baked shade word (word 20):
+                // the grey FaceBakery wrote into the quad's vertex colour, captured at
+                // table build - 255 for shade:false elements (vanilla cross plants),
+                // which a derivation from the geometric normal cannot express (their
+                // 45-degree normals took the west/east 0.6 in the pre-fix form).
+                int shadeWord = floatBitsToInt(generalWords[wordBase + 20u]);
+                float shade = float(shadeWord & 255) / 255.0;
+                fragColor = vec4(tint * aoFactor * shade, 1.0);
                 fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
                 fragWorldPos = worldPos;
                 fragDynamicLight = vec3(0.0);

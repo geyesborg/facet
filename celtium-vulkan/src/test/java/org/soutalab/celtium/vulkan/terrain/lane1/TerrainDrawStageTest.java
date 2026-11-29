@@ -187,7 +187,7 @@ class TerrainDrawStageTest {
         assertEquals(1, drawn.copy[7]);
         assertEquals(6, drawn.copy[4], "the second section has one quad");
         assertEquals(4, drawn.copy[5],
-                "the second section's records start after the first section's four 80 B records");
+                "the second section's records start after the first section's four 84 B records");
     }
 
     @Test

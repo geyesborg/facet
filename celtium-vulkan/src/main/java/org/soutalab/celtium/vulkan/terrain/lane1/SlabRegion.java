@@ -47,7 +47,7 @@ public final class SlabRegion {
     /**
      * Allocates {@code sizeBytes} aligned to {@code alignment}; returns the offset, or -1 when
      * no run fits. The alignment need not be a power of two: the general slab's record stride is
-     * 80 since the GeneralQuad UV extension, and section ranges must start on a record boundary.
+     * 84 since the GeneralQuad shade word, and section ranges must start on a record boundary.
      */
     public long allocate(long sizeBytes, long alignment) {
         if (sizeBytes <= 0L) {

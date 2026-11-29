@@ -146,6 +146,14 @@ public interface BlockFaceData {
         /** 4 packed Q1.15 sprite-local UV words, one per corner ({@code GeneralQuad.packUv}). */
         public final int[] uvPacked = new int[4];
         /**
+         * The directional shade byte (0..255) FaceBakery baked into the quad's vertex
+         * colour - white (255) for {@code shade: false} model elements such as vanilla's
+         * cross plants, the per-facing grey for shaded faces. Defaults to 255 (no shade)
+         * for tables that do not capture it; the mesher writes it into the general
+         * record's shade word verbatim (GRASS-SHADE-ORIGIN-CHECK-2026-11-29 section 6).
+         */
+        public int shade = 255;
+        /**
          * The {@link TerrainDirs} index of the facing this quad was baked for, or -1 when
          * the quad carries no culling facing (unculled model geometry). The mesher drops
          * the quad when the neighbouring cell in this direction occludes the opposite

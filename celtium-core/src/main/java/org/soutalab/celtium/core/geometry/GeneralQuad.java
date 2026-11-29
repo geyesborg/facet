@@ -6,11 +6,13 @@ import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 
 /**
- * One general (non-axis-aligned) terrain quad in its 80-byte form (design V040-FINAL-PLAN
- * section 2.1, extended by the Neon UV ruling NEON-UV-RULING-2026-11-28): the fallback element
- * for geometry the packed axis form cannot express. Four corner positions as raw floats
- * (section-local space), then the texture index, the packed light word, the packed normal, a
- * flags word, and - offsets 64..79 - one packed UV word per corner.
+ * One general (non-axis-aligned) terrain quad in its 84-byte form (design V040-FINAL-PLAN
+ * section 2.1, extended by the Neon UV ruling NEON-UV-RULING-2026-11-28 and the baked-shade
+ * word of the grass-shade fix, GRASS-SHADE-ORIGIN-CHECK-2026-11-29 section 6): the fallback
+ * element for geometry the packed axis form cannot express. Four corner positions as raw
+ * floats (section-local space), then the texture index, the packed light word, the packed
+ * normal, a flags word, - offsets 64..79 - one packed UV word per corner, and - offset 80 -
+ * the shade word.
  * <p>
  * The normal is packed 10/10/10 signed (two's complement per component, range -511..511 representing
  * -1..1) with the top 2 bits spare. Light is the same sky/block 4+4 packing the packed form uses,
@@ -22,13 +24,25 @@ import java.util.Arrays;
  * {@code u} in the low 16 bits and {@code v} in the high 16 bits, each a Q1.15 fixed-point value
  * ({@code round(local * 32768)}, clamped to {@code 0..32768}). Q1.15 represents 0.0, 1.0 and every
  * {@code k / 2^n} boundary bit-exactly, so 16x16 texel edges and CTM submap edges never drift.
+ * <p>
+ * The shade word's low byte is the directional shade FaceBakery baked into the quad's vertex
+ * colour (0..255; 255 = no shade), captured from the baked quad at table build. It replaces
+ * the shader-side derivation from the geometric normal, which could not express
+ * {@code shade: false} model elements (vanilla cross plants: factor 1.0, where the derived
+ * form applied the west/east 0.6 to their 45-degree normals).
  */
 public final class GeneralQuad {
 
-    public static final long BYTE_SIZE = 80L;
+    public static final long BYTE_SIZE = 84L;
 
     /** Byte offset of the first per-corner packed UV word. */
     public static final long UV_PACKED_OFFSET = 64L;
+
+    /** Byte offset of the shade word (the baked directional shade byte, 0..255). */
+    public static final long SHADE_OFFSET = 80L;
+
+    /** The shade byte of a quad that carries no baked shade: no darkening (255 / 255). */
+    public static final int NO_SHADE = 255;
 
     /**
      * The canonical full-sprite UV assignment in corner order - corner 0..3 map to
@@ -43,7 +57,8 @@ public final class GeneralQuad {
             ValueLayout.JAVA_INT.withName("lightWord"),
             ValueLayout.JAVA_INT.withName("normalPacked"),
             ValueLayout.JAVA_INT.withName("flags"),
-            MemoryLayout.sequenceLayout(4L, ValueLayout.JAVA_INT).withName("uvPacked"));
+            MemoryLayout.sequenceLayout(4L, ValueLayout.JAVA_INT).withName("uvPacked"),
+            ValueLayout.JAVA_INT.withName("shade"));
 
     static {
         if (LAYOUT.byteSize() != BYTE_SIZE) {
@@ -58,26 +73,44 @@ public final class GeneralQuad {
     private final int normalPacked;
     private final int flags;
     private final int[] uvPacked;
+    private final int shade;
 
     /**
      * @param positions 12 floats: corner 0..3, each (x, y, z) in section-local space. Copied.
-     *                  The quad's UVs default to {@link #FULL_SPRITE_UV_PACKED}.
+     *                  The quad's UVs default to {@link #FULL_SPRITE_UV_PACKED} and its shade
+     *                  to {@link #NO_SHADE}.
      */
     public GeneralQuad(float[] positions, int textureIndex, int lightWord, int normalPacked, int flags) {
-        this(positions, textureIndex, lightWord, normalPacked, flags, FULL_SPRITE_UV_PACKED);
+        this(positions, textureIndex, lightWord, normalPacked, flags, FULL_SPRITE_UV_PACKED, NO_SHADE);
     }
 
     /**
      * @param positions 12 floats: corner 0..3, each (x, y, z) in section-local space. Copied.
      * @param uvPacked  4 packed UV words, one per corner (see {@link #packUv}). Copied.
+     *                  The quad's shade defaults to {@link #NO_SHADE}.
      */
     public GeneralQuad(float[] positions, int textureIndex, int lightWord, int normalPacked, int flags,
                        int[] uvPacked) {
+        this(positions, textureIndex, lightWord, normalPacked, flags, uvPacked, NO_SHADE);
+    }
+
+    /**
+     * @param positions 12 floats: corner 0..3, each (x, y, z) in section-local space. Copied.
+     * @param uvPacked  4 packed UV words, one per corner (see {@link #packUv}). Copied.
+     * @param shade     the baked directional shade byte (0..255, {@link #NO_SHADE} = none):
+     *                  the value FaceBakery wrote into the quad's vertex colour, or the
+     *                  per-facing table value for geometry built without a baked quad.
+     */
+    public GeneralQuad(float[] positions, int textureIndex, int lightWord, int normalPacked, int flags,
+                       int[] uvPacked, int shade) {
         if (positions == null || positions.length != 12) {
             throw new IllegalArgumentException("positions must be exactly 12 floats (4 corners x xyz)");
         }
         if (uvPacked == null || uvPacked.length != 4) {
             throw new IllegalArgumentException("uvPacked must be exactly 4 words (one per corner)");
+        }
+        if (shade < 0 || shade > 255) {
+            throw new IllegalArgumentException("shade must be a byte value 0..255: " + shade);
         }
         this.positions = positions.clone();
         this.textureIndex = textureIndex;
@@ -85,6 +118,7 @@ public final class GeneralQuad {
         this.normalPacked = normalPacked;
         this.flags = flags;
         this.uvPacked = uvPacked.clone();
+        this.shade = shade;
     }
 
     /**
@@ -169,6 +203,11 @@ public final class GeneralQuad {
         return flags;
     }
 
+    /** The baked directional shade byte (0..255; {@link #NO_SHADE} = no darkening). */
+    public int shade() {
+        return shade;
+    }
+
     /** The 4 packed UV words, one per corner (a copy; the quad stays immutable). */
     public int[] uvPacked() {
         return uvPacked.clone();
@@ -186,6 +225,7 @@ public final class GeneralQuad {
         segment.set(ValueLayout.JAVA_INT, offset + 56L, normalPacked);
         segment.set(ValueLayout.JAVA_INT, offset + 60L, flags);
         MemorySegment.copy(uvPacked, 0, segment, ValueLayout.JAVA_INT, offset + UV_PACKED_OFFSET, 4);
+        segment.set(ValueLayout.JAVA_INT, offset + SHADE_OFFSET, shade);
     }
 
     public static GeneralQuad readFrom(MemorySegment segment, long offset) {
@@ -198,7 +238,8 @@ public final class GeneralQuad {
                 segment.get(ValueLayout.JAVA_INT, offset + 52L),
                 segment.get(ValueLayout.JAVA_INT, offset + 56L),
                 segment.get(ValueLayout.JAVA_INT, offset + 60L),
-                uvPacked);
+                uvPacked,
+                segment.get(ValueLayout.JAVA_INT, offset + SHADE_OFFSET));
     }
 
     @Override
@@ -211,6 +252,7 @@ public final class GeneralQuad {
         }
         return textureIndex == quad.textureIndex && lightWord == quad.lightWord
                 && normalPacked == quad.normalPacked && flags == quad.flags
+                && shade == quad.shade
                 && Arrays.equals(positions, quad.positions)
                 && Arrays.equals(uvPacked, quad.uvPacked);
     }
@@ -223,6 +265,7 @@ public final class GeneralQuad {
         result = 31 * result + normalPacked;
         result = 31 * result + flags;
         result = 31 * result + Arrays.hashCode(uvPacked);
+        result = 31 * result + shade;
         return result;
     }
 }

@@ -15,7 +15,7 @@ import java.util.Map;
 
 /**
  * The Lane 1 section store (design V040-FINAL-PLAN section 2.1): every resident section's axis
- * quads (16 B), general quads (80 B) and - only while a pack asks for it - {@code mc_Entity}
+ * quads (16 B), general quads (84 B) and - only while a pack asks for it - {@code mc_Entity}
  * auxiliary column (2 B per axis quad) live in ONE slab shared by the main pass and the shadow
  * pass; there is no shadow-only geometry copy. Each section is described by the core
  * {@link SectionDesc} (48 B), which the cull stage reads from the descriptor region.
@@ -111,7 +111,7 @@ public final class TerrainSectionStore {
 
     /**
      * @param axisSpace    slab space for the 16 B axis quads
-     * @param generalSpace slab space for the 80 B general quads
+     * @param generalSpace slab space for the 84 B general quads
      * @param auxSpace     slab space for the 2 B-per-quad auxiliary columns
      */
     public TerrainSectionStore(SlabSpace axisSpace, SlabSpace generalSpace, SlabSpace auxSpace) {
@@ -197,7 +197,7 @@ public final class TerrainSectionStore {
      * geometry arrives as the mesher's backing arrays ({@link SectionGeometryRaw}) and is
      * bulk-copied into the slab - axis words in one copy per layer, general quads as a
      * positions copy plus a meta copy each (the meta words are exactly the slab's bytes
-     * 48..79). No per-quad objects are materialised. The carrier's arrays are borrowed:
+     * 48..83). No per-quad objects are materialised. The carrier's arrays are borrowed:
      * everything the store keeps is copied out before this method returns.
      *
      * @throws IllegalStateException when a region cannot fit the geometry - the previous residency
@@ -224,8 +224,8 @@ public final class TerrainSectionStore {
                             long offset = (long) (quadCursor + i) * GeneralQuad.BYTE_SIZE;
                             MemorySegment.copy(positions, i * 12, segment, ValueLayout.JAVA_FLOAT,
                                     offset, 12);
-                            MemorySegment.copy(meta, i * 8, segment, ValueLayout.JAVA_INT,
-                                    offset + 48L, 8);
+                            MemorySegment.copy(meta, i * 9, segment, ValueLayout.JAVA_INT,
+                                    offset + 48L, 9);
                         }
                     }
                 }, timelineValue);

@@ -344,8 +344,8 @@ class CeltiumTerrainDriverTest {
         buffers.addAxisQuad(1, quad, (short) 0, 1100, 1101);
         float[] positions = new float[12];
         int[] uv = new int[4];
-        buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 2000, 2001);
-        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 2200, 2201);
+        buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001);
+        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201);
 
         SectionGeometryRaw raw = toRaw(buffers);
         assertEquals(3, raw.axisQuadCount());
