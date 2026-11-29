@@ -1,0 +1,144 @@
+#PARSE_ESCAPES
+celtium.options.pages.display=表示
+celtium.options.pages.terrain=地形
+celtium.options.pages.lighting=ライティング
+celtium.options.pages.quality=品質
+celtium.options.pages.shaders=シェーダーパック
+celtium.options.pages.pacing=フレームペーシング
+celtium.options.pages.advanced=詳細設定
+celtium.options.pages.diagnostics=診断
+
+celtium.options.groups.presentation=プレゼンテーション
+celtium.options.groups.window=ウィンドウ
+celtium.options.groups.indicators=インジケーター
+celtium.options.groups.mesh_building=メッシュ構築
+celtium.options.groups.rendering=レンダリング
+celtium.options.groups.lighting=ライティング
+celtium.options.groups.graphics=グラフィックス
+celtium.options.groups.details=詳細
+celtium.options.groups.mipmaps=ミップマップ
+celtium.options.groups.frame_pacing=フレームペーシング
+celtium.options.groups.memory_transfer=メモリと転送
+celtium.options.groups.debug_overlay=デバッグオーバーレイ
+celtium.options.groups.debug_logs=ログ
+celtium.options.groups.debug_instruments=タイミング計測
+celtium.options.groups.debug_validation=検証
+
+celtium.options.buttons.undo=元に戻す
+celtium.options.buttons.apply=適用
+
+celtium.options.sidebar.backend=Vulkan バックエンド
+celtium.options.description.hint=オプションにカーソルを合わせると、何が変わり、いつ反映されるかが表示されます。
+celtium.options.timing.immediate=すぐに反映されます。
+celtium.options.timing.renderer_reload=チャンクが再構築されたときに反映されます。
+celtium.options.timing.renderer_update=地形の更新に合わせて反映されます。
+celtium.options.timing.asset_reload=リソースの再読み込み後に反映されます。
+celtium.options.timing.restart=ゲームの再起動後に反映されます。
+
+celtium.options.quality.default=デフォルト
+
+celtium.options.view_distance.tooltip=描画距離は、どこまで離れた地形を描画するかを決めます。短くすると描画される地形が減り、フレームレートが向上します。
+celtium.options.brightness.tooltip=ゲームの明るさ（ガンマ）を調整します。
+celtium.options.gui_scale.tooltip=ユーザーインターフェースの最大スケール倍率を設定します。「自動」を使うと、常に最大の倍率が使われます。
+celtium.options.fullscreen.tooltip=有効にすると、ゲームをフルスクリーンモードで表示します（対応している場合）。
+celtium.options.fps_limit.tooltip=1秒あたりの最大フレーム数を制限します。V-Sync のプレゼントモードでは、この制限はディスプレイのリフレッシュレートより低い場合にのみ適用されます。
+celtium.options.view_bobbing.tooltip=有効にすると、移動中にプレイヤーの視点が揺れます。
+celtium.options.attack_indicator.tooltip=攻撃インジケーターを画面のどこに表示するかを設定します。
+
+celtium.options.present_mode.name=プレゼントモード
+celtium.options.present_mode.tooltip=完成したフレームをディスプレイへ渡す方法です。V-Sync はリフレッシュレートに合わせてフレームをキューに入れます（Vulkan FIFO）。低遅延はキューを介さず最新のフレームを提示し（Mailbox）、ティアリングなしで入力遅延を減らします。非同期はフレームの準備ができ次第すぐに提示し（Immediate）、ティアリングが発生することがあります。選択したモードをディスプレイが提供できない場合は、その並びの次のモードが使われ、フォールバックがログに記録されます。
+celtium.options.present_mode.vsync=V-Sync
+celtium.options.present_mode.low_latency=低遅延
+celtium.options.present_mode.unsynced=非同期
+celtium.options.swapchain_images.name=スワップチェーンイメージ数
+celtium.options.swapchain_images.tooltip=Vulkan スワップチェーンが保持するイメージの数です。多くするとフレームの受け渡しが滑らかになりますが遅延が増え、少なくすると反応は速くなりますが、フレームが遅れたときにカクつくことがあります。スワップチェーンは新しい数で再構築されます。
+
+celtium.options.graphics_quality.tooltip=デフォルトのグラフィックス品質は、旧来のオプションと mod の互換性を制御します。「デフォルト」に設定されたオプションはこの設定を引き継ぎます。
+celtium.options.graphics.fast=高速
+celtium.options.graphics.fancy=高品質
+celtium.options.clouds_quality.tooltip=空の雲の描画品質を制御します。
+celtium.options.weather_quality.tooltip=雨と雪のエフェクトの品質を制御します。
+celtium.options.leaves_quality.name=葉ブロック
+celtium.options.leaves_quality.tooltip=葉ブロックの描画品質を制御します。
+celtium.options.particle_quality.tooltip=画面に一度に描画されるパーティクルの最大数を制御します。
+celtium.options.smooth_lighting.tooltip=ブロックを滑らかにライティングし、陰影を付けるかどうかを制御します。
+celtium.options.entity_shadows.tooltip=有効にすると、モブやその他のエンティティの下に簡易的な影が描画されます。
+celtium.options.vignette.name=ビネット
+celtium.options.vignette.tooltip=有効にすると、画面の縁の周りに控えめなビネット効果が描画されます。
+celtium.options.mipmap_levels.tooltip=ブロックテクスチャに使うミップマップレベルの数を制御します。値を大きくすると、遠距離でのエイリアシングが減ります。
+
+celtium.options.chunk_update_threads.name=チャンク構築スレッド
+celtium.options.chunk_update_threads.value=%s スレッド
+celtium.options.chunk_update_threads.tooltip=Facet がチャンクメッシュの構築に使うワーカースレッドの数を指定します。デフォルトでは、使用可能な CPU コア数に基づいて自動的に選ばれます。スレッドを増やすと地形の読み込みは速くなりますが、フレームと CPU 時間を取り合います。
+celtium.options.greedy_meshing.name=グリーディーメッシング
+celtium.options.greedy_meshing.tooltip=有効にすると、チャンク構築時に同じ素材で同一平面上にある面が大きな四角形にマージされ、GPU が処理する頂点数が減ります。無効にするとすべての面が個別に出力されます。遅くなりますが、ブロック本来の形状がそのまま表示されます。
+celtium.options.animate_only_visible_textures.name=表示中のテクスチャのみアニメーション
+celtium.options.animate_only_visible_textures.tooltip=有効にすると、シーンに現在表示されているアニメーションテクスチャのみが毎ティック更新されます。
+
+celtium.options.pace_to_refresh.name=リフレッシュに同期
+celtium.options.pace_to_refresh.tooltip=有効にすると、V-Sync で提示している間、CPU のフレーム送信がディスプレイのリフレッシュ間隔に合わせて調整され、フレーム時間が均一になります。無効にすると CPU が先行できるようになり、ペーシングが不均一になる代わりに、遅延がわずかに下がることがあります。
+celtium.options.idle_frame_cap.name=アイドル時フレームキャップ
+celtium.options.idle_frame_cap.tooltip=有効にすると、ウィンドウが非アクティブまたはアイドル状態の間、電力と発熱を抑えるためにフレームレートが制限されます。デフォルトでは無効です。
+celtium.options.unfocused_frame_limit.name=非フォーカス時フレーム制限
+celtium.options.unfocused_frame_limit.tooltip=ゲームウィンドウに入力フォーカスがない間に適用されるフレームレート制限です（アイドル時フレームキャップが有効な場合）。
+celtium.options.idle_frame_limit.name=アイドル時フレーム制限
+celtium.options.idle_frame_limit.tooltip=キーボードやマウスの入力がないままアイドル遅延が経過した後に適用されるフレームレート制限です（アイドル時フレームキャップが有効な場合）。
+celtium.options.idle_delay_seconds.name=アイドル遅延
+celtium.options.idle_delay_seconds.value=%s 秒
+celtium.options.idle_delay_seconds.tooltip=アイドル時フレーム制限がかかるまでの、キーボードやマウス入力がない時間（秒）です。
+
+celtium.options.upload_budget.name=アップロード予算
+celtium.options.upload_budget.tooltip=エンジンが1フレームに流せるメッシュとテクスチャのアップロード量（バイト数）です。「自動」ではデバイスごとのエンジンのデフォルト（内蔵GPUは4 MiB、独立GPUは16 MiB）が維持されます。予算を大きくすると新しい地形の読み込みは速くなりますが、フレームが引っかかることがあります。「無制限」では上限が完全になくなります。
+celtium.options.upload_budget.auto=自動
+celtium.options.upload_budget.mib_4=4 MiB
+celtium.options.upload_budget.mib_8=8 MiB
+celtium.options.upload_budget.mib_16=16 MiB
+celtium.options.upload_budget.mib_32=32 MiB
+celtium.options.upload_budget.unlimited=無制限
+celtium.options.records_ring_slot.name=レコードリングサイズ
+celtium.options.records_ring_slot.value=%s MiB
+celtium.options.records_ring_slot.tooltip=即時描画レコードリングの1スロット領域のサイズです。このリングは、GL 互換パス経由で描画する mod の描画レコードをバッファします。領域を大きくすると劣化なしに大きな即時モードフレームを保持でき、小さくすると GPU メモリを節約できます。
+
+celtium.options.dynamic_lights.name=ダイナミックライト
+celtium.options.dynamic_lights.tooltip=手持ちの松明、光るアイテム、燃えているエンティティに対する、Facet 内蔵の GPU ダイナミックライティングを有効にします。デフォルトで有効です。
+
+celtium.options.leaf_culling_mode.name=葉ブロックカリング
+celtium.options.leaf_culling_mode.tooltip=樹冠の内側に隠れた葉の面をカリングし、四方を囲まれた葉を不透明として描画することで、密な葉の形状を削減します。ソリッドは6面すべてが塞がれていることを要求し、ソリッド（積極的）は水平4面を要求します。ホロウは2つ以上の連続した葉に面する面を取り除き、なしは葉カリングを無効にします。\n\n変更するとすべてのチャンクが再構築されます。
+celtium.options.leaf_culling_mode.none=なし
+celtium.options.leaf_culling_mode.hollow=ホロウ
+celtium.options.leaf_culling_mode.solid_aggressive=ソリッド（積極的）
+celtium.options.leaf_culling_mode.solid=ソリッド
+
+celtium.options.debug_f3_panel.name=F3 Facet パネル
+celtium.options.debug_f3_panel.tooltip=有効にすると、F3 デバッグオーバーレイに Facet 独自のパネル（デバイス、バックエンド、フレーム概要、地形診断）が追加されます。
+celtium.options.debug_f3_full_summary.name=F3 全カウンタ表示
+celtium.options.debug_f3_full_summary.tooltip=有効にすると、F3 パネルには厳選された行ではなく、バックエンドカウンタの全セットが表示されます。全セットは非常に大きく、1フレームあたり数ミリ秒のテキスト描画コストがかかります。同じカウンタは CELTIUM_VERIFY としてログにも出力されます。
+celtium.options.debug_f3_refresh.name=F3 セクション更新間隔
+celtium.options.debug_f3_refresh.value=%s フレーム
+celtium.options.debug_f3_refresh.tooltip=構築済みのパネルセクションが、新しいカウンタで再構築されるまでに表示される F3 フレーム数です。
+celtium.options.debug_periodic_logs.name=定期ログ行
+celtium.options.debug_periodic_logs.tooltip=有効にすると、N フレーム、グループ、描画ごとに繰り返される診断行がログに書かれます。量が多く（1秒あたり数百行）、1行ごとにフレーム時間がかかるため、デフォルトではオフです。起動フラグ -Dceltium.debug.periodicLogs は、この設定より優先されます。
+celtium.options.debug_diagnostics.name=レンダラー診断
+celtium.options.debug_diagnostics.tooltip=有効にすると、レンダラーの定期診断センサス（ターゲット、描画、送信）がログに書かれます。これはサポートセッション用のスイッチであり、検証やハーネスの実行はこの設定より優先されます。
+celtium.options.debug_log_limit.name=タグごとのログ行数
+celtium.options.debug_log_limit.tooltip=ログリミッターが [Celtium] タグごとに許可する行数です。これを超えると、そのタグはセッションの残りの間カットされます。値を上げるとタグごとのカウントが再開されるため、すでにカットされたタグも再び流れ始めます。起動フラグ -Dceltium.debug.logLinesPerTag は、この設定より優先されます。
+celtium.options.debug_pass_split.name=パス分割タイミング
+celtium.options.debug_pass_split.tooltip=有効にすると、フレームのコストがレンダーパスごとに分割され、200フレームごとに出力されます（CELTIUM_FRAME_PASS_SPLIT）。これはフレーム時間のバーが読み取られる計器です。ハーネス実行は独自のスイッチを保持します。
+celtium.options.debug_tick_percentiles.name=ティックパーセンタイル
+celtium.options.debug_tick_percentiles.tooltip=有効にすると、ティック時間がパーセンタイルレポート（P50/P95/P99）に収集され、ウィンドウが満たされたときに出力されます。ハーネス実行は独自のスイッチを保持します。
+celtium.options.debug_validation_layers.name=Vulkan 検証レイヤー
+celtium.options.debug_validation_layers.tooltip=有効にすると、エンジンがインスタンスを作成する際に Khronos Vulkan 検証レイヤーが読み込まれ、API の誤用が VUID 行としてログに報告されます。パフォーマンスに大きなコストがかかります。また、レイヤーがインストールされている必要があります。ハーネス実行は独自の設定を保持します。
+
+celtium.options.shaders.title=シェーダーパック
+celtium.options.shaders.off=オフ
+celtium.options.shaders.apply=適用
+celtium.options.shaders.back=戻る
+celtium.options.shaders.none=shaderpacks フォルダにシェーダーパックが見つかりません
+celtium.options.shaders.profile=プロファイル
+celtium.options.shaders.custom=カスタム
+celtium.options.shaders.openPacks=パックオプション...
+celtium.options.shaders.selected=選択中: %s
+celtium.options.shaders.state_off=パックが選択されていません。Facet は内蔵パイプラインで描画します。
+celtium.options.shaders.state_active=実行中: %s はコンパイルされ、パックランタイムで有効です。
+celtium.options.shaders.state_inactive=未実行: %s は選択されていますが、パックランタイムが実行していません（有効化に失敗したか、まだ行われていません）。パックのコンパイル結果についてはログを確認してください。
+celtium.options.shaders.description_hint=パックを選択するとすぐに適用されます。パックごとのオプションは「パックオプション」の中にあります。
