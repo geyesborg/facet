@@ -431,6 +431,20 @@ public final class Lane2StateMirror {
         System.arraycopy(this.projectionStack[this.projectionDepth - 1], 0, out, 0, 16);
     }
 
+    /**
+     * Replaces the current projection top, 16 floats column-major: the register
+     * exchange's write-back seat. The projection does not ride the register (the
+     * model-view does), so the converter's excursion exit hands its tracked
+     * projection back through here, the counterpart of
+     * {@link LightStateRegister#setCurrentMatrix(float[])} for the model-view.
+     */
+    public void setProjectionMatrix(float[] matrix) {
+        if (matrix == null || matrix.length != 16) {
+            throw new IllegalArgumentException("a matrix is exactly 16 floats");
+        }
+        System.arraycopy(matrix, 0, this.projectionStack[this.projectionDepth - 1], 0, 16);
+    }
+
     /** Matrix writes that arrived in texture mode and were not applied anywhere. */
     public long textureModeMatrixOps() {
         return this.textureModeMatrixOps;

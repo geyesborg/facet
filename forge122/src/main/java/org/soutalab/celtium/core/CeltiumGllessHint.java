@@ -1111,7 +1111,19 @@ public final class CeltiumGllessHint {
         noteDisplayListCall();
         CALL_LIST_CALLS.incrementAndGet();
         lastCalledList = list;
-        org.soutalab.celtium.glcompat.DisplayListManager.glCallList(list);
+        // The replay runs inside a Lane 3 excursion, like every other route that
+        // reaches the converter from here (the batched glCallLists goes through
+        // callListsRoute, which opens one): the excursion's entry sync is what
+        // seeds the converter's tracked matrix stacks from the register/mirror,
+        // and a replay's draws upload those stacks. Without the excursion this
+        // route alone read whatever the stacks happened to hold - in the real
+        // run, identity (glprobe seat C).
+        org.soutalab.celtium.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.celtium.glcompat.DisplayListManager.glCallList(list);
+        } finally {
+            org.soutalab.celtium.glcompat.DirectGlDispatcher.exitLane3();
+        }
     }
 
     /**

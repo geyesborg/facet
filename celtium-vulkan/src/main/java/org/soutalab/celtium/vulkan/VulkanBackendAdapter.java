@@ -112,6 +112,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.pipelinePrewarmCompiler = new PipelinePrewarmCompiler();
         this.funnel.pipelinePrewarm = new PipelinePrewarm(this.funnel.pipelinePrewarmCompiler);
         context.celtium$setPipelinePrewarm(this.funnel.pipelinePrewarm);
+        // The interface-3 register exchange's missing half (glprobe seat C): the
+        // dispatcher's contract names the frame owner as the one who attaches the
+        // shared register once at renderer start, and until this call existed the
+        // attachment had no production caller at all - excursions dispatched with
+        // no Lane 2 side to sync with, so the converter's tracked matrix stacks
+        // were never seeded from the mirror the game's camera setup writes, and
+        // the FFP upload read identity matrices in the real run while the seat-C
+        // contract tests (which attach by hand) passed. The backend's
+        // construction is the renderer-start seat; the mirror is a process
+        // singleton, so re-creating a backend re-attaches the same register.
+        org.soutalab.celtium.glcompat.DirectGlDispatcher.attachRegister(
+                org.soutalab.celtium.vulkan.lane2.Lane2StateMirror.current().register());
     }
 
     /** Alignment required for dynamic uniform buffer offsets. Tightened at construction from the device limits. */
@@ -1030,6 +1042,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     void celtium$detachRegistration() {
         if (org.soutalab.celtium.vulkan.CeltiumBackends.current() == this) {
             org.soutalab.celtium.vulkan.CeltiumBackends.install(null);
+            // The register attachment the constructor made retires with the
+            // registration, under the same identity rule: a successor backend
+            // re-attaches the same singleton register from its own constructor.
+            org.soutalab.celtium.glcompat.DirectGlDispatcher.attachRegister(null);
         }
     }
 

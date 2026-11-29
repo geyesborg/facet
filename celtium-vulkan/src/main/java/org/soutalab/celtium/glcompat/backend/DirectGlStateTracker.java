@@ -27,6 +27,7 @@ import org.soutalab.celtium.core.state.LightStateRegister;
 import org.soutalab.celtium.core.state.RenderStateKey;
 import org.soutalab.celtium.glcompat.GLSMMatrices;
 import org.soutalab.celtium.vulkan.FramebufferBindings;
+import org.soutalab.celtium.vulkan.lane2.Lane2StateMirror;
 import static org.soutalab.celtium.glcompat.backend.DirectGlRuntime.*;
 
 /**
@@ -105,6 +106,19 @@ final class DirectGlStateTracker {
         float[] matrix = new float[16];
         register.currentMatrix(matrix);
         GLSMMatrices.setModelViewMatrix(new Matrix4f().set(matrix));
+        // The projection does not ride the register - the mirror keeps it on its own
+        // stack - so the exchange reads it from the mirror itself, when the register
+        // being synced is the mirror's own. Without this the tracked projection is
+        // never seeded: it starts identity and no excursion ever replaces it, so
+        // every FFP upload composes against an identity projection (the glprobe
+        // seat-C legs measured exactly that, 64 of 64 dump lines, while the mirror
+        // held the game's real projection).
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        if (register == mirror.register()) {
+            float[] projection = new float[16];
+            mirror.projectionMatrix(projection);
+            GLSMMatrices.setProjectionMatrix(new Matrix4f().set(projection));
+        }
     }
 
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
@@ -116,6 +130,17 @@ final class DirectGlStateTracker {
         float[] matrix = new float[16];
         GLSMMatrices.getModelViewMatrix().get(matrix);
         register.setCurrentMatrix(matrix);
+        // The projection write-back, through the mirror for the same reason the
+        // seed reads it there: an excursion that changed the tracked projection
+        // (a replayed list's recorded projection ops are the common case) leaves
+        // the mirror holding the value the excursion ended with, not the stale
+        // one it started from.
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        if (register == mirror.register()) {
+            float[] projection = new float[16];
+            GLSMMatrices.getProjectionMatrix().get(projection);
+            mirror.setProjectionMatrix(projection);
+        }
     }
 
     private void setCap(int cap, boolean enabled) {
