@@ -76,6 +76,11 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     private int scrollOffset;
     private int maxScroll;
 
+    private int sidebarScrollOffset;
+    private int sidebarMaxScroll;
+    private boolean draggingSidebarScrollbar;
+    private int sidebarDragGrabDy;
+
     private SliderOption draggingSlider;
     private int draggingSliderLeft;
     private int draggingSliderWidth;
@@ -188,6 +193,32 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         return sidebarFooterTop(top, panelH);
     }
 
+    /** Top of the sidebar's item list: the first item starts below the top padding. */
+    static int sidebarListTop(int top) {
+        return sidebarItemTop(top, 0);
+    }
+
+    /** Height of the sidebar's item list region: from the first item's top to the foot band. */
+    static int sidebarListHeight(int top, int panelH) {
+        return sidebarListBottom(top, panelH) - sidebarListTop(top);
+    }
+
+    /**
+     * How far the sidebar's item list can scroll: the items' total height past
+     * the list region's height, or zero when every item already fits. At the
+     * sidebar floor this is zero, and it stays zero on any screen tall enough
+     * to hold the floor, so the list only ever scrolls on a panel the screen
+     * clamped below the floor.
+     */
+    static int sidebarMaxScroll(int top, int panelH, int pageCount) {
+        return Math.max(0, pageCount * SIDEBAR_ITEM_HEIGHT - sidebarListHeight(top, panelH));
+    }
+
+    /** Top of one sidebar item with the list scrolled by the given offset. */
+    static int sidebarItemTop(int top, int index, int scroll) {
+        return sidebarItemTop(top, index) - scroll;
+    }
+
     /**
      * Whether a sidebar item's rect lies fully inside the list region. An item
      * that would reach into the foot band is not presented at all - the same
@@ -195,7 +226,18 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
      * draw over the version and backend lines.
      */
     static boolean sidebarItemFullyVisible(int top, int panelH, int index) {
-        return sidebarItemTop(top, index) + SIDEBAR_ITEM_HEIGHT <= sidebarListBottom(top, panelH);
+        return sidebarItemFullyVisible(top, panelH, index, 0);
+    }
+
+    /**
+     * Whether a sidebar item's rect lies fully inside the list region at the
+     * given scroll offset: the scrolled form of the rule above, so at any
+     * offset a presented item still starts at or below the list's top and
+     * ends at or above the foot band.
+     */
+    static boolean sidebarItemFullyVisible(int top, int panelH, int index, int scroll) {
+        int y = sidebarItemTop(top, index, scroll);
+        return y >= sidebarListTop(top) && y + SIDEBAR_ITEM_HEIGHT <= sidebarListBottom(top, panelH);
     }
 
     /**
@@ -204,11 +246,63 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
      * rects. A point in the foot band selects nothing.
      */
     static int sidebarItemAt(int top, int panelH, int y, int pageCount) {
-        if (y < sidebarItemTop(top, 0) || y >= sidebarListBottom(top, panelH)) {
+        return sidebarItemAt(top, panelH, y, pageCount, 0);
+    }
+
+    /**
+     * The sidebar item at y with the list scrolled by the given offset, or
+     * -1: the scrolled form of the rule above, so the drawn highlight and the
+     * click target stay the same rects at any offset.
+     */
+    static int sidebarItemAt(int top, int panelH, int y, int pageCount, int scroll) {
+        if (y < sidebarListTop(top) || y >= sidebarListBottom(top, panelH)) {
             return -1;
         }
-        int index = (y - sidebarItemTop(top, 0)) / SIDEBAR_ITEM_HEIGHT;
-        return index < pageCount && sidebarItemFullyVisible(top, panelH, index) ? index : -1;
+        int index = (y - sidebarListTop(top) + scroll) / SIDEBAR_ITEM_HEIGHT;
+        return index < pageCount && sidebarItemFullyVisible(top, panelH, index, scroll) ? index : -1;
+    }
+
+    /**
+     * The sidebar scrollbar's x: the list region's right edge strip, the same
+     * width the pane's scrollbar uses. The strip is inside the list region
+     * only - the foot band below it is never part of the track.
+     */
+    static int sidebarScrollbarX(int left) {
+        return left + SIDEBAR_WIDTH - SCROLLBAR_WIDTH - 2;
+    }
+
+    /** Height of the sidebar scrollbar's thumb, proportional like the pane's. */
+    static int sidebarScrollbarThumbHeight(int top, int panelH, int pageCount) {
+        int trackH = sidebarListHeight(top, panelH);
+        int contentH = Math.max(1, pageCount * SIDEBAR_ITEM_HEIGHT);
+        return Math.min(trackH, Math.max(20, (int) ((float) trackH * trackH / contentH)));
+    }
+
+    /** Top of the sidebar scrollbar's thumb at the given scroll offset. */
+    static int sidebarScrollbarThumbTop(int top, int panelH, int pageCount, int scroll) {
+        int trackH = sidebarListHeight(top, panelH);
+        int thumbH = sidebarScrollbarThumbHeight(top, panelH, pageCount);
+        int maxScroll = sidebarMaxScroll(top, panelH, pageCount);
+        if (maxScroll <= 0) {
+            return sidebarListTop(top);
+        }
+        int trackRange = Math.max(1, trackH - thumbH);
+        return sidebarListTop(top) + (int) ((float) scroll / maxScroll * trackRange);
+    }
+
+    /**
+     * The scroll offset a drag leaves the thumb's top at: the inverse of
+     * {@link #sidebarScrollbarThumbTop(int, int, int, int)}, clamped to the
+     * real range, so a drag past either end of the track just pins the list
+     * to that end.
+     */
+    static int sidebarScrollForThumbTop(int top, int panelH, int pageCount, int thumbTop) {
+        int trackH = sidebarListHeight(top, panelH);
+        int thumbH = sidebarScrollbarThumbHeight(top, panelH, pageCount);
+        int maxScroll = sidebarMaxScroll(top, panelH, pageCount);
+        int trackRange = Math.max(1, trackH - thumbH);
+        int scroll = Math.round((float) (thumbTop - sidebarListTop(top)) / trackRange * maxScroll);
+        return Math.max(0, Math.min(maxScroll, scroll));
     }
 
     /**
@@ -244,12 +338,14 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     public void initGui() {
         Keyboard.enableRepeatEvents(true);
         clampScroll();
+        clampSidebarScroll();
     }
 
     @Override
     public void onGuiClosed() {
         Keyboard.enableRepeatEvents(false);
         this.draggingSlider = null;
+        this.draggingSidebarScrollbar = false;
     }
 
     public List<OptionPage> getPages() {
@@ -397,12 +493,24 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         }
     }
 
+    private void clampSidebarScroll() {
+        int panelH = panelHeight();
+        int top = panelTop(this.height, panelH);
+        this.sidebarMaxScroll = sidebarMaxScroll(top, panelH, this.pages.size());
+        if (this.sidebarScrollOffset < 0) {
+            this.sidebarScrollOffset = 0;
+        } else if (this.sidebarScrollOffset > this.sidebarMaxScroll) {
+            this.sidebarScrollOffset = this.sidebarMaxScroll;
+        }
+    }
+
     // ---- drawing -----------------------------------------------------------------------------------
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         this.drawDefaultBackground();
         clampScroll();
+        clampSidebarScroll();
 
         int left = panelLeft(this.width);
         int top = panelTop();
@@ -460,13 +568,17 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     }
 
     private void drawSidebar(int left, int top, int panelH, int mouseX, int mouseY) {
-        int hoveredIndex = mouseX >= left && mouseX < left + SIDEBAR_WIDTH
-                ? sidebarItemAt(top, panelH, mouseY, this.pages.size()) : -1;
+        int scroll = this.sidebarScrollOffset;
+        // The scrollbar strip is not an item: while the list can scroll, a
+        // pointer over the strip hovers the bar, not the item behind it.
+        boolean overScrollbar = this.sidebarMaxScroll > 0 && mouseX >= sidebarScrollbarX(left);
+        int hoveredIndex = !overScrollbar && mouseX >= left && mouseX < left + SIDEBAR_WIDTH
+                ? sidebarItemAt(top, panelH, mouseY, this.pages.size(), scroll) : -1;
         for (int i = 0; i < this.pages.size(); i++) {
-            if (!sidebarItemFullyVisible(top, panelH, i)) {
+            if (!sidebarItemFullyVisible(top, panelH, i, scroll)) {
                 continue;
             }
-            int y = sidebarItemTop(top, i);
+            int y = sidebarItemTop(top, i, scroll);
             boolean active = i == this.activePageIndex;
             boolean hovered = i == hoveredIndex;
             if (active) {
@@ -479,6 +591,10 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
             this.fontRenderer.drawStringWithShadow(title, left + 10,
                     y + (SIDEBAR_ITEM_HEIGHT - this.fontRenderer.FONT_HEIGHT) / 2,
                     active ? TEXT_PRIMARY : TEXT_MUTED);
+        }
+
+        if (this.sidebarMaxScroll > 0) {
+            drawSidebarScrollbar(left, top, panelH);
         }
 
         // The sidebar's foot, in its reserved band: what this build is, and what renders it.
@@ -751,6 +867,16 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         }
     }
 
+    private void drawSidebarScrollbar(int left, int top, int panelH) {
+        int x = sidebarScrollbarX(left);
+        int trackTop = sidebarListTop(top);
+        int trackH = sidebarListHeight(top, panelH);
+        Gui.drawRect(x, trackTop, x + SCROLLBAR_WIDTH, trackTop + trackH, 0x801A222E);
+        int thumbH = sidebarScrollbarThumbHeight(top, panelH, this.pages.size());
+        int thumbY = sidebarScrollbarThumbTop(top, panelH, this.pages.size(), this.sidebarScrollOffset);
+        Gui.drawRect(x, thumbY, x + SCROLLBAR_WIDTH, thumbY + thumbH, ACCENT);
+    }
+
     private void drawScrollbar(int x, int y, int height) {
         Gui.drawRect(x, y, x + SCROLLBAR_WIDTH, y + height, 0x801A222E);
         int contentH = Math.max(1, activeContentHeight());
@@ -797,9 +923,29 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         int panelH = panelHeight();
 
         // Sidebar section clicks: the same item rects the draw pass presents,
-        // so a point in the reserved foot band selects nothing.
+        // so a point in the reserved foot band selects nothing. The scrollbar
+        // strip comes first while the list can scroll: a press there drags
+        // the list, it never selects the item behind the bar.
         if (mouseButton == 0 && mouseX >= left && mouseX < left + SIDEBAR_WIDTH) {
-            int index = sidebarItemAt(top, panelH, mouseY, this.pages.size());
+            clampSidebarScroll();
+            if (this.sidebarMaxScroll > 0 && mouseX >= sidebarScrollbarX(left)
+                    && mouseY >= sidebarListTop(top) && mouseY < sidebarListBottom(top, panelH)) {
+                int thumbTop = sidebarScrollbarThumbTop(top, panelH, this.pages.size(), this.sidebarScrollOffset);
+                int thumbH = sidebarScrollbarThumbHeight(top, panelH, this.pages.size());
+                if (mouseY >= thumbTop && mouseY < thumbTop + thumbH) {
+                    this.sidebarDragGrabDy = mouseY - thumbTop;
+                } else {
+                    // A press on the track centres the thumb on the pointer.
+                    this.sidebarScrollOffset = sidebarScrollForThumbTop(
+                            top, panelH, this.pages.size(), mouseY - thumbH / 2);
+                    clampSidebarScroll();
+                    this.sidebarDragGrabDy = mouseY - sidebarScrollbarThumbTop(
+                            top, panelH, this.pages.size(), this.sidebarScrollOffset);
+                }
+                this.draggingSidebarScrollbar = true;
+                return;
+            }
+            int index = sidebarItemAt(top, panelH, mouseY, this.pages.size(), this.sidebarScrollOffset);
             if (index >= 0) {
                 selectPage(index);
                 return;
@@ -878,6 +1024,13 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     @Override
     protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
         super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
+        if (this.draggingSidebarScrollbar && clickedMouseButton == 0) {
+            int top = panelTop();
+            int panelH = panelHeight();
+            this.sidebarScrollOffset = sidebarScrollForThumbTop(
+                    top, panelH, this.pages.size(), mouseY - this.sidebarDragGrabDy);
+            clampSidebarScroll();
+        }
         if (this.draggingSlider != null && clickedMouseButton == 0) {
             updateSliderFromMouse(mouseX);
         }
@@ -887,6 +1040,7 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     protected void mouseReleased(int mouseX, int mouseY, int state) {
         super.mouseReleased(mouseX, mouseY, state);
         this.draggingSlider = null;
+        this.draggingSidebarScrollbar = false;
     }
 
     private void updateSliderFromMouse(int mouseX) {
@@ -901,7 +1055,26 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     public void handleMouseInput() throws IOException {
         super.handleMouseInput();
         int dWheel = Mouse.getEventDWheel();
-        if (dWheel != 0 && this.maxScroll > 0) {
+        if (dWheel == 0) {
+            return;
+        }
+        // The wheel belongs to the list the pointer is over: over the sidebar
+        // it moves the sidebar's own offset one item per notch, so a clamped
+        // panel's lower sections stay reachable without touching the pane's
+        // scroll. Anywhere else it scrolls the pane, as before.
+        int eventX = Mouse.getEventX() * this.width / this.mc.displayWidth;
+        int eventY = this.height - Mouse.getEventY() * this.height / this.mc.displayHeight - 1;
+        int left = panelLeft(this.width);
+        int top = panelTop();
+        int panelH = panelHeight();
+        clampSidebarScroll();
+        if (this.sidebarMaxScroll > 0 && eventX >= left && eventX < left + SIDEBAR_WIDTH
+                && eventY >= sidebarListTop(top) && eventY < sidebarListBottom(top, panelH)) {
+            this.sidebarScrollOffset += dWheel > 0 ? -SIDEBAR_ITEM_HEIGHT : SIDEBAR_ITEM_HEIGHT;
+            clampSidebarScroll();
+            return;
+        }
+        if (this.maxScroll > 0) {
             int delta = dWheel > 0 ? -24 : 24;
             this.scrollOffset += delta;
             clampScroll();

@@ -53,13 +53,13 @@ class SectionQuadCensusTest {
             assertTrue(summary.contains("stamp=[gen=2 tick=123456]"), summary);
             assertTrue(summary.contains("path=[state=1234 axis=980 general=0]"), summary);
             // The neighbour section was never noted: its readings are absent, not stale.
-            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] stamp=[absent] path=[absent]]"),
+            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent]]"),
                     summary);
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
         }
         String cleared = SectionQuadCensus.summary();
-        assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] stamp=[absent] path=[absent]]"),
+        assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent]]"),
                 cleared);
     }
 
@@ -92,5 +92,35 @@ class SectionQuadCensusTest {
         long key = SectionQuadCensus.aggKey(56, 7, 3);
         assertEquals(56, (int) (key >> 16));
         assertEquals(7 | (3 << 8), (int) (key & 0xFFFF));
+    }
+
+    @Test
+    void shapeKeyPacksPositionFields() {
+        long key = SectionQuadCensus.shapeKey(56, 2, true, 12, 16);
+        assertEquals(56, (int) (key >>> 24));
+        assertEquals(2, (int) ((key >>> 22) & 3));
+        assertEquals(1, (int) ((key >>> 21) & 1));
+        assertEquals(12, (int) ((key >>> 15) & 63));
+        assertEquals(16, (int) ((key >>> 9) & 63) + 1);
+    }
+
+    @Test
+    void slabShapeRendersAndClears() {
+        try {
+            SectionQuadCensus.noteSlabShape(14, 3, 12, Map.of(
+                    SectionQuadCensus.shapeKey(56, 1, false, 13, 1), 1,
+                    SectionQuadCensus.shapeKey(56, 2, false, 12, 1), 2,
+                    SectionQuadCensus.shapeKey(56, 0, true, 12, 16), 3));
+            String summary = SectionQuadCensus.summary();
+            // Ordered by count descending: the merged side face first.
+            int first = summary.indexOf("tex=56/axis=0/neg=1/minY=12/extV=16:3");
+            int second = summary.indexOf("tex=56/axis=2/neg=0/minY=12/extV=1:2");
+            int third = summary.indexOf("tex=56/axis=1/neg=0/minY=13/extV=1:1");
+            assertTrue(first >= 0 && second > first && third > second, summary);
+        } finally {
+            SectionQuadCensus.clearSection(14, 3, 12);
+        }
+        assertTrue(SectionQuadCensus.summary().contains("shape=[absent]"),
+                SectionQuadCensus.summary());
     }
 }
