@@ -142,7 +142,16 @@ class CoreTransformHelper {
         transformer.rename("gl_MultiTexCoord0", "iris_MultiTexCoord0");
 
         transformer.renameFunctionCall("ftransform", "iris_ftransform");
-        transformer.injectFunction("vec4 iris_ftransform() { return (iris_ProjectionMatrix * iris_ModelViewMatrix) * iris_Vertex; }");
+        // The fullscreen supply form is the identity: Iris runs these passes over a
+        // quad whose vertices are already the clip-space corners, and the pack
+        // executor's quad is exactly that (PackPipelineFactory's quad buffer holds
+        // NDC positions with w = 1). Expanding ftransform through the projection /
+        // model-view pair made the pass's coverage depend on uniform values no
+        // fullscreen stage is ever given - the pair's plan fields carry the frame's
+        // gbuffer matrices for the terrain programs that read them - and the quad
+        // collapsed off-screen (G3-FIDELITY-SEAT-HUNT-2026-11-30). The matrix
+        // uniforms stay declared for sources that read them directly.
+        transformer.injectFunction("vec4 iris_ftransform() { return iris_Vertex; }");
 
         ShaderTransformer.applyIntelHd4000Workaround(transformer);
     }

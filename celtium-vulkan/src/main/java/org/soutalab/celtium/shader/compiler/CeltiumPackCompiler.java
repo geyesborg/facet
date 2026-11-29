@@ -15,6 +15,8 @@ import org.soutalab.celtium.core.shader.AttachmentFormatKey;
 import org.soutalab.celtium.core.shader.BlendStateSpec;
 import org.soutalab.celtium.core.shader.PackExecutionPlan;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.BarrierSpec;
+import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout;
+import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout.UniformType;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.RenderTargetSpec;
 import org.soutalab.celtium.core.shader.SpirvModuleBundle;
@@ -48,6 +50,7 @@ import org.soutalab.celtium.shader.transform.PatchShaderType;
 import org.soutalab.celtium.shader.transform.TransformPatcher;
 import org.soutalab.celtium.shader.uniforms.ShaderFrameState;
 import org.soutalab.celtium.shader.uniforms.Std140UniformPacker;
+import org.soutalab.celtium.vulkan.shader.ModGlslTranslator;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -180,7 +183,16 @@ public final class CeltiumPackCompiler {
         ProgramFallbackResolver resolver = new ProgramFallbackResolver(programSet);
 
         ShaderFrameState frameState = new ShaderFrameState();
-        Std140UniformPacker uniformPacker = Std140UniformPacker.buildStandard(pack.customUniforms, frameState);
+        // The executor binds ONE uniform buffer - this packer's layout - for every
+        // program of the pack, so the layout must carry every member any program
+        // declares before any program is lowered against it: harvest the members
+        // first (the same patched-source derivation the compile passes use, lowered
+        // without a layout), then build the packer with them appended
+        // (G3-FIDELITY-SEAT-HUNT-2026-11-30, fix shape 7).
+        List<Std140UniformPacker.ExtraUniform> harvested = harvestUniformMembers(
+                programSet, resolver, directives, caps);
+        Std140UniformPacker uniformPacker = Std140UniformPacker.buildStandard(
+                pack.customUniforms, frameState, harvested);
 
         // Stained glass writes depth exactly when the translucent terrain program is the
         // water program with blending forced off (the original pipeline derivation).
@@ -221,17 +233,14 @@ public final class CeltiumPackCompiler {
         boolean reqMidTex = false;
 
         for (TerrainPassKind kind : TerrainPassKind.values()) {
-            Optional<ProgramSource> resolved = resolveTerrainSource(resolver, programSet, kind);
-            if (resolved.isEmpty() || !resolved.get().isValid()) {
+            Optional<PatchedSources> patchedOpt = patchTerrainSource(
+                    resolver, programSet, kind, directives, caps);
+            if (patchedOpt.isEmpty()) {
                 continue;
             }
-            ProgramSource src = resolved.get();
+            PatchedSources patched = patchedOpt.get();
+            ProgramSource src = patched.source();
             String vsh = src.getVertexSource().orElse(null);
-            String fsh = src.getFragmentSource().orElse(null);
-            String gsh = caps.supportsGeometryShader() ? src.getGeometrySource().orElse(null) : null;
-            if (vsh == null || fsh == null) {
-                continue;
-            }
 
             TerrainVertexRequirements stageReqs = CeltiumTerrainTransformer.detectVertexRequirements(vsh);
             reqMcEntity |= stageReqs.mcEntity();
@@ -239,20 +248,9 @@ public final class CeltiumPackCompiler {
             reqTangent |= stageReqs.tangent();
             reqMidTex |= stageReqs.midTexCoord();
 
-            Map<PatchShaderType, String> transformed = TransformPatcher.patchCeltiumTerrain(
-                    vsh, gsh, fsh, directives.getTextureMap());
-            if (transformed == null) {
-                continue;
-            }
-            String patchedVsh = transformed.get(PatchShaderType.VERTEX);
-            String patchedFsh = transformed.get(PatchShaderType.FRAGMENT);
-            String patchedGsh = transformed.get(PatchShaderType.GEOMETRY);
-            if (patchedVsh == null || patchedFsh == null) {
-                continue;
-            }
-
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
-                    spirvCompiler.compileGraphics(src.getName(), patchedVsh, patchedFsh, patchedGsh),
+                    spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
+                            patched.geometry(), uniformPacker.layout()),
                     caps);
             namedBindings.put("terrain:" + kind.name(), compiled.namedBindings());
 
@@ -284,30 +282,15 @@ public final class CeltiumPackCompiler {
         Map<String, NonTerrainProgramCatalog.ProgramSpec> nonTerrainSpecs = new LinkedHashMap<>();
         Map<String, List<String>> nonTerrainDrawTargets = new LinkedHashMap<>();
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
-            Optional<ProgramSource> resolved = resolver.resolve(id);
-            if (resolved.isEmpty() || !resolved.get().isValid()) {
+            Optional<PatchedSources> patchedOpt = patchCatalogSource(resolver, id, caps);
+            if (patchedOpt.isEmpty()) {
                 continue;
             }
-            ProgramSource src = resolved.get();
-            String vsh = src.getVertexSource().orElse(null);
-            String fsh = src.getFragmentSource().orElse(null);
-            String gsh = caps.supportsGeometryShader() ? src.getGeometrySource().orElse(null) : null;
-            if (vsh == null || fsh == null) {
-                continue;
-            }
-            Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
-                    vsh, gsh, fsh, InputAvailability.ALL);
-            if (transformed == null) {
-                continue;
-            }
-            String patchedVsh = transformed.get(PatchShaderType.VERTEX);
-            String patchedFsh = transformed.get(PatchShaderType.FRAGMENT);
-            String patchedGsh = transformed.get(PatchShaderType.GEOMETRY);
-            if (patchedVsh == null || patchedFsh == null) {
-                continue;
-            }
+            PatchedSources patched = patchedOpt.get();
+            ProgramSource src = patched.source();
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(id.getSourceName(),
-                    spirvCompiler.compileGraphics(id.getSourceName(), patchedVsh, patchedFsh, patchedGsh),
+                    spirvCompiler.compileGraphics(id.getSourceName(), patched.vertex(), patched.fragment(),
+                            patched.geometry(), uniformPacker.layout()),
                     caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
@@ -330,7 +313,7 @@ public final class CeltiumPackCompiler {
         }
         List<OrderedPass> passes = buildOrderedPasses(programSet, directives, terrainProgramSet.hasShadowPass(),
                 caps, namedBindings, computeModules, computeIndirectPointers,
-                terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames);
+                terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames, uniformPacker.layout());
         PackExecutionPlan executionPlan = new PackExecutionPlan(renderTargets, uniformPacker.layout(), passes);
 
         ShaderLogger.LOGGER.info(
@@ -453,7 +436,8 @@ public final class CeltiumPackCompiler {
             Map<String, org.soutalab.celtium.shader.shaderpack.IndirectPointer> computeIndirectPointers,
             Map<TerrainPassKind, List<String>> terrainDrawTargets,
             Map<String, List<String>> nonTerrainDrawTargets,
-            Set<String> renderTargetNames) {
+            Set<String> renderTargetNames,
+            PackUniformLayout uniformLayout) {
         List<OrderedPass> passes = new ArrayList<>();
 
         // Begin compute passes
@@ -497,7 +481,7 @@ public final class CeltiumPackCompiler {
 
         // Prepare passes
         for (ProgramSource src : programSet.getPrepare()) {
-            compileFullscreenPass(src, directives, caps).ifPresent(compiled -> {
+            compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 passes.add(new OrderedPass.PreparePass(
                         src.getName(),
@@ -545,7 +529,7 @@ public final class CeltiumPackCompiler {
 
         // Deferred passes
         for (ProgramSource src : programSet.getDeferred()) {
-            compileFullscreenPass(src, directives, caps).ifPresent(compiled -> {
+            compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 passes.add(new OrderedPass.DeferredPass(
                         src.getName(),
@@ -559,7 +543,7 @@ public final class CeltiumPackCompiler {
 
         // Composite passes
         for (ProgramSource src : programSet.getComposite()) {
-            compileFullscreenPass(src, directives, caps).ifPresent(compiled -> {
+            compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
                 boolean flip = !outputs.isEmpty();
@@ -576,7 +560,7 @@ public final class CeltiumPackCompiler {
 
         // Final pass -> Swapchain directly (P5)
         programSet.getCompositeFinal().ifPresent(src ->
-                compileFullscreenPass(src, directives, caps).ifPresent(compiled -> {
+                compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
                     namedBindings.put(src.getName(), compiled.namedBindings());
                     passes.add(new OrderedPass.FinalPass(
                             src.getName(),
@@ -644,10 +628,68 @@ public final class CeltiumPackCompiler {
         }
     }
 
-    private Optional<PackSpirvCompiler.CompiledProgram> compileFullscreenPass(
-            ProgramSource src,
-            PackDirectives directives,
-            PackCompilerCapabilities caps) {
+    /** One program's resolved source and its patched stage sources, ready to lower. */
+    private record PatchedSources(ProgramSource source, String vertex, String fragment,
+                                  @Nullable String geometry) {
+    }
+
+    private Optional<PatchedSources> patchTerrainSource(
+            ProgramFallbackResolver resolver, ProgramSet programSet, TerrainPassKind kind,
+            PackDirectives directives, PackCompilerCapabilities caps) {
+        Optional<ProgramSource> resolved = resolveTerrainSource(resolver, programSet, kind);
+        if (resolved.isEmpty() || !resolved.get().isValid()) {
+            return Optional.empty();
+        }
+        ProgramSource src = resolved.get();
+        String vsh = src.getVertexSource().orElse(null);
+        String fsh = src.getFragmentSource().orElse(null);
+        String gsh = caps.supportsGeometryShader() ? src.getGeometrySource().orElse(null) : null;
+        if (vsh == null || fsh == null) {
+            return Optional.empty();
+        }
+        Map<PatchShaderType, String> transformed = TransformPatcher.patchCeltiumTerrain(
+                vsh, gsh, fsh, directives.getTextureMap());
+        if (transformed == null) {
+            return Optional.empty();
+        }
+        String patchedVsh = transformed.get(PatchShaderType.VERTEX);
+        String patchedFsh = transformed.get(PatchShaderType.FRAGMENT);
+        if (patchedVsh == null || patchedFsh == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
+                transformed.get(PatchShaderType.GEOMETRY)));
+    }
+
+    private Optional<PatchedSources> patchCatalogSource(
+            ProgramFallbackResolver resolver, ProgramId id, PackCompilerCapabilities caps) {
+        Optional<ProgramSource> resolved = resolver.resolve(id);
+        if (resolved.isEmpty() || !resolved.get().isValid()) {
+            return Optional.empty();
+        }
+        ProgramSource src = resolved.get();
+        String vsh = src.getVertexSource().orElse(null);
+        String fsh = src.getFragmentSource().orElse(null);
+        String gsh = caps.supportsGeometryShader() ? src.getGeometrySource().orElse(null) : null;
+        if (vsh == null || fsh == null) {
+            return Optional.empty();
+        }
+        Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
+                vsh, gsh, fsh, InputAvailability.ALL);
+        if (transformed == null) {
+            return Optional.empty();
+        }
+        String patchedVsh = transformed.get(PatchShaderType.VERTEX);
+        String patchedFsh = transformed.get(PatchShaderType.FRAGMENT);
+        if (patchedVsh == null || patchedFsh == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
+                transformed.get(PatchShaderType.GEOMETRY)));
+    }
+
+    private Optional<PatchedSources> patchFullscreenSource(
+            ProgramSource src, PackDirectives directives, PackCompilerCapabilities caps) {
         if (src == null || !src.isValid()) {
             return Optional.empty();
         }
@@ -664,12 +706,91 @@ public final class CeltiumPackCompiler {
         }
         String patchedVsh = transformed.get(PatchShaderType.VERTEX);
         String patchedFsh = transformed.get(PatchShaderType.FRAGMENT);
-        String patchedGsh = transformed.get(PatchShaderType.GEOMETRY);
         if (patchedVsh == null || patchedFsh == null) {
             return Optional.empty();
         }
-        return Optional.of(trimToLimits(src.getName(),
-                spirvCompiler.compileGraphics(src.getName(), patchedVsh, patchedFsh, patchedGsh),
+        return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
+                transformed.get(PatchShaderType.GEOMETRY)));
+    }
+
+    /**
+     * Every non-sampler uniform member any graphics program of this pack carries,
+     * in deterministic first-appearance order (terrain kinds, catalog ids, then the
+     * fullscreen lists in pass order). The programs are patched by the same
+     * derivations the compile passes use and lowered WITHOUT a layout: the members
+     * returned here are what the plan layout is then built to carry (as zero-written
+     * extras, unless a standard or stareval field already carries the name), and
+     * the compile passes lower against that layout, which refuses any member it
+     * does not carry. A program whose lowering fails contributes nothing here; its
+     * compile pass surfaces the failure. Compute programs are not harvested: they
+     * compile without the graphics lowering and bind no plan buffer.
+     */
+    private List<Std140UniformPacker.ExtraUniform> harvestUniformMembers(
+            ProgramSet programSet, ProgramFallbackResolver resolver,
+            PackDirectives directives, PackCompilerCapabilities caps) {
+        List<PatchedSources> patchedPrograms = new ArrayList<>();
+        for (TerrainPassKind kind : TerrainPassKind.values()) {
+            patchTerrainSource(resolver, programSet, kind, directives, caps).ifPresent(patchedPrograms::add);
+        }
+        for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
+            patchCatalogSource(resolver, id, caps).ifPresent(patchedPrograms::add);
+        }
+        for (ProgramSource src : programSet.getPrepare()) {
+            patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add);
+        }
+        for (ProgramSource src : programSet.getDeferred()) {
+            patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add);
+        }
+        for (ProgramSource src : programSet.getComposite()) {
+            patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add);
+        }
+        programSet.getCompositeFinal().ifPresent(src ->
+                patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add));
+
+        Map<String, Std140UniformPacker.ExtraUniform> harvested = new LinkedHashMap<>();
+        for (PatchedSources patched : patchedPrograms) {
+            ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(
+                    patched.vertex(), patched.fragment());
+            if (!lowered.ok()) {
+                continue;
+            }
+            for (ModGlslTranslator.UniformMember member : lowered.uniforms()) {
+                int[] geometry = ModGlslTranslator.std140(member.type(), member.arrayLength());
+                harvested.putIfAbsent(member.name(), new Std140UniformPacker.ExtraUniform(
+                        member.name(), uniformTypeOf(member.type()), geometry[0], geometry[1]));
+            }
+        }
+        return List.copyOf(harvested.values());
+    }
+
+    /** The plan field type carrying a lowered GLSL uniform type of the same std140 size. */
+    private static UniformType uniformTypeOf(String glslType) {
+        return switch (glslType) {
+            case "float" -> UniformType.FLOAT;
+            case "int", "bool" -> UniformType.INT;
+            case "uint" -> UniformType.UINT;
+            case "vec2" -> UniformType.VEC2;
+            case "vec3" -> UniformType.VEC3;
+            case "vec4" -> UniformType.VEC4;
+            case "ivec2", "uvec2", "bvec2" -> UniformType.IVEC2;
+            case "ivec3", "uvec3", "bvec3" -> UniformType.IVEC3;
+            case "ivec4", "uvec4", "bvec4" -> UniformType.IVEC4;
+            case "mat2" -> UniformType.MAT2;
+            case "mat3" -> UniformType.MAT3;
+            case "mat4" -> UniformType.MAT4;
+            default -> throw new IllegalArgumentException(
+                    "no plan field type for GLSL uniform type " + glslType);
+        };
+    }
+
+    private Optional<PackSpirvCompiler.CompiledProgram> compileFullscreenPass(
+            ProgramSource src,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout) {
+        return patchFullscreenSource(src, directives, caps).map(patched -> trimToLimits(src.getName(),
+                spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
+                        patched.geometry(), uniformLayout),
                 caps));
     }
 

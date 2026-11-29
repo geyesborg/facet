@@ -5,6 +5,7 @@ package org.soutalab.celtium.shader.compiler;
 
 import org.jetbrains.annotations.Nullable;
 import org.soutalab.celtium.core.shader.DescriptorBindingPlan;
+import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout;
 import org.soutalab.celtium.core.shader.ShaderStage;
 import org.soutalab.celtium.core.shader.SpirvModuleBundle;
 import org.soutalab.celtium.vulkan.shader.ModGlslTranslator;
@@ -42,6 +43,21 @@ public interface PackSpirvCompiler {
             String fragmentGlsl,
             @Nullable String geometryGlsl);
 
+    /**
+     * As {@link #compileGraphics(String, String, String, String)}, with the pack
+     * plan's uniform layout the lowered block must agree with (see
+     * {@code ModGlslTranslator.translatePack} with a layout). Compilers that do not
+     * lower through the translator ignore the layout.
+     */
+    default CompiledProgram compileGraphics(
+            String programName,
+            String vertexGlsl,
+            String fragmentGlsl,
+            @Nullable String geometryGlsl,
+            @Nullable PackUniformLayout uniformLayout) {
+        return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl);
+    }
+
     @Nullable
     default CompiledProgram compileCompute(String programName, String computeGlsl) {
         return null;
@@ -64,11 +80,23 @@ public interface PackSpirvCompiler {
                 String vertexGlsl,
                 String fragmentGlsl,
                 @Nullable String geometryGlsl) {
+            return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl, null);
+        }
+
+        @Override
+        public CompiledProgram compileGraphics(
+                String programName,
+                String vertexGlsl,
+                String fragmentGlsl,
+                @Nullable String geometryGlsl,
+                @Nullable PackUniformLayout uniformLayout) {
             // translatePack, not translate: the descriptor plan below declares exactly the
             // samplers, the images and the one uniform block, and the pack executor writes
             // exactly those. The GLSM stage-1 extraction would add two more bindings to the
             // SPIR-V that neither side carries (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F1).
-            ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl);
+            ModGlslTranslator.Result lowered = uniformLayout != null
+                    ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, uniformLayout)
+                    : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl);
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());
