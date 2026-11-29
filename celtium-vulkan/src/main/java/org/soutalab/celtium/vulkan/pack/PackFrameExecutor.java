@@ -651,7 +651,13 @@ public final class PackFrameExecutor implements AutoCloseable {
                 cacheKey,
                 spec.spirv().vertexWords(), spec.spirv().fragmentWords(), spec.spirv().geometryWords(),
                 descriptors.pipelineLayout(programName),
-                colorFormats, depthFormat, spec.blendSpec(),
+                // The blend spec is composed to the scope it will draw into: the spec is
+                // sized by the program's declared draw buffers, the scope by the stage's
+                // attached colours, and the slots the program does not declare are
+                // no-write (GL draw-buffer selection). Before this the two counts met
+                // unchecked in the factory - a 1-entry spec against the shadow scope's
+                // 2 colours was BSL's IndexOutOfBounds at generation time.
+                colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
                 depthFormat != 0, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
         long pipeline = pipelines.graphicsPipeline(request);
         nonTerrainPipelines.put(cacheKey, pipeline);

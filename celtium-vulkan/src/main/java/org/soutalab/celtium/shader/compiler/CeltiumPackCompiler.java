@@ -17,6 +17,7 @@ import org.soutalab.celtium.core.shader.PackExecutionPlan;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.RenderTargetSpec;
+import org.soutalab.celtium.core.shader.TerrainPackProgramSet;
 import org.soutalab.celtium.core.shader.TerrainPassKind;
 import org.soutalab.celtium.core.shader.TerrainStageProgram;
 import org.soutalab.celtium.core.shader.TerrainVertexRequirements;
@@ -311,7 +312,8 @@ public final class CeltiumPackCompiler {
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
         // 4. Ordered pass graph (PackExecutionPlan)
-        List<OrderedPass> passes = buildOrderedPasses(programSet, directives, terrainProgramSet.hasShadowPass(), caps,
+        List<OrderedPass> passes = buildOrderedPasses(programSet, directives, terrainProgramSet.hasShadowPass(),
+                shadowColorCount(terrainProgramSet, nonTerrainCatalog), caps,
                 namedBindings, computeModules, computeIndirectPointers);
         PackExecutionPlan executionPlan = new PackExecutionPlan(renderTargets, uniformPacker.layout(), passes);
 
@@ -425,10 +427,44 @@ public final class CeltiumPackCompiler {
         return specs;
     }
 
+    /**
+     * How many shadow colour targets the shadow stage attaches: the widest colour
+     * declaration among the pack's shadow programs (the terrain shadow kinds and the
+     * non-terrain {@code shadow} program - one source family, so one width in
+     * practice; the max keeps a divergent fallback honest). At least one: a shadow
+     * stage always carries shadowcolor0.
+     *
+     * <p>The stage's output list is built from this count (see buildOrderedPasses).
+     * The list previously named {@code shadowtex1} as a second output beside
+     * {@code shadowtex0}: shadowtex1 is the second <em>sampling</em> view of the
+     * shadow depth, never a second depth attachment, and the executor's scope
+     * builder demoted it to a colour attachment - the composition both packs died
+     * on at shadow generation time (PACK-CONFIRM-LEG-VERDICTS-2026-11-29). It
+     * stays a render target and a gbuffer-stage input; it is simply not an output
+     * of the shadow stage.
+     */
+    private static int shadowColorCount(TerrainPackProgramSet terrainPrograms,
+                                        NonTerrainProgramCatalog nonTerrainCatalog) {
+        int count = 1;
+        for (TerrainPassKind kind : List.of(TerrainPassKind.SHADOW_SOLID,
+                TerrainPassKind.SHADOW_CUTOUT, TerrainPassKind.SHADOW_TRANSLUCENT)) {
+            var program = terrainPrograms.programFor(kind);
+            if (program.isPresent()) {
+                count = Math.max(count, program.get().targetFormats().colorAttachmentCount());
+            }
+        }
+        var shadow = nonTerrainCatalog.program("shadow");
+        if (shadow.isPresent()) {
+            count = Math.max(count, shadow.get().targetFormats().colorAttachmentCount());
+        }
+        return count;
+    }
+
     private List<OrderedPass> buildOrderedPasses(
             ProgramSet programSet,
             PackDirectives directives,
             boolean hasShadowPass,
+            int shadowColorCount,
             PackCompilerCapabilities caps,
             Map<String, List<NamedDescriptorBinding>> namedBindings,
             Map<String, int[]> computeModules,
@@ -447,11 +483,16 @@ public final class CeltiumPackCompiler {
                     TerrainPassKind.SHADOW_SOLID,
                     TerrainPassKind.SHADOW_CUTOUT,
                     TerrainPassKind.SHADOW_TRANSLUCENT);
+            List<String> shadowOutputs = new ArrayList<>();
+            shadowOutputs.add("shadowtex0");
+            for (int i = 0; i < shadowColorCount; i++) {
+                shadowOutputs.add("shadowcolor" + i);
+            }
             passes.add(new OrderedPass.ShadowPass(
                     "shadow",
                     shadowKinds,
                     List.of(),
-                    List.of("shadowtex0", "shadowtex1", "shadowcolor0"),
+                    List.copyOf(shadowOutputs),
                     passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS));
         }
 

@@ -260,4 +260,83 @@ class CeltiumPackCompilerTest {
             assertEquals(0, compiled.terrainPrograms().vertexRequirements().auxiliaryBytesPerQuad());
         }
     }
+
+    private static final String SHADOW_FSH_TWO_BUFFERS = """
+            #version 120
+            /* DRAWBUFFERS:01 */
+            #include "/common.glsl"
+            uniform sampler2D gtexture;
+            uniform float myDayFactor;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                gl_FragData[0] = boostColor(texture2D(gtexture, texcoord) * tint) * myDayFactor;
+                gl_FragData[1] = vec4(0.25, 0.5, 0.75, 1.0);
+            }
+            """;
+
+    private static OrderedPass.ShadowPass shadowPassOf(CompiledShaderPack compiled) {
+        return compiled.executionPlan().passes().stream()
+                .filter(p -> p instanceof OrderedPass.ShadowPass)
+                .map(p -> (OrderedPass.ShadowPass) p)
+                .findFirst().orElseThrow();
+    }
+
+    private static Path writeShadowPack(Path tempDir, String shadowFsh) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), shadowFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        return shaders;
+    }
+
+    /**
+     * The shadow stage's output list is the attachment set the executor renders into:
+     * exactly one depth target (shadowtex0) plus the shadow colours the pack's shadow
+     * programs declare. shadowtex1 is the second sampling view of the shadow depth -
+     * it stays a render target and a gbuffer-stage input, but naming it as a second
+     * shadow-stage output made the scope builder demote it to a colour attachment and
+     * put a depth format at the head of the colour list both real packs died on at
+     * shadow generation time (PACK-CONFIRM-LEG-VERDICTS-2026-11-29).
+     */
+    @Test
+    void shadowPassOutputsCarryOneDepthAndTheDeclaredShadowColours(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        CeltiumPackCompiler compiler = new CeltiumPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertEquals(List.of("shadowtex0", "shadowcolor0"),
+                    shadowPassOf(compiled).outputTargets(),
+                    "one depth output plus the one declared shadow colour");
+            assertTrue(compiled.executionPlan().targetNamed("shadowtex1").isPresent(),
+                    "shadowtex1 remains a render target (the sampling side is untouched)");
+            OrderedPass.GBufferPass gbuffers = compiled.executionPlan().passes().stream()
+                    .filter(p -> p instanceof OrderedPass.GBufferPass)
+                    .map(p -> (OrderedPass.GBufferPass) p)
+                    .findFirst().orElseThrow();
+            assertTrue(gbuffers.inputTargets().contains("shadowtex1"),
+                    "the gbuffer stage still samples shadowtex1");
+        }
+    }
+
+    /** The Complementary shape: the shadow source declares two draw buffers, so the stage attaches both shadow colours. */
+    @Test
+    void shadowPassOutputsWidenWithTwoDeclaredShadowColours(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeShadowPack(tempDir, SHADOW_FSH_TWO_BUFFERS);
+        CeltiumPackCompiler compiler = new CeltiumPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertEquals(List.of("shadowtex0", "shadowcolor0", "shadowcolor1"),
+                    shadowPassOf(compiled).outputTargets(),
+                    "the stage attaches every shadow colour the shadow programs declare");
+        }
+    }
 }

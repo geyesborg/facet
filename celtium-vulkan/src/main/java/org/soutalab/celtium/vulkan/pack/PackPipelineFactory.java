@@ -87,6 +87,66 @@ final class PackPipelineFactory implements AutoCloseable {
         this.context = context;
     }
 
+    /** {@return whether {@code format} is one of the Vulkan depth/stencil formats} */
+    static boolean isDepthStencilFormat(int format) {
+        return switch (format) {
+            case VK_FORMAT_D16_UNORM,
+                 VK_FORMAT_X8_D24_UNORM_PACK32,
+                 VK_FORMAT_D32_SFLOAT,
+                 VK_FORMAT_S8_UINT,
+                 VK_FORMAT_D16_UNORM_S8_UINT,
+                 VK_FORMAT_D24_UNORM_S8_UINT,
+                 VK_FORMAT_D32_SFLOAT_S8_UINT -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * The generation-input gate: a graphics request must be internally consistent before
+     * any of it is handed to the driver. Three shapes are rejected, each naming the
+     * request and the offending values:
+     *
+     * <ul>
+     *   <li>a depth/stencil format among the colour formats (the shadow pass's demoted
+     *       {@code shadowtex1} put VK_FORMAT_D32_SFLOAT at colour index 0; validation
+     *       answered VUID 06582 and ANV segfaulted inside vkCreateGraphicsPipelines -
+     *       PACK-CONFIRM-LEG-VERDICTS-2026-11-29),</li>
+     *   <li>a non-depth format as the depth format,</li>
+     *   <li>a blend spec covering fewer attachments than the request declares colours
+     *       (the caller composes the spec to the scope - see
+     *       {@link BlendStateSpec#covering(int)}; a short spec reaching this point is a
+     *       composition error, and reading past its end was BSL's form of the same
+     *       shadow-generation death).</li>
+     * </ul>
+     *
+     * Failing here keeps a bad composition a Java-side frame failure with a readable
+     * cause, never driver input.
+     */
+    static void validateGraphicsRequest(GraphicsRequest request) {
+        List<Integer> colorFormats = request.colorFormats();
+        for (int i = 0; i < colorFormats.size(); i++) {
+            int format = colorFormats.get(i);
+            if (isDepthStencilFormat(format)) {
+                throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                        + "' names depth/stencil format " + format + " as colour attachment " + i
+                        + " of " + colorFormats + "; a depth target belongs in the depth slot,"
+                        + " never in the colour list");
+            }
+        }
+        int depthFormat = request.depthFormat();
+        if (depthFormat != VK_FORMAT_UNDEFINED && !isDepthStencilFormat(depthFormat)) {
+            throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                    + "' names non-depth format " + depthFormat + " as its depth format");
+        }
+        BlendStateSpec blendSpec = request.blendSpec();
+        if (blendSpec != null && blendSpec.attachmentCount() < colorFormats.size()) {
+            throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                    + "' declares " + colorFormats.size() + " colour attachments " + colorFormats
+                    + " but its blend spec covers " + blendSpec.attachmentCount()
+                    + "; the spec must cover every colour attachment (see BlendStateSpec.covering)");
+        }
+    }
+
     /** Notes the frame subsequent creations belong to (called at every frame entry). */
     void noteFrame(long frameId) {
         this.frameId = frameId;
@@ -142,6 +202,7 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     long graphicsPipeline(GraphicsRequest request) {
+        validateGraphicsRequest(request);
         Long existing = pipelines.get(request.cacheKey());
         if (existing != null) {
             return existing;

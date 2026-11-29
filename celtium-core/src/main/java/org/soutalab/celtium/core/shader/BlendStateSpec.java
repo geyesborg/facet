@@ -36,4 +36,30 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
     public AttachmentBlendSpec forAttachment(int index) {
         return attachments.get(index);
     }
+
+    /** {@return how many attachments this spec covers} */
+    public int attachmentCount() {
+        return attachments.size();
+    }
+
+    /**
+     * This spec widened to cover {@code attachmentCount} attachments, in the sense of
+     * GL's draw-buffer selection: the declared entries keep their order and meaning,
+     * and every slot past them is {@link AttachmentBlendSpec#noWrite()} - attached by
+     * the rendering scope but never written by this program. A spec already covering
+     * at least {@code attachmentCount} attachments is returned unchanged.
+     */
+    public BlendStateSpec covering(int attachmentCount) {
+        if (attachmentCount < 0) {
+            throw new IllegalArgumentException("attachmentCount must not be negative");
+        }
+        if (attachments.size() >= attachmentCount) {
+            return this;
+        }
+        List<AttachmentBlendSpec> widened = new java.util.ArrayList<>(attachments);
+        while (widened.size() < attachmentCount) {
+            widened.add(AttachmentBlendSpec.noWrite());
+        }
+        return new BlendStateSpec(widened);
+    }
 }
