@@ -64,7 +64,7 @@ class PackSeatInstrumentContractTest {
         String finish = methodBody(read(RUNTIME),
                 "public boolean finishSeatedCapture(FrameContext ctx, PackFrameEnvironment env)");
         int census = finish.indexOf("noteSeatConsumption(sink, frameId, frameSlot);");
-        int handoff = finish.indexOf("onFrame(context, cmd, ctx, env, factory, frameId, frameSlot)");
+        int handoff = finish.indexOf("recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot)");
         assertTrue(census >= 0, "the seated return counts its consumption");
         assertTrue(handoff > census, "the census reads before the executor is handed the buffer");
 

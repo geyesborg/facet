@@ -1861,6 +1861,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.viewport(x, y, width, height);
     }
 
+    /** Provides the native seat before the pack starts holding world work. */
+    public void celtium$beginPackFrame() {
+        this.funnel.frame.beginPackFrame();
+    }
+
     public void celtium$frameBoundary() {
         this.funnel.celtium$frameBoundary();
     }

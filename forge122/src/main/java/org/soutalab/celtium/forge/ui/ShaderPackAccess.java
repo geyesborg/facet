@@ -127,8 +127,10 @@ public final class ShaderPackAccess {
         ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
         // The native frame seat lives on ShaderPackRuntime (the forge module cannot name
         // LWJGL types); the frame owner opens it there for the duration of one frame.
-        if (!ShaderPackRuntime.nativeFrameOpen()) {
-            return;
+        if (!ShaderPackRuntime.nativeFrameOpen()
+                && org.soutalab.celtium.vulkan.CeltiumBackends.current()
+                        instanceof org.soutalab.celtium.vulkan.VulkanBackendAdapter backend) {
+            backend.celtium$beginPackFrame();
         }
         rt.beginSeatedCapture();
     }

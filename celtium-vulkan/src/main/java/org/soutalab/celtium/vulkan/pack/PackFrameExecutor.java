@@ -363,24 +363,24 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                 runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
-                        slot, env, null, false);
+                        slot, env, null, prepare.flipTargets());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
-                        slot, env, null, false);
+                        slot, env, null, deferred.flipTargets());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
-                        slot, env, null, composite.flip());
+                        slot, env, null, composite.flipTargets());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
                 if (swapchain == null) {
                     skippedFinalPasses++;
                 } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
                         finalPass.program().orElse(null),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
-                        slot, env, swapchain, false)) {
+                        slot, env, swapchain, List.of())) {
                     finalDrawn = true;
                 } else {
                     // The stage was reached but its program is absent: the final write
@@ -508,7 +508,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean windowDone = false;
         for (TerrainPassKind kind : pass.terrainKinds()) {
             if (kind == TerrainPassKind.SHADOW_TRANSLUCENT && !windowDone) {
-                runShadowWindow(cmd, load, slot, env);
+                runShadowWindow(cmd, first ? clear : load, slot, env,
+                        first ? clearColorsOf(pass.outputTargets()) : null);
+                first = false;
+                snapshotShadowDepth(cmd);
                 windowDone = true;
             }
             var program = pack.terrainPrograms().programFor(kind);
@@ -519,18 +522,28 @@ public final class PackFrameExecutor implements AutoCloseable {
             first = false;
         }
         if (!windowDone) {
-            runShadowWindow(cmd, load, slot, env);
+            runShadowWindow(cmd, first ? clear : load, slot, env,
+                        first ? clearColorsOf(pass.outputTargets()) : null);
+            snapshotShadowDepth(cmd);
+        }
+    }
+
+    private void snapshotShadowDepth(VkCommandBuffer cmd) {
+        if (attachments.has("shadowtex1")) {
+            attachments.copyReadToWrite(cmd, "shadowtex0", "shadowtex1");
+            attachments.transitionWriteToAttachment(cmd, "shadowtex0");
+            attachments.transitionReadToSampled(cmd, "shadowtex1");
         }
     }
 
     private void runShadowWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
-                                 int slot, PackFrameEnvironment env) {
+                                 int slot, PackFrameEnvironment env, float[][] clearColors) {
         List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
         terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
                 (x, y, z, typeId) -> entities.add(
                         new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            beginRendering(cmd, stack, targets, null);
+            beginRendering(cmd, stack, targets, clearColors);
             try {
                 env.lane2().drawShadow(cmd,
                         stageTarget("shadow", targets, slot), entities);
@@ -547,11 +560,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
         }
+        // Gbuffers ordinarily write the current image. Isolate explicit feedback
+        // from a sampler in this scope on the alternate image.
+        List<String> alternateOutputs = pass.outputTargets().stream()
+                .filter(attachments::pingPong)
+                .filter(pass.inputTargets()::contains)
+                .toList();
         for (String output : pass.outputTargets()) {
-            attachments.transitionWriteToAttachment(cmd, output);
+            attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
-        ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
-        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
+        ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true, alternateOutputs);
+        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env, seatFrameId, seatFrameSlot);
         boolean first = true;
         boolean entitiesDone = false;
@@ -561,11 +580,15 @@ public final class PackFrameExecutor implements AutoCloseable {
             // is the frame's first writer, as in the fixed path's order. With the NONE
             // windows (no capture session bound) the seat does not exist and the first
             // terrain kind keeps the clear, exactly as before this window was added.
-            runSkyWindow(cmd, clear, slot, env);
+            runSkyWindow(cmd, clear, slot, env, clearColorsOf(pass.outputTargets()));
             first = false;
         }
         for (TerrainPassKind kind : pass.terrainKinds()) {
             if (kind == TerrainPassKind.MAIN_TRANSLUCENT && !entitiesDone) {
+                if (first) {
+                    clearTargets(cmd, clear, pass.outputTargets());
+                    first = false;
+                }
                 runLane2Window(cmd, load, slot, env, true);
                 entitiesDone = true;
             }
@@ -576,10 +599,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             terrainDriver.recordTerrainPass(stream, kind, program.get(), first ? clear : load);
             first = false;
         }
+        if (first) {
+            clearTargets(cmd, clear, pass.outputTargets());
+        }
         if (!entitiesDone) {
             runLane2Window(cmd, load, slot, env, true);
         }
         runLane2Window(cmd, load, slot, env, false);
+        alternateOutputs.forEach(attachments::flip);
 
         // P3 tail: the depth copies later stages sample (depthtex1 / depthtex2).
         if (attachments.has("depthtex1")) {
@@ -590,10 +617,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
     }
 
-    private void runSkyWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
-                              int slot, PackFrameEnvironment env) {
+    private void clearTargets(VkCommandBuffer cmd, ActiveRenderTargets targets, List<String> outputs) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            beginRendering(cmd, stack, targets, null);
+            beginRendering(cmd, stack, targets, clearColorsOf(outputs));
+            endRendering(cmd);
+        }
+    }
+
+    private void runSkyWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
+                              int slot, PackFrameEnvironment env, float[][] clearColors) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginRendering(cmd, stack, targets, clearColors);
             try {
                 env.lane2().drawMainSky(cmd, stageTarget("gbuffers", targets, slot));
             } finally {
@@ -727,7 +761,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    List<String> inputs, List<String> outputs,
                                    PackExecutionPlan.BarrierSpec barrier,
                                    int slot, PackFrameEnvironment env,
-                                   ActiveRenderTargets swapchain, boolean flip) {
+                                   ActiveRenderTargets swapchain, List<String> flipTargets) {
         if (program == null) {
             return false;
         }
@@ -775,11 +809,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 endRendering(cmd);
             }
         }
-        if (flip) {
-            for (String output : outputs) {
-                attachments.flip(output);
-            }
-        }
+        flipTargets.forEach(attachments::flip);
         return true;
     }
 
