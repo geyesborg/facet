@@ -95,6 +95,10 @@ public class Uniforms {
             if (projChanged) uploaded.markProjectionUploaded(projGen);
             if (texMatChanged) uploaded.markTextureMatrixUploaded(texMatGen);
         }
+        // The glprobe seat-C discriminator reads this draw's supply chain here, after
+        // the gate has had its say: whether the matrices were re-sent is part of its
+        // line. A no-op unless the dump is armed.
+        FfpMatrixDump.noteDraw(program.getProgramId(), mvChanged || projChanged);
 
         if (program.getVertexKey().lightingEnabled()) {
             final int litGen = GLStateManager.getLightingGeneration();
@@ -191,6 +195,7 @@ public class Uniforms {
             if (program.locModelViewMatrix != -1) {
                 mv.get(mat4Buf);
                 EXECUTOR.uniformMatrix4(program.locModelViewMatrix, false, mat4Buf);
+                FfpMatrixDump.noteUploadedModelView(program.getProgramId(), mv);
             }
 
             // Normal matrix = inverse transpose of upper-left 3x3 of ModelView
@@ -213,6 +218,7 @@ public class Uniforms {
             if (program.locProjectionMatrix != -1) {
                 proj.get(mat4Buf);
                 EXECUTOR.uniformMatrix4(program.locProjectionMatrix, false, mat4Buf);
+                FfpMatrixDump.noteUploadedProjection(program.getProgramId(), proj);
             }
         }
 
@@ -221,6 +227,7 @@ public class Uniforms {
             proj.mul(mv, mvpMatrix);
             mvpMatrix.get(mat4Buf);
             EXECUTOR.uniformMatrix4(program.locMVPMatrix, false, mat4Buf);
+            FfpMatrixDump.noteUploadedMvp(program.getProgramId(), mvpMatrix);
         }
 
         // Texture matrices
