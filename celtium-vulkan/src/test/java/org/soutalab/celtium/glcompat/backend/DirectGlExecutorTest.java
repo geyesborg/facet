@@ -500,7 +500,7 @@ final class DirectGlExecutorTest {
         runtime.useProgram(program);
         runtime.uniform1f(runtime.getUniformLocation(program, "shift"), 2.5f);
         runtime.uniform4f(runtime.getUniformLocation(program, "scale"), 5, 6, 7, 8);
-        var linked = runtime.programs.get(program);
+        var linked = runtime.programStore.programs.get(program);
         runtime.flushUniforms(linked);
         ByteBuffer upload = sink.uniformUpdates.get(linked.sinkHandle);
         assertEquals(32, upload.capacity());
