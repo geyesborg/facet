@@ -34,12 +34,32 @@ public final class VulkanDiagnostics {
             Boolean.getBoolean(PROPERTY)
                     || HarnessConfig.bool("vulkanValidation", true);
 
+    /**
+     * The video settings screen's override, or null when unset: the launch-time
+     * resolution above stays the seat for legs and harness runs, and the setting wins
+     * while it is pushed (a support session can turn the repeating lines on - or a
+     * measurement session off - without relaunching).
+     */
+    private static volatile Boolean enabledOverride;
+
     private VulkanDiagnostics() {
+    }
+
+    public static void setEnabledOverride(Boolean enabled) {
+        enabledOverride = enabled;
     }
 
     /** {@return whether the repeating diagnostic lines should be written this run}. */
     public static boolean enabled() {
-        return ENABLED;
+        // The launch seats keep the last word while either is in play: a harness run
+        // (whose validation state feeds ENABLED) or a launch line that named the
+        // property must not be cancelled by the settings bridge pushing the config's
+        // default at startup.
+        if (System.getProperty(PROPERTY) != null || HarnessConfig.enabled()) {
+            return ENABLED;
+        }
+        Boolean override = enabledOverride;
+        return override != null ? override.booleanValue() : ENABLED;
     }
 
     /**
@@ -49,6 +69,6 @@ public final class VulkanDiagnostics {
      * keep their own counter and pass it in, so the line that stops is the caller's own named one.
      */
     public static boolean withinLimit(int written, int limit) {
-        return ENABLED && written < limit;
+        return enabled() && written < limit;
     }
 }

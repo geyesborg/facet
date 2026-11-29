@@ -57,6 +57,38 @@ public final class CeltiumTerrainDriver {
     /** The live driver, for the F3 panel and the validation fixture's renderer evidence reads. */
     private static volatile CeltiumTerrainDriver instance;
 
+    // ---- the video settings seat ----------------------------------------------------------------
+    // Pushed by EngineSettingsBridge at config load and whenever the settings screen
+    // applies a terrain value. Until the first push the driver behaves exactly as it did
+    // before the seat existed: automatic thread count, property-driven build options.
+    private static volatile int configuredMeshThreads;
+    private static volatile MesherOptions configuredBuildOptions;
+
+    /** Records the settings' mesh-builder values (threads: 0 = automatic). */
+    public static void setMeshBuilderSettings(int meshThreads, MesherOptions buildOptions) {
+        configuredMeshThreads = Math.max(0, meshThreads);
+        configuredBuildOptions = buildOptions;
+    }
+
+    /** The build options for the next mesh: the settings' ask, with the K2 leg arm's last word. */
+    private MesherOptions buildOptions() {
+        MesherOptions configured = configuredBuildOptions;
+        if (configured == null) {
+            return MesherOptions.packOffFromProperty();
+        }
+        if ("false".equals(System.getProperty("celtium.terrain.greedy"))) {
+            return configured.withGreedyEnabled(false);
+        }
+        return configured;
+    }
+
+    /** The thread count a scheduler created now would use. */
+    private static int resolvedMeshThreads() {
+        int configured = configuredMeshThreads;
+        return configured > 0 ? Math.max(2, configured)
+                : Math.max(2, Runtime.getRuntime().availableProcessors() - 2);
+    }
+
     private WorldClient world;
     private TerrainBuildScheduler scheduler;
     private ForgeBlockFaceData faceData;
@@ -414,6 +446,13 @@ public final class CeltiumTerrainDriver {
         if (org.soutalab.celtium.vulkan.FramePassTimings.passSplitEnabled()) {
             setupStats.noteTerrainUpdateAll();
         }
+        if (scheduler != null && scheduler.meshThreads() != resolvedMeshThreads()) {
+            // The settings' thread count changed since this scheduler was built: retire
+            // it (in-flight builds finish on the old pools) so the next build recreates
+            // it at the new size in ensureBuildSide.
+            scheduler.close();
+            scheduler = null;
+        }
         faceData = null;
         dirty.addAll(resident);
         for (long k : resident) {
@@ -562,7 +601,10 @@ public final class CeltiumTerrainDriver {
 
     private void ensureBuildSide() {
         if (scheduler == null) {
-            scheduler = new TerrainBuildScheduler();
+            int configured = configuredMeshThreads;
+            scheduler = configured > 0
+                    ? new TerrainBuildScheduler(Math.max(2, configured))
+                    : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
         }
         if (faceData == null) {
@@ -866,7 +908,7 @@ public final class CeltiumTerrainDriver {
                 awaitingLight.remove(k);
             }
             CompletableFuture<MeshBuffers> future =
-                    scheduler.build(snapshot, faceData, MesherOptions.packOffFromProperty());
+                    scheduler.build(snapshot, faceData, buildOptions());
             future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());

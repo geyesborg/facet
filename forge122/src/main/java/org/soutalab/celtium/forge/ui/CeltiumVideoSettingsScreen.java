@@ -14,8 +14,9 @@ import org.soutalab.celtium.forge.ui.OptionEntry.CycleOption;
 import org.soutalab.celtium.forge.ui.OptionEntry.OptionGroup;
 import org.soutalab.celtium.forge.ui.OptionEntry.OptionPage;
 import org.soutalab.celtium.forge.ui.OptionEntry.SliderOption;
-import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
 import org.soutalab.celtium.forge.ui.OptionEntry.ToggleOption;
+import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
+import org.soutalab.celtium.vulkan.pack.ShaderPackRuntime;
 import org.taumc.celeritas.CeleritasVintage;
 
 import java.io.IOException;
@@ -25,27 +26,37 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Celtium's native Video Settings screen, written directly on vanilla {@link GuiScreen} using
- * {@link Gui#drawRect} and {@link net.minecraft.client.gui.FontRenderer}.
+ * Facet's video settings screen: a section sidebar on the left (with the Facet version
+ * and backend at its foot), the active section's rows in the pane on the right, a fixed
+ * description field at the pane's foot that says what the hovered setting changes and
+ * when the change takes effect, and the Undo / Apply / Done footer. The panel's height
+ * follows the active section's content, so a short section does not leave a tall,
+ * mostly-empty window behind.
  */
 public class CeltiumVideoSettingsScreen extends GuiScreen {
 
-    private static final int HEADER_HEIGHT = 36;
-    private static final int FOOTER_HEIGHT = 32;
+    private static final int PANEL_MAX_WIDTH = 600;
+    private static final int PANEL_MARGIN = 8;
+    private static final int SIDEBAR_WIDTH = 132;
+    private static final int SIDEBAR_ITEM_HEIGHT = 24;
     private static final int GROUP_HEADER_HEIGHT = 18;
     private static final int ROW_HEIGHT = 22;
     private static final int ROW_GAP = 2;
     private static final int GROUP_GAP = 6;
+    private static final int DESCRIPTION_HEIGHT = 42;
+    private static final int FOOTER_HEIGHT = 28;
+    private static final int CONTROL_WIDTH = 168;
     private static final int SCROLLBAR_WIDTH = 6;
 
     // Palette
     private static final int BG_PANEL = 0xCC10141C;
+    private static final int BG_SIDEBAR = 0xB00B0F16;
     private static final int BG_ROW = 0xB0181F2B;
     private static final int BG_ROW_HOVER = 0xD0243044;
     private static final int BG_ROW_CHANGED = 0xC01C2C3B;
-    private static final int BG_TAB = 0xB0181F2B;
-    private static final int BG_TAB_ACTIVE = 0xE02A3C58;
-    private static final int BG_TAB_HOVER = 0xD0223048;
+    private static final int BG_ITEM = 0x00141822;
+    private static final int BG_ITEM_ACTIVE = 0xE02A3C58;
+    private static final int BG_ITEM_HOVER = 0xD0223048;
     private static final int ACCENT = 0xFF4FA8FF;
     private static final int BORDER = 0xFF334257;
     private static final int TEXT_PRIMARY = 0xFFFFFFFF;
@@ -66,17 +77,18 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     private int draggingSliderLeft;
     private int draggingSliderWidth;
 
-    // The Shaders placeholder page's "open packs" button rect (S5-b).
-    private int shadersButtonX = -1;
-    private int shadersButtonY = -1;
-    private int shadersButtonW;
-    private int shadersButtonH;
-
     private final List<RowLayout> visibleRows = new ArrayList<>();
+    private final List<PackRow> packRows = new ArrayList<>();
 
     private record RowLayout(OptionEntry<?> entry, int x, int y, int w, int h, int controlX, int controlW) {
         boolean contains(int mx, int my) {
             return mx >= x && mx < x + w && my >= y && my < y + h;
+        }
+    }
+
+    private record PackRow(int x, int y, int w, int h, Runnable action) {
+        boolean contains(int mx, int my) {
+            return action != null && mx >= x && mx < x + w && my >= y && my < y + h;
         }
     }
 
@@ -86,6 +98,69 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         this.vanillaOpts = new MinecraftOptionsStorage();
         this.pages = CeltiumVideoSettingsPages.createPages(this.celtiumOpts, this.vanillaOpts);
     }
+
+    // ---- geometry (static, so the layout contract can be tested without a screen) ----------------
+
+    static int panelWidth(int screenWidth) {
+        return Math.min(PANEL_MAX_WIDTH, Math.max(240, screenWidth - PANEL_MARGIN * 2));
+    }
+
+    static int panelLeft(int screenWidth) {
+        return (screenWidth - panelWidth(screenWidth)) / 2;
+    }
+
+    static int paneLeft(int screenWidth) {
+        return panelLeft(screenWidth) + SIDEBAR_WIDTH;
+    }
+
+    static int paneWidth(int screenWidth) {
+        return panelWidth(screenWidth) - SIDEBAR_WIDTH;
+    }
+
+    /** Height of one section's scrollable content: groups, headers and rows. */
+    static int contentHeight(OptionPage page) {
+        int y = 4;
+        for (OptionGroup group : page.getGroups()) {
+            y += GROUP_HEADER_HEIGHT;
+            y += group.getOptions().size() * (ROW_HEIGHT + ROW_GAP);
+            y += GROUP_GAP;
+        }
+        return y;
+    }
+
+    /**
+     * Height of the shader pack section's content for a given number of packs on disk:
+     * the status block, one row per pack plus the Off row, and the editor button row.
+     */
+    static int packContentHeight(int packCount) {
+        int y = 4 + 26;
+        y += (packCount + 1) * (ROW_HEIGHT + ROW_GAP);
+        y += ROW_HEIGHT + ROW_GAP + 4;
+        return y;
+    }
+
+    /** The sidebar's own minimum: one item per section plus the version block. */
+    static int sidebarHeight(int pageCount) {
+        return pageCount * SIDEBAR_ITEM_HEIGHT + 40;
+    }
+
+    /**
+     * The panel height for a section: its content viewport (capped by the screen) plus
+     * the fixed description field and the footer, and never shorter than the sidebar.
+     */
+    static int panelHeight(int screenHeight, int contentHeight, int pageCount) {
+        int maxViewport = Math.max(60, screenHeight - PANEL_MARGIN * 2 - DESCRIPTION_HEIGHT - FOOTER_HEIGHT);
+        int viewport = Math.min(contentHeight, maxViewport);
+        int height = viewport + DESCRIPTION_HEIGHT + FOOTER_HEIGHT;
+        height = Math.max(height, sidebarHeight(pageCount));
+        return Math.min(height, Math.max(120, screenHeight - PANEL_MARGIN * 2));
+    }
+
+    static int panelTop(int screenHeight, int panelHeight) {
+        return Math.max(PANEL_MARGIN, (screenHeight - panelHeight) / 2);
+    }
+
+    // ---- lifecycle --------------------------------------------------------------------------------
 
     @Override
     public void initGui() {
@@ -195,40 +270,35 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         }
     }
 
-    private int listLeft() {
-        int panelWidth = Math.min(440, this.width - 24);
-        return (this.width - panelWidth) / 2;
-    }
+    // ---- layout of the live screen ----------------------------------------------------------------
 
-    private int listWidth() {
-        return Math.min(440, this.width - 24);
-    }
-
-    private int listTop() {
-        return HEADER_HEIGHT + 4;
-    }
-
-    private int listBottom() {
-        return this.height - FOOTER_HEIGHT - 4;
-    }
-
-    private int computeContentHeight(OptionPage page) {
-        if (page.isPlaceholder()) {
-            return 80;
+    private int activeContentHeight() {
+        OptionPage page = this.pages.get(this.activePageIndex);
+        if (page.getKind() == OptionPage.Kind.SHADER_PACKS) {
+            return packContentHeight(ShaderPackAccess.runtime().availablePacks().size());
         }
-        int y = 4;
-        for (OptionGroup group : page.getGroups()) {
-            y += GROUP_HEADER_HEIGHT;
-            y += group.getOptions().size() * (ROW_HEIGHT + ROW_GAP);
-            y += GROUP_GAP;
-        }
-        return y;
+        return contentHeight(page);
+    }
+
+    private int panelHeight() {
+        return panelHeight(this.height, activeContentHeight(), this.pages.size());
+    }
+
+    private int panelTop() {
+        return panelTop(this.height, panelHeight());
+    }
+
+    private int viewportTop() {
+        return panelTop() + 2;
+    }
+
+    private int viewportBottom() {
+        return panelTop() + panelHeight() - DESCRIPTION_HEIGHT - FOOTER_HEIGHT;
     }
 
     private void clampScroll() {
-        OptionPage page = this.pages.get(this.activePageIndex);
-        int viewHeight = Math.max(1, listBottom() - listTop());
-        int contentHeight = computeContentHeight(page);
+        int viewHeight = Math.max(1, viewportBottom() - viewportTop());
+        int contentHeight = activeContentHeight();
         this.maxScroll = Math.max(0, contentHeight - viewHeight);
         if (this.scrollOffset < 0) {
             this.scrollOffset = 0;
@@ -237,196 +307,92 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         }
     }
 
+    // ---- drawing -----------------------------------------------------------------------------------
+
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         this.drawDefaultBackground();
         clampScroll();
 
-        int left = listLeft();
-        int width = listWidth();
-        int top = listTop();
-        int bottom = listBottom();
+        int left = panelLeft(this.width);
+        int top = panelTop();
+        int panelW = panelWidth(this.width);
+        int panelH = panelHeight();
+        int paneX = left + SIDEBAR_WIDTH;
+        int paneW = panelW - SIDEBAR_WIDTH;
+        int viewTop = viewportTop();
+        int viewBottom = viewportBottom();
 
-        // Header & tabs
-        drawTabBar(left, width, mouseX, mouseY);
+        // Panel and sidebar backgrounds.
+        Gui.drawRect(left - 2, top - 2, left + panelW + 2, top + panelH + 2, BORDER);
+        Gui.drawRect(left - 1, top - 1, left + panelW + 1, top + panelH + 1, BG_PANEL);
+        Gui.drawRect(left, top, paneX, top + panelH - FOOTER_HEIGHT, BG_SIDEBAR);
+        Gui.drawRect(paneX - 1, top, paneX, top + panelH - FOOTER_HEIGHT, BORDER);
 
-        // Main panel background
-        Gui.drawRect(left - 2, top - 2, left + width + 2, bottom + 2, BORDER);
-        Gui.drawRect(left - 1, top - 1, left + width + 1, bottom + 1, BG_PANEL);
+        drawSidebar(left, top, panelH, mouseX, mouseY);
 
         OptionPage page = this.pages.get(this.activePageIndex);
         this.visibleRows.clear();
+        this.packRows.clear();
 
-        // Scissor to list viewport
+        // Scissor to the pane viewport.
         ScaledResolution sr = new ScaledResolution(this.mc);
         int scale = sr.getScaleFactor();
-        int scissorX = (left - 1) * scale;
-        int scissorY = (this.height - bottom - 1) * scale;
-        int scissorW = (width + 2) * scale;
-        int scissorH = Math.max(0, (bottom - top + 2) * scale);
-
         GL11.glEnable(GL11.GL_SCISSOR_TEST);
-        GL11.glScissor(scissorX, scissorY, scissorW, scissorH);
+        GL11.glScissor(paneX * scale, (this.height - viewBottom) * scale,
+                paneW * scale, Math.max(0, (viewBottom - viewTop) * scale));
 
         OptionEntry<?> hoveredEntry = null;
-        if (page.isPlaceholder()) {
-            drawPlaceholderPage(page, left, top, width, mouseX, mouseY);
+        if (page.getKind() == OptionPage.Kind.SHADER_PACKS) {
+            drawPackPage(paneX, viewTop, viewBottom, paneW, mouseX, mouseY);
         } else {
-            hoveredEntry = drawOptionPage(page, left, top, bottom, width, mouseX, mouseY);
+            hoveredEntry = drawOptionPage(page, paneX, viewTop, viewBottom, paneW, mouseX, mouseY);
         }
 
         GL11.glDisable(GL11.GL_SCISSOR_TEST);
 
-        // Scrollbar
         if (this.maxScroll > 0) {
-            drawScrollbar(left + width - SCROLLBAR_WIDTH - 2, top + 2, bottom - top - 4);
+            drawScrollbar(paneX + paneW - SCROLLBAR_WIDTH - 2, viewTop + 2, viewBottom - viewTop - 4);
         }
 
-        // Footer buttons (Undo / Apply / Done)
-        drawFooterButtons(left, width, mouseX, mouseY);
-
-        // Tooltip for hovered row
-        if (hoveredEntry != null && mouseY >= top && mouseY <= bottom) {
-            drawOptionTooltip(hoveredEntry, mouseX, mouseY);
-        }
+        drawDescription(page, hoveredEntry, paneX, viewBottom, paneW);
+        drawFooterButtons(left, top + panelH, panelW, mouseX, mouseY);
 
         GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    private static final int TAB_GAP = 3;
-    private static final int TAB_Y = 10;
-    private static final int TAB_HEIGHT = 22;
-
-    /**
-     * Width of each tab, sized to its title text so no title is ever clipped: every tab gets its
-     * natural width (title + padding) and any surplus panel width is shared evenly. Only when the
-     * panel is too narrow for the natural widths do tabs shrink proportionally (the draw code
-     * still trims as a last resort).
-     */
-    private int[] tabWidths(int totalWidth) {
-        int count = this.pages.size();
-        int[] widths = new int[count];
-        int natural = 0;
-        for (int i = 0; i < count; i++) {
-            widths[i] = this.fontRenderer.getStringWidth(this.pages.get(i).getTitle()) + 18;
-            natural += widths[i];
-        }
-        int available = totalWidth - TAB_GAP * (count - 1);
-        int used = 0;
-        if (natural >= available) {
-            for (int i = 0; i < count; i++) {
-                if (i == count - 1) {
-                    widths[i] = Math.max(24, available - used);
-                } else {
-                    widths[i] = Math.max(24, (int) ((long) widths[i] * available / natural));
-                    used += widths[i];
-                }
-            }
-            return widths;
-        }
-        int surplusEach = (available - natural) / count;
-        for (int i = 0; i < count; i++) {
-            if (i == count - 1) {
-                widths[i] = available - used;
-            } else {
-                widths[i] += surplusEach;
-                used += widths[i];
-            }
-        }
-        return widths;
-    }
-
-    private void drawTabBar(int left, int totalWidth, int mouseX, int mouseY) {
-        int tabCount = this.pages.size();
-        int[] widths = tabWidths(totalWidth);
-        int tabY = TAB_Y;
-        int tabH = TAB_HEIGHT;
-
-        int tx = left;
-        for (int i = 0; i < tabCount; i++) {
-            int tw = widths[i];
-            boolean active = (i == this.activePageIndex);
-            boolean hovered = mouseX >= tx && mouseX < tx + tw && mouseY >= tabY && mouseY < tabY + tabH;
-
-            int bg = active ? BG_TAB_ACTIVE : (hovered ? BG_TAB_HOVER : BG_TAB);
-            Gui.drawRect(tx, tabY, tx + tw, tabY + tabH, bg);
+    private void drawSidebar(int left, int top, int panelH, int mouseX, int mouseY) {
+        int y = top + 6;
+        for (int i = 0; i < this.pages.size(); i++) {
+            boolean active = i == this.activePageIndex;
+            boolean hovered = mouseX >= left && mouseX < left + SIDEBAR_WIDTH
+                    && mouseY >= y && mouseY < y + SIDEBAR_ITEM_HEIGHT;
             if (active) {
-                Gui.drawRect(tx, tabY + tabH - 2, tx + tw, tabY + tabH, ACCENT);
-            } else {
-                Gui.drawRect(tx, tabY + tabH - 1, tx + tw, tabY + tabH, BORDER);
+                Gui.drawRect(left, y, left + SIDEBAR_WIDTH, y + SIDEBAR_ITEM_HEIGHT, BG_ITEM_ACTIVE);
+                Gui.drawRect(left, y, left + 2, y + SIDEBAR_ITEM_HEIGHT, ACCENT);
+            } else if (hovered) {
+                Gui.drawRect(left, y, left + SIDEBAR_WIDTH, y + SIDEBAR_ITEM_HEIGHT, BG_ITEM_HOVER);
             }
-
-            String title = this.pages.get(i).getTitle();
-            String clipped = this.fontRenderer.trimStringToWidth(title, tw - 6);
-            int textX = tx + (tw - this.fontRenderer.getStringWidth(clipped)) / 2;
-            int textY = tabY + (tabH - this.fontRenderer.FONT_HEIGHT) / 2;
-            this.fontRenderer.drawStringWithShadow(clipped, textX, textY, active ? TEXT_PRIMARY : TEXT_MUTED);
-            tx += tw + TAB_GAP;
+            String title = this.fontRenderer.trimStringToWidth(this.pages.get(i).getTitle(), SIDEBAR_WIDTH - 16);
+            this.fontRenderer.drawStringWithShadow(title, left + 10,
+                    y + (SIDEBAR_ITEM_HEIGHT - this.fontRenderer.FONT_HEIGHT) / 2,
+                    active ? TEXT_PRIMARY : TEXT_MUTED);
+            y += SIDEBAR_ITEM_HEIGHT;
         }
+
+        // The sidebar's foot: what this build is, and what renders it.
+        int footY = top + panelH - FOOTER_HEIGHT - 26;
+        String version = CeleritasVintage.VERSION;
+        this.fontRenderer.drawStringWithShadow("Facet " + (version == null ? "" : version),
+                left + 10, footY, TEXT_MUTED);
+        this.fontRenderer.drawStringWithShadow(I18n.format("celtium.options.sidebar.backend"),
+                left + 10, footY + 11, TEXT_DISABLED);
     }
 
-    /**
-     * Geometry of a placeholder page (currently only Shaders), expressed on the same grid as
-     * the option pages: the content box is the option rows' box, the heading is a group header
-     * (accent title over a divider spanning that box) and the action button is a full-width
-     * row of the same box, so the divider and the button can never drift to different widths
-     * or insets again.
-     */
-    record PlaceholderLayout(int contentX, int contentW, int headingTextY, int dividerLeft,
-                             int dividerRight, int dividerY, int noticeX, int noticeY,
-                             int buttonX, int buttonY, int buttonW, int buttonH) {
-    }
-
-    static PlaceholderLayout placeholderLayout(int left, int top, int width, int noticeLines) {
-        int contentX = left + 4;
-        int contentW = width - 8;
-        int headerY = top + 4;
-        int noticeY = headerY + GROUP_HEADER_HEIGHT + 4;
-        int buttonY = noticeY + noticeLines * 11 + 10;
-        return new PlaceholderLayout(
-                contentX, contentW,
-                headerY + 5,
-                contentX + 2, contentX + contentW - 2, headerY + GROUP_HEADER_HEIGHT - 2,
-                contentX + 4, noticeY,
-                contentX, buttonY, contentW, ROW_HEIGHT);
-    }
-
-    private void drawPlaceholderPage(OptionPage page, int left, int top, int width, int mouseX, int mouseY) {
-        List<String> lines = this.fontRenderer.listFormattedStringToWidth(page.getPlaceholderNotice(), width - 16);
-        PlaceholderLayout layout = placeholderLayout(left, top, width, lines.size());
-
-        this.fontRenderer.drawStringWithShadow(page.getTitle(), layout.contentX() + 4, layout.headingTextY(), ACCENT);
-        Gui.drawRect(layout.dividerLeft(), layout.dividerY(), layout.dividerRight(), layout.dividerY() + 1, BORDER);
-
-        int y = layout.noticeY();
-        for (String line : lines) {
-            this.fontRenderer.drawStringWithShadow(line, layout.noticeX(), y, TEXT_MUTED);
-            y += 11;
-        }
-        if ("shaders".equals(page.getId())) {
-            // The pack screen lives behind this button (S5-b wiring).
-            this.shadersButtonX = layout.buttonX();
-            this.shadersButtonY = layout.buttonY();
-            this.shadersButtonW = layout.buttonW();
-            this.shadersButtonH = layout.buttonH();
-            boolean hovered = mouseX >= layout.buttonX() && mouseX < layout.buttonX() + layout.buttonW()
-                    && mouseY >= layout.buttonY() && mouseY < layout.buttonY() + layout.buttonH();
-            Gui.drawRect(layout.buttonX(), layout.buttonY(),
-                    layout.buttonX() + layout.buttonW(), layout.buttonY() + layout.buttonH(), BORDER);
-            Gui.drawRect(layout.buttonX() + 1, layout.buttonY() + 1,
-                    layout.buttonX() + layout.buttonW() - 1, layout.buttonY() + layout.buttonH() - 1,
-                    hovered ? BG_TAB_ACTIVE : BG_TAB);
-            String label = I18n.format("celtium.options.shaders.openPacks");
-            this.fontRenderer.drawStringWithShadow(label,
-                    layout.buttonX() + (layout.buttonW() - this.fontRenderer.getStringWidth(label)) / 2,
-                    layout.buttonY() + (layout.buttonH() - this.fontRenderer.FONT_HEIGHT) / 2, TEXT_PRIMARY);
-        }
-    }
-
-    private OptionEntry<?> drawOptionPage(OptionPage page, int left, int top, int bottom, int width,
+    private OptionEntry<?> drawOptionPage(OptionPage page, int paneX, int top, int bottom, int paneW,
                                           int mouseX, int mouseY) {
-        int contentWidth = this.maxScroll > 0 ? width - SCROLLBAR_WIDTH - 10 : width - 8;
-        int rowX = left + 4;
+        int contentWidth = this.maxScroll > 0 ? paneW - SCROLLBAR_WIDTH - 10 : paneW - 8;
+        int rowX = paneX + 4;
         int y = top + 4 - this.scrollOffset;
         OptionEntry<?> hoveredEntry = null;
 
@@ -440,7 +406,7 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
 
             for (OptionEntry<?> entry : group.getOptions()) {
                 if (y + ROW_HEIGHT >= top && y <= bottom) {
-                    int controlW = Math.min(148, Math.max(96, contentWidth / 3));
+                    int controlW = Math.min(CONTROL_WIDTH, Math.max(120, contentWidth / 3));
                     int controlX = rowX + contentWidth - controlW - 6;
                     RowLayout layout = new RowLayout(entry, rowX, y, contentWidth, ROW_HEIGHT, controlX, controlW);
                     this.visibleRows.add(layout);
@@ -462,7 +428,8 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
     private void drawOptionRow(RowLayout layout, boolean hovered) {
         OptionEntry<?> entry = layout.entry();
         boolean changed = entry.hasChanged();
-        int bg = hovered ? BG_ROW_HOVER : (changed ? BG_ROW_CHANGED : BG_ROW);
+        boolean enabled = entry.isEnabled();
+        int bg = hovered && enabled ? BG_ROW_HOVER : (changed ? BG_ROW_CHANGED : BG_ROW);
         Gui.drawRect(layout.x(), layout.y(), layout.x() + layout.w(), layout.y() + layout.h(), bg);
         if (changed) {
             Gui.drawRect(layout.x(), layout.y(), layout.x() + 2, layout.y() + layout.h(), ACCENT);
@@ -471,18 +438,19 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         int labelMaxW = Math.max(40, layout.controlX() - layout.x() - 12);
         String label = this.fontRenderer.trimStringToWidth(entry.getName(), labelMaxW);
         int textY = layout.y() + (layout.h() - this.fontRenderer.FONT_HEIGHT) / 2;
-        this.fontRenderer.drawStringWithShadow(label, layout.x() + 8, textY, changed ? TEXT_CHANGED : TEXT_PRIMARY);
+        int labelColor = !enabled ? TEXT_DISABLED : (changed ? TEXT_CHANGED : TEXT_PRIMARY);
+        this.fontRenderer.drawStringWithShadow(label, layout.x() + 8, textY, labelColor);
 
         if (entry instanceof SliderOption slider) {
-            drawSliderControl(slider, layout.controlX(), layout.y(), layout.controlW(), layout.h());
+            drawSliderControl(slider, layout.controlX(), layout.y(), layout.controlW(), layout.h(), enabled);
         } else if (entry instanceof ToggleOption toggle) {
-            drawToggleControl(toggle, layout.controlX(), layout.y(), layout.controlW(), layout.h());
+            drawToggleControl(toggle, layout.controlX(), layout.y(), layout.controlW(), layout.h(), enabled);
         } else if (entry instanceof CycleOption<?> cycle) {
-            drawCycleControl(cycle, layout.controlX(), layout.y(), layout.controlW(), layout.h());
+            drawCycleControl(cycle, layout.controlX(), layout.y(), layout.controlW(), layout.h(), enabled);
         }
     }
 
-    private void drawSliderControl(SliderOption slider, int cx, int y, int cw, int h) {
+    private void drawSliderControl(SliderOption slider, int cx, int y, int cw, int h, boolean enabled) {
         String val = slider.getDisplayValue();
         int valW = this.fontRenderer.getStringWidth(val);
         int trackLeft = cx;
@@ -492,66 +460,204 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
 
         Gui.drawRect(trackLeft, trackY, trackLeft + trackW, trackY + 2, 0xFF4A586E);
         int fillW = Math.round(slider.getFraction() * trackW);
-        Gui.drawRect(trackLeft, trackY, trackLeft + fillW, trackY + 2, ACCENT);
+        Gui.drawRect(trackLeft, trackY, trackLeft + fillW, trackY + 2, enabled ? ACCENT : TEXT_DISABLED);
         int thumbX = trackLeft + fillW;
-        Gui.drawRect(thumbX - 2, y + 5, thumbX + 2, y + h - 5, TEXT_PRIMARY);
+        Gui.drawRect(thumbX - 2, y + 5, thumbX + 2, y + h - 5, enabled ? TEXT_PRIMARY : TEXT_DISABLED);
 
         int textY = y + (h - this.fontRenderer.FONT_HEIGHT) / 2;
-        this.fontRenderer.drawStringWithShadow(val, cx + cw - valW, textY, TEXT_PRIMARY);
+        this.fontRenderer.drawStringWithShadow(val, cx + cw - valW, textY, enabled ? TEXT_PRIMARY : TEXT_DISABLED);
     }
 
-    private void drawToggleControl(ToggleOption toggle, int cx, int y, int cw, int h) {
+    private void drawToggleControl(ToggleOption toggle, int cx, int y, int cw, int h, boolean enabled) {
         boolean on = Boolean.TRUE.equals(toggle.getValue());
         int boxSize = 12;
         int boxX = cx + cw - boxSize - 2;
         int boxY = y + (h - boxSize) / 2;
 
         Gui.drawRect(boxX - 1, boxY - 1, boxX + boxSize + 1, boxY + boxSize + 1, BORDER);
-        Gui.drawRect(boxX, boxY, boxX + boxSize, boxY + boxSize, on ? ACCENT : 0xFF1A222E);
+        Gui.drawRect(boxX, boxY, boxX + boxSize, boxY + boxSize, on && enabled ? ACCENT : 0xFF1A222E);
 
         String val = toggle.getDisplayValue();
         int valW = this.fontRenderer.getStringWidth(val);
         int textY = y + (h - this.fontRenderer.FONT_HEIGHT) / 2;
-        this.fontRenderer.drawStringWithShadow(val, boxX - valW - 6, textY, on ? TEXT_PRIMARY : TEXT_MUTED);
+        this.fontRenderer.drawStringWithShadow(val, boxX - valW - 6, textY,
+                !enabled ? TEXT_DISABLED : (on ? TEXT_PRIMARY : TEXT_MUTED));
     }
 
-    private void drawCycleControl(CycleOption<?> cycle, int cx, int y, int cw, int h) {
+    private void drawCycleControl(CycleOption<?> cycle, int cx, int y, int cw, int h, boolean enabled) {
         String val = cycle.getDisplayValue();
         String clipped = this.fontRenderer.trimStringToWidth(val, cw - 8);
         int valW = this.fontRenderer.getStringWidth(clipped);
         int textY = y + (h - this.fontRenderer.FONT_HEIGHT) / 2;
-        this.fontRenderer.drawStringWithShadow(clipped, cx + cw - valW - 2, textY, TEXT_PRIMARY);
+        this.fontRenderer.drawStringWithShadow(clipped, cx + cw - valW - 2, textY,
+                enabled ? TEXT_PRIMARY : TEXT_DISABLED);
+    }
+
+    // ---- the shader pack section ---------------------------------------------------------------------
+
+    /** The pack runtime's state, in the words the description field and status block share. */
+    private String packStateText() {
+        String selected = this.celtiumOpts.shaders.shaderPack;
+        if (selected == null || selected.isEmpty()) {
+            return I18n.format("celtium.options.shaders.state_off");
+        }
+        ShaderPackRuntime runtime = ShaderPackAccess.runtime();
+        if (runtime.packActive() && selected.equals(runtime.activePackName())) {
+            return I18n.format("celtium.options.shaders.state_active", selected);
+        }
+        return I18n.format("celtium.options.shaders.state_inactive", selected);
+    }
+
+    private void drawPackPage(int paneX, int top, int bottom, int paneW, int mouseX, int mouseY) {
+        int rowX = paneX + 4;
+        int contentWidth = paneW - 8;
+        int y = top + 4 - this.scrollOffset;
+
+        // Status block: the selection and whether the runtime is actually running it.
+        String selected = this.celtiumOpts.shaders.shaderPack;
+        String selectedLabel = selected == null || selected.isEmpty()
+                ? I18n.format("celtium.options.shaders.off") : selected;
+        this.fontRenderer.drawStringWithShadow(
+                I18n.format("celtium.options.shaders.selected", selectedLabel), rowX + 4, y, TEXT_MUTED);
+        y += 11;
+        this.fontRenderer.drawStringWithShadow(packStateText(), rowX + 4, y, ACCENT);
+        y += 15;
+
+        ShaderPackRuntime runtime = ShaderPackAccess.runtime();
+        y = addPackRow(rowX, y, contentWidth, I18n.format("celtium.options.shaders.off"),
+                selected == null || selected.isEmpty(), mouseX, mouseY, top, bottom,
+                () -> ShaderPackAccess.selectPack(""));
+        List<String> packs = runtime.availablePacks();
+        for (String pack : packs) {
+            y = addPackRow(rowX, y, contentWidth, pack, pack.equals(selected), mouseX, mouseY, top, bottom,
+                    () -> ShaderPackAccess.selectPack(pack));
+        }
+        if (packs.isEmpty()) {
+            this.fontRenderer.drawStringWithShadow(I18n.format("celtium.options.shaders.none"),
+                    rowX + 4, y + 5, TEXT_MUTED);
+            y += ROW_HEIGHT;
+        }
+
+        // The per-pack option editor keeps its own screen; the section links to it.
+        if (selected != null && !selected.isEmpty()) {
+            y += 4;
+            boolean hovered = mouseX >= rowX && mouseX < rowX + contentWidth
+                    && mouseY >= y && mouseY < y + ROW_HEIGHT && mouseY >= top && mouseY <= bottom;
+            Gui.drawRect(rowX, y, rowX + contentWidth, y + ROW_HEIGHT, BORDER);
+            Gui.drawRect(rowX + 1, y + 1, rowX + contentWidth - 1, y + ROW_HEIGHT - 1,
+                    hovered ? BG_ITEM_ACTIVE : BG_ROW);
+            String label = I18n.format("celtium.options.shaders.openPacks");
+            this.fontRenderer.drawStringWithShadow(label,
+                    rowX + (contentWidth - this.fontRenderer.getStringWidth(label)) / 2,
+                    y + (ROW_HEIGHT - this.fontRenderer.FONT_HEIGHT) / 2, TEXT_PRIMARY);
+            if (mouseY >= top && mouseY <= bottom) {
+                this.packRows.add(new PackRow(rowX, y, contentWidth, ROW_HEIGHT,
+                        () -> this.mc.displayGuiScreen(new CeltiumShaderPackScreen(this))));
+            }
+        }
+    }
+
+    private int addPackRow(int rowX, int y, int contentWidth, String label, boolean selected,
+                           int mouseX, int mouseY, int top, int bottom, Runnable action) {
+        if (y + ROW_HEIGHT >= top && y <= bottom) {
+            boolean hovered = mouseX >= rowX && mouseX < rowX + contentWidth
+                    && mouseY >= y && mouseY < y + ROW_HEIGHT;
+            int bg = selected ? BG_ITEM_ACTIVE : (hovered ? BG_ROW_HOVER : BG_ROW);
+            Gui.drawRect(rowX, y, rowX + contentWidth, y + ROW_HEIGHT, bg);
+            if (selected) {
+                Gui.drawRect(rowX, y, rowX + 2, y + ROW_HEIGHT, ACCENT);
+            }
+            String clipped = this.fontRenderer.trimStringToWidth(label, contentWidth - 16);
+            this.fontRenderer.drawStringWithShadow(clipped, rowX + 8,
+                    y + (ROW_HEIGHT - this.fontRenderer.FONT_HEIGHT) / 2, TEXT_PRIMARY);
+            this.packRows.add(new PackRow(rowX, y, contentWidth, ROW_HEIGHT, action));
+        }
+        return y + ROW_HEIGHT + ROW_GAP;
+    }
+
+    // ---- description field and footer ------------------------------------------------------------------
+
+    /** When a change takes effect, in one line, from the entry's flags. */
+    static String timingKey(OptionEntry<?> entry) {
+        Set<OptionFlag> flags = entry.getFlags();
+        if (flags.contains(OptionFlag.REQUIRES_RESTART)) {
+            return "celtium.options.timing.restart";
+        }
+        if (flags.contains(OptionFlag.REQUIRES_ASSET_RELOAD)) {
+            return "celtium.options.timing.asset_reload";
+        }
+        if (flags.contains(OptionFlag.REQUIRES_RENDERER_RELOAD)) {
+            return "celtium.options.timing.renderer_reload";
+        }
+        if (flags.contains(OptionFlag.REQUIRES_RENDERER_UPDATE)) {
+            return "celtium.options.timing.renderer_update";
+        }
+        return "celtium.options.timing.immediate";
+    }
+
+    private void drawDescription(OptionPage page, OptionEntry<?> hoveredEntry, int paneX, int viewBottom, int paneW) {
+        int x = paneX + 4;
+        int w = paneW - 8;
+        int y = viewBottom + 3;
+        int h = DESCRIPTION_HEIGHT - 6;
+        Gui.drawRect(x, y, x + w, y + h, BG_SIDEBAR);
+        Gui.drawRect(x, y, x + w, y + 1, BORDER);
+
+        List<String> lines = new ArrayList<>();
+        int textColor = TEXT_MUTED;
+        if (hoveredEntry != null) {
+            for (String paragraph : hoveredEntry.getTooltip().split("\n")) {
+                if (!paragraph.isEmpty()) {
+                    lines.addAll(this.fontRenderer.listFormattedStringToWidth(paragraph, w - 12));
+                }
+            }
+            if (lines.size() > 2) {
+                lines = new ArrayList<>(lines.subList(0, 2));
+            }
+            lines.add(I18n.format(timingKey(hoveredEntry)));
+            textColor = TEXT_PRIMARY;
+        } else if (page.getKind() == OptionPage.Kind.SHADER_PACKS) {
+            lines.add(packStateText());
+            lines.add(I18n.format("celtium.options.shaders.description_hint"));
+        } else {
+            lines.add(I18n.format("celtium.options.description.hint"));
+        }
+
+        int ty = y + 5;
+        for (int i = 0; i < lines.size() && i < 3; i++) {
+            int color = i == lines.size() - 1 && hoveredEntry != null ? ACCENT : textColor;
+            this.fontRenderer.drawStringWithShadow(lines.get(i), x + 6, ty, color);
+            ty += 10;
+        }
     }
 
     private void drawScrollbar(int x, int y, int height) {
         Gui.drawRect(x, y, x + SCROLLBAR_WIDTH, y + height, 0x801A222E);
-        OptionPage page = this.pages.get(this.activePageIndex);
-        int contentH = Math.max(1, computeContentHeight(page));
+        int contentH = Math.max(1, activeContentHeight());
         int thumbH = Math.max(20, (int) ((float) height * height / contentH));
         int trackRange = Math.max(1, height - thumbH);
         int thumbY = y + (int) ((float) this.scrollOffset / this.maxScroll * trackRange);
         Gui.drawRect(x, thumbY, x + SCROLLBAR_WIDTH, thumbY + thumbH, ACCENT);
     }
 
-    private void drawFooterButtons(int left, int width, int mouseX, int mouseY) {
+    private void drawFooterButtons(int left, int panelBottom, int panelW, int mouseX, int mouseY) {
         boolean changed = hasPendingChanges();
         int btnW = 76;
         int btnH = 20;
-        int btnY = this.height - FOOTER_HEIGHT + 6;
-        int right = left + width;
+        int btnY = panelBottom - FOOTER_HEIGHT + 4;
+        int right = left + panelW;
 
-        int doneX = right - btnW;
+        // Undo sits apart at the footer's left; Apply and Done close the panel at the right.
+        drawActionButton(left + 8, btnY, btnW, btnH, I18n.format("celtium.options.buttons.undo"), changed, mouseX, mouseY);
+        int doneX = right - btnW - 2;
         int applyX = doneX - btnW - 6;
-        int undoX = applyX - btnW - 6;
-
-        drawActionButton(undoX, btnY, btnW, btnH, I18n.format("celtium.options.buttons.undo"), changed, mouseX, mouseY);
         drawActionButton(applyX, btnY, btnW, btnH, I18n.format("celtium.options.buttons.apply"), changed, mouseX, mouseY);
         drawActionButton(doneX, btnY, btnW, btnH, I18n.format("gui.done"), !changed, mouseX, mouseY);
     }
 
     private void drawActionButton(int x, int y, int w, int h, String label, boolean enabled, int mouseX, int mouseY) {
         boolean hovered = enabled && mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
-        int bg = !enabled ? 0x80141A24 : (hovered ? BG_TAB_ACTIVE : BG_TAB);
+        int bg = !enabled ? 0x80141A24 : (hovered ? BG_ITEM_ACTIVE : BG_ROW);
         Gui.drawRect(x, y, x + w, y + h, BORDER);
         Gui.drawRect(x + 1, y + 1, x + w - 1, y + h - 1, bg);
         int textX = x + (w - this.fontRenderer.getStringWidth(label)) / 2;
@@ -559,103 +665,45 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
         this.fontRenderer.drawStringWithShadow(label, textX, textY, enabled ? TEXT_PRIMARY : TEXT_DISABLED);
     }
 
-    // Widest a tooltip may grow; longer text wraps instead of covering the list.
-    static final int TOOLTIP_MAX_WIDTH = 230;
-
-    /**
-     * Vertical placement of a tooltip box: below the cursor when it fits, above the cursor
-     * when it would run off the bottom of the screen, but never above the list panel's top
-     * edge — a tall tooltip flipped above a low row used to slide over the tab bar.
-     */
-    static int tooltipBoxY(int mouseY, int boxH, int screenHeight, int listTop) {
-        int minY = listTop - 2;
-        int by = mouseY + 12;
-        if (by + boxH > screenHeight - 6) {
-            by = mouseY - boxH - 8;
-        }
-        return Math.max(minY, Math.min(by, screenHeight - 6 - boxH));
-    }
-
-    private void drawOptionTooltip(OptionEntry<?> entry, int mouseX, int mouseY) {
-        int maxW = Math.min(TOOLTIP_MAX_WIDTH, this.width - 24);
-        List<String> lines = new ArrayList<>();
-        for (String paragraph : entry.getTooltip().split("\n")) {
-            if (paragraph.isEmpty()) {
-                lines.add("");
-            } else {
-                lines.addAll(this.fontRenderer.listFormattedStringToWidth(paragraph, maxW));
-            }
-        }
-        if (entry.getImpact() != null) {
-            lines.add("");
-            lines.add(I18n.format("celtium.options.performance_impact_string", entry.getImpact().formatted()));
-        }
-
-        int boxW = 0;
-        for (String line : lines) {
-            boxW = Math.max(boxW, this.fontRenderer.getStringWidth(line));
-        }
-        boxW += 12;
-        int boxH = lines.size() * 10 + 10;
-
-        int bx = Math.min(mouseX + 10, this.width - boxW - 6);
-        int by = tooltipBoxY(mouseY, boxH, this.height, listTop());
-        bx = Math.max(6, bx);
-
-        Gui.drawRect(bx - 1, by - 1, bx + boxW + 1, by + boxH + 1, ACCENT);
-        Gui.drawRect(bx, by, bx + boxW, by + boxH, 0xF0101620);
-
-        int ty = by + 5;
-        for (String line : lines) {
-            this.fontRenderer.drawStringWithShadow(line, bx + 6, ty, TEXT_PRIMARY);
-            ty += 10;
-        }
-    }
+    // ---- input ------------------------------------------------------------------------------------------
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int mouseButton) throws IOException {
         super.mouseClicked(mouseX, mouseY, mouseButton);
 
-        // The Shaders placeholder page's "open packs" button (S5-b).
-        if (mouseButton == 0 && this.shadersButtonX >= 0
-                && this.pages.get(this.activePageIndex).isPlaceholder()
-                && "shaders".equals(this.pages.get(this.activePageIndex).getId())
-                && mouseX >= this.shadersButtonX && mouseX < this.shadersButtonX + this.shadersButtonW
-                && mouseY >= this.shadersButtonY && mouseY < this.shadersButtonY + this.shadersButtonH) {
-            this.mc.displayGuiScreen(new CeltiumShaderPackScreen(this));
+        int left = panelLeft(this.width);
+        int top = panelTop();
+        int panelW = panelWidth(this.width);
+        int panelH = panelHeight();
+
+        // Sidebar section clicks.
+        if (mouseButton == 0 && mouseX >= left && mouseX < left + SIDEBAR_WIDTH
+                && mouseY >= top + 6 && mouseY < top + 6 + this.pages.size() * SIDEBAR_ITEM_HEIGHT) {
+            int index = (mouseY - top - 6) / SIDEBAR_ITEM_HEIGHT;
+            selectPage(index);
             return;
         }
 
-        int left = listLeft();
-        int width = listWidth();
-
-        // Check tab bar clicks
-        int tabCount = this.pages.size();
-        int[] widths = tabWidths(width);
-        int tabY = TAB_Y;
-        int tabH = TAB_HEIGHT;
-        if (mouseButton == 0 && mouseY >= tabY && mouseY < tabY + tabH) {
-            int tx = left;
-            for (int i = 0; i < tabCount; i++) {
-                int tw = widths[i];
-                if (mouseX >= tx && mouseX < tx + tw) {
-                    selectPage(i);
+        // Pack section rows (selection applies immediately, like the pack screen).
+        if (mouseButton == 0) {
+            for (PackRow row : this.packRows) {
+                if (row.contains(mouseX, mouseY)) {
+                    row.action().run();
                     return;
                 }
-                tx += tw + TAB_GAP;
             }
         }
 
-        // Check footer button clicks
+        // Footer buttons.
         if (mouseButton == 0) {
             boolean changed = hasPendingChanges();
             int btnW = 76;
             int btnH = 20;
-            int btnY = this.height - FOOTER_HEIGHT + 6;
-            int right = left + width;
-            int doneX = right - btnW;
+            int btnY = top + panelH - FOOTER_HEIGHT + 4;
+            int right = left + panelW;
+            int doneX = right - btnW - 2;
             int applyX = doneX - btnW - 6;
-            int undoX = applyX - btnW - 6;
+            int undoX = left + 8;
 
             if (mouseY >= btnY && mouseY < btnY + btnH) {
                 if (changed && mouseX >= undoX && mouseX < undoX + btnW) {
@@ -673,13 +721,16 @@ public class CeltiumVideoSettingsScreen extends GuiScreen {
             }
         }
 
-        // Check option row clicks
-        if (mouseY >= listTop() && mouseY <= listBottom()) {
+        // Option rows.
+        if (mouseY >= viewportTop() && mouseY <= viewportBottom()) {
             for (RowLayout layout : this.visibleRows) {
                 if (!layout.contains(mouseX, mouseY)) {
                     continue;
                 }
                 OptionEntry<?> entry = layout.entry();
+                if (!entry.isEnabled()) {
+                    return;
+                }
                 if (entry instanceof SliderOption slider && mouseButton == 0) {
                     String val = slider.getDisplayValue();
                     int valW = this.fontRenderer.getStringWidth(val);

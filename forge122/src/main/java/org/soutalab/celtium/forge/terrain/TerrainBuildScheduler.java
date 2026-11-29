@@ -50,6 +50,7 @@ public final class TerrainBuildScheduler implements AutoCloseable {
             throw new IllegalArgumentException("the mesher pool keeps at least 2 threads: " + meshThreads);
         }
         this.meshThreads = meshThreads;
+
         this.meshPool = Executors.newFixedThreadPool(meshThreads, platformFactory("celtium-terrain-mesh"));
         this.ioPool = Executors.newThreadPerTaskExecutor(virtualFactory("celtium-terrain-io"));
     }

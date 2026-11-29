@@ -63,6 +63,28 @@ public final class RecordsRing {
         return Math.max(1, Math.min(8, requested));
     }
 
+    /**
+     * The video settings screen's region-size override, in bytes, or null when unset.
+     * Consulted when a ring is created; the property-derived default remains the seat
+     * for legs and for every ring created before the setting is pushed.
+     */
+    private static volatile Long regionBytesOverride;
+
+    public static void setRegionBytesOverride(Long bytes) {
+        regionBytesOverride = bytes == null ? null
+                : Long.valueOf(Math.max(1L << 20, Math.min(8L << 20, bytes.longValue())));
+    }
+
+    public static long defaultRegionBytes() {
+        // The measurement property keeps the last word while it is named, over the
+        // settings value the bridge pushes at startup.
+        if (System.getProperty("celtium.vulkan.recordsRingSlotMiB") != null) {
+            return DEFAULT_REGION_BYTES;
+        }
+        Long override = regionBytesOverride;
+        return override != null ? override.longValue() : DEFAULT_REGION_BYTES;
+    }
+
     private final VulkanContext context;
     private final long regionBytes;
     private final LinearRingAllocator[] allocators;
@@ -73,7 +95,7 @@ public final class RecordsRing {
 
     /** Creates the pool with the default region size. */
     public RecordsRing(VulkanContext context) {
-        this(context, DEFAULT_REGION_BYTES);
+        this(context, defaultRegionBytes());
     }
 
     /**

@@ -182,7 +182,19 @@ public final class VulkanSwapchain {
 
     /** Records what the player's VSync option now asks for, from the option page's own setter. */
     public static void setVSyncRequested(boolean enabled) {
-        if (vsyncRequested != null && vsyncRequested.booleanValue() == enabled) {
+        // An explicit present-mode request (below) survives a boolean push that agrees with
+        // its mapping (FIFO <-> on, MAILBOX/IMMEDIATE <-> off): the frame-drive mixin pushes
+        // the game's flag whenever it changes, and the settings screen's own mode change
+        // moves the flag with it. A push that contradicts the explicit request means the
+        // flag was changed behind the mode's back (a leg, another mod), and the flag - the
+        // older, wider contract - wins: the explicit request is dropped.
+        boolean clearedExplicit = false;
+        Integer explicit = presentModeRequested;
+        if (explicit != null && (explicit.intValue() == VK_PRESENT_MODE_FIFO_KHR) != enabled) {
+            presentModeRequested = null;
+            clearedExplicit = true;
+        }
+        if (!clearedExplicit && vsyncRequested != null && vsyncRequested.booleanValue() == enabled) {
             return;
         }
         boolean first = vsyncRequested == null;
@@ -193,6 +205,71 @@ public final class VulkanSwapchain {
                 + (enabled ? "vsync-on(FIFO)" : "vsync-off(MAILBOX|IMMEDIATE)") + " revision="
                 + VSYNC_REQUEST_REVISION.get() + " changes=" + PRESENT_MODE_CHANGES.get()
                 + (first ? " first=true (the option's own value now drives the policy)" : "")
+                + " (the swapchain is rebuilt on the next present)");
+    }
+
+    // ---- the explicit present-mode request (video settings redesign) -------------------------------------------
+    //
+    // The settings screen's Present Mode is a three-way ask - FIFO (queued at the display's
+    // rate), MAILBOX (newest frame wins, no tearing, no queue) or IMMEDIATE (present at
+    // once, may tear) - which the boolean VSync contract cannot express: off meant "MAILBOX
+    // if offered, else IMMEDIATE". An explicit request names one mode; the creation-time
+    // choice honours it when the surface offers it and otherwise falls back along the
+    // named, counted chain (MAILBOX -> IMMEDIATE -> FIFO, IMMEDIATE -> MAILBOX -> FIFO).
+    // The boolean mirror above stays coherent with the request (on exactly for FIFO), so
+    // every reader of vsyncRequested() keeps its meaning.
+
+    /** The requestable present modes, as {@code VK_PRESENT_MODE_*} values. */
+    public static final int PRESENT_FIFO = VK_PRESENT_MODE_FIFO_KHR;
+    public static final int PRESENT_MAILBOX = VK_PRESENT_MODE_MAILBOX_KHR;
+    public static final int PRESENT_IMMEDIATE = VK_PRESENT_MODE_IMMEDIATE_KHR;
+
+    private static volatile Integer presentModeRequested;
+
+    /** Records an explicit present-mode request from the video settings screen. */
+    public static void setPresentModeRequested(int vkPresentMode) {
+        if (vkPresentMode != VK_PRESENT_MODE_FIFO_KHR && vkPresentMode != VK_PRESENT_MODE_MAILBOX_KHR
+                && vkPresentMode != VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            throw new IllegalArgumentException("not a requestable present mode: " + vkPresentMode);
+        }
+        boolean mirror = vkPresentMode == VK_PRESENT_MODE_FIFO_KHR;
+        Integer current = presentModeRequested;
+        if (current != null && current.intValue() == vkPresentMode
+                && vsyncRequested != null && vsyncRequested.booleanValue() == mirror) {
+            return;
+        }
+        presentModeRequested = Integer.valueOf(vkPresentMode);
+        vsyncRequested = Boolean.valueOf(mirror);
+        VSYNC_REQUEST_REVISION.incrementAndGet();
+        PRESENT_MODE_CHANGES.incrementAndGet();
+        System.out.println("[Celtium] CELTIUM_PRESENT_MODE_REQUEST requested=explicit("
+                + presentModeName(vkPresentMode) + ") revision=" + VSYNC_REQUEST_REVISION.get()
+                + " changes=" + PRESENT_MODE_CHANGES.get()
+                + " (the swapchain is rebuilt on the next present)");
+    }
+
+    /** The explicit present-mode request, or null when only the boolean contract speaks. */
+    public static Integer presentModeRequested() {
+        return presentModeRequested;
+    }
+
+    private static volatile Integer imageCountOverride;
+
+    /**
+     * Records the settings screen's preferred swapchain image count (clamped to 1..4).
+     * Bumps the request revision so the live swapchain is rebuilt with the new count on
+     * the next present, through the same staleness path a mode change uses.
+     */
+    public static void setImageCountOverride(int count) {
+        int clamped = Math.max(1, Math.min(4, count));
+        Integer current = imageCountOverride;
+        if (current != null && current.intValue() == clamped) {
+            return;
+        }
+        imageCountOverride = Integer.valueOf(clamped);
+        VSYNC_REQUEST_REVISION.incrementAndGet();
+        System.out.println("[Celtium] CELTIUM_PRESENT_MODE_REQUEST images=" + clamped
+                + " revision=" + VSYNC_REQUEST_REVISION.get()
                 + " (the swapchain is rebuilt on the next present)");
     }
 
@@ -225,7 +302,16 @@ public final class VulkanSwapchain {
      * The surface's own min/max still bound the result inside {@link SwapchainCreateArguments#select}.
      */
     private static int desiredImageCount() {
-        return Math.max(1, Math.min(4, Integer.getInteger("celtium.vulkan.swapchainImages", 3).intValue()));
+        // The measurement property keeps the last word while it is named, over the
+        // settings value the bridge pushes at startup.
+        if (System.getProperty("celtium.vulkan.swapchainImages") != null) {
+            return Math.max(1, Math.min(4, Integer.getInteger("celtium.vulkan.swapchainImages", 3).intValue()));
+        }
+        Integer override = imageCountOverride;
+        if (override != null) {
+            return Math.max(1, Math.min(4, override.intValue()));
+        }
+        return 3;
     }
 
     /** {@return whether this swapchain was built for a different VSync request than the current one}. */
@@ -3118,12 +3204,50 @@ public final class VulkanSwapchain {
                 supported.append(presentModeName(mode));
             }
 
-            // The contract in one place. VSync on asks for FIFO (the only mode the spec requires every surface to
-            // offer, and what VSync means); VSync off asks for MAILBOX, then IMMEDIATE, and falls back to FIFO with the
-            // fallback named and counted rather than silently ignored.
+            // The contract in one place. An explicit present-mode request (the settings
+            // screen's three-way Present Mode) names one mode and falls back along its own
+            // chain; without one, VSync on asks for FIFO (the only mode the spec requires
+            // every surface to offer, and what VSync means) and VSync off asks for MAILBOX,
+            // then IMMEDIATE, falling back to FIFO - every fallback named and counted
+            // rather than silently ignored. The -Dceltium.vulkan.vsync override speaks the
+            // boolean contract, so it suppresses the explicit request while it is set.
             String requested;
             String fallback = null;
-            if (vsyncRequested()) {
+            Integer explicitMode = VSYNC_OVERRIDE == null ? presentModeRequested : null;
+            if (explicitMode != null && explicitMode.intValue() == VK_PRESENT_MODE_FIFO_KHR) {
+                requested = "explicit(FIFO)";
+                this.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+            } else if (explicitMode != null && explicitMode.intValue() == VK_PRESENT_MODE_MAILBOX_KHR) {
+                requested = "explicit(MAILBOX)";
+                if (mailbox) {
+                    this.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+                } else if (immediate) {
+                    this.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                    fallback = "the surface does not offer MAILBOX, so the low-latency request"
+                            + " presents immediately instead of dropping to the newest frame";
+                    PRESENT_MODE_FALLBACKS.incrementAndGet();
+                } else {
+                    this.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+                    fallback = "the surface offers neither MAILBOX nor IMMEDIATE, so frames are queued"
+                            + " at the display rate even though a low-latency mode was asked for";
+                    PRESENT_MODE_FALLBACKS.incrementAndGet();
+                }
+            } else if (explicitMode != null && explicitMode.intValue() == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                requested = "explicit(IMMEDIATE)";
+                if (immediate) {
+                    this.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                } else if (mailbox) {
+                    this.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+                    fallback = "the surface does not offer IMMEDIATE, so the unsynced request"
+                            + " presents the newest frame instead of presenting at once";
+                    PRESENT_MODE_FALLBACKS.incrementAndGet();
+                } else {
+                    this.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+                    fallback = "the surface offers neither IMMEDIATE nor MAILBOX, so frames are queued"
+                            + " at the display rate even though an unsynced mode was asked for";
+                    PRESENT_MODE_FALLBACKS.incrementAndGet();
+                }
+            } else if (vsyncRequested()) {
                 requested = "vsync-on(FIFO)";
                 this.presentMode = VK_PRESENT_MODE_FIFO_KHR;
             } else if (mailbox) {

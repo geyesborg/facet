@@ -46,6 +46,26 @@ import org.lwjgl.sdl.SDLVideo;
 public final class CeltiumFramePacing {
     private static final boolean ENABLED = !"false".equalsIgnoreCase(
             System.getProperty("celtium.vulkan.paceToRefresh", "true"));
+
+    /**
+     * The video settings screen's pace-to-refresh override, or null when unset: the
+     * property above stays the leg seat, and the setting wins while it is pushed.
+     */
+    private static volatile Boolean pacingEnabledOverride;
+
+    public static void setPacingEnabledOverride(Boolean enabled) {
+        pacingEnabledOverride = enabled;
+    }
+
+    public static boolean pacingEnabled() {
+        // A launch line that named the property keeps the last word over the
+        // settings value pushed at startup (the A/B seat stays a seat).
+        if (System.getProperty("celtium.vulkan.paceToRefresh") != null) {
+            return ENABLED;
+        }
+        Boolean override = pacingEnabledOverride;
+        return override != null ? override.booleanValue() : ENABLED;
+    }
     private static long intervalNanos = 1_000_000_000L / 60L;
     private static long nextFrameNanos;
     /** The last per-frame target and its interval, so a constant cap does not pay a division every frame. */
@@ -186,7 +206,7 @@ public final class CeltiumFramePacing {
      * only while an idle cap is engaged, and otherwise leaves the loop exactly as unpaced as the game left it.
      */
     public static void pace(int targetFps) {
-        if (!ENABLED) {
+        if (!pacingEnabled()) {
             return;
         }
         celtium$paceWithCap(targetFps, idleCapEnabled ? activeCapFps() : 0);

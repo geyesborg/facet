@@ -30,6 +30,37 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class CeltiumLogLimiter extends PrintStream {
     static final int LIMIT = Integer.getInteger("celtium.debug.logLinesPerTag", 16);
+
+    /**
+     * The video settings screen's per-tag limit override, or null when unset: the
+     * property-derived {@link #LIMIT} stays the launch-time seat, and the setting wins
+     * while it is pushed. Changing the override restarts the per-tag counts, so a limit
+     * raised mid-session (the support case: a tag's lines were cut before the engineer
+     * went looking for them) admits that tag's next lines instead of staying cut by
+     * counts taken under the old limit.
+     */
+    private static volatile Integer limitOverride;
+
+    public static void setLimitOverride(Integer limit) {
+        Integer next = limit == null ? null : Integer.valueOf(Math.max(0, limit.intValue()));
+        if (!java.util.Objects.equals(limitOverride, next)) {
+            limitOverride = next;
+            if (System.getProperty("celtium.debug.logLinesPerTag") == null) {
+                COUNTS.clear();
+            }
+        }
+    }
+
+    /** {@return the per-tag line limit in force}. */
+    static int limit() {
+        // The property keeps the last word while it is named, over the settings
+        // value the bridge pushes at startup.
+        if (System.getProperty("celtium.debug.logLinesPerTag") != null) {
+            return LIMIT;
+        }
+        Integer override = limitOverride;
+        return override != null ? override.intValue() : LIMIT;
+    }
     /**
      * Tags that always print, however many lines they reach: the breadcrumb dump (see the class comment), the
      * pipeline-creation identity line and the present heartbeat. Creations are one per distinct pipeline state, not
@@ -55,7 +86,7 @@ public final class CeltiumLogLimiter extends PrintStream {
 
     /** Installs the limiter in front of the current {@code System.out}; idempotent, and a no-op when disabled. */
     public static void install() {
-        if (PeriodicLog.ENABLED) {
+        if (PeriodicLog.enabled()) {
             return;
         }
         PrintStream current = System.out;
@@ -100,7 +131,7 @@ public final class CeltiumLogLimiter extends PrintStream {
         if (tag == null || isUnlimited(tag)) {
             return true;
         }
-        return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= LIMIT;
+        return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= limit();
     }
 
     @Override
@@ -129,7 +160,7 @@ public final class CeltiumLogLimiter extends PrintStream {
         long suppressed = 0;
         StringBuilder byTag = new StringBuilder();
         for (Map.Entry<String, AtomicLong> entry : COUNTS.entrySet()) {
-            long over = entry.getValue().get() - LIMIT;
+            long over = entry.getValue().get() - limit();
             if (over > 0) {
                 suppressed += over;
                 if (byTag.length() > 0) {
@@ -150,7 +181,7 @@ public final class CeltiumLogLimiter extends PrintStream {
         int tags = 0;
         long suppressed = 0;
         for (Map.Entry<String, AtomicLong> entry : COUNTS.entrySet()) {
-            long over = entry.getValue().get() - LIMIT;
+            long over = entry.getValue().get() - limit();
             if (over > 0) {
                 tags++;
                 suppressed += over;
@@ -161,7 +192,7 @@ public final class CeltiumLogLimiter extends PrintStream {
         }
         if (suppressed > 0) {
             System.err.println("[Celtium] CELTIUM_LOG_LIMIT suppressed " + suppressed + " lines in " + tags
-                    + " tags after " + LIMIT + " each (-Dceltium.debug.periodicLogs=true prints all):" + summary);
+                    + " tags after " + limit() + " each (-Dceltium.debug.periodicLogs=true prints all):" + summary);
         }
     }
 }

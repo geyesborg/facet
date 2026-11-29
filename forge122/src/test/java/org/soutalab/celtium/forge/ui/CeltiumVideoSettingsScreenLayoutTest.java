@@ -1,77 +1,99 @@
 package org.soutalab.celtium.forge.ui;
 
 import org.junit.jupiter.api.Test;
-import org.soutalab.celtium.forge.ui.CeltiumVideoSettingsScreen.PlaceholderLayout;
+import org.soutalab.celtium.forge.ui.OptionEntry.ConfigTarget;
+import org.soutalab.celtium.forge.ui.OptionEntry.OptionGroup;
+import org.soutalab.celtium.forge.ui.OptionEntry.OptionPage;
+import org.soutalab.celtium.forge.ui.OptionEntry.ToggleOption;
+
+import java.util.EnumSet;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Layout contracts for the two rough edges found by the 2026-11-28 visual leg
- * (VIDEO-SETTINGS-VISUAL-LEG-2026-11-28 §9): the Shaders placeholder page must sit on the
- * same grid as the option pages, and a tooltip must never slide over the tab bar.
+ * Layout contracts for the sidebar video settings screen: the panel is centered and
+ * capped, the pane sits right of a fixed-width sidebar, the panel's height follows the
+ * active section's content (the dead-space rule), and the description field's timing
+ * line follows the entry's flags.
  */
 class CeltiumVideoSettingsScreenLayoutTest {
 
-    // Fixture geometry of the leg screenshots: 426x240 GUI units, panel 402 wide at left=12,
-    // list top at 40, tab bar occupying y 10..32.
-    private static final int LIST_TOP = 40;
-    private static final int TAB_BAR_BOTTOM = 32;
-
-    @Test
-    void placeholderUsesTheOptionPageGrid() {
-        PlaceholderLayout layout = CeltiumVideoSettingsScreen.placeholderLayout(100, 40, 440, 2);
-
-        // The option pages draw rows in the box (left + 4, width - 8); the placeholder
-        // heading divider and its button must span that same box.
-        assertEquals(104, layout.contentX());
-        assertEquals(432, layout.contentW());
-        assertEquals(104, layout.buttonX());
-        assertEquals(432, layout.buttonW());
-        assertEquals(106, layout.dividerLeft());
-        assertEquals(534, layout.dividerRight());
-        assertEquals(layout.buttonX() + 2, layout.dividerLeft());
-        assertEquals(layout.buttonX() + layout.buttonW() - 2, layout.dividerRight());
+    private static OptionPage pageWithRows(int rows) {
+        List<OptionEntry<?>> entries = new java.util.ArrayList<>();
+        for (int i = 0; i < rows; i++) {
+            AtomicBoolean backing = new AtomicBoolean();
+            entries.add(new ToggleOption("test." + i, "test.tooltip", ConfigTarget.CELTIUM,
+                    EnumSet.noneOf(OptionFlag.class), backing::get, backing::set));
+        }
+        return new OptionPage("test", "test.title", List.of(new OptionGroup("test.group", entries)));
     }
 
     @Test
-    void placeholderButtonIsARowBelowTheNotice() {
-        PlaceholderLayout layout = CeltiumVideoSettingsScreen.placeholderLayout(100, 40, 440, 3);
-
-        assertEquals(22, layout.buttonH());
-        assertEquals(layout.noticeY() + 3 * 11 + 10, layout.buttonY());
+    void panelIsCenteredAndCapped() {
+        assertEquals(600, CeltiumVideoSettingsScreen.panelWidth(854));
+        assertEquals(127, CeltiumVideoSettingsScreen.panelLeft(854));
+        assertEquals(384, CeltiumVideoSettingsScreen.panelWidth(400));
+        assertEquals(8, CeltiumVideoSettingsScreen.panelLeft(400));
     }
 
     @Test
-    void tooltipWidthIsCappedBelowTheOldFootprint() {
-        assertEquals(230, CeltiumVideoSettingsScreen.TOOLTIP_MAX_WIDTH);
-        assertTrue(CeltiumVideoSettingsScreen.TOOLTIP_MAX_WIDTH < 260);
+    void paneSitsRightOfTheSidebar() {
+        assertEquals(CeltiumVideoSettingsScreen.panelLeft(854) + 132,
+                CeltiumVideoSettingsScreen.paneLeft(854));
+        assertEquals(600 - 132, CeltiumVideoSettingsScreen.paneWidth(854));
     }
 
     @Test
-    void tooltipSitsBelowTheCursorWhenItFits() {
-        assertEquals(72, CeltiumVideoSettingsScreen.tooltipBoxY(60, 50, 720, LIST_TOP));
+    void contentHeightCountsGroupsHeadersAndRows() {
+        // 4 top padding + 18 group header + 3 rows * 24 + 6 group gap.
+        assertEquals(100, CeltiumVideoSettingsScreen.contentHeight(pageWithRows(3)));
+        assertEquals(100 + 5 * 24, CeltiumVideoSettingsScreen.contentHeight(pageWithRows(8)));
     }
 
     @Test
-    void tooltipFlipsAboveTheCursorAtTheScreenBottom() {
-        assertEquals(592, CeltiumVideoSettingsScreen.tooltipBoxY(700, 100, 720, LIST_TOP));
+    void panelHeightFollowsShortContentDownToTheSidebarFloor() {
+        // A 3-row section on a tall screen: the panel is the sidebar's height
+        // (8 sections * 24 + version block), not the full screen height.
+        int height = CeltiumVideoSettingsScreen.panelHeight(480, 100, 8);
+        assertEquals(CeltiumVideoSettingsScreen.sidebarHeight(8), height);
+        assertTrue(height < 480 - 100, "short sections must not leave a full-height panel");
     }
 
     @Test
-    void tallTooltipFlippedAboveALowRowNeverCoversTheTabBar() {
-        // The leg's case: the Leaf Culling tooltip (box height ~120) hovered near the bottom
-        // of a 240-high GUI flipped above the cursor and landed on the tab row.
-        int by = CeltiumVideoSettingsScreen.tooltipBoxY(130, 120, 240, LIST_TOP);
-
-        assertEquals(LIST_TOP - 2, by);
-        assertTrue(by > TAB_BAR_BOTTOM);
+    void panelHeightCapsAtTheScreenForLongContent() {
+        int height = CeltiumVideoSettingsScreen.panelHeight(480, 400, 8);
+        assertEquals(480 - 16, height);
+        assertTrue(CeltiumVideoSettingsScreen.panelHeight(240, 5000, 8) <= 240 - 16);
     }
 
     @Test
-    void tooltipTallerThanTheListPinsToThePanelTop() {
-        int by = CeltiumVideoSettingsScreen.tooltipBoxY(100, 300, 240, LIST_TOP);
+    void panelIsVerticallyCentered() {
+        int panelH = CeltiumVideoSettingsScreen.panelHeight(480, 100, 8);
+        int top = CeltiumVideoSettingsScreen.panelTop(480, panelH);
+        assertEquals((480 - panelH) / 2, top);
+    }
 
-        assertEquals(LIST_TOP - 2, by);
+    @Test
+    void packContentHeightGrowsWithThePackCount() {
+        assertEquals(82, CeltiumVideoSettingsScreen.packContentHeight(0));
+        assertEquals(82 + 5 * 24, CeltiumVideoSettingsScreen.packContentHeight(5));
+    }
+
+    @Test
+    void timingLineFollowsTheEntryFlags() {
+        AtomicBoolean backing = new AtomicBoolean();
+        ToggleOption restart = new ToggleOption("test.r", "test.tooltip", ConfigTarget.CELTIUM,
+                EnumSet.of(OptionFlag.REQUIRES_RESTART), backing::get, backing::set);
+        ToggleOption reload = new ToggleOption("test.l", "test.tooltip", ConfigTarget.CELTIUM,
+                EnumSet.of(OptionFlag.REQUIRES_RENDERER_RELOAD), backing::get, backing::set);
+        ToggleOption immediate = new ToggleOption("test.i", "test.tooltip", ConfigTarget.CELTIUM,
+                EnumSet.noneOf(OptionFlag.class), backing::get, backing::set);
+
+        assertEquals("celtium.options.timing.restart", CeltiumVideoSettingsScreen.timingKey(restart));
+        assertEquals("celtium.options.timing.renderer_reload", CeltiumVideoSettingsScreen.timingKey(reload));
+        assertEquals("celtium.options.timing.immediate", CeltiumVideoSettingsScreen.timingKey(immediate));
     }
 }

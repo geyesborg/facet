@@ -5784,7 +5784,7 @@ public final class Lane2ImmediateRecorder {
      */
     void celtium$reportGllessInvalidation(int glTextureId) {
         int kept = this.textureInvalidationsKeptGlless;
-        if (kept != 1 && (!PeriodicLog.ENABLED || kept % 100 != 0)) {
+        if (kept != 1 && (!PeriodicLog.enabled() || kept % 100 != 0)) {
             return;
         }
         System.out.println("[Celtium] CELTIUM_GLESS_INVALIDATE kept=" + kept + " glTexture=" + glTextureId
@@ -21951,7 +21951,7 @@ this.frame.frameBufferOpen = false;
         boolean restoredToFull = width == areaWidth && height == areaHeight;
         if (this.immediateNarrowViewports <= 3
                 || (restoredToFull && this.immediateNarrowViewportLogs < 8)
-                || (PeriodicLog.ENABLED && this.immediateNarrowViewports % 256 == 0)) {
+                || (PeriodicLog.enabled() && this.immediateNarrowViewports % 256 == 0)) {
             if (restoredToFull) {
                 this.immediateNarrowViewportLogs++;
             }
