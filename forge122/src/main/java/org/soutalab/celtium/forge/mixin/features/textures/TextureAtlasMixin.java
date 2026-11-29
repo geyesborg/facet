@@ -230,15 +230,21 @@ public class TextureAtlasMixin implements TextureMapExtension {
 
     @Unique
     private static void celtium$finishAnimationCount(boolean gated) {
-        if (++celtium$animCalls % CELTIUM_ANIM_TICK_WINDOW == 0) {
+        if (++celtium$animCalls == CELTIUM_ANIM_TICK_WINDOW) {
             System.out.println("[Celtium] CELTIUM_ANIM_TICK calls=" + CELTIUM_ANIM_TICK_WINDOW
                     + " total=" + celtium$animTotal
                     + " ticked=" + celtium$animTicked
                     + " gated=" + gated
                     + " tickedNames=" + celtium$animTickedNames);
-            celtium$animTotal = 0;
-            celtium$animTicked = 0;
-            celtium$animTickedNames.clear();
+            celtium$resetAnimationCount();
         }
+    }
+
+    @Unique
+    private static void celtium$resetAnimationCount() {
+        celtium$animCalls = 0;
+        celtium$animTotal = 0;
+        celtium$animTicked = 0;
+        celtium$animTickedNames.clear();
     }
 }

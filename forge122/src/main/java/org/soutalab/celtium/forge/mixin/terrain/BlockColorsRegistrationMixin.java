@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.Mixin;
 
 @Mixin(BlockColors.class)
 public abstract class BlockColorsRegistrationMixin {
-    @WrapMethod(method = "registerBlockColorHandler")
+    @WrapMethod(method = {"registerBlockColorHandler", "func_186722_a"}, require = 1)
     private void facet$invalidateColumnTintClassification(IBlockColor handler, Block[] blocks,
                                                          Operation<Void> original) {
         try {
