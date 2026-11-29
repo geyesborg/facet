@@ -80,6 +80,68 @@ class CeltiumVideoSettingsScreenLayoutTest {
     }
 
     @Test
+    void sidebarHeightReservesTheFootBandBelowTheItems() {
+        // The sidebar floor is the top padding, one 24-high item per section,
+        // the foot's reserved band (26) and the panel's footer row (28): at
+        // that height the list's end meets the band's top exactly.
+        assertEquals(252, CeltiumVideoSettingsScreen.sidebarHeight(8));
+        assertEquals(24, CeltiumVideoSettingsScreen.sidebarHeight(8)
+                - CeltiumVideoSettingsScreen.sidebarHeight(7));
+        int panelH = CeltiumVideoSettingsScreen.sidebarHeight(8);
+        assertEquals(CeltiumVideoSettingsScreen.sidebarItemTop(0, 8),
+                CeltiumVideoSettingsScreen.sidebarFooterTop(0, panelH));
+    }
+
+    @Test
+    void lastSidebarItemRectNeverIntersectsTheFootBand() {
+        // On every screen tall enough to hold the sidebar floor, the last
+        // item's rect ends at or above the foot band's top: the version and
+        // backend lines are never drawn over a section label.
+        for (int screenHeight : new int[] {270, 360, 480, 720}) {
+            int panelH = CeltiumVideoSettingsScreen.panelHeight(screenHeight, 0, 8);
+            int top = CeltiumVideoSettingsScreen.panelTop(screenHeight, panelH);
+            int lastBottom = CeltiumVideoSettingsScreen.sidebarItemTop(top, 7) + 24;
+            int bandTop = CeltiumVideoSettingsScreen.sidebarFooterTop(top, panelH);
+            assertTrue(lastBottom <= bandTop,
+                    "screen " + screenHeight + ": last item bottom " + lastBottom
+                            + " enters the foot band at " + bandTop);
+            assertTrue(CeltiumVideoSettingsScreen.sidebarItemFullyVisible(top, panelH, 7),
+                    "screen " + screenHeight + ": the last item must be presented whole");
+            assertEquals(bandTop, CeltiumVideoSettingsScreen.sidebarListBottom(top, panelH));
+        }
+    }
+
+    @Test
+    void sidebarClicksUseTheDrawnGeometry() {
+        // Floor case (short section on a tall screen): every item's centre
+        // selects that item, and the foot band - version line, backend line
+        // and all - selects nothing.
+        int panelH = CeltiumVideoSettingsScreen.panelHeight(480, 100, 8);
+        int top = CeltiumVideoSettingsScreen.panelTop(480, panelH);
+        for (int i = 0; i < 8; i++) {
+            int centre = CeltiumVideoSettingsScreen.sidebarItemTop(top, i) + 12;
+            assertEquals(i, CeltiumVideoSettingsScreen.sidebarItemAt(top, panelH, centre, 8));
+        }
+        int bandTop = CeltiumVideoSettingsScreen.sidebarFooterTop(top, panelH);
+        assertEquals(-1, CeltiumVideoSettingsScreen.sidebarItemAt(top, panelH, bandTop + 2, 8));
+        assertEquals(-1, CeltiumVideoSettingsScreen.sidebarItemAt(top, panelH, bandTop + 13, 8));
+        assertEquals(-1, CeltiumVideoSettingsScreen.sidebarItemAt(top, panelH, bandTop + 25, 8));
+        assertEquals(-1, CeltiumVideoSettingsScreen.sidebarItemAt(top, panelH, top + 3, 8));
+
+        // Clamped case (a 240-high scaled screen caps the panel below the
+        // sidebar floor): an item that would reach into the band is not
+        // presented, so its old centre selects nothing either - the click
+        // geometry never disagrees with what is drawn.
+        int clampedH = CeltiumVideoSettingsScreen.panelHeight(240, 5000, 8);
+        int clampedTop = CeltiumVideoSettingsScreen.panelTop(240, clampedH);
+        assertTrue(!CeltiumVideoSettingsScreen.sidebarItemFullyVisible(clampedTop, clampedH, 7));
+        assertEquals(-1, CeltiumVideoSettingsScreen.sidebarItemAt(
+                clampedTop, clampedH, CeltiumVideoSettingsScreen.sidebarItemTop(clampedTop, 7) + 12, 8));
+        assertEquals(0, CeltiumVideoSettingsScreen.sidebarItemAt(
+                clampedTop, clampedH, CeltiumVideoSettingsScreen.sidebarItemTop(clampedTop, 0) + 12, 8));
+    }
+
+    @Test
     void packContentHeightGrowsWithThePackCount() {
         assertEquals(82, CeltiumVideoSettingsScreen.packContentHeight(0));
         assertEquals(82 + 5 * 24, CeltiumVideoSettingsScreen.packContentHeight(5));
