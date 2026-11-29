@@ -5,6 +5,7 @@ import net.minecraft.block.BlockBreakable;
 import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.Material;
+import net.minecraft.block.state.BlockFaceShape;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
@@ -196,7 +197,36 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             tables.usesTint[id] = tint;
         }
+        printOccludesCensus(tables);
         return new ForgeBlockFaceData(sprites, tables);
+    }
+
+    /**
+     * Regression evidence for the occlusion table, printed once per build: the occludes
+     * bits of a fixed probe set read from the finished table, so a leg log shows the real
+     * rows - leaves, glass, ice and water hide nothing in any direction, stone hides in
+     * all six. Bits are in TerrainDirs order (DOWN, UP, NORTH, SOUTH, WEST, EAST). The
+     * unit tests cannot reach this table (it is built from the live registry and the
+     * baked models), so this print is where the real rows are pinned; the decision itself
+     * is pinned by the unit test on {@link #occludesFrom}.
+     */
+    private static void printOccludesCensus(Tables tables) {
+        Block[] probes = {net.minecraft.init.Blocks.LEAVES, net.minecraft.init.Blocks.GLASS,
+                net.minecraft.init.Blocks.ICE, net.minecraft.init.Blocks.WATER,
+                net.minecraft.init.Blocks.STONE};
+        StringBuilder line = new StringBuilder("[Celtium] CELTIUM_OCCLUDES_CENSUS");
+        for (Block probe : probes) {
+            int id = Block.BLOCK_STATE_IDS.get(probe.getDefaultState());
+            line.append(' ').append(Block.REGISTRY.getNameForObject(probe).getPath()).append('=');
+            if (id < 0 || id >= tables.size) {
+                line.append("absent");
+                continue;
+            }
+            for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+                line.append(tables.occludes[id * 6 + dir] ? '1' : '0');
+            }
+        }
+        System.out.println(line.toString());
     }
 
     /**
@@ -241,6 +271,22 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         (u - found.getMinU()) / du, (v - found.getMinV()) / dv));
             }
         }
+    }
+
+    /**
+     * The occlusion decision for one row and direction, as a pure function of the two facts
+     * available at the seat: the opaque-cube seed and the state's face shape. Vanilla's
+     * neighbour test ({@code Block.doesSideBlockRendering}) is the opaque-cube test alone,
+     * direction-independent; face shape is placement/connection geometry whose default
+     * answer is SOLID for nearly every block, so letting it seed occlusion made leaves,
+     * glass and ice hide every face that touches them (the mesher reads this one table on
+     * the axis path, the general-path cull and the fluid emitter alike). The face shape
+     * stays a parameter so the contract - it must not influence the answer - is exactly
+     * what the unit pin fixes; a state that throws against the stub access keeps the
+     * conservative seed via the caller's default.
+     */
+    static boolean occludesFrom(boolean opaqueCube, BlockFaceShape faceShape) {
+        return opaqueCube;
     }
 
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
@@ -289,17 +335,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         t.fullCube[id] = fullCube;
         for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
             EnumFacing facing = EnumFacing.VALUES[dir];
-            boolean occ = opaqueCube;
+            BlockFaceShape faceShape = BlockFaceShape.UNDEFINED;
             boolean solid = false;
             try {
-                if (!occ) {
-                    occ = state.getBlockFaceShape(STUB_ACCESS, BlockPos.ORIGIN, facing)
-                            == net.minecraft.block.state.BlockFaceShape.SOLID;
-                }
+                faceShape = state.getBlockFaceShape(STUB_ACCESS, BlockPos.ORIGIN, facing);
                 solid = state.isSideSolid(STUB_ACCESS, BlockPos.ORIGIN, facing);
             } catch (Throwable ignored) {
             }
-            t.occludes[id * 6 + dir] = occ;
+            t.occludes[id * 6 + dir] = occludesFrom(opaqueCube, faceShape);
             t.sideSolid[id * 6 + dir] = solid || opaqueCube;
         }
 
