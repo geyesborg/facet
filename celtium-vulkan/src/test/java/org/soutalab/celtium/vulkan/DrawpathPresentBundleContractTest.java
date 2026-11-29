@@ -152,7 +152,7 @@ class DrawpathPresentBundleContractTest {
                 "the present body no longer re-borrows: FP-1 moved the borrow to the frame head");
 
         String backend = readRepoFile(BACKEND_SOURCE) + readRepoFile(COORDINATOR) + readRepoFile(ADAPTER);
-        int begin = backend.indexOf("void beginFrame(boolean packActive");
+        int begin = backend.indexOf("void beginFrame(boolean modFboRequested");
         assertTrue(begin >= 0, "the frame begin exists (E7: beginCommands integrated into beginFrame)");
         int headBorrow = backend.indexOf("this.presentSwapchain.celtium$ensureBorrowedFrameImage();", begin);
         int reset = backend.indexOf("vkResetCommandBuffer(this.commandBuffer, 0)", begin);
