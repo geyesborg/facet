@@ -756,6 +756,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int directTotal = 0;
         boolean anyIndirect = false;
         boolean anyDirect = false;
+        // Lane1SinkTrace (GLPROBE-LANE1-LOSS-DIAG): this call's staging outcome, noted
+        // once at the end. The locals only move when the trace is armed.
+        boolean sinkTrace = Lane1SinkTrace.armed();
+        int traceStagedRuns = 0;
+        int traceStagedCommands = 0;
+        int traceDrawIndirectCalls = 0;
+        int traceDirectRuns = 0;
+        int traceDirectCommands = 0;
+        int traceDrawCalls = 0;
         if (sampleCaptureArmed) {
             watchedBySlot = new HashMap<>();
             List<org.soutalab.celtium.core.geometry.SectionDesc> descriptors = store.descriptors();
@@ -800,6 +809,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
                 VK10.vkCmdDrawIndirect(cmd, indirectBuffers[slot].buffer(), (long) base * 16L, count, 16);
                 indirectCursor[slot] = base + count;
+                if (sinkTrace) {
+                    traceStagedRuns++;
+                    traceStagedCommands += count;
+                    traceDrawIndirectCalls++;
+                }
             } else {
                 if (sampleCaptureArmed) {
                     anyDirect = true;
@@ -810,8 +824,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     VK10.vkCmdDraw(cmd, packed[command], 1, packed[command + 1] * 6,
                             packed[command + 2]);
                 }
+                if (sinkTrace) {
+                    traceDirectRuns++;
+                    traceDirectCommands += count;
+                    traceDrawCalls += count;
+                }
             }
             index = end;
+        }
+        if (sinkTrace) {
+            Lane1SinkTrace.noteSink(this.frameId, TerrainDrawStage.layerOf(kind),
+                    traceStagedRuns, traceStagedCommands, traceDrawIndirectCalls,
+                    traceDirectRuns, traceDirectCommands, traceDrawCalls);
         }
         if (sampleCaptureArmed) {
             String mode = anyIndirect && anyDirect ? "mixed" : anyIndirect ? "indirect" : "direct";
@@ -1057,6 +1081,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             VK12.vkCmdDrawIndirectCount(cmd, cullCommands[slot].buffer(),
                     (long) region * MAX_SECTIONS * COMMAND_STRIDE, cullCounters[slot].buffer(),
                     (long) region * Integer.BYTES, MAX_SECTIONS, COMMAND_STRIDE);
+            Lane1SinkTrace.noteCountDraw(this.frameId, layer);
         }
     }
 

@@ -311,7 +311,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 + " guardStall=" + this.lane1GuardStall + " guardTarget=" + this.lane1GuardTarget
                 + " guardPass=" + this.lane1GuardPass + " guardViews=" + this.lane1GuardViews
                 + " guardNotRecording=" + this.lane1GuardNotRecording
-                + " recordPass=" + this.lane1RecordPasses;
+                + " recordPass=" + this.lane1RecordPasses
+                + org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.summary();
     }
 
     long lane1DrawCalls;
@@ -379,6 +380,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     @Override
     public void celtium$lane1DrawLayer(int layerOrdinal, float[] projection, float[] modelView,
                                        double cameraX, double cameraY, double cameraZ) {
+        // Lane1SinkTrace (GLPROBE-LANE1-LOSS-DIAG): the layer-split counterpart of the
+        // guard family below - entry, suppression, hold, each guard outcome and the
+        // record seat, per layer. A no-op unless -Dceltium.debug.lane1SinkTrace=1.
+        org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteEntry(
+                this.frameCoordinator.frameId, layerOrdinal);
         // The pack window's Lane 1 suppression (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
         // while the window is open the pack owns the frame target - its own terrain was
         // recorded by the pack's terrain driver, and this own-flow layer would draw the
@@ -386,6 +392,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // of every guard below so a suppressed layer is never miscounted as a guard loss.
         if (this.frameCoordinator.packWindowOpen()) {
             this.frameCoordinator.notePackSuppressedTerrain();
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.notePackSuppressed(layerOrdinal);
             return;
         }
         // The Lane 2 capture hold (Sol ruling): during the capture zone the layer is
@@ -393,6 +400,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // and counted on pack success, replayed through this same entry on failure
         // (by then the capture is settled and closed, so the replay draws normally).
         if (this.frameCoordinator.captureActive()) {
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteCaptureHeld(layerOrdinal);
             final float[] heldProjection = projection.clone();
             final float[] heldModelView = modelView.clone();
             final VulkanBackendAdapter self = this;
@@ -420,18 +428,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.lane1DrawCalls++;
         if (this.frameCoordinator.commandBuffer == null) {
             this.lane1GuardCmd++;
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                    org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_CMD);
             return;
         }
         if (this.frameCoordinator.gpuStalled) {
             this.lane1GuardStall++;
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                    org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_STALL);
             return;
         }
         if (this.funnel.frameTarget == null || this.frameCoordinator.commandState == null) {
             this.lane1GuardTarget++;
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                    org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_TARGET);
             return;
         }
         if (this.frameCoordinator.commandState.inRenderPass()) {
             this.lane1GuardPass++;
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                    org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_PASS);
             return;
         }
         if (!this.frameCoordinator.commandState.recording()) {
@@ -445,6 +461,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // terrain, named, instead of the process. Whether the entry may instead open the
             // recording itself is a design question (Neon window Q5), not this guard's call.
             this.lane1GuardNotRecording++;
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                    org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_NOT_RECORDING);
             return;
         }
         org.soutalab.celtium.vulkan.terrain.lane1.Lane1TerrainFrontend frontend = celtium$lane1();
@@ -459,6 +477,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (this.atlasTexture == null || this.funnel.lightmapTexture == null
                 || this.atlasTexture.view() == 0L || this.funnel.lightmapTexture.view() == 0L) {
             this.lane1GuardViews++;
+            org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                    org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_VIEWS);
             return;
         }
         if (this.lane1CullDispatchedFrame != this.frameCoordinator.frameId) {
@@ -507,6 +527,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             try {
                 this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight);
                 this.lane1RecordPasses++;
+                org.soutalab.celtium.vulkan.terrain.lane1.Lane1SinkTrace.noteRecord(layerOrdinal,
+                        this.funnel.frameTarget.colorImage(), framebuffer);
                 // G2-30's named Lane 1 CPU bracket: the regular rewiring of the existing
                 // terrainRecord slot onto the seated recordPass call.
                 FramePassTimings.begin("terrainRecord");
