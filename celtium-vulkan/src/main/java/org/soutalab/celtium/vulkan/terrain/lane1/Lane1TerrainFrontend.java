@@ -54,6 +54,7 @@ import org.soutalab.celtium.vulkan.FrameSubmissionScheduler;
 import org.soutalab.celtium.vulkan.GllessFrameTarget;
 import org.soutalab.celtium.vulkan.VulkanContext;
 import org.soutalab.celtium.vulkan.VulkanHostBuffer;
+import org.soutalab.celtium.vulkan.VulkanRetireQueue;
 import org.soutalab.celtium.vulkan.hal.SlabAllocator;
 import org.soutalab.celtium.vulkan.shader.ModShaderCompiler;
 
@@ -144,6 +145,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private final boolean gpuCull;
     private final boolean hiZ;
+    /**
+     * The reach of the atlas sampler built at construction, before any pass has named an
+     * atlas: level 0 only. The placeholder is never the steady state - the first pass that
+     * binds an atlas replaces it with that image's own supplied chain depth through
+     * {@link #ensureAtlasSampler(int)} - and level 0 is the one reach that cannot read a
+     * level no producer wrote, so an atlas bound before its depth is known is still safe.
+     */
+    static final int ATLAS_SAMPLER_INITIAL_MAX_LOD = 0;
     private static final int COMMAND_STRIDE = 16;
     private static final long CULL_COMMAND_BYTES = 6L * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long COUNTER_BYTES = 8L * Integer.BYTES;
@@ -186,7 +195,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final long descriptorPool;
     /** [slot][kind][stream 0=axis, 1=general] */
     private final long[][][] sets = new long[FRAME_SLOTS][KIND_COUNT][2];
-    private final long atlasSampler;
+    /**
+     * The block-atlas sampler. Not final: it is recreated whenever the bound atlas's supplied
+     * chain depth changes, because a Vulkan sampler's {@code maxLod} is fixed at creation and
+     * the reach is a property of the image's content, not of this frontend - see
+     * {@link #ensureAtlasSampler(int)}.
+     */
+    private long atlasSampler;
+    /**
+     * The {@code maxLod} the live {@link #atlasSampler} was created with: the atlas mirror's
+     * supplied chain depth (the deepest level the game itself wrote into that image) as of the
+     * last pass that bound an atlas.
+     */
+    private int atlasSamplerMaxLod = ATLAS_SAMPLER_INITIAL_MAX_LOD;
+    /** Bounded count of atlas-sampler rebuild reports, in the shape of the terrain pass's own. */
+    private static int atlasSamplerReports;
     private final long lightmapSampler;
     private final long[][] boundViews = new long[FRAME_SLOTS][2];
 
@@ -271,7 +294,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.pipelineLayout = createPipelineLayout();
         this.descriptorPool = createDescriptorPool();
         allocateSets();
-        this.atlasSampler = createSampler(VK10.VK_FILTER_NEAREST, true);
+        this.atlasSampler = createAtlasSampler(ATLAS_SAMPLER_INITIAL_MAX_LOD);
         this.lightmapSampler = createSampler(VK10.VK_FILTER_LINEAR, false);
         buildPrograms();
         rebuildDrawStage();
@@ -544,10 +567,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public synchronized void recordPass(TerrainPassKind kind, VkCommandBuffer commandBuffer,
                                         long renderPass, int frameSlot, long atlasView, long lightmapView,
-                                        float atlasCellsAcross) {
+                                        float atlasCellsAcross, int atlasMaxLod) {
         if (atlasCellsAcross > 0.0f) {
             this.atlasCellsAcross = atlasCellsAcross;
         }
+        ensureAtlasSampler(atlasMaxLod);
         if (this.frameId != indirectFrame) {
             java.util.Arrays.fill(indirectCursor, 0);
             indirectFrame = this.frameId;
@@ -1580,6 +1604,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private long createSampler(int filter, boolean mipmapped, int mipmapMode) {
+        return createSampler(filter, mipmapMode, mipmapped ? 1000.0f : 0.0f);
+    }
+
+    private long createSampler(int filter, int mipmapMode, float maxLod) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo info = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
@@ -1589,10 +1617,78 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-                    .maxLod(mipmapped ? 1000.0f : 0.0f);
+                    .maxLod(maxLod);
             java.nio.LongBuffer out = stack.mallocLong(1);
             check(VK10.vkCreateSampler(context.device(), info, null, out), "create lane1 sampler");
             return out.get(0);
+        }
+    }
+
+    /**
+     * The {@code maxLod} the atlas sampler is created with for an atlas whose supplied chain
+     * depth is {@code suppliedMaxLevel}: exactly that depth, never one level past it. The
+     * value is the image's own - the atlas mirror's reach, which the mirror raises only for
+     * levels the game itself wrote and clamps to its level count - so a shallow image and a
+     * deep image each get their own reach and this frontend keeps no constant of its own.
+     * A negative report (no depth known) reaches level 0 rather than falling back to an
+     * unbounded sampler: reading only the base level is the safe direction of the supply
+     * invariant, because level 0 is the one level every established atlas holds.
+     */
+    static int atlasSamplerMaxLodFor(int suppliedMaxLevel) {
+        return Math.max(0, suppliedMaxLevel);
+    }
+
+    /** Whether a sampler built with {@code builtMaxLod} still matches the supplied depth. */
+    static boolean atlasSamplerStale(int builtMaxLod, int suppliedMaxLevel) {
+        return builtMaxLod != atlasSamplerMaxLodFor(suppliedMaxLevel);
+    }
+
+    /** The block-atlas sampler at one reach: texel NEAREST, LINEAR mip blend, clamp to edge. */
+    private long createAtlasSampler(int maxLod) {
+        return createSampler(VK10.VK_FILTER_NEAREST, VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR, (float) maxLod);
+    }
+
+    /**
+     * Follows the bound atlas's supplied chain depth: when {@code suppliedMaxLevel} differs
+     * from the reach the live sampler was built with, the sampler is recreated at the new
+     * reach and every slot's image descriptors are invalidated so they are rewritten with
+     * the new handle. Samplers are immutable, so following the image means rebuilding; the
+     * replaced sampler is retired through the queue rather than destroyed in place, because
+     * descriptor sets recorded into still-in-flight frame slots may name it. A failed
+     * creation leaves the old sampler and its recorded reach untouched, so the next pass
+     * retries instead of believing the work is done (the mirror's own discipline in
+     * {@code VulkanGlTexture.setSamplerReach}).
+     * <p>
+     * This is the clamp the grass-seam dots verdict names (GRASS-SEAM-DOTS-DIAGNOSIS section
+     * 6-1, MIRROR-READBACK-LEG-VERDICTS section 1): the mirror image is allocated with the
+     * full mip chain but the game writes only its own levels (0..4 at the default mipmap
+     * setting), and the levels past the game's chain are all-zero on the device. A sampler
+     * reaching them blends real texels with zero at grazing LODs and darkens the surface in
+     * a dotted seam along block borders. The texel filter stays NEAREST - widening the
+     * filter to hide the seam would change the sampling contract and only smear the defect.
+     */
+    private void ensureAtlasSampler(int suppliedMaxLevel) {
+        if (!atlasSamplerStale(this.atlasSamplerMaxLod, suppliedMaxLevel)) {
+            return;
+        }
+        int wanted = atlasSamplerMaxLodFor(suppliedMaxLevel);
+        long created = createAtlasSampler(wanted);
+        long retired = this.atlasSampler;
+        this.atlasSampler = created;
+        this.atlasSamplerMaxLod = wanted;
+        if (retired != 0L) {
+            org.lwjgl.vulkan.VkDevice device = context.device();
+            VulkanRetireQueue.retire(device.address(),
+                    () -> VK10.vkDestroySampler(device, retired, null));
+        }
+        for (long[] views : boundViews) {
+            views[0] = 0L;
+            views[1] = 0L;
+        }
+        if (atlasSamplerReports < 6) {
+            atlasSamplerReports++;
+            System.out.println("[Celtium] CELTIUM_LANE1_ATLAS_SAMPLER maxLod=" + wanted
+                    + " (the lane1 atlas sampler follows the bound image's supplied chain depth)");
         }
     }
 

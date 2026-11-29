@@ -147,6 +147,79 @@ final class PackPipelineFactory implements AutoCloseable {
         }
     }
 
+    /**
+     * The clip/cull gate, the same doctrine as {@link #validateGraphicsRequest}:
+     * a request whose vertex-processing stages (vertex, plus geometry when the
+     * program carries one) declare clip/cull distances the device cannot serve
+     * is refused here, in Java, naming the request and the actual values -
+     * never handed to the driver. Four shapes are rejected:
+     *
+     * <ul>
+     *   <li>the ClipDistance capability is used while the device was created
+     *       without {@code shaderClipDistance} enabled, and the CullDistance
+     *       mirror (a module created against a disabled feature is
+     *       VUID-VkShaderModuleCreateInfo-pCode-08740's shape; pipeline
+     *       creation on it is undefined behaviour, and ANV answered it with a
+     *       SIGSEGV inside vkCreateGraphicsPipelines at the same address in
+     *       two consecutive legs - PACK-CONFIRM3-LEG-VERDICTS-2026-11-29),</li>
+     *   <li>the declared clip size past {@code maxClipDistances},</li>
+     *   <li>the declared cull size past {@code maxCullDistances},</li>
+     *   <li>clip + cull past {@code maxCombinedClipAndCullDistances}
+     *       (VUID-VkGraphicsPipelineCreateInfo-pStages-00710's shape).</li>
+     * </ul>
+     *
+     * The declared size of the pair is the largest declaration among the
+     * vertex-processing stages: the geometry stage redeclares the same
+     * gl_PerVertex interface the vertex stage writes, so the stages state one
+     * interface, not additive ones. The device facts arrive as parameters -
+     * this gate touches no device, so it is unit-testable as it stands.
+     * Failing here rides the executor's existing frame-failure path; the
+     * process does not die.
+     */
+    static void validateClipCullUsage(GraphicsRequest request,
+            boolean clipDistanceEnabled, boolean cullDistanceEnabled,
+            int maxClipDistances, int maxCullDistances, int maxCombinedClipAndCullDistances) {
+        SpirvReflection.ClipCullUsage vertex = SpirvReflection.clipCullUsage(request.vertexWords());
+        SpirvReflection.ClipCullUsage geometry = request.geometryWords() != null
+                ? SpirvReflection.clipCullUsage(request.geometryWords())
+                : null;
+        boolean usesClip = vertex.usesClipDistance() || (geometry != null && geometry.usesClipDistance());
+        boolean usesCull = vertex.usesCullDistance() || (geometry != null && geometry.usesCullDistance());
+        int clip = Math.max(vertex.clipDistances(), geometry == null ? 0 : geometry.clipDistances());
+        int cull = Math.max(vertex.cullDistances(), geometry == null ? 0 : geometry.cullDistances());
+        if (usesClip && !clipDistanceEnabled) {
+            throw new IllegalStateException("pack pipeline request '" + request.cacheKey()
+                    + "' declares the ClipDistance capability (clipDistances=" + clip
+                    + ") but the device was created without shaderClipDistance enabled;"
+                    + " creating the module would hand the driver a capability its device"
+                    + " does not serve (VUID 08740 shape)");
+        }
+        if (usesCull && !cullDistanceEnabled) {
+            throw new IllegalStateException("pack pipeline request '" + request.cacheKey()
+                    + "' declares the CullDistance capability (cullDistances=" + cull
+                    + ") but the device was created without shaderCullDistance enabled;"
+                    + " creating the module would hand the driver a capability its device"
+                    + " does not serve (VUID 08740 shape)");
+        }
+        if (clip > maxClipDistances) {
+            throw new IllegalStateException("pack pipeline request '" + request.cacheKey()
+                    + "' declares clipDistances=" + clip
+                    + " past the device limit maxClipDistances=" + maxClipDistances);
+        }
+        if (cull > maxCullDistances) {
+            throw new IllegalStateException("pack pipeline request '" + request.cacheKey()
+                    + "' declares cullDistances=" + cull
+                    + " past the device limit maxCullDistances=" + maxCullDistances);
+        }
+        if (clip + cull > maxCombinedClipAndCullDistances) {
+            throw new IllegalStateException("pack pipeline request '" + request.cacheKey()
+                    + "' declares clipDistances=" + clip + " + cullDistances=" + cull
+                    + " = " + (clip + cull)
+                    + " past the device limit maxCombinedClipAndCullDistances="
+                    + maxCombinedClipAndCullDistances + " (VUID 00710 shape)");
+        }
+    }
+
     /** Notes the frame subsequent creations belong to (called at every frame entry). */
     void noteFrame(long frameId) {
         this.frameId = frameId;
@@ -203,6 +276,10 @@ final class PackPipelineFactory implements AutoCloseable {
 
     long graphicsPipeline(GraphicsRequest request) {
         validateGraphicsRequest(request);
+        validateClipCullUsage(request,
+                context.shaderClipDistanceEnabled(), context.shaderCullDistanceEnabled(),
+                context.maxClipDistances(), context.maxCullDistances(),
+                context.maxCombinedClipAndCullDistances());
         Long existing = pipelines.get(request.cacheKey());
         if (existing != null) {
             return existing;

@@ -312,15 +312,20 @@ public final class TerrainSectionStore {
             // is the point: the census must describe the geometry the draw will sample,
             // whichever upload form (object or raw) wrote it.
             java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
+            java.util.Map<Long, Integer> shapeAggregation = new java.util.HashMap<>();
             if (axisSegment != null) {
                 for (int i = 0; i < axisCount; i++) {
                     PackedAxisQuad quad = PackedAxisQuad.readFrom(axisSegment,
                             (long) i * PackedAxisQuad.BYTE_SIZE);
                     aggregation.merge(SectionQuadCensus.aggKey(
                             quad.textureIndex(), quad.cellU(), quad.cellV()), 1, Integer::sum);
+                    shapeAggregation.merge(SectionQuadCensus.shapeKey(
+                            quad.textureIndex(), quad.axis(), quad.negativeFacing(),
+                            quad.minY(), quad.extentV()), 1, Integer::sum);
                 }
             }
             SectionQuadCensus.noteSlab(sectionX, sectionY, sectionZ, aggregation, axisCount);
+            SectionQuadCensus.noteSlabShape(sectionX, sectionY, sectionZ, shapeAggregation);
         }
         int mcEntityBase = SectionDesc.NO_AUXILIARY;
         if (auxOffset >= 0L) {
