@@ -827,12 +827,31 @@ public final class VulkanSwapchain {
     /** The native window the surface was built from, so a rebuild only reuses it for the same window. */
     private final long nativeWindowHandle;
 
+    /** Swapchain generations in construction order; a rebuild is always a new object (item 515). */
+    private static final java.util.concurrent.atomic.AtomicLong GENERATIONS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** This object's swapchain generation, for the pack frame correspondence read (Q9-6). */
+    private final long swapGeneration;
+    /** The image index of the most recent present on this swapchain, or -1 before the first. */
+    private volatile int lastPresentedImageIndex = -1;
+
     private VulkanSwapchain(VulkanContext context, long surface, String platform, long nativeWindowHandle) {
         this.nativeWindowHandle = nativeWindowHandle;
+        this.swapGeneration = GENERATIONS.incrementAndGet();
 
         this.context = context;
         this.surface = surface;
         this.platform = platform;
+    }
+
+    /** {@return this swapchain's generation} (construction order across the process). */
+    public long celtium$swapGeneration() {
+        return this.swapGeneration;
+    }
+
+    /** {@return the image index of the most recent present}, or -1 before the first one. */
+    public int celtium$lastPresentedImageIndex() {
+        return this.lastPresentedImageIndex;
     }
 
     /**
@@ -1643,6 +1662,7 @@ public final class VulkanSwapchain {
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
                 int bareResult = vkQueuePresentKHR(this.context.queue(), bare);
+                this.lastPresentedImageIndex = index.get(0);
                 return "present image (no record): presented image " + index.get(0) + " (" + bareResult + ")";
             }
             boolean initVariant = initializationNeeded(this.imageInitialized, this.imageInitializationWanted,
@@ -1699,6 +1719,7 @@ public final class VulkanSwapchain {
             celtium$presentDiagnostics(image, index.get(0), acquire, renderFinished);
             long queueStartedNanos = System.nanoTime();
             int presented = vkQueuePresentKHR(this.context.queue(), present);
+            this.lastPresentedImageIndex = index.get(0);
             presentQueueNanos += System.nanoTime() - queueStartedNanos;
             presentStageCalls++;
             if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -2047,6 +2068,7 @@ public final class VulkanSwapchain {
             }
             long queueStartedNanos = System.nanoTime();
             int presented;
+            this.lastPresentedImageIndex = imageIndex;
             try {
                 presented = this.context.presentEngine().present(borrowed, renderFinished);
             } catch (IllegalStateException stale) {

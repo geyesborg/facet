@@ -3428,7 +3428,8 @@ public final class VulkanContext {
                 long renderPass = pipelineRenderPass(info, i);
                 System.out.println("[Celtium] CELTIUM_PIPELINE_CREATE generation=" + (generation + i)
                         + " site=" + site + " pipeline=0x" + Long.toHexString(handle)
-                        + " " + pipelineIdentity(info, i) + " ms=" + took / 1_000_000L);
+                        + " " + pipelineIdentity(info, i) + " ms=" + took / 1_000_000L
+                        + " cache=0x" + Long.toHexString(pipelineCacheFor(device.address())));
                 if (CrashBreadcrumbs.enabled()) {
                     CrashBreadcrumbs.note3(CrashBreadcrumbs.PIPELINE_CREATE, generation + i, handle, renderPass);
                 }

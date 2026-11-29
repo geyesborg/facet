@@ -185,4 +185,64 @@ class SpirvReflectionTest {
         assertEquals(SpirvReflection.DescriptorKind.STORAGE_BUFFER, info.descriptors().get(1).kind());
         assertEquals(3, info.descriptors().get(1).binding());
     }
+
+    /**
+     * The Location 6 identification read (Q9-4): an input declared uint32 must come
+     * back as unsigned with its width and name, distinct from a signed neighbour and
+     * from a float - the distinction {@link SpirvReflection.InterfaceVariable}'s
+     * floatingPoint flag cannot make.
+     */
+    @Test
+    void inputDetailsKeepIntegerWidthAndSignedness() {
+        int opTypeInt = 21;
+        Asm asm = new Asm();
+        asm.op(OP_CAPABILITY, 1);
+        asm.op(OP_MEMORY_MODEL, 0, 1);
+        // OpEntryPoint: model=0, entry=4, name="main", interface = 5, 9, 10
+        asm.words.add((8 << 16) | OP_ENTRY_POINT);
+        asm.words.add(0);
+        asm.words.add(4);
+        asm.words.add(0x6E69616D);
+        asm.words.add(0);
+        asm.words.add(5);
+        asm.words.add(9);
+        asm.words.add(10);
+        asm.opStr(OP_NAME, 5, "inPos");
+        asm.opStr(OP_NAME, 9, "inData");
+        asm.opStr(OP_NAME, 10, "inIndex");
+        asm.op(OP_DECORATE, 5, 30, 0); // Location 0
+        asm.op(OP_DECORATE, 9, 30, 6); // Location 6
+        asm.op(OP_DECORATE, 10, 30, 7); // Location 7
+        asm.op(OP_TYPE_FLOAT, 20, 32);
+        asm.op(OP_TYPE_VECTOR, 21, 20, 4);
+        asm.op(opTypeInt, 25, 32, 0); // uint32
+        asm.op(opTypeInt, 26, 32, 1); // int32
+        asm.op(OP_TYPE_POINTER, 30, 1, 21);
+        asm.op(OP_TYPE_POINTER, 34, 1, 25);
+        asm.op(OP_TYPE_POINTER, 35, 1, 26);
+        asm.op(OP_VARIABLE, 30, 5, 1);
+        asm.op(OP_VARIABLE, 34, 9, 1);
+        asm.op(OP_VARIABLE, 35, 10, 1);
+
+        List<SpirvReflection.InputDetail> details = SpirvReflection.inputDetails(asm.build());
+
+        assertEquals(3, details.size());
+        SpirvReflection.InputDetail pos = details.get(0);
+        assertEquals(0, pos.location());
+        assertEquals("inPos", pos.name());
+        assertEquals('f', pos.scalarKind());
+        assertEquals(32, pos.bitWidth());
+        assertEquals(4, pos.vectorWidth());
+        SpirvReflection.InputDetail data = details.get(1);
+        assertEquals(6, data.location());
+        assertEquals("inData", data.name());
+        assertEquals('u', data.scalarKind());
+        assertEquals(32, data.bitWidth());
+        assertEquals(0, data.signedness());
+        assertEquals(1, data.vectorWidth());
+        SpirvReflection.InputDetail index = details.get(2);
+        assertEquals(7, index.location());
+        assertEquals('s', index.scalarKind());
+        assertEquals(1, index.signedness());
+    }
 }

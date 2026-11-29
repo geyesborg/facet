@@ -185,6 +185,7 @@ public final class ShaderPackRuntime {
                 executor = new PackFrameExecutor(context, compiledPack, driver,
                         oneShotSubmitter(context), FRAMES_IN_FLIGHT, shadowExtent);
             }
+            executor.notePackIdentity(activePackName);
             executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());
             return true;

@@ -639,9 +639,18 @@ final class PresentSwapchain {
      */
     public boolean celtium$presentFrame() {
         long presentStartedNanos = System.nanoTime();
+        boolean presented = false;
         try {
-            return celtium$presentFrameImpl();
+            presented = celtium$presentFrameImpl();
+            return presented;
         } finally {
+            // The present side of the pack frame correspondence (Q9-6): the frame whose
+            // work was last queued is the frame this present shows.
+            org.soutalab.celtium.vulkan.pack.PackFrameCorrespondence.notePresent(
+                    frame.queuedFrameId,
+                    funnel.swapchain == null ? -1L : funnel.swapchain.celtium$swapGeneration(),
+                    funnel.swapchain == null ? -1 : funnel.swapchain.celtium$lastPresentedImageIndex(),
+                    presented);
             // Swap-point accounting: this call and the boundary flush before it are the renderer's work between the
             // end of updateRenderer and the window swap - outside every FramePassTimings bracket, so a leg's
             // wall-vs-CPU gap cannot attribute them without a dedicated counter.
