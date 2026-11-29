@@ -1659,6 +1659,14 @@ final class DirectGlRuntime {
 
     // -- draw assembly -----------------------------------------------------------------------------------
 
+    private static ByteBuffer bufferOf(ShortBuffer buffer) {
+        return DirectGlResourceStore.bufferOf(buffer);
+    }
+
+    private static ByteBuffer bufferOf(IntBuffer buffer) {
+        return DirectGlResourceStore.bufferOf(buffer);
+    }
+
     private static int typeSize(int glType) {
         return switch (glType) {
             case 0x1400, 0x1401 -> 1; // BYTE, UNSIGNED_BYTE

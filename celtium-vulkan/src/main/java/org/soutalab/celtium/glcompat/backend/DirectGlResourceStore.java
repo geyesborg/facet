@@ -241,7 +241,7 @@ final class DirectGlResourceStore {
         }
     }
 
-    private static ByteBuffer bufferOf(IntBuffer buffer) {
+    static ByteBuffer bufferOf(IntBuffer buffer) {
         if (buffer == null) {
             return null;
         }
@@ -271,7 +271,7 @@ final class DirectGlResourceStore {
         return out;
     }
 
-    private static ByteBuffer bufferOf(ShortBuffer buffer) {
+    static ByteBuffer bufferOf(ShortBuffer buffer) {
         if (buffer == null) {
             return null;
         }
