@@ -26,22 +26,34 @@ class CeltiumConfigTest {
         assertEquals(CeltiumConfig.GraphicsQuality.DEFAULT, config.quality.leavesQuality);
         assertEquals(CeltiumConfig.LeafCullingMode.SOLID, config.quality.leafCullingMode);
         assertTrue(config.quality.enableVignette);
-        assertEquals(0, config.quality.legacyBiomeBlendRadius);
 
         assertEquals(0, config.performance.chunkBuilderThreads);
-        assertTrue(config.performance.alwaysDeferChunkUpdates);
         assertTrue(config.performance.animateOnlyVisibleTextures);
-        assertTrue(config.performance.useEntityCulling);
-        assertTrue(config.performance.useFogOcclusion);
-        assertTrue(config.performance.useBlockFaceCulling);
-        assertTrue(config.performance.useTranslucentFaceSorting);
+        assertTrue(config.performance.paceToRefresh);
         assertFalse(config.performance.useIdleFrameCap);
         assertEquals(30, config.performance.unfocusedFrameLimit);
         assertEquals(30, config.performance.idleFrameLimit);
         assertEquals(300, config.performance.idleDelaySeconds);
 
         assertTrue(config.lighting.enableDynamicLights, "Dynamic Lights defaults to ON in v0.4.0");
-        assertEquals(3, config.advanced.cpuRenderAheadLimit);
+
+        assertEquals(CeltiumConfig.UploadBudget.AUTO, config.advanced.uploadBudget);
+        assertEquals(4, config.advanced.recordsRingSlotMiB);
+
+        assertEquals(CeltiumConfig.PresentMode.VSYNC, config.presentation.presentMode);
+        assertEquals(3, config.presentation.swapchainImages);
+
+        assertTrue(config.terrain.greedyMeshing);
+
+        assertTrue(config.debug.showF3Panel);
+        assertFalse(config.debug.f3FullSummary);
+        assertEquals(20, config.debug.f3SectionRefreshFrames);
+        assertFalse(config.debug.periodicLogs);
+        assertFalse(config.debug.diagnostics);
+        assertFalse(config.debug.passSplit);
+        assertFalse(config.debug.tickPercentiles);
+        assertEquals(16, config.debug.logLinesPerTag);
+        assertFalse(config.debug.validationLayers);
     }
 
     @Test
@@ -53,22 +65,24 @@ class CeltiumConfigTest {
         config.quality.leavesQuality = CeltiumConfig.GraphicsQuality.FANCY;
         config.quality.leafCullingMode = CeltiumConfig.LeafCullingMode.HOLLOW;
         config.quality.enableVignette = false;
-        config.quality.legacyBiomeBlendRadius = 5;
 
         config.performance.chunkBuilderThreads = 4;
-        config.performance.alwaysDeferChunkUpdates = false;
         config.performance.animateOnlyVisibleTextures = false;
-        config.performance.useEntityCulling = false;
-        config.performance.useFogOcclusion = false;
-        config.performance.useBlockFaceCulling = false;
-        config.performance.useTranslucentFaceSorting = false;
+        config.performance.paceToRefresh = false;
         config.performance.useIdleFrameCap = true;
         config.performance.unfocusedFrameLimit = 20;
         config.performance.idleFrameLimit = 10;
         config.performance.idleDelaySeconds = 600;
 
         config.lighting.enableDynamicLights = false;
-        config.advanced.cpuRenderAheadLimit = 6;
+        config.advanced.uploadBudget = CeltiumConfig.UploadBudget.MIB_8;
+        config.advanced.recordsRingSlotMiB = 7;
+        config.presentation.presentMode = CeltiumConfig.PresentMode.LOW_LATENCY;
+        config.presentation.swapchainImages = 2;
+        config.terrain.greedyMeshing = false;
+        config.debug.periodicLogs = true;
+        config.debug.logLinesPerTag = 64;
+        config.debug.validationLayers = true;
 
         config.save();
 
@@ -80,28 +94,39 @@ class CeltiumConfigTest {
         assertFalse(rawJson.contains("chunk_fade_in_duration"), "retired legacy field must not exist");
         assertFalse(rawJson.contains("async_occlusion_mode"), "retired legacy field must not exist");
         assertFalse(rawJson.contains("use_quad_normals_for_shading"), "retired legacy field must not exist");
+        // Fields retired by the video settings redesign (they had no engine consumer):
+        // a saved file must not carry them any more.
+        assertFalse(rawJson.contains("legacy_biome_blend_radius"), "retired field must not exist");
+        assertFalse(rawJson.contains("always_defer_chunk_updates"), "retired field must not exist");
+        assertFalse(rawJson.contains("use_entity_culling"), "retired field must not exist");
+        assertFalse(rawJson.contains("use_fog_occlusion"), "retired field must not exist");
+        assertFalse(rawJson.contains("use_block_face_culling"), "retired field must not exist");
+        assertFalse(rawJson.contains("use_translucent_face_sorting"), "retired field must not exist");
+        assertFalse(rawJson.contains("cpu_render_ahead_limit"), "retired field must not exist");
 
         CeltiumConfig reloaded = CeltiumConfig.load(path);
         assertEquals(CeltiumConfig.GraphicsQuality.FAST, reloaded.quality.weatherQuality);
         assertEquals(CeltiumConfig.GraphicsQuality.FANCY, reloaded.quality.leavesQuality);
         assertEquals(CeltiumConfig.LeafCullingMode.HOLLOW, reloaded.quality.leafCullingMode);
         assertFalse(reloaded.quality.enableVignette);
-        assertEquals(5, reloaded.quality.legacyBiomeBlendRadius);
 
         assertEquals(4, reloaded.performance.chunkBuilderThreads);
-        assertFalse(reloaded.performance.alwaysDeferChunkUpdates);
         assertFalse(reloaded.performance.animateOnlyVisibleTextures);
-        assertFalse(reloaded.performance.useEntityCulling);
-        assertFalse(reloaded.performance.useFogOcclusion);
-        assertFalse(reloaded.performance.useBlockFaceCulling);
-        assertFalse(reloaded.performance.useTranslucentFaceSorting);
+        assertFalse(reloaded.performance.paceToRefresh);
         assertTrue(reloaded.performance.useIdleFrameCap);
         assertEquals(20, reloaded.performance.unfocusedFrameLimit);
         assertEquals(10, reloaded.performance.idleFrameLimit);
         assertEquals(600, reloaded.performance.idleDelaySeconds);
 
         assertFalse(reloaded.lighting.enableDynamicLights);
-        assertEquals(6, reloaded.advanced.cpuRenderAheadLimit);
+        assertEquals(CeltiumConfig.UploadBudget.MIB_8, reloaded.advanced.uploadBudget);
+        assertEquals(7, reloaded.advanced.recordsRingSlotMiB);
+        assertEquals(CeltiumConfig.PresentMode.LOW_LATENCY, reloaded.presentation.presentMode);
+        assertEquals(2, reloaded.presentation.swapchainImages);
+        assertFalse(reloaded.terrain.greedyMeshing);
+        assertTrue(reloaded.debug.periodicLogs);
+        assertEquals(64, reloaded.debug.logLinesPerTag);
+        assertTrue(reloaded.debug.validationLayers);
     }
 
     @Test
@@ -153,16 +178,39 @@ class CeltiumConfigTest {
     void partialJsonKeepsDefaultsAndSanitizesOutOfBoundsValues(@TempDir Path tempDir) throws Exception {
         Path path = tempDir.resolve("partial.json");
         Files.writeString(path,
-                "{\"quality\":{\"leaf_culling_mode\":\"UNKNOWN_TOKEN\",\"legacy_biome_blend_radius\":99},"
-                        + "\"advanced\":{\"cpu_render_ahead_limit\":-5}}",
+                "{\"quality\":{\"leaf_culling_mode\":\"UNKNOWN_TOKEN\"},"
+                        + "\"presentation\":{\"swapchain_images\":99},"
+                        + "\"advanced\":{\"records_ring_slot_mi_b\":0},"
+                        + "\"debug\":{\"log_lines_per_tag\":-3}}",
                 StandardCharsets.UTF_8);
 
         CeltiumConfig loaded = CeltiumConfig.load(path);
 
         assertEquals(CeltiumConfig.LeafCullingMode.SOLID, loaded.quality.leafCullingMode);
-        assertEquals(14, loaded.quality.legacyBiomeBlendRadius);
-        assertEquals(0, loaded.advanced.cpuRenderAheadLimit);
+        assertEquals(4, loaded.presentation.swapchainImages);
+        assertEquals(1, loaded.advanced.recordsRingSlotMiB);
+        assertEquals(0, loaded.debug.logLinesPerTag);
         assertTrue(loaded.lighting.enableDynamicLights);
+    }
+
+    @Test
+    void retiredFieldsInAnOldFileAreReadAndDiscarded(@TempDir Path tempDir) throws Exception {
+        // A config written before the redesign carries fields the schema no longer has.
+        // Loading must succeed and simply not carry them (the schema has no compat layer).
+        Path path = tempDir.resolve("old.json");
+        Files.writeString(path,
+                "{\"quality\":{\"legacy_biome_blend_radius\":7},"
+                        + "\"performance\":{\"use_entity_culling\":false,\"always_defer_chunk_updates\":false},"
+                        + "\"advanced\":{\"cpu_render_ahead_limit\":9}}",
+                StandardCharsets.UTF_8);
+
+        CeltiumConfig loaded = CeltiumConfig.load(path);
+
+        assertTrue(CeltiumConfig.isUsable(loaded));
+        assertEquals(CeltiumConfig.PresentMode.VSYNC, loaded.presentation.presentMode);
+        String rewritten = Files.readString(path, StandardCharsets.UTF_8);
+        assertFalse(rewritten.contains("legacy_biome_blend_radius"));
+        assertFalse(rewritten.contains("cpu_render_ahead_limit"));
     }
 
     @Test

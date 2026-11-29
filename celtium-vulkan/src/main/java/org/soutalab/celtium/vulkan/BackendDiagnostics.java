@@ -1123,7 +1123,7 @@ final class BackendDiagnostics {
                         + " groups=" + funnel.immediateGroups.size() + " viewport=" + funnel.liveViewportWidth
                         + "x" + funnel.liveViewportHeight + " target=0x" + Long.toHexString(target));
             }
-            if (PeriodicLog.ENABLED && funnel.largeWindows % 60 == 0) {
+            if (PeriodicLog.enabled() && funnel.largeWindows % 60 == 0) {
                 System.out.println("[Celtium] CELTIUM_LARGE_WINDOWS windows=" + funnel.largeWindows
                         + " groups=" + funnel.largeWindowGroups + " frame=" + frame.frameId
                         + " presents=" + frame.presentHookCalls);

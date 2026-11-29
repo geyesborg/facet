@@ -7,6 +7,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -28,27 +29,39 @@ public abstract class OptionEntry<T> {
     private final String nameKey;
     private final String tooltipKey;
     private final ConfigTarget target;
-    private final OptionImpact impact;
     private final Set<OptionFlag> flags;
     private final Supplier<T> getter;
     private final Consumer<T> setter;
 
     private T originalValue;
     private T pendingValue;
+    private BooleanSupplier enabledWhen = () -> true;
 
     protected OptionEntry(String nameKey, String tooltipKey, ConfigTarget target,
-                          OptionImpact impact, Set<OptionFlag> flags,
+                          Set<OptionFlag> flags,
                           Supplier<T> getter, Consumer<T> setter) {
         this.nameKey = Objects.requireNonNull(nameKey, "nameKey");
         this.tooltipKey = Objects.requireNonNull(tooltipKey, "tooltipKey");
         this.target = Objects.requireNonNull(target, "target");
-        this.impact = impact;
         this.flags = flags == null || flags.isEmpty()
                 ? Collections.emptySet()
                 : Collections.unmodifiableSet(EnumSet.copyOf(flags));
         this.getter = Objects.requireNonNull(getter, "getter");
         this.setter = Objects.requireNonNull(setter, "setter");
         refreshFromStorage();
+    }
+
+    /**
+     * Gates interaction on live state (e.g. a parent switch): a disabled entry is drawn
+     * greyed and ignores input, but keeps its value. Returns this entry for chaining.
+     */
+    public OptionEntry<T> enabledWhen(BooleanSupplier predicate) {
+        this.enabledWhen = Objects.requireNonNull(predicate, "predicate");
+        return this;
+    }
+
+    public boolean isEnabled() {
+        return this.enabledWhen.getAsBoolean();
     }
 
     public final void refreshFromStorage() {
@@ -70,10 +83,6 @@ public abstract class OptionEntry<T> {
 
     public ConfigTarget getTarget() {
         return this.target;
-    }
-
-    public OptionImpact getImpact() {
-        return this.impact;
     }
 
     public Set<OptionFlag> getFlags() {
@@ -117,10 +126,10 @@ public abstract class OptionEntry<T> {
         private final IntFunction<String> formatter;
 
         public SliderOption(String nameKey, String tooltipKey, ConfigTarget target,
-                            OptionImpact impact, Set<OptionFlag> flags,
+                            Set<OptionFlag> flags,
                             int min, int max, int step, IntFunction<String> formatter,
                             Supplier<Integer> getter, Consumer<Integer> setter) {
-            super(nameKey, tooltipKey, target, impact, flags, getter, setter);
+            super(nameKey, tooltipKey, target, flags, getter, setter);
             if (max < min) {
                 throw new IllegalArgumentException("max (" + max + ") < min (" + min + ")");
             }
@@ -178,9 +187,9 @@ public abstract class OptionEntry<T> {
      */
     public static final class ToggleOption extends OptionEntry<Boolean> {
         public ToggleOption(String nameKey, String tooltipKey, ConfigTarget target,
-                            OptionImpact impact, Set<OptionFlag> flags,
+                            Set<OptionFlag> flags,
                             Supplier<Boolean> getter, Consumer<Boolean> setter) {
-            super(nameKey, tooltipKey, target, impact, flags, getter, setter);
+            super(nameKey, tooltipKey, target, flags, getter, setter);
         }
 
         public void toggle() {
@@ -203,10 +212,10 @@ public abstract class OptionEntry<T> {
         private final Function<T, String> labelProvider;
 
         public CycleOption(String nameKey, String tooltipKey, ConfigTarget target,
-                           OptionImpact impact, Set<OptionFlag> flags,
+                           Set<OptionFlag> flags,
                            List<T> values, Function<T, String> labelProvider,
                            Supplier<T> getter, Consumer<T> setter) {
-            super(nameKey, tooltipKey, target, impact, flags, getter, setter);
+            super(nameKey, tooltipKey, target, flags, getter, setter);
             if (values == null || values.isEmpty()) {
                 throw new IllegalArgumentException("values must not be empty");
             }
@@ -251,23 +260,31 @@ public abstract class OptionEntry<T> {
     }
 
     /**
-     * Top-level tab page in the video settings screen.
+     * One section of the video settings screen, listed in its sidebar. Most sections are
+     * option groups; the shader pack section carries no option entries and is rendered by
+     * the screen itself (pack list, runtime status, link to the pack option editor).
      */
     public static final class OptionPage {
+
+        public enum Kind {
+            OPTIONS,
+            SHADER_PACKS
+        }
+
         private final String id;
         private final String titleKey;
         private final List<OptionGroup> groups;
-        private final String placeholderNoticeKey;
+        private final Kind kind;
 
         public OptionPage(String id, String titleKey, List<OptionGroup> groups) {
-            this(id, titleKey, groups, null);
+            this(id, titleKey, groups, Kind.OPTIONS);
         }
 
-        public OptionPage(String id, String titleKey, List<OptionGroup> groups, String placeholderNoticeKey) {
+        public OptionPage(String id, String titleKey, List<OptionGroup> groups, Kind kind) {
             this.id = Objects.requireNonNull(id, "id");
             this.titleKey = Objects.requireNonNull(titleKey, "titleKey");
             this.groups = List.copyOf(groups);
-            this.placeholderNoticeKey = placeholderNoticeKey;
+            this.kind = Objects.requireNonNull(kind, "kind");
         }
 
         public String getId() {
@@ -282,12 +299,8 @@ public abstract class OptionEntry<T> {
             return this.groups;
         }
 
-        public boolean isPlaceholder() {
-            return this.placeholderNoticeKey != null;
-        }
-
-        public String getPlaceholderNotice() {
-            return this.placeholderNoticeKey == null ? "" : I18n.format(this.placeholderNoticeKey);
+        public Kind getKind() {
+            return this.kind;
         }
     }
 }

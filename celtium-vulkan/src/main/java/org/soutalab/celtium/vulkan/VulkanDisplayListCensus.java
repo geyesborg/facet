@@ -288,7 +288,7 @@ public final class VulkanDisplayListCensus {
 
     /** Records one cancelled replay. */
     public static void cancelled(int list) {
-        if (ENABLED) {
+        if (enabled()) {
             cancelledCensus(list);
         }
     }
@@ -317,12 +317,15 @@ public final class VulkanDisplayListCensus {
     /**
      * Whether the per-replay census runs. It is diagnostic only (nothing draws from it), and it ran on every
      * {@code callList} - synchronized, boxing, two map lookups - which was 2.9% of the client thread on the qmagnet
-     * scene. {@code -Dceltium.debug.displayListCensus=true} or periodic logs turn it on.
+     * scene. {@code -Dceltium.debug.displayListCensus=true} or periodic logs turn it on. Evaluated per call so
+     * the settings screen's periodic-logs switch reaches it like every other periodic line.
      */
-    static final boolean ENABLED = Boolean.getBoolean("celtium.debug.displayListCensus") || PeriodicLog.ENABLED;
+    static boolean enabled() {
+        return Boolean.getBoolean("celtium.debug.displayListCensus") || PeriodicLog.enabled();
+    }
 
     public static void replay(int list) {
-        if (ENABLED) {
+        if (enabled()) {
             replayCensus(list);
         }
     }

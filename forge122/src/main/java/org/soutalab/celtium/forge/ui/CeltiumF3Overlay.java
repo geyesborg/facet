@@ -39,6 +39,50 @@ public final class CeltiumF3Overlay {
     private static final int SECTION_REFRESH_FRAMES =
             Math.max(1, Integer.getInteger("celtium.f3.sectionRefreshFrames", 20).intValue());
 
+    // The video settings screen's overrides, or null when unset: the properties above
+    // stay the launch-time seats, and the settings win while they are pushed (through
+    // EngineSettingsBridge, at config load and on apply).
+    private static volatile Boolean panelEnabledOverride;
+    private static volatile Boolean fullSummaryOverride;
+    private static volatile Integer sectionRefreshFramesOverride;
+
+    public static void setPanelEnabledOverride(Boolean enabled) {
+        panelEnabledOverride = enabled;
+    }
+
+    public static void setFullSummaryOverride(Boolean enabled) {
+        fullSummaryOverride = enabled;
+    }
+
+    public static void setSectionRefreshFramesOverride(Integer frames) {
+        sectionRefreshFramesOverride = frames == null ? null
+                : Integer.valueOf(Math.max(1, frames.intValue()));
+    }
+
+    /** {@return whether the Facet panel is added to the F3 overlay at all}. */
+    public static boolean panelEnabled() {
+        Boolean override = panelEnabledOverride;
+        return override == null || override.booleanValue();
+    }
+
+    private static boolean fullSummary() {
+        // A launch line that named the property keeps the last word over the
+        // settings value pushed at startup.
+        if (System.getProperty("celtium.f3.fullSummary") != null) {
+            return FULL_SUMMARY;
+        }
+        Boolean override = fullSummaryOverride;
+        return override != null ? override.booleanValue() : FULL_SUMMARY;
+    }
+
+    private static int sectionRefreshFrames() {
+        if (System.getProperty("celtium.f3.sectionRefreshFrames") != null) {
+            return SECTION_REFRESH_FRAMES;
+        }
+        Integer override = sectionRefreshFramesOverride;
+        return override != null ? override.intValue() : SECTION_REFRESH_FRAMES;
+    }
+
     private static List<String> cachedSection;
     private static long cachedSectionBuiltAt;
     private static long sectionRebuilds;
@@ -57,7 +101,7 @@ public final class CeltiumF3Overlay {
 
     private static List<String> cachedSection() {
         boolean stale = cachedSection == null
-                || f3Events - cachedSectionBuiltAt >= SECTION_REFRESH_FRAMES;
+                || f3Events - cachedSectionBuiltAt >= sectionRefreshFrames();
         if (stale) {
             cachedSection = new ArrayList<>();
             org.soutalab.celtium.vulkan.CeltiumBackend backend =
@@ -77,7 +121,7 @@ public final class CeltiumF3Overlay {
                 }
                 System.out.println("[Celtium] CELTIUM_F3_SECTION_REBUILD builds=" + sectionRebuilds
                         + " lines=" + cachedSection.size() + " chars=" + chars
-                        + " refreshFrames=" + SECTION_REFRESH_FRAMES);
+                        + " refreshFrames=" + sectionRefreshFrames());
             }
         }
         return cachedSection;
@@ -86,7 +130,7 @@ public final class CeltiumF3Overlay {
     private static void noteF3Event(int event, boolean reducedReturn) {
         if (event != 0) {
             f3Events++;
-            if (org.soutalab.celtium.vulkan.PeriodicLog.ENABLED && f3Events % 120 == 0) {
+            if (org.soutalab.celtium.vulkan.PeriodicLog.enabled() && f3Events % 120 == 0) {
                 System.out.println("[Celtium] CELTIUM_F3_EVENT events=" + f3Events + " reducedDebugReturns="
                         + f3ReducedReturns + " showDebugInfo="
                         + Minecraft.getMinecraft().gameSettings.showDebugInfo + " hideGUI="
@@ -136,6 +180,9 @@ public final class CeltiumF3Overlay {
         if (!Minecraft.getMinecraft().gameSettings.showDebugInfo) {
             return;
         }
+        if (!panelEnabled()) {
+            return;
+        }
 
         List<String> strings = event.getRight();
         strings.add("");
@@ -163,7 +210,7 @@ public final class CeltiumF3Overlay {
         int stringsBefore = strings.size();
 
         if (org.soutalab.celtium.vulkan.CeltiumBackends.current() != null) {
-            if (FULL_SUMMARY) {
+            if (fullSummary()) {
                 strings.addAll(cachedSection());
             } else {
                 addCuratedLines(strings);

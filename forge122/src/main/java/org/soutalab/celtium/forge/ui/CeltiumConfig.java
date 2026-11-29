@@ -35,6 +35,9 @@ public class CeltiumConfig {
     public LightingSettings lighting = new LightingSettings();
     public AdvancedSettings advanced = new AdvancedSettings();
     public ShaderSettings shaders = new ShaderSettings();
+    public PresentationSettings presentation = new PresentationSettings();
+    public TerrainSettings terrain = new TerrainSettings();
+    public DebugSettings debug = new DebugSettings();
 
     private transient boolean readOnly;
     private transient Path configPath;
@@ -54,17 +57,21 @@ public class CeltiumConfig {
         public LeafCullingMode leafCullingMode = LeafCullingMode.SOLID;
 
         public boolean enableVignette = true;
-        public int legacyBiomeBlendRadius = 0;
     }
 
     public static class PerformanceSettings {
+        /**
+         * Worker threads for terrain mesh building: 0 = automatic (cores - 2, at least 2).
+         * Consumed by CeltiumTerrainDriver when it creates its TerrainBuildScheduler.
+         */
         public int chunkBuilderThreads = 0;
-        public boolean alwaysDeferChunkUpdates = true;
         public boolean animateOnlyVisibleTextures = true;
-        public boolean useEntityCulling = true;
-        public boolean useFogOcclusion = true;
-        public boolean useBlockFaceCulling = true;
-        public boolean useTranslucentFaceSorting = true;
+
+        /**
+         * Pace CPU frame submission to the display refresh while presenting FIFO.
+         * Consumed by CeltiumFramePacing through EngineSettingsBridge.
+         */
+        public boolean paceToRefresh = true;
 
         // Idle/unfocused frame cap (default OFF so headless validation/KPI legs are not silently capped).
         public boolean useIdleFrameCap = false;
@@ -82,7 +89,79 @@ public class CeltiumConfig {
     }
 
     public static class AdvancedSettings {
-        public int cpuRenderAheadLimit = 3;
+        /**
+         * Per-frame mesh/texture upload byte budget. AUTO keeps the engine's device-class
+         * defaults; UNLIMITED removes the cap. Consumed by VulkanContext when its upload
+         * budget ledger is created (engine start), through EngineSettingsBridge.
+         */
+        public UploadBudget uploadBudget = UploadBudget.AUTO;
+
+        /**
+         * Size of one Lane 2 records-ring slot region, in MiB (1..8). Consumed by
+         * RecordsRing when a ring is created, through EngineSettingsBridge.
+         */
+        public int recordsRingSlotMiB = 4;
+    }
+
+    public static class PresentationSettings {
+        /**
+         * How finished frames are handed to the display: VSYNC queues them at the refresh
+         * rate (Vulkan FIFO), LOW_LATENCY presents the newest frame without the queue
+         * (Mailbox), UNSYNCED presents immediately and may tear (Immediate). Consumed by
+         * VulkanSwapchain's present-mode request, through EngineSettingsBridge; the vanilla
+         * enableVsync flag is kept as its mapping (on only for VSYNC).
+         */
+        public PresentMode presentMode = PresentMode.VSYNC;
+
+        /**
+         * Preferred number of swapchain images (2..4). Consumed by VulkanSwapchain when
+         * the swapchain is created, through EngineSettingsBridge.
+         */
+        public int swapchainImages = 3;
+    }
+
+    public static class TerrainSettings {
+        /**
+         * Greedy meshing: merge coplanar same-material faces into larger quads while
+         * building terrain. Consumed by CeltiumTerrainDriver's MesherOptions, through
+         * EngineSettingsBridge; the -Dceltium.terrain.greedy=false leg arm still wins.
+         */
+        public boolean greedyMeshing = true;
+    }
+
+    /**
+     * The diagnostics section: switches and dials for the engine's own instruments.
+     * Every field is pushed through EngineSettingsBridge into the seat that reads it;
+     * the matching -D properties and harness keys remain the launch-time seats and win
+     * again when nothing is pushed.
+     */
+    public static class DebugSettings {
+        /** Show Facet's panel in the F3 overlay. Consumed by CeltiumF3Overlay. */
+        public boolean showF3Panel = true;
+
+        /** Show the F3 panel's full counter set instead of the curated lines. CeltiumF3Overlay. */
+        public boolean f3FullSummary = false;
+
+        /** F3 frames a built panel section is shown for before it is rebuilt. CeltiumF3Overlay. */
+        public int f3SectionRefreshFrames = 20;
+
+        /** Repeating periodic diagnostic lines (celtium.debug.periodicLogs). PeriodicLog. */
+        public boolean periodicLogs = false;
+
+        /** Repeating renderer diagnostic lines (celtium.vulkan.diagnostics). VulkanDiagnostics. */
+        public boolean diagnostics = false;
+
+        /** Frame pass-split timing report (harness passSplit). FramePassTimings. */
+        public boolean passSplit = false;
+
+        /** Tick percentile report (harness tickPercentiles). FramePassTimings. */
+        public boolean tickPercentiles = false;
+
+        /** Log lines admitted per [Celtium] tag before the limiter cuts a tag. CeltiumLogLimiter. */
+        public int logLinesPerTag = 16;
+
+        /** Khronos Vulkan validation layer at instance creation (next start). VulkanContext. */
+        public boolean validationLayers = false;
     }
 
     public static class ShaderSettings {
@@ -139,6 +218,55 @@ public class CeltiumConfig {
         }
     }
 
+    /** How finished frames are handed to the display; see {@link PresentationSettings}. */
+    public enum PresentMode {
+        VSYNC("celtium.options.present_mode.vsync"),
+        LOW_LATENCY("celtium.options.present_mode.low_latency"),
+        UNSYNCED("celtium.options.present_mode.unsynced");
+
+        private final String translationKey;
+
+        PresentMode(String translationKey) {
+            this.translationKey = translationKey;
+        }
+
+        public String translationKey() {
+            return this.translationKey;
+        }
+    }
+
+    /** Per-frame upload byte budget presets; see {@link AdvancedSettings}. */
+    public enum UploadBudget {
+        AUTO("celtium.options.upload_budget.auto"),
+        MIB_4("celtium.options.upload_budget.mib_4"),
+        MIB_8("celtium.options.upload_budget.mib_8"),
+        MIB_16("celtium.options.upload_budget.mib_16"),
+        MIB_32("celtium.options.upload_budget.mib_32"),
+        UNLIMITED("celtium.options.upload_budget.unlimited");
+
+        private final String translationKey;
+
+        UploadBudget(String translationKey) {
+            this.translationKey = translationKey;
+        }
+
+        public String translationKey() {
+            return this.translationKey;
+        }
+
+        /** The override in bytes: null for AUTO (engine default), 0 for UNLIMITED. */
+        public Long overrideBytes() {
+            return switch (this) {
+                case AUTO -> null;
+                case MIB_4 -> 4L << 20;
+                case MIB_8 -> 8L << 20;
+                case MIB_16 -> 16L << 20;
+                case MIB_32 -> 32L << 20;
+                case UNLIMITED -> 0L;
+            };
+        }
+    }
+
     private static final Gson GSON = new GsonBuilder()
             .setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
             .setPrettyPrinting()
@@ -160,7 +288,10 @@ public class CeltiumConfig {
                 && config.performance != null
                 && config.lighting != null
                 && config.advanced != null
-                && config.shaders != null;
+                && config.shaders != null
+                && config.presentation != null
+                && config.terrain != null
+                && config.debug != null;
     }
 
     /**
@@ -177,12 +308,20 @@ public class CeltiumConfig {
         if (config.quality.leafCullingMode == null) {
             config.quality.leafCullingMode = LeafCullingMode.SOLID;
         }
-        config.quality.legacyBiomeBlendRadius = clamp(config.quality.legacyBiomeBlendRadius, 0, 14);
         config.performance.chunkBuilderThreads = Math.max(0, config.performance.chunkBuilderThreads);
         config.performance.unfocusedFrameLimit = clamp(config.performance.unfocusedFrameLimit, 10, 260);
         config.performance.idleFrameLimit = clamp(config.performance.idleFrameLimit, 10, 260);
         config.performance.idleDelaySeconds = clamp(config.performance.idleDelaySeconds, 30, 1800);
-        config.advanced.cpuRenderAheadLimit = clamp(config.advanced.cpuRenderAheadLimit, 0, 9);
+        if (config.presentation.presentMode == null) {
+            config.presentation.presentMode = PresentMode.VSYNC;
+        }
+        config.presentation.swapchainImages = clamp(config.presentation.swapchainImages, 2, 4);
+        if (config.advanced.uploadBudget == null) {
+            config.advanced.uploadBudget = UploadBudget.AUTO;
+        }
+        config.advanced.recordsRingSlotMiB = clamp(config.advanced.recordsRingSlotMiB, 1, 8);
+        config.debug.f3SectionRefreshFrames = clamp(config.debug.f3SectionRefreshFrames, 1, 600);
+        config.debug.logLinesPerTag = clamp(config.debug.logLinesPerTag, 0, 1024);
         if (config.shaders.shaderPack == null) {
             config.shaders.shaderPack = "";
         }

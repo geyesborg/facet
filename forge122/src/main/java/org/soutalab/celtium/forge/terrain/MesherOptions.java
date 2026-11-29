@@ -47,4 +47,14 @@ public record MesherOptions(
         return new MesherOptions(PACK_OFF.leafMode(), PACK_OFF.packInUse(),
                 PACK_OFF.requirements(), false);
     }
+
+    /** The pack-OFF options for an explicit leaf mode and greedy switch (the settings seat). */
+    public static MesherOptions packOff(NativeLeafCulling.Mode leafMode, boolean greedyEnabled) {
+        return new MesherOptions(leafMode, false, TerrainVertexRequirements.NONE, greedyEnabled);
+    }
+
+    /** A copy of these options with only the greedy-merging switch changed. */
+    public MesherOptions withGreedyEnabled(boolean greedy) {
+        return new MesherOptions(this.leafMode, this.packInUse, this.requirements, greedy);
+    }
 }

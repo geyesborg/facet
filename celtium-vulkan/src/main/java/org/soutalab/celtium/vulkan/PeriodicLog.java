@@ -11,6 +11,28 @@ package org.soutalab.celtium.vulkan;
 public final class PeriodicLog {
     public static final boolean ENABLED = Boolean.getBoolean("celtium.debug.periodicLogs");
 
+    /**
+     * The video settings screen's override, or null when unset: the property above stays
+     * the launch-time seat, and the setting wins while it is pushed.
+     */
+    private static volatile Boolean enabledOverride;
+
     private PeriodicLog() {
+    }
+
+    public static void setEnabledOverride(Boolean enabled) {
+        enabledOverride = enabled;
+    }
+
+    /** {@return whether the periodic diagnostic lines should be written}. */
+    public static boolean enabled() {
+        // A launch line that named the property keeps the last word: the settings
+        // bridge pushes the config's value (default off) at startup, and that push
+        // must not silently cancel a -D a leg or a support launch set on purpose.
+        if (System.getProperty("celtium.debug.periodicLogs") != null) {
+            return ENABLED;
+        }
+        Boolean override = enabledOverride;
+        return override != null ? override.booleanValue() : ENABLED;
     }
 }

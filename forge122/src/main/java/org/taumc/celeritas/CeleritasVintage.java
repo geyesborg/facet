@@ -22,6 +22,22 @@ public class CeleritasVintage {
     public static String VERSION;
     private static final CeltiumConfig CONFIG = loadConfig();
 
+    // The config's engine-facing values are pushed into their engine seats as soon as the
+    // config exists - before any backend, swapchain, or terrain driver is created - so the
+    // first frame already runs on the player's saved settings. A failure here must never
+    // break mod construction: the seats keep their own defaults until a later push.
+    private static final boolean ENGINE_SETTINGS_PUSHED = pushEngineSettings();
+
+    private static boolean pushEngineSettings() {
+        try {
+            org.soutalab.celtium.forge.ui.EngineSettingsBridge.applyAll(CONFIG);
+            return true;
+        } catch (Throwable failure) {
+            LOGGER.error("Failed to push engine settings from the configuration", failure);
+            return false;
+        }
+    }
+
     @EventHandler
     public void onConstruct(FMLConstructionEvent event) {
         // The startup refusal's second seat: if another jar won the CeleritasLoadingPlugin class name, the

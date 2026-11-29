@@ -368,12 +368,34 @@ public final class FramePassTimings {
      * sections 9/10, 2026-11-23). A player's run fixes its configuration before launch, so the re-take reads the
      * same values every frame and changes nothing there.
      */
+    // The video settings screen's overrides for the two report switches a player-facing
+    // support session asks for, or null when unset. resolveSwitches() re-resolves from
+    // the harness every frame, so the overrides are consulted there rather than written
+    // over the fields: the harness keeps its seats in a leg, and the setting wins in a
+    // player's run while it is pushed.
+    private static volatile Boolean passSplitOverride;
+    private static volatile Boolean tickPercentilesOverride;
+
+    public static void setPassSplitOverride(Boolean enabled) {
+        passSplitOverride = enabled;
+    }
+
+    public static void setTickPercentilesOverride(Boolean enabled) {
+        tickPercentilesOverride = enabled;
+    }
+
     private static void resolveSwitches() {
-        PASS_SPLIT_ENABLED = HarnessConfig.bool("passSplit", false);
+        // While the harness drives the run its switches are the whole story: the
+        // settings overrides only speak in a player's run, where the harness accessors
+        // return the shipping defaults anyway.
+        boolean harnessDriven = HarnessConfig.enabled();
+        Boolean split = harnessDriven ? null : passSplitOverride;
+        PASS_SPLIT_ENABLED = split != null ? split.booleanValue() : HarnessConfig.bool("passSplit", false);
         BRACKETS_ENABLED = HarnessConfig.bool("brackets", false);
         CPU_CLOCK = HarnessConfig.bool("passSplitCpu", false);
         TICK_SPLIT_FRAMES = HarnessConfig.integer("tickSplitFrames", 4000);
-        TICK_PERCENTILES = HarnessConfig.bool("tickPercentiles", false);
+        Boolean percentiles = harnessDriven ? null : tickPercentilesOverride;
+        TICK_PERCENTILES = percentiles != null ? percentiles.booleanValue() : HarnessConfig.bool("tickPercentiles", false);
         PERCENTILE_FRAMES = Math.max(64, HarnessConfig.integer("tickPercentileFrames", 4096));
         COUNT_CALLS = HarnessConfig.bool("passCounts", false);
         MICROS = HarnessConfig.bool("passSplitMicros", false);

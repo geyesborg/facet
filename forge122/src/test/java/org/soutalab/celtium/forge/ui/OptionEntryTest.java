@@ -26,7 +26,7 @@ class OptionEntryTest {
     void sliderSnapsClampsAndSupportsUndoApply() {
         AtomicInteger backing = new AtomicInteger(30);
         SliderOption slider = new SliderOption(
-                "test.slider", "test.tooltip", ConfigTarget.CELTIUM, OptionImpact.LOW,
+                "test.slider", "test.tooltip", ConfigTarget.CELTIUM,
                 EnumSet.of(OptionFlag.REQUIRES_RENDERER_RELOAD),
                 10, 260, 10, v -> v + " FPS",
                 backing::get, backing::set);
@@ -56,7 +56,7 @@ class OptionEntryTest {
     void toggleTracksPendingStateAndApplies() {
         AtomicBoolean backing = new AtomicBoolean(true);
         ToggleOption toggle = new ToggleOption(
-                "test.toggle", "test.tooltip", ConfigTarget.CELTIUM, OptionImpact.MEDIUM,
+                "test.toggle", "test.tooltip", ConfigTarget.CELTIUM,
                 EnumSet.of(OptionFlag.REQUIRES_RENDERER_UPDATE),
                 backing::get, backing::set);
 
@@ -77,11 +77,28 @@ class OptionEntryTest {
     }
 
     @Test
+    void enabledWhenGatesOnLiveState() {
+        AtomicBoolean parent = new AtomicBoolean(false);
+        AtomicBoolean backing = new AtomicBoolean(true);
+        ToggleOption child = new ToggleOption(
+                "test.child", "test.tooltip", ConfigTarget.CELTIUM,
+                EnumSet.noneOf(OptionFlag.class),
+                backing::get, backing::set);
+        child.enabledWhen(parent::get);
+
+        assertFalse(child.isEnabled(), "child is disabled while the parent switch is off");
+        parent.set(true);
+        assertTrue(child.isEnabled(), "child follows the parent switch live");
+        parent.set(false);
+        assertFalse(child.isEnabled());
+    }
+
+    @Test
     void cycleWrapsBothDirectionsAndApplies() {
         AtomicReference<CeltiumConfig.LeafCullingMode> backing =
                 new AtomicReference<>(CeltiumConfig.LeafCullingMode.SOLID);
         CycleOption<CeltiumConfig.LeafCullingMode> cycle = new CycleOption<>(
-                "test.cycle", "test.tooltip", ConfigTarget.CELTIUM, OptionImpact.MEDIUM,
+                "test.cycle", "test.tooltip", ConfigTarget.CELTIUM,
                 EnumSet.of(OptionFlag.REQUIRES_RENDERER_RELOAD),
                 List.of(CeltiumConfig.LeafCullingMode.values()),
                 Enum::name,

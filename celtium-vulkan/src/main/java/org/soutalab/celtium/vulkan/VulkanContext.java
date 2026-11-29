@@ -87,6 +87,29 @@ public final class VulkanContext {
     public static final String SWAPCHAIN_PROPERTY = "celtium.vulkan.swapchainProbe";
     /** Startup constants read once: every use site then pays no lookup. */
     private static final boolean VALIDATION_REQUESTED = HarnessConfig.bool("vulkanValidation", true);
+
+    /**
+     * The video settings screen's validation-layer override, or null when unset: the
+     * harness resolution above stays the seat for legs, and the setting wins while it
+     * is pushed. Read at instance creation, so a change applies on the next start.
+     */
+    private static volatile Boolean validationOverride;
+
+    public static void setValidationOverride(Boolean requested) {
+        validationOverride = requested;
+    }
+
+    /** {@return whether the Khronos validation layer should be enabled at instance creation}. */
+    public static boolean validationRequested() {
+        // A harness run keeps its own resolution: the settings bridge pushes the
+        // config's default (off) at startup, and that push must not strip validation
+        // from an acceptance leg that asked for it through the harness.
+        if (HarnessConfig.enabled()) {
+            return VALIDATION_REQUESTED;
+        }
+        Boolean override = validationOverride;
+        return override != null ? override.booleanValue() : VALIDATION_REQUESTED;
+    }
     private static final boolean SWAPCHAIN_REQUESTED = Boolean.getBoolean(SWAPCHAIN_PROPERTY);
     private static final boolean PRESENT_FROM_COMPOSITE =
             !"false".equalsIgnoreCase(System.getProperty("celtium.vulkan.presentFromComposite", "true"));
@@ -1049,14 +1072,37 @@ public final class VulkanContext {
     }
 
     /**
+     * The video settings screen's upload budget override, in bytes (0 = unlimited), or null
+     * when the setting is on AUTO. Set through {@link #setUploadBudgetOverrideBytes(Long)};
+     * read when an upload budget ledger is created, so a change applies when the engine
+     * next creates its context.
+     */
+    private static volatile Long uploadBudgetOverrideBytes;
+
+    public static void setUploadBudgetOverrideBytes(Long bytes) {
+        uploadBudgetOverrideBytes = bytes;
+    }
+
+    public static Long uploadBudgetOverrideBytes() {
+        return uploadBudgetOverrideBytes;
+    }
+
+    /**
      * {@return the frame upload byte budget for a device type}: the design's defaults (integrated
-     * 4 MiB, anything else 16 MiB), unless {@code -Dceltium.vulkan.uploadBudgetMiB} overrides them
-     * (0 = unlimited, the A/B escape).
+     * 4 MiB, anything else 16 MiB), unless {@code -Dceltium.vulkan.uploadBudgetMiB} or the
+     * settings screen's override overrides them (0 = unlimited, the A/B escape).
+     * The property is consulted first while it is named; the setting speaks otherwise.
      */
     private static long celtium$uploadBudgetBytes(int deviceType) {
+        // The property is the A/B escape a leg launches with: while it is named, it
+        // keeps the last word over the settings value pushed at startup.
         Long overrideMiB = Long.getLong("celtium.vulkan.uploadBudgetMiB");
         if (overrideMiB != null) {
             return overrideMiB.longValue() <= 0L ? 0L : overrideMiB.longValue() << 20;
+        }
+        Long settingsOverride = uploadBudgetOverrideBytes;
+        if (settingsOverride != null) {
+            return settingsOverride.longValue();
         }
         return deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
                 ? UploadBudgetLedger.DEFAULT_INTEGRATED_BUDGET_BYTES
@@ -3815,7 +3861,7 @@ public final class VulkanContext {
     }
 
     private void createInstance(String applicationName) {
-        boolean validation = VALIDATION_REQUESTED;
+        boolean validation = validationRequested();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkApplicationInfo application = VkApplicationInfo.calloc(stack).sType$Default()
                     .pApplicationName(stack.UTF8(applicationName))
