@@ -1,6 +1,5 @@
 package org.soutalab.celtium.glcompat.backend;
 
-import java.util.function.Predicate;
 
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
@@ -81,15 +80,6 @@ public final class DirectGlExecutor {
     }
 
     /** Client-side texture staging buffers cached between uploads (supplier field, kept). */
-
-    /** Preferred tear-free vsync mode, latched by {@link #setVSyncPreference}. */
-    private VSyncMode preferredTearFreeMode;
-    private boolean vsyncHonored = true;
-    private long displayGeneration;
-
-    protected final void bumpDisplayGeneration() { displayGeneration++; }
-    private VSyncMode effectiveVSyncMode = VSyncMode.ON;
-    private final GateRecorder gateRecorder = new GateRecorder();
 
     /** Persistent-buffer writes are tracked by the sink's own upload path; nothing to do here. */
     public void onPersistentBufferWrite(int glId, long offset, long size) {
@@ -1303,8 +1293,6 @@ public final class DirectGlExecutor {
 
     public void getDouble(int pname, DoubleBuffer params) { if (params.remaining() > 0) params.put(params.position(), getDouble(pname)); }
 
-    public final VSyncMode getEffectiveVSyncMode() { return effectiveVSyncMode; }
-
     public long getInteger64Indexed(int pname, int index) { return getIntegerIndexed(pname, index); }
 
     public String getObjectLabel(int identifier, int name) { return ""; }
@@ -1378,10 +1366,6 @@ public final class DirectGlExecutor {
 
     public void popDebugGroup() {}
 
-    public final VSyncMode preferredTearFreeMode() {
-            return resolveTearFreeMode(preferredTearFreeMode, this::supportsVSyncMode);
-        }
-
     public void programBinary(int program, int binaryFormat, ByteBuffer binary) {
         this.runtime.programStore.programBinary(program, binaryFormat, binary);
     }
@@ -1396,26 +1380,7 @@ public final class DirectGlExecutor {
 
     public void queryCounter(int id, int target) { throw new UnsupportedOperationException("timer queries unsupported"); }
 
-    public final void recordGate(long durationNanos, long endNanos) {
-            gateRecorder.recordGate(durationNanos, endNanos);
-        }
-
     public void sampleCoverage(float value, boolean invert) {}
-
-    public final void setVSyncEnabled(boolean enabled) {
-            setVSyncMode(enabled ? preferredTearFreeMode() : VSyncMode.OFF);
-        }
-
-    public final void setVSyncMode(VSyncMode preferred) {
-            setVSyncPreference(preferred);
-            final VSyncMode mode = applyVSyncMode(preferred);
-            vsyncHonored = applyHonored();
-            publishVSyncMode(mode);
-        }
-
-    public final void setVSyncPreference(VSyncMode preferred) {
-            if (preferred.tearFree()) preferredTearFreeMode = preferred;
-        }
 
     public int setupDebugOutput(DebugMessageHandler handler) { return 0; }
 
@@ -1424,8 +1389,6 @@ public final class DirectGlExecutor {
     public boolean supportsDebugOutput() { return false; }
 
     public boolean supportsProgramBinary() { return false; }
-
-    public boolean supportsVSyncMode(VSyncMode mode) { return mode != VSyncMode.MAILBOX; }
 
     public void texImage1D(int target, int level, int internalFormat, int width, int border, int format, int type, ByteBuffer pixels) {
         this.runtime.resourceStore.texImage1D(target, level, internalFormat, width, border, format, type, pixels);
@@ -1495,59 +1458,18 @@ public final class DirectGlExecutor {
         this.runtime.programStore.validateProgram(program);
     }
 
-    public void waitSync(long sync, int flags, long timeout) { throw new UnsupportedOperationException("sync objects unsupported"); }
+    public void waitSync(long sync, int flags, long timeout) {
+        this.runtime.stateTracker.waitSync(sync, flags, timeout);
+    }
 
     // -- Window/display seats -------------------------------------------------
     // The supplier class delegated these to LWJGL2's Display. celtium's window is
     // its own SDL3 GL-less window owned by the frame layer; the converter never
     // pumps it, so these are inert answers at this seat.
 
-    public void pumpDisplayMessages() {
-    }
-
-    public long refreshPeriodNanos() {
-        return 0L;
-    }
-
-    public void updateDisplayFromWorkerThread(boolean processMessages) {
-    }
-
-    public boolean wantsDisplayUpdateGateTiming() {
-        return false;
-    }
-
     // -- Nested helpers carried from the supplier class (native conversion) --
 
-        static final class GateRecorder {
-    
-            private long gateDurationNanos;
-            private long gateEndNanos;
-            private long gpuWaitNanos;
-    
-            synchronized void recordGate(long durationNanos, long endNanos) {
-                if (gateEndNanos != 0L && gateDurationNanos >= durationNanos) return;
-                gateDurationNanos = durationNanos;
-                gateEndNanos = endNanos;
-            }
-    
-            synchronized void recordGpuWait(long nanos) {
-                gpuWaitNanos += nanos;
-            }
-    
-            synchronized void readGateSample(GateSample out) {
-                final long end = gateEndNanos;
-                out.durationNanos = end == 0L ? 0L : gateDurationNanos;
-                out.endNanos = end;
-                out.gpuWaitNanos = gpuWaitNanos;
-                gpuWaitNanos = 0L;
-                gateEndNanos = 0L;
-            }
-        }
-
-
     // -- Overloads and staging helpers carried from the supplier class --
-
-
 
        public void drawBuffers(int[] bufs) { drawBuffers(IntBuffer.wrap(bufs)); }
 
@@ -1568,31 +1490,6 @@ public final class DirectGlExecutor {
     }
 
     // -- Vsync and gate helpers carried from the supplier class --
-
-       static VSyncMode resolveTearFreeMode(VSyncMode preferred, Predicate<VSyncMode> supported) {
-            if (preferred != null && preferred.tearFree() && supported.test(preferred)) return preferred;
-            return VSyncMode.ON;
-        }
-
-       protected VSyncMode applyVSyncMode(VSyncMode preferred) {
-            // celtium's window/frame layer owns the swap interval; the executor only
-            // records the requested mode (the sink reads it at present time).
-            return preferred.tearFree() ? VSyncMode.ON : VSyncMode.OFF;
-        }
-
-       protected boolean applyHonored() { return true; }
-
-       protected final void publishVSyncMode(VSyncMode mode) {
-            effectiveVSyncMode = mode;
-            bumpDisplayGeneration();
-        }
-
-       public static final class GateSample {
-            public long durationNanos;
-            public long endNanos;
-            public long gpuWaitNanos;
-        }
-
 
     // -- Array/buffer convenience overloads (LWJGL3 call shapes the front uses) --
 
