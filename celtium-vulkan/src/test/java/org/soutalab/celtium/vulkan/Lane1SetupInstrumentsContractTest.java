@@ -132,6 +132,26 @@ class Lane1SetupInstrumentsContractTest {
     }
 
     @Test
+    void r124BuildStallReadoutsAreWiredInTheDriver() throws IOException {
+        // R-124's five permanent instruments, pinned at their seats: the drain counts
+        // the builds it used to drop silently (split by completion shape), the setup
+        // window splits dirty supply by source beside the pre-existing markAreaAdded,
+        // and the census line carries the call count, the awaiting-light population
+        // and both oldest ages.
+        String driver = read(DRIVER);
+        for (String key : new String[]{"dirtyAddedByDiff=", "dirtyAddedBySweep=",
+                "buildFailures=", "buildFailuresExceptional=", "buildFailuresCancelled=",
+                "awaitingLight=", "terrainSetupCalls=", "oldestDirtyAgeFrames=",
+                "oldestPendingAgeMs="}) {
+            assertTrue(driver.contains(key), "the driver carries the readout " + key);
+        }
+        assertTrue(driver.contains("noteBuildFailure(false)"),
+                "cancelled builds are counted at the drain");
+        assertTrue(driver.contains("noteBuildFailure(true)"),
+                "exception-completed builds are counted at the drain");
+    }
+
+    @Test
     void setupStatsLineCarriesTheSlabSegment() throws IOException {
         String driver = read(DRIVER);
         assertTrue(driver.contains("celtium$lane1SlabSummary()"),
