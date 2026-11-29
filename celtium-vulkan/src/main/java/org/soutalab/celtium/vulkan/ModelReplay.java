@@ -915,6 +915,9 @@ final class ModelReplay {
             b.pendingModelProjection = group.projection;
             b.pendingModelFog = group.fog;
             b.pendingModelViewportHash = group.viewportHash();
+            b.pendingModelViewportValues = group.viewportValues;
+            b.pendingModelScissorBox = group.scissorBox;
+            b.pendingModelScissorEnabled = group.scissorEnabled;
         }
         java.util.Arrays.fill(b.immediateBindCache, -1L);
         VulkanPushCache.SHARED.invalidate();

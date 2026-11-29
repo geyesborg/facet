@@ -20020,6 +20020,17 @@ this.frame.frameBufferOpen = false;
 
     long pendingModelViewportHash = Long.MIN_VALUE;
 
+    /**
+     * The viewport and scissor the pending run is drawn under, captured from its first group when the run
+     * was installed (merging only absorbs runs whose viewport hash matches, so the first group's rectangle
+     * is the merged run's). Held as values, not as the group: groups are pooled and recycled, the flush is not.
+     */
+    int[] pendingModelViewportValues;
+
+    int[] pendingModelScissorBox;
+
+    boolean pendingModelScissorEnabled;
+
     boolean pendingModelActive;
 
     /** Model runs drawn and how many of those absorbed a following run; the ratio is the merge rate. */
@@ -20041,7 +20052,31 @@ this.frame.frameBufferOpen = false;
         this.pendingModelRun = null;
         if (run == null || run.count <= 0 || this.modelInstances == null
                 || this.context.celtium$bindlessBindingOrNull() == null) {
+            if (run != null && run.count > 0) {
+                // A run the queue already accounted as drawn (celtium$drawModelRun counts the group before
+                // the deferred flush) vanished at the draw itself. Counted here, at the seat, under the same
+                // counter as the queue-time drop, so opened/drawn/dropped runs reconcile in the summary and a
+                // run can never again disappear with every counter reading clean.
+                this.modelRunDropped++;
+            }
             return;
+        }
+        // The run's own command state, re-issued at the draw. celtium$drawModelRun set the viewport, the
+        // scissor and the zero depth bias when the run was queued, but the draw is deferred for merging, and
+        // a batch segment flushed in between re-issues its donor's viewport, scissor and depth bias
+        // (BatchDrawSink.bindState) - while VulkanModelInstances.draw issues none of them. Without this the
+        // run rasterizes under whatever the segment left behind: the BH-09 shape (state read at the wrong
+        // time) one stage later, in the presentation of the run rather than in its recording.
+        if (this.pendingModelViewportValues != null) {
+            int[] rect = celtium$viewportScissorRect(this.pendingModelViewportValues,
+                    this.pendingModelScissorBox, this.pendingModelScissorEnabled,
+                    this.passAreaWidth, this.passAreaHeight);
+            celtium$issueViewportScissor(rect);
+        }
+        if (this.passBiasC != 0.0F || this.passBiasS != 0.0F) {
+            vkCmdSetDepthBias(this.frame.commandBuffer, 0.0F, 0.0F, 0.0F);
+            this.passBiasC = 0.0F;
+            this.passBiasS = 0.0F;
         }
         this.modelRunsDrawn++;
         this.modelInstances.draw(this.frame.commandBuffer, run, this.pendingModelTextureSet,
@@ -22012,37 +22047,72 @@ this.frame.frameBufferOpen = false;
      * the same wrong band back so the whole blur loop looked like it worked. The sibling scissor block below had
      * already been corrected to the unflipped form ("No y flip ... the flipped conversion clipped the wrong band"),
      * which left it intersecting an unflipped box with a flipped rectangle.
+     * <p>
+     * The rectangle a draw is issued under: the GL viewport clipped to the drawable, and that rectangle
+     * intersected with the captured clip when one applies. Returned as
+     * {@code {vpX, vpY, vpW, vpH, scX, scY, scW, scH}}; an empty intersection is a zero extent, which is
+     * legal and rasterizes nothing.
+     * <p>
+     * Pure and static, so the arithmetic is asserted without a device: this is the one computation that
+     * decides whether a correctly recorded draw lands on the image at all, and it is shared by the group
+     * path ({@link #celtium$setGroupViewport}) and the deferred model-run flush
+     * ({@link #celtium$flushPendingModelRun}), which must arrive at the same rectangle for the same inputs.
+     * <p>
+     * Clipped to the drawable: GL clips a viewport wider or taller than the drawable at rasterization, and the GUI
+     * stage really does ask for 1281 columns on a 1280 target. The intersection is what Vulkan is given. The
+     * drawable is the pass' render area, which for a routed terrain pass (item 332) is the pair's own extent - the
+     * shadow pass' GL viewport is 2048 wide, and clipping it to the window would draw a quarter of the shadow map.
+     * <p>
+     * The clip is not y-flipped. The game measures the clip box from the bottom (GL's own convention, and
+     * VintageDrawContext.enableScissor does the same), and the shared image the scissor applies to is in GL
+     * texture order - row 0 is the picture's bottom (VulkanSwapchain blits it read back to front to leave the
+     * swapchain upright). So the box's rows in that image are y..y+h unchanged. The flipped conversion
+     * (targetHeight - (y+h)) clipped the wrong band: measured with blend-state's probe, a GL box (0,276,639,84)
+     * was applied as 0,360 and the quad vanished, while its image rows are 276..359.
      */
-    void celtium$setGroupViewport(MemoryStack stack, ImmediateGroup group, int areaWidth, int areaHeight) {
-        int[] viewport = group.viewportValues;
-        if (viewport == null || viewport.length < 4) {
-            return;
-        }
-        // Clipped to the drawable: GL clips a viewport wider or taller than the drawable at rasterization, and the GUI
-        // stage really does ask for 1281 columns on a 1280 target. The intersection is what Vulkan is given. The
-        // drawable is the pass' render area, which for a routed terrain pass (item 332) is the pair's own extent - the
-        // shadow pass' GL viewport is 2048 wide, and clipping it to the window would draw a quarter of the shadow map.
+    static int[] celtium$viewportScissorRect(int[] viewport, int[] clip, boolean clipEnabled,
+            int areaWidth, int areaHeight) {
         int x0 = Math.max(0, viewport[0]);
         int yBottom0 = Math.max(0, viewport[1]);
         int x1 = Math.min(areaWidth, viewport[0] + viewport[2]);
         int yBottom1 = Math.min(areaHeight, viewport[1] + viewport[3]);
-        // BH-13: the viewport is dynamic command state, so it is set for *every* group - and this is exactly where
-        // the old code went wrong twice. It returned early when the group's rectangle was the full target, on the
-        // assumption that "the pass already set exactly this rectangle": true at the pass's first group, false after
-        // any narrower group has run, which left the narrow rectangle in place for everything that followed. It also
-        // returned without setting anything when the rectangle was entirely off the drawable, so that group inherited
-        // whichever rectangle the previous one had set instead of drawing nothing. The rules Vulkan actually needs:
-        // a full rectangle is re-issued (it is one command), and an empty intersection becomes a zero-extent viewport,
-        // which is legal and rasterizes nothing.
         boolean empty = x1 <= x0 || yBottom1 <= yBottom0;
         int width = empty ? 0 : x1 - x0;
         int height = empty ? 0 : yBottom1 - yBottom0;
         int y = empty ? 0 : yBottom0;
-        if (empty) {
-            // Nothing of the rectangle is on the drawable; GL would draw nothing either. Counted so an entirely
-            // off-target viewport is visible rather than silently empty.
-            this.immediateOffTargetViewports++;
+        int scissorX = x0;
+        int scissorY = y;
+        int scissorWidth = width;
+        int scissorHeight = height;
+        if (clip != null && clipEnabled) {
+            int clipX0 = clip[0];
+            int clipY0 = clip[1];
+            int clipX1 = clipX0 + clip[2];
+            int clipY1 = clipY0 + clip[3];
+            int intersectX0 = Math.max(scissorX, clipX0);
+            int intersectY0 = Math.max(scissorY, clipY0);
+            int intersectX1 = Math.min(scissorX + scissorWidth, clipX1);
+            int intersectY1 = Math.min(scissorY + scissorHeight, clipY1);
+            scissorX = intersectX0;
+            scissorY = intersectY0;
+            scissorWidth = Math.max(0, intersectX1 - intersectX0);
+            scissorHeight = Math.max(0, intersectY1 - intersectY0);
         }
+        return new int[] {x0, y, width, height, scissorX, scissorY, scissorWidth, scissorHeight};
+    }
+
+    /**
+     * Issues the viewport and scissor of a {@link #celtium$viewportScissorRect} result, each only when it
+     * differs from what the pass trackers say is set (the OPT-10 dedup: identical state is a no-op command
+     * and is skipped, which is not the BH-13 early-return bug - that bug kept a <em>different</em> rectangle;
+     * this skips only a <em>same</em> one). Marks the pass rectangle as narrowed, so the window tail restores
+     * the target's own rectangle after the flush.
+     */
+    void celtium$issueViewportScissor(int[] rect) {
+        int x0 = rect[0];
+        int y = rect[1];
+        int width = rect[2];
+        int height = rect[3];
         if (x0 != this.passVpX || y != this.passVpY || width != this.passVpW || height != this.passVpH) {
             org.lwjgl.vulkan.VkViewport.Buffer vkViewport = this.groupViewportScratch;
             if (vkViewport == null) {
@@ -22059,77 +22129,12 @@ this.frame.frameBufferOpen = false;
             this.passVpH = height;
             this.immediateStatistics.noteGroupViewportSets();
         } else {
-            // Identical to what is set: the command would be a no-op, so it is not recorded. This is the OPT-10
-            // dedup, not the BH-13 early-return bug - that bug kept a *different* rectangle; this skips only a
-            // *same* one.
             this.immediateStatistics.noteStateSkipsViewport();
         }
-        // BH-09: the game's own clip rectangle. Celeritas' UI calls GL11.glScissor directly (VintageDrawContext),
-        // which the stub now records instead of dropping, and this is the one place a group's rectangle becomes the
-        // Vulkan scissor - so the clip is applied here as the intersection of the target rectangle and the game's box,
-        // with GL's bottom-left origin flipped to Vulkan's top-left. An empty intersection becomes a zero extent,
-        // which is what clips everything. The scissor is command state, not pipeline state: it belongs in this
-        // rectangle and deliberately not in the group key.
-        int scissorX = x0;
-        int scissorY = y;
-        int scissorWidth = width;
-        int scissorHeight = height;
-        // Kept for the bounded CELTIUM_GROUP_SCISSOR line below: the intersection overwrites the four variables, and a
-        // reader has to see the group's own rectangle beside the box it was intersected with.
-        int scissorX0 = scissorX;
-        int scissorY0 = scissorY;
-        int scissorWidth0 = scissorWidth;
-        int scissorHeight0 = scissorHeight;
-        // The group's own captured clip, not the live record: reading it live applied whatever rectangle the game
-        // had set last to every batch in the group, so a group spanning a scissor change was clipped by the wrong box
-        // (OPT-10's "state must reach the group", the same rule the fog and the light params follow).
-        int[] clip = group.scissorBox;
-        boolean clipEnabled = group.scissorEnabled;
-        if (!GROUP_SCISSOR) {
-            // The measurement control: the pre-fix shape read the live record here, so a group that spanned a
-            // rectangle change was clipped by whatever the game had set by the time the group was flushed.
-            clip = this.rasterState.scissorBox();
-            clipEnabled = clip != null && this.rasterState.scissorTest();
-        }
-        if (clip != null && clipEnabled) {
-            // The group carried a clip of its own: counted separately from the intersection below, so a run says
-            // whether the rectangle reached the group at all before it says how the intersection came out.
-            this.immediateStatistics.noteScissorCapturedGroups();
-            int clipX0 = clip[0];
-            // No y flip. The game measures the clip box from the bottom (GL's own convention, and
-            // VintageDrawContext.enableScissor does the same), and the shared image the scissor applies to is in GL
-            // texture order - row 0 is the picture's bottom (VulkanSwapchain blits it read back to front to leave the
-            // swapchain upright). So the box's rows in that image are y..y+h unchanged. The flipped conversion
-            // (targetHeight - (y+h)) clipped the wrong band: measured with blend-state's probe, a GL box (0,276,639,84)
-            // was applied as 0,360 and the quad vanished, while its image rows are 276..359.
-            int clipY0 = clip[1];
-            int clipX1 = clipX0 + clip[2];
-            int clipY1 = clipY0 + clip[3];
-            int intersectX0 = Math.max(scissorX, clipX0);
-            int intersectY0 = Math.max(scissorY, clipY0);
-            int intersectX1 = Math.min(scissorX + scissorWidth, clipX1);
-            int intersectY1 = Math.min(scissorY + scissorHeight, clipY1);
-            scissorX = intersectX0;
-            scissorY = intersectY0;
-            scissorWidth = Math.max(0, intersectX1 - intersectX0);
-            scissorHeight = Math.max(0, intersectY1 - intersectY0);
-            this.immediateScissoredGroups++;
-            if (this.immediateScissoredGroups <= 4) {
-                // The four numbers on both sides of the conversion, because the first version of the controlled clip
-                // probe produced groups whose clip was applied and whose quads were invisible: the box, the group's
-                // rectangle and the intersection have to be readable together to tell a wrong conversion from a wrong
-                // rectangle. Bounded to four lines like CELTIUM_GROUP_VIEWPORT next door.
-                System.out.println("[Celtium] CELTIUM_GROUP_SCISSOR glBox=" + clip[0] + "," + clip[1] + " "
-                        + clip[2] + "x" + clip[3] + " groupRect=" + scissorX0 + "," + scissorY0 + " "
-                        + scissorWidth0 + "x" + scissorHeight0 + " applied=" + scissorX + "," + scissorY + " "
-                        + scissorWidth + "x" + scissorHeight + " target=" + this.targetWidth + "x"
-                        + this.targetHeight
-                        // Which group carried it: the first version of this line named the rectangles and not the
-                        // batches, so "the clip is right and the quad is gone" could not be told from "the clip is
-                        // right and the batch it clipped was a different one".
-                        + " fmt=" + group.formatId + " batches=" + group.batches + " texture=" + group.texture);
-            }
-        }
+        int scissorX = rect[4];
+        int scissorY = rect[5];
+        int scissorWidth = rect[6];
+        int scissorHeight = rect[7];
         if (scissorX != this.passScX || scissorY != this.passScY
                 || scissorWidth != this.passScW || scissorHeight != this.passScH) {
             org.lwjgl.vulkan.VkRect2D.Buffer scissor = this.groupScissorScratch;
@@ -22148,6 +22153,73 @@ this.frame.frameBufferOpen = false;
             this.immediateStatistics.noteStateSkipsScissor();
         }
         this.groupViewportNarrowed = true;
+    }
+
+    void celtium$setGroupViewport(MemoryStack stack, ImmediateGroup group, int areaWidth, int areaHeight) {
+        int[] viewport = group.viewportValues;
+        if (viewport == null || viewport.length < 4) {
+            return;
+        }
+        // BH-13: the viewport is dynamic command state, so it is set for *every* group - and this is exactly where
+        // the old code went wrong twice. It returned early when the group's rectangle was the full target, on the
+        // assumption that "the pass already set exactly this rectangle": true at the pass's first group, false after
+        // any narrower group has run, which left the narrow rectangle in place for everything that followed. It also
+        // returned without setting anything when the rectangle was entirely off the drawable, so that group inherited
+        // whichever rectangle the previous one had set instead of drawing nothing. The rules Vulkan actually needs:
+        // a full rectangle is re-issued (it is one command), and an empty intersection becomes a zero-extent viewport,
+        // which is legal and rasterizes nothing.
+        int[] clip = group.scissorBox;
+        boolean clipEnabled = group.scissorEnabled;
+        if (!GROUP_SCISSOR) {
+            // The measurement control: the pre-fix shape read the live record here, so a group that spanned a
+            // rectangle change was clipped by whatever the game had set by the time the group was flushed.
+            clip = this.rasterState.scissorBox();
+            clipEnabled = clip != null && this.rasterState.scissorTest();
+        }
+        int[] rect = celtium$viewportScissorRect(viewport, clip, clipEnabled, areaWidth, areaHeight);
+        int x0 = rect[0];
+        int y = rect[1];
+        int width = rect[2];
+        int height = rect[3];
+        int scissorX = rect[4];
+        int scissorY = rect[5];
+        int scissorWidth = rect[6];
+        int scissorHeight = rect[7];
+        boolean empty = width <= 0 || height <= 0;
+        if (empty) {
+            // Nothing of the rectangle is on the drawable; GL would draw nothing either. Counted so an entirely
+            // off-target viewport is visible rather than silently empty.
+            this.immediateOffTargetViewports++;
+        }
+        // BH-09: the game's own clip rectangle. Celeritas' UI calls GL11.glScissor directly (VintageDrawContext),
+        // which the stub now records instead of dropping, and this is the one place a group's rectangle becomes the
+        // Vulkan scissor - so the clip is applied here as the intersection of the target rectangle and the game's box.
+        // An empty intersection becomes a zero extent, which is what clips everything. The scissor is command state,
+        // not pipeline state: it belongs in this rectangle and deliberately not in the group key. The intersection
+        // itself is celtium$viewportScissorRect's, shared with the deferred model-run flush so both draw paths
+        // arrive at the same rectangle for the same group state.
+        if (clip != null && clipEnabled) {
+            // The group carried a clip of its own: counted separately from the intersection, so a run says
+            // whether the rectangle reached the group at all before it says how the intersection came out.
+            this.immediateStatistics.noteScissorCapturedGroups();
+            this.immediateScissoredGroups++;
+            if (this.immediateScissoredGroups <= 4) {
+                // The four numbers on both sides of the conversion, because the first version of the controlled clip
+                // probe produced groups whose clip was applied and whose quads were invisible: the box, the group's
+                // rectangle and the intersection have to be readable together to tell a wrong conversion from a wrong
+                // rectangle. Bounded to four lines like CELTIUM_GROUP_VIEWPORT next door.
+                System.out.println("[Celtium] CELTIUM_GROUP_SCISSOR glBox=" + clip[0] + "," + clip[1] + " "
+                        + clip[2] + "x" + clip[3] + " groupRect=" + x0 + "," + y + " "
+                        + width + "x" + height + " applied=" + scissorX + "," + scissorY + " "
+                        + scissorWidth + "x" + scissorHeight + " target=" + this.targetWidth + "x"
+                        + this.targetHeight
+                        // Which group carried it: the first version of this line named the rectangles and not the
+                        // batches, so "the clip is right and the quad is gone" could not be told from "the clip is
+                        // right and the batch it clipped was a different one".
+                        + " fmt=" + group.formatId + " batches=" + group.batches + " texture=" + group.texture);
+            }
+        }
+        celtium$issueViewportScissor(rect);
         this.immediateNarrowViewports++;
         // The bounded four lines the first three narrow groups get never reach the group that matters on the main menu:
         // its panorama renders into a 256x256 window and the composite quad that stretches that texture over the frame
