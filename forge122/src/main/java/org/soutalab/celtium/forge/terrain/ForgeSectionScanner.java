@@ -24,7 +24,10 @@ import java.util.Arrays;
  * never by model tint index - a liquid's model quads carry none), so a liquid is resolved
  * whether or not its model marks it, and a handler answering "no tint" means no tint, not
  * the grass fallback. Liquid resolutions stay outside the (column, state) cache: the cache
- * holds only resolutions established as pure functions of (column, state).
+ * holds only resolutions established as pure functions of (column, state). The one bound
+ * on that sharing is R-112 (Neon ruling Q11): a state whose colour handler is custom - or
+ * the flower pot, whose handler reads the tile entity at the cell - may colour each cell
+ * differently, so it resolves per cell and is never cached.
  */
 public final class ForgeSectionScanner {
     private ForgeSectionScanner() {
@@ -70,7 +73,10 @@ public final class ForgeSectionScanner {
     // colour, say) still resolves once per distinct state in the column. The table is
     // a small open-addressed scratch, cleared per fill; tintCells/tintNanos count the
     // resolutions actually performed (the cache misses), which is the resolveTint share
-    // the instruments exist to attribute.
+    // the instruments exist to attribute. R-112 bounds the sharing: only states the
+    // face table classifies as column-cacheable enter this scratch (see
+    // {@link ForgeBlockFaceData#stateUsesColumnTintCache}); custom-handler states
+    // resolve per cell instead.
     private static final int TINT_CACHE_SLOTS = 1024;
     private static final long TINT_CACHE_EMPTY = Long.MIN_VALUE;
     private static final long[] TINT_CACHE_KEYS = new long[TINT_CACHE_SLOTS];
@@ -86,6 +92,10 @@ public final class ForgeSectionScanner {
                             ForgeBlockFaceData table, FluidloggedProbe fluids,
                             int sectionX, int sectionY, int sectionZ) {
         snapshot.fill(sectionX, sectionY, sectionZ);
+        // R-112 safety valve (ruling Q11-3): pick up colour handlers registered
+        // after the table was built. One size read per fill; the classification is
+        // recomputed only when the registry actually changed.
+        table.refreshColumnTintCacheable();
         // Direct chunk-storage reads. The first version of this scanner asked the world for
         // every one of the 18^3 cells (getBlockState + getCombinedLight per cell, each a
         // chunk-map lookup): ~2 ms per section on the render thread, which capped the build
@@ -115,7 +125,7 @@ public final class ForgeSectionScanner {
                 }
             }
         }
-        Arrays.fill(TINT_CACHE_KEYS, TINT_CACHE_EMPTY);
+        clearTintCache();
         if (realWorld != null) {
             for (int cx = 0; cx < 3; cx++) {
                 for (int cz = 0; cz < 3; cz++) {
@@ -144,8 +154,7 @@ public final class ForgeSectionScanner {
             }
         }
         BlockPos.MutableBlockPos pos = POS;
-        long tintNanos = 0L;
-        long tintCells = 0L;
+        TintStats tintStats = new TintStats();
         int baseX = sectionX * 16 - 1;
         int baseY = sectionY * 16 - 1;
         int baseZ = sectionZ * 16 - 1;
@@ -207,31 +216,14 @@ public final class ForgeSectionScanner {
                         pos.setPos(wx, wy, wz);
                         tint = resolveLiquidTint(world, pos, state);
                     } else if (table.stateUsesTint(id)) {
-                        // P1-1: one resolution per (column, state) per fill. The probe
-                        // walks the open-addressed scratch; a full walk without a hit
-                        // or an empty slot resolves directly and is not cached.
-                        long key = ((long) (z * WorldSectionSnapshot.SIZE + x) << 32)
-                                | (id & 0xFFFFFFFFL);
-                        int slot = (int) ((key ^ (key >>> 33)) & (TINT_CACHE_SLOTS - 1));
-                        int probes = 0;
-                        while (TINT_CACHE_KEYS[slot] != key
-                                && TINT_CACHE_KEYS[slot] != TINT_CACHE_EMPTY
-                                && ++probes < 8) {
-                            slot = (slot + 1) & (TINT_CACHE_SLOTS - 1);
-                        }
-                        if (TINT_CACHE_KEYS[slot] == key) {
-                            tint = TINT_CACHE_VALUES[slot];
-                        } else {
-                            pos.setPos(wx, wy, wz);
-                            long tintStart = System.nanoTime();
-                            tint = resolveTint(world, pos, state);
-                            tintNanos += System.nanoTime() - tintStart;
-                            tintCells++;
-                            if (TINT_CACHE_KEYS[slot] == TINT_CACHE_EMPTY) {
-                                TINT_CACHE_KEYS[slot] = key;
-                                TINT_CACHE_VALUES[slot] = tint;
-                            }
-                        }
+                        // P1-1 as bounded by R-112: column-cacheable states resolve
+                        // once per (column, state) per fill; custom-handler states
+                        // resolve per cell. The branch is the table's precomputed
+                        // classification - one flat-array read, nothing else.
+                        pos.setPos(wx, wy, wz);
+                        tint = resolveTintedCell(table.stateUsesColumnTintCache(id),
+                                (long) (z * WorldSectionSnapshot.SIZE + x), id,
+                                world, pos, state, ForgeSectionScanner::resolveTint, tintStats);
                     }
                     snapshot.setCell(index, id, blockLight, skyLight, tint);
                     snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
@@ -262,8 +254,72 @@ public final class ForgeSectionScanner {
                 }
             }
         }
-        tintNanosTotal += tintNanos;
-        tintCellsTotal += tintCells;
+        tintNanosTotal += tintStats.tintNanos;
+        tintCellsTotal += tintStats.tintCells;
+    }
+
+    /**
+     * The fill-local tint accounting {@link #resolveTintedCell} accumulates into:
+     * the nanoseconds spent resolving and the resolutions actually performed (the
+     * P1-1 reading of the tint instruments). One instance per fill, published into
+     * the drain totals at the end.
+     */
+    static final class TintStats {
+        long tintNanos;
+        long tintCells;
+    }
+
+    /** One cell's tint colour source; production passes {@link #resolveTint}. */
+    interface TintSource {
+        int resolve(IBlockAccess world, BlockPos pos, IBlockState state);
+    }
+
+    /** Drops every cached column tint (the head of every fill, and the tests). */
+    static void clearTintCache() {
+        Arrays.fill(TINT_CACHE_KEYS, TINT_CACHE_EMPTY);
+    }
+
+    /**
+     * One tinted cell's colour. A column-cacheable state resolves at most once per
+     * (column, state) per fill through the open-addressed scratch: the probe walks
+     * from the key's home slot, a full walk without a hit or an empty slot resolves
+     * directly and is not cached. A state that is not column-cacheable (R-112: a
+     * custom colour handler, or the flower pot) resolves on its own for every cell
+     * and never touches the scratch, because its colour may depend on the cell's
+     * own position. Every resolution actually performed is timed and counted into
+     * {@code tintStats} - the P1-1 reading of the tint instruments, unchanged for
+     * both paths.
+     */
+    static int resolveTintedCell(boolean columnCacheable, long columnIndex, int stateId,
+                                 IBlockAccess world, BlockPos pos, IBlockState state,
+                                 TintSource source, TintStats tintStats) {
+        if (!columnCacheable) {
+            long tintStart = System.nanoTime();
+            int tint = source.resolve(world, pos, state);
+            tintStats.tintNanos += System.nanoTime() - tintStart;
+            tintStats.tintCells++;
+            return tint;
+        }
+        long key = (columnIndex << 32) | (stateId & 0xFFFFFFFFL);
+        int slot = (int) ((key ^ (key >>> 33)) & (TINT_CACHE_SLOTS - 1));
+        int probes = 0;
+        while (TINT_CACHE_KEYS[slot] != key
+                && TINT_CACHE_KEYS[slot] != TINT_CACHE_EMPTY
+                && ++probes < 8) {
+            slot = (slot + 1) & (TINT_CACHE_SLOTS - 1);
+        }
+        if (TINT_CACHE_KEYS[slot] == key) {
+            return TINT_CACHE_VALUES[slot];
+        }
+        long tintStart = System.nanoTime();
+        int tint = source.resolve(world, pos, state);
+        tintStats.tintNanos += System.nanoTime() - tintStart;
+        tintStats.tintCells++;
+        if (TINT_CACHE_KEYS[slot] == TINT_CACHE_EMPTY) {
+            TINT_CACHE_KEYS[slot] = key;
+            TINT_CACHE_VALUES[slot] = tint;
+        }
+        return tint;
     }
 
     /**
