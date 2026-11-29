@@ -442,13 +442,13 @@ public class MinecraftMixin {
                 Throwable cause = error.getCause() == null ? error : error.getCause();
                 capabilitiesState = "throws(" + cause.getClass().getSimpleName() + ")";
             }
-            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.info(
+            org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin.LOGGER.info(
                     "CELTIUM_GLSTUB LWJGL3 dispatch on thread={} provider={} capabilities={}",
                     Thread.currentThread().getName(),
                     provider == null ? "null" : provider.getClass().getName(),
                     capabilitiesState);
         } catch (Throwable error) {
-            org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin.LOGGER.warn(
+            org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin.LOGGER.warn(
                     "CELTIUM_GLSTUB LWJGL3 dispatch report failed: {}", error.toString());
         }
     }

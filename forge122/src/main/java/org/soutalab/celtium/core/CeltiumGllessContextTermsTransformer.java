@@ -6,7 +6,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin;
 
 /**
  * Latches the GL context terms from the creation request in force, immediately after Cleanroom
@@ -84,12 +84,12 @@ public class CeltiumGllessContextTermsTransformer implements IClassTransformer {
                     };
                 }
             }, 0);
-            CeleritasVintageMixinPlugin.LOGGER.info(
+            CeltiumMixinPlugin.LOGGER.info(
                     "CELTIUM_GL_CONTEXT_TERMS transformer installed on {} (latch injected after SDL.createWindow: {})",
                     target, Boolean.valueOf(injected[0]));
             return writer.toByteArray();
         } catch (Throwable error) {
-            CeleritasVintageMixinPlugin.LOGGER.error(
+            CeltiumMixinPlugin.LOGGER.error(
                     "GL context terms transformer failed; the context terms stay at their default floor", error);
             return basicClass;
         }

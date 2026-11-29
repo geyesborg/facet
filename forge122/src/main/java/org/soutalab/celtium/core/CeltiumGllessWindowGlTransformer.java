@@ -6,7 +6,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin;
 
 /**
  * Guards the window-layer GL entry points that sit outside the GL stub's package, so a call to one of them is
@@ -127,7 +127,7 @@ public class CeltiumGllessWindowGlTransformer implements IClassTransformer {
                     + " execute in the real GL driver against a GLFW_NO_API window)");
             return writer.toByteArray();
         } catch (Throwable error) {
-            CeleritasVintageMixinPlugin.LOGGER.error(
+            CeltiumMixinPlugin.LOGGER.error(
                     "GL-less window-layer guard failed for {}; its GL entry points keep LWJGL's behaviour", target, error);
             return basicClass;
         }

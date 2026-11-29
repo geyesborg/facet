@@ -11,9 +11,9 @@ spec.loader.exec_module(groups)
 TABLE = "celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java"
 MIXINS = "forge122/src/main/java/org/soutalab/celtium/forge/mixin"
 CONFIG_JSON = "forge122/src/main/resources/mixins.facet.json"
-PLUGIN = "forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java"
+PLUGIN = "forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java"
 SHADOW_JSON = '{\n  "client": [\n    "core.SplashProgressMixin",\n    "core.GLAllocationMixin"\n  ]\n}\n'
-CLEAN_PLUGIN = "package org.soutalab.celtium.forge.mixin;\npublic class CeleritasVintageMixinPlugin {}\n"
+CLEAN_PLUGIN = "package org.soutalab.celtium.forge.mixin;\npublic class CeltiumMixinPlugin {}\n"
 
 # A mixin is a file carrying the annotation in code; the body is irrelevant to the checker.
 MIXIN = "package org.soutalab.celtium.forge.mixin;\n@Mixin(Target.class)\npublic class {} {}\n"

@@ -18,7 +18,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
+public class CeltiumMixinPlugin implements IMixinConfigPlugin {
     public static final Logger LOGGER = LogManager.getLogger("CeltiumMixins");
 
     @Override
@@ -27,7 +27,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
         // found it, reached into SharedConfig's transformer list to add lwjgl3ify exclusions. Both are gone: the
         // supported runtime is pinned (see docs/plan.md section 0), so there is nothing to detect and nothing to
         // patch, and the mod no longer reflects into another component's internals at startup.
-        LOGGER.info("Loaded Celeritas mixin plugin (CleanroomMC target)");
+        LOGGER.info("Loaded Celtium mixin plugin (CleanroomMC target)");
         celtium$installGllessEarly();
     }
 
@@ -100,7 +100,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
 
         rootPaths.addAll(Stream.of("org.soutalab.celtium.forge.mixin")
                 .flatMap(str -> {
-                    URL url = CeleritasVintageMixinPlugin.class.getResource("/" + str.replace('.', '/'));
+                    URL url = CeltiumMixinPlugin.class.getResource("/" + str.replace('.', '/'));
                     if (url == null) {
                         return Stream.empty();
                     }
@@ -114,7 +114,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
 
         if (rootPaths.isEmpty()) {
             try {
-                URI uri = Objects.requireNonNull(CeleritasVintageMixinPlugin.class.getResource("/mixins.facet.json")).toURI();
+                URI uri = Objects.requireNonNull(CeltiumMixinPlugin.class.getResource("/mixins.facet.json")).toURI();
                 FileSystem fs;
                 try {
                     fs = FileSystems.getFileSystem(uri);
@@ -193,7 +193,7 @@ public class CeleritasVintageMixinPlugin implements IMixinConfigPlugin {
      * the caller's guard, so a blackboard that is not ready yet costs the publication, never the decision.
      */
     private void celtium$announcePatches(PatchLedger ledger, List<String> discovered, List<String> registered) {
-        synchronized (CeleritasVintageMixinPlugin.class) {
+        synchronized (CeltiumMixinPlugin.class) {
             if (celtium$announced) {
                 return;
             }
