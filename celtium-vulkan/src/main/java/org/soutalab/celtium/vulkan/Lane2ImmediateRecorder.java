@@ -800,6 +800,31 @@ public final class Lane2ImmediateRecorder {
      */
     static final boolean SKY_NO_DEPTH = Boolean.getBoolean("celtium.vulkan.skyNoDepth");
 
+    /**
+     * {@code -Dceltium.debug.lineNoDepth=true}: draws the selection outline's strip with the depth test off.
+     * <p>
+     * The strip this renderer receives is byte-identical to vanilla's (the line-stream dump read all 48 batches of a
+     * leg back with the static reconstruction, alpha column included), and the static reading cleared the depth side
+     * item by item - yet real GL does not show the strip's fade-out diagonal across the targeted face and this
+     * renderer does. What the static reading cannot settle is the <em>effective</em> depth value the segment's
+     * fragments meet here, and this switch is that A/B: the same scene drawn once with the strip's depth test as
+     * offered and once with it removed. If the diagonal's visibility is depth's doing, removing the test changes how
+     * it shows; if it does not change, the difference lives in the GL stack's own line rasterisation. The edit is
+     * deliberately narrow - the {@code POSITION_COLOR} line strip of eighteen vertices is the only batch the
+     * selection outline arrives as, so nothing else in the frame moves.
+     */
+    static final boolean LINE_NO_DEPTH = Boolean.getBoolean("celtium.debug.lineNoDepth");
+
+    /**
+     * Whether a batch is the selection outline's strip: the one population {@link #LINE_NO_DEPTH} edits.
+     * Extracted so the gate's shape can be asserted without a device.
+     */
+    static boolean celtium$lineNoDepthTarget(int formatId, int drawMode, int vertexCount) {
+        return formatId == VulkanImmediateFormats.POSITION_COLOR
+                && drawMode == org.lwjgl.opengl.GL11.GL_LINE_STRIP
+                && vertexCount == 18;
+    }
+
     static final int SKY_CENSUS_LIMIT =
             Integer.getInteger("celtium.vulkan.skyCensusLines", 200).intValue();
 
@@ -10140,6 +10165,15 @@ public final class Lane2ImmediateRecorder {
             if (SKY_NO_DEPTH && formatId == 7 && vertexCount == 676) {
                 // Diagnostic only: the same draw with the depth test removed, so the picture says whether the depth
                 // attachment is what removes it. It edits the captured values, so it needs them materialised.
+                celtium$materializeOfferState();
+                state[3] = 0;
+                stateKey = celtium$stateKey(formatId, state);
+            }
+            if (LINE_NO_DEPTH && celtium$lineNoDepthTarget(formatId, drawMode, vertexCount)) {
+                // Diagnostic only, the sky switch's shape aimed at the selection outline's strip: the same draw
+                // with the depth test removed, so the A/B picture says whether the effective depth value is what
+                // lets the fade-out diagonal show here while real GL hides it. It edits the captured values, so
+                // it needs them materialised.
                 celtium$materializeOfferState();
                 state[3] = 0;
                 stateKey = celtium$stateKey(formatId, state);
