@@ -821,8 +821,11 @@ public final class SpirvClipCullTrim {
             newConstants.put(newId, new int[]{constant[0], entry.getValue()});
         }
         int[] out = new int[words.length + newLengths.size() * 4];
-        int o = 0;
-        int w = 0;
+        // The five header words are copied verbatim (word 0 is the magic
+        // number, not an instruction header); the bound is raised at the end.
+        System.arraycopy(words, 0, out, 0, 5);
+        int o = 5;
+        int w = 5;
         while (w < words.length) {
             int wordCount = (words[w] >>> 16) & 0xFFFF;
             if (wordCount == 0) {
