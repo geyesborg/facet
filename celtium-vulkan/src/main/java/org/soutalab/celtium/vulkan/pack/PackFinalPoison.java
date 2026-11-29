@@ -68,11 +68,14 @@ public final class PackFinalPoison {
         if (trimmed.length() != 8) {
             return Spec.DISABLED;
         }
-        try {
-            return new Spec(true, (int) Long.parseLong(trimmed, 16));
-        } catch (NumberFormatException e) {
-            return Spec.DISABLED;
+        // Every character must be a hex digit: Long.parseLong alone would also
+        // accept a leading '-' (a sign is not part of the AARRGGBB grammar).
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (Character.digit(trimmed.charAt(i), 16) < 0) {
+                return Spec.DISABLED;
+            }
         }
+        return new Spec(true, (int) Long.parseLong(trimmed, 16));
     }
 
     /** The poison in force right now, read from the system property. */
