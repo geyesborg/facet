@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (4) a custom handler whose colour varies with y inside one column keeps every
  * cell's own colour through the scanner.
  * <p>
- * The classification tests run against a real {@code BlockColors.create()}
+ * The classification tests run against a real {@code BlockColors.init()}
  * registry - the production decision function is only meaningful against the
  * genuine vanilla handler classes, which are anonymous classes inside
  * {@code BlockColors} and cannot be fabricated. The registry map is read by
@@ -50,7 +50,7 @@ class ColumnTintCacheContractTest {
     @BeforeAll
     static void bootstrapRegistriesAndVanillaColors() throws Exception {
         Bootstrap.register();
-        vanillaColors = BlockColors.create();
+        vanillaColors = BlockColors.init();
         vanillaHandlers = handlerMap(vanillaColors);
     }
 
@@ -121,7 +121,7 @@ class ColumnTintCacheContractTest {
         // A mod re-registering its own handler over a vanilla block (Q11-2): the
         // replacement entry's class is defined outside BlockColors, so the block
         // must leave the column cache even though it is a vanilla block.
-        BlockColors colors = BlockColors.create();
+        BlockColors colors = BlockColors.init();
         IBlockColor external = new IBlockColor() {
             @Override
             public int colorMultiplier(IBlockState state, IBlockAccess world, BlockPos pos, int tintIndex) {
