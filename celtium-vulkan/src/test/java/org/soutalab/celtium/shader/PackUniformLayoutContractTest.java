@@ -80,13 +80,19 @@ class PackUniformLayoutContractTest {
             }
             """;
 
+    // The uniform reads below are scaled by a small NON-ZERO factor on purpose:
+    // a * 0.0 factor is constant-folded by the compiler before liveness analysis,
+    // which drops the whole block from the stage module and leaves nothing to
+    // reflect. The reads must stay live so the compiled block is really there.
     private static final String POST_VSH = """
             #version 120
             uniform float frameTimeCounter;
             varying vec2 texcoord;
             void main() {
                 texcoord = gl_MultiTexCoord0.xy;
-                gl_Position = ftransform() + vec4(frameTimeCounter * 0.0);
+                gl_Position = ftransform()
+                        + vec4(frameTimeCounter * 0.0000001)
+                        + vec4((iris_ProjectionMatrix[3][3] + iris_ModelViewMatrix[3][3]) * 0.0000001);
             }
             """;
 
@@ -96,7 +102,7 @@ class PackUniformLayoutContractTest {
             uniform float viewWidth;
             varying vec2 texcoord;
             void main() {
-                gl_FragData[0] = texture2D(colortex0, texcoord) + vec4(viewWidth * 0.0);
+                gl_FragData[0] = texture2D(colortex0, texcoord) + vec4(viewWidth * 0.0000001);
             }
             """;
 
@@ -110,8 +116,8 @@ class PackUniformLayoutContractTest {
             varying vec2 texcoord;
             void main() {
                 gl_FragData[0] = texture2D(colortex0, texcoord)
-                        + vec4(frameTimeCounter * 0.0 + viewWidth * 0.0 + packCustomGlow * 0.0)
-                        + vec4(packCustomPalette[1] * 0.0, 0.0);
+                        + vec4((frameTimeCounter + viewWidth + packCustomGlow) * 0.0000001)
+                        + vec4(packCustomPalette[1] * 0.0000001, 0.0);
             }
             """;
 
