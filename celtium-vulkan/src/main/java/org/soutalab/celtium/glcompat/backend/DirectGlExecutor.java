@@ -613,6 +613,21 @@ public final class DirectGlExecutor {
         this.runtime.programStore.useProgram(program);
     }
 
+    /** The guest's own {@code glUseProgram} (see {@code DirectGlProgramStore.useGuestProgram}). */
+    public void useGuestProgram(int program) {
+        this.runtime.programStore.useGuestProgram(program);
+    }
+
+    /** Records the guest's selection only (see {@code DirectGlProgramStore.setGuestProgram}). */
+    public void setGuestProgram(int program) {
+        this.runtime.programStore.setGuestProgram(program);
+    }
+
+    /** The guest's own program selection - what the register publishes at excursion exit. */
+    public int guestProgram() {
+        return this.runtime.programStore.guestProgram;
+    }
+
     public String getShaderInfoLog(int shader, int maxLength) {
         return this.runtime.programStore.getShaderInfoLog(shader, maxLength);
     }

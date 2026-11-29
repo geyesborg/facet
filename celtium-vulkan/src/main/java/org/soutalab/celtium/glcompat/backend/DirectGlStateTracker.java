@@ -77,6 +77,9 @@ final class DirectGlStateTracker {
 
     /** Register -> converter: the excursion starts from Lane 2's truth. */
     public void syncFromRegister(LightStateRegister register) {
+        // The guest's program selection enters with the register's value; only the
+        // guest's own glUseProgram moves it during the excursion (see guestProgram).
+        this.shell.programStore.guestProgram = register.activeProgramId();
         RenderStateKey key = register.key();
         setCap(GL_BLEND, key.blendEnabled());
         setCap(GL_DEPTH_TEST, key.depthTestEnabled());
@@ -130,7 +133,12 @@ final class DirectGlStateTracker {
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
     public void syncToRegister(LightStateRegister register) {
         register.setKey(stateKey());
-        register.setActiveProgramId(this.shell.programStore.currentProgram);
+        // The register contract is the guest's program, not the converter's current one:
+        // an excursion that ends with an FFP generated program bound internally must
+        // publish the guest's selection (0 when the guest selected the fixed pipeline),
+        // or the Lane 2 boundary gate reads a program the guest never bound and refuses
+        // every batch (the self-sustaining refusal cascade of the Colored Lux hunt).
+        register.setActiveProgramId(this.shell.programStore.guestProgram);
         Integer bound = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D));
         register.setBoundTextureId(bound == null ? 0 : bound);
         float[] matrix = new float[16];
