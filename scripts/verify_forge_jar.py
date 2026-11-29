@@ -148,7 +148,7 @@ def verify(path):
 
         required = {
             "META-INF/MANIFEST.MF", "META-INF/LICENSE", "mcmod.info", "icon.png",
-            "META-INF/facet_at.cfg", "mixins.facet.json",
+            "META-INF/facet_at.cfg", "mixins.facet.json", "mixins.facet.refmap.json",
             "COPYING", "COPYING.LESSER", "README.md", "docs/upstream-README.md",
             "licenses/lwjgl-LICENSE", "org/lwjgl/vulkan/VK.class",
             "org/lwjgl/vulkan/KHRWin32Surface.class",
