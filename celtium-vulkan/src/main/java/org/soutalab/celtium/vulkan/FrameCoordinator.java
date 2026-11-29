@@ -306,6 +306,22 @@ public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.
         }
     }
 
+    /**
+     * The pack seat's state read (the closed-attempt census' supply): the seat
+     * slot's canonical tracker entry - the same {@code slotCommandStates} the
+     * promotion acceptance reads through {@link #commandState} - and this
+     * coordinator's current frame id. A slot with no tracker entry reads as not
+     * recording: the buffer it would name is not being recorded into either way.
+     */
+    @Override
+    public org.soutalab.celtium.vulkan.pack.PackFrameSink.SeatBufferRead seatBufferState(
+            long frameId, int frameSlot) {
+        VulkanCommandBufferState state = frameSlot >= 0 && frameSlot < this.slotCommandStates.length
+                ? this.slotCommandStates[frameSlot] : null;
+        return new org.soutalab.celtium.vulkan.pack.PackFrameSink.SeatBufferRead(
+                state != null && state.recording(), this.frameId);
+    }
+
     /** Whether the pack window is open on this frame. */
     public boolean packWindowOpen() {
         return this.packWindowOpen;
@@ -717,7 +733,8 @@ public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.
                 // The all-exit close discipline (finish, the abandon seats, the stall
                 // seats) makes this unreachable in the steady state; it stands so a
                 // missed close degrades to a lost pack frame, never to a stale seat.
-                org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.endNativeFrame();
+                org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.endNativeFrame(
+                        org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.SeatCloseReason.NEXT_BEGIN_GUARD);
             }
             // The Lane 3 frame publication (DirectGlFrameBridge) keeps the same leak
             // discipline: a publication that escaped its own frame's closes is withdrawn
@@ -2620,7 +2637,8 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.funnel.frameTarget.abandonFrame("frame slot timeline timed out");
                     // The stalled frame's pack seat closes with it (D7 seat ruling:
                     // endNativeFrame on every exit path, GPU stall included).
-                    org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.endNativeFrame();
+                    org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.endNativeFrame(
+                            org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.SeatCloseReason.STALL);
                     // The Lane 3 frame publication closes with it (same all-exit discipline).
                     DirectGlFrameBridge.unbindFrame();
                     return false;
@@ -2712,7 +2730,8 @@ public void setLastFrameReachedQueue(boolean reached) {
                 this.funnel.frameTarget.abandonFrame("frame slot fence timed out");
                 // The stalled frame's pack seat closes with it (D7 seat ruling:
                 // endNativeFrame on every exit path, GPU stall included).
-                org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.endNativeFrame();
+                org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.endNativeFrame(
+                        org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.SeatCloseReason.STALL);
                 // The Lane 3 frame publication closes with it (same all-exit discipline).
                 DirectGlFrameBridge.unbindFrame();
                 return false;

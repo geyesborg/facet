@@ -30,6 +30,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 import static org.lwjgl.vulkan.VK13.*;
@@ -282,10 +283,23 @@ public final class ShaderPackRuntime {
                 + " packFrameFailures=" + (m == null ? 0L : m.frameFailures())
                 + " packRetries=" + (m == null ? 0L : m.retries())
                 + " packFailedTerminal=" + (m == null ? 0L : m.failedTerminal())
+                + " packExecStarted=" + PackFrameCorrespondence.execStarted()
                 + " packFrames=" + PackFrameCorrespondence.packFrames()
                 + " finalSkipped=" + PackFrameCorrespondence.finalSkipped()
                 + " presentPack=" + PackFrameCorrespondence.presentPack()
-                + " presentNormal=" + PackFrameCorrespondence.presentNormal();
+                + " presentNormal=" + PackFrameCorrespondence.presentNormal()
+                // The seat lifetime census (diagnosis section 7.3): a close the
+                // next frame's begin had to issue (nextBeginGuard > 0) is the direct
+                // detection of a seat that outlived its own frame, and a stale
+                // consumption is a seat recorded into a later frame than its own.
+                + " seatsOpened=" + seatsOpened.get()
+                + " seatsClosed=[boundary=" + seatsClosedByBoundary.get()
+                + " stall=" + seatsClosedByStall.get()
+                + " abandon=" + seatsClosedByAbandon.get()
+                + " nextBeginGuard=" + seatsClosedByNextBeginGuard.get()
+                + " overwritten=" + seatsOverwritten.get() + "]"
+                + " seatsConsumed=" + seatsConsumed.get()
+                + " seatsConsumedStale=" + seatsConsumedStale.get();
     }
 
     /** The executor of the active pack, once built (integration + diagnostics seat). */
@@ -310,6 +324,59 @@ public final class ShaderPackRuntime {
      *  the slot has no sentinel convention of its own, so this class defines one). */
     private static int seatFrameSlot = -1;
 
+    /** Why a native frame seat closed - the seat lifetime census' reason classification
+     *  (diagnosis PACK-ON-ABORT-DIAGNOSIS-2026-11-29 section 7.3). Every production
+     *  close names its reason; there is no unclassified close left to hide behind. */
+    public enum SeatCloseReason {
+        /** The frame boundary: the backend adapter's finish finally. */
+        BOUNDARY,
+        /** The coordinator abandoned the frame on a GPU stall (timeline or fence timeout). */
+        STALL,
+        /** A recorder abandoned the frame (the window flush failure paths). */
+        ABANDON,
+        /** The next frame's begin closed a seat that escaped its own frame's closes. */
+        NEXT_BEGIN_GUARD
+    }
+
+    // The seat lifetime census and R-111's fifth seat (the pack seat's closed-attempt
+    // census), all observation only: the counters never gate, skip or alter a recording.
+    // A close counts only when a seat was actually open - the boundary issues its close
+    // for seat-less frames too, and counting those would inflate the reasons into noise.
+    private static final AtomicLong seatsOpened = new AtomicLong();
+    private static final AtomicLong seatsOverwritten = new AtomicLong();
+    private static final AtomicLong seatsClosedByBoundary = new AtomicLong();
+    private static final AtomicLong seatsClosedByStall = new AtomicLong();
+    private static final AtomicLong seatsClosedByAbandon = new AtomicLong();
+    private static final AtomicLong seatsClosedByNextBeginGuard = new AtomicLong();
+    private static final AtomicLong seatsConsumed = new AtomicLong();
+    private static final AtomicLong seatsConsumedStale = new AtomicLong();
+    /** The seat generation: one per {@link #beginNativeFrame}, the pack tuple's epoch -
+     *  the pack side's counterpart of the recorder's recordingEpoch (R-111). */
+    private static final AtomicLong seatEpoch = new AtomicLong();
+    private static final AtomicLong packClosedAttempts = new AtomicLong();
+    private static volatile long packClosedLastFrame;
+    private static volatile int packClosedLastSlot;
+    private static volatile String packClosedLastSite;
+    private static volatile long packClosedLastEpoch;
+    private static volatile boolean packClosedLastCmdRecording;
+
+    /** Seated recordings the executor was handed a non-recording buffer for (VERIFY). */
+    public static long packClosedAttempts() {
+        return packClosedAttempts.get();
+    }
+
+    /** The last closed attempt's tuple (frame:slot:site:epoch), or "none" (VERIFY). */
+    public static String packClosedLast() {
+        return packClosedLastSite == null ? "none"
+                : packClosedLastFrame + ":" + packClosedLastSlot + ":"
+                        + packClosedLastSite + ":" + packClosedLastEpoch;
+    }
+
+    /** The read port's raw recording truth at the last closed attempt (VERIFY). */
+    public static boolean packClosedLastCmdRecording() {
+        return packClosedLastCmdRecording;
+    }
+
     /**
      * Whether the built-in pack runtime currently has a pack active, visible to the
      * frame machinery without an instance handle: the present-image borrow gate reads
@@ -331,6 +398,15 @@ public final class ShaderPackRuntime {
                                                      Function<VulkanContext, PackTerrainDriver> terrainDriverFactory,
                                                      long frameId, int frameSlot,
                                                      PackFrameSink sink) {
+        // The lifetime census' opening half: a begin over a seat that was never
+        // closed is an overwrite (the leak guard at the frame head normally closes
+        // the escapee first and files it under NEXT_BEGIN_GUARD instead).
+        if (nativeFrameOpen()) {
+            seatsOverwritten.incrementAndGet();
+        } else {
+            seatsOpened.incrementAndGet();
+        }
+        seatEpoch.incrementAndGet();
         seatContext = context;
         seatCommandBuffer = cmd;
         seatSwapchain = swapchain;
@@ -340,8 +416,21 @@ public final class ShaderPackRuntime {
         seatSink = sink;
     }
 
-    /** Closes the native frame seat opened by {@link #beginNativeFrame}. */
-    public static synchronized void endNativeFrame() {
+    /**
+     * Closes the native frame seat opened by {@link #beginNativeFrame}, filing the
+     * close under its {@code reason} in the lifetime census when a seat was actually
+     * open. Callers on seat-less paths (the boundary's unconditional finally above
+     * all) pass their reason all the same; it simply counts nothing there.
+     */
+    public static synchronized void endNativeFrame(SeatCloseReason reason) {
+        if (nativeFrameOpen()) {
+            switch (reason) {
+                case BOUNDARY -> seatsClosedByBoundary.incrementAndGet();
+                case STALL -> seatsClosedByStall.incrementAndGet();
+                case ABANDON -> seatsClosedByAbandon.incrementAndGet();
+                case NEXT_BEGIN_GUARD -> seatsClosedByNextBeginGuard.incrementAndGet();
+            }
+        }
         // The pack window closes on every native-frame exit path (Q-B ruling): a frame
         // that ends here - normally, by refusal or by failure - never leaves a window
         // open behind it.
@@ -469,6 +558,11 @@ public final class ShaderPackRuntime {
         if (session != null) {
             session.seal();
         }
+        // The seat census' consumption point (diagnosis section 7.3): this is the
+        // one place the seated buffer is handed to the executor, so the lifetime
+        // counters and R-111's fifth seat read here - observation only, the
+        // recording below runs exactly as it would without the census.
+        noteSeatConsumption(sink, frameId, frameSlot);
         boolean recorded = onFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
         boolean success = recorded && executor != null && executor.lastFrameFinalCompleted();
         if (session != null && sink != null) {
@@ -478,6 +572,34 @@ public final class ShaderPackRuntime {
             sink.promote(frameId);
         }
         return recorded;
+    }
+
+    /**
+     * Counts one seat consumption and, when the sink can read, judges it: a
+     * consumption whose seat frame is no longer the sink's current frame is stale
+     * (the seat outlived its own frame into this one), and a consumption whose
+     * buffer the canonical tracker no longer reports as recording is a closed
+     * attempt - R-111's fifth seat, filed with the same tuple shape as the span
+     * writers' (frame:slot:site:epoch). A sink that returns no read leaves the
+     * consumption counted and both judgements unmade.
+     */
+    private static void noteSeatConsumption(PackFrameSink sink, long frameId, int frameSlot) {
+        seatsConsumed.incrementAndGet();
+        PackFrameSink.SeatBufferRead read = sink == null ? null : sink.seatBufferState(frameId, frameSlot);
+        if (read == null) {
+            return;
+        }
+        if (read.currentFrameId() != frameId) {
+            seatsConsumedStale.incrementAndGet();
+        }
+        if (!read.recording()) {
+            packClosedAttempts.incrementAndGet();
+            packClosedLastFrame = frameId;
+            packClosedLastSlot = frameSlot;
+            packClosedLastSite = "pack-seat";
+            packClosedLastEpoch = seatEpoch.get();
+            packClosedLastCmdRecording = read.recording();
+        }
     }
 
     private static int shadowExtentOf(CompiledShaderPack compiled) {
