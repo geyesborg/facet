@@ -10,6 +10,15 @@ import java.util.Locale;
  * the refusal census covers only refusals inside the sink, and the assembler's drop sites
  * sit outside it. This census is the readout those drops were missing; its total and the
  * assembler's own total count the same events.
+ *
+ * <p>The reason totals alone could not attribute a drop to the state that produced it
+ * (glprobe (b), second diagnosis): the same reason fires for different scenes, and the
+ * mechanism behind a {@code no_program} drop turns on the exact program id the store
+ * named. The census therefore also keeps the context of the most recent drops - reason,
+ * bound vertex array, the store's current program, and the first failing attribute's
+ * index and buffer - in a bounded ring of preallocated primitive arrays, so recording a
+ * drop allocates nothing on the draw path. The verify summary aggregates the ring by
+ * reason and vertex array and prints its tail with the full context.
  */
 public final class DirectGlDropCensus {
     public enum Reason {
@@ -27,11 +36,75 @@ public final class DirectGlDropCensus {
     private static final Reason[] REASONS = Reason.values();
     private static final long[] COUNTS = new long[REASONS.length];
 
+    /** How many of the most recent drop contexts the ring retains. */
+    public static final int CONTEXT_RING_CAPACITY = 64;
+
+    /** How many ring entries the verify summary's tail prints, oldest first. */
+    private static final int CONTEXT_TAIL_ENTRIES = 8;
+
+    // The drop-context ring: parallel preallocated arrays, written round-robin under the
+    // COUNTS lock. attribIndex / attribBuffer are -1 when the drop is not an attribute
+    // failure; attribBuffer is the attribute's own buffer id when it is (0 is a real
+    // value there - an attribute naming no buffer is one of the unready shapes).
+    private static final int[] RING_REASONS = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_VERTEX_ARRAYS = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_PROGRAMS = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_ATTRIBS = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_BUFFERS = new int[CONTEXT_RING_CAPACITY];
+    private static int ringWrite;
+    private static long contextsRecorded;
+
+    /** One drop's context, as the ring retains it. */
+    public record DropContext(Reason reason, int vertexArray, int currentProgram,
+                              int attribIndex, int attribBuffer) {}
+
     private DirectGlDropCensus() {}
 
     public static void note(Reason reason) {
         synchronized (COUNTS) {
             COUNTS[reason.ordinal()]++;
+        }
+    }
+
+    /**
+     * Counts one drop and records its context in the ring: the bound vertex array, the
+     * program store's current program at the drop, and the first failing attribute's
+     * index and buffer ({@code -1} when the drop is not an attribute failure).
+     */
+    public static void note(Reason reason, int vertexArray, int currentProgram,
+                            int attribIndex, int attribBuffer) {
+        synchronized (COUNTS) {
+            COUNTS[reason.ordinal()]++;
+            int slot = ringWrite;
+            RING_REASONS[slot] = reason.ordinal();
+            RING_VERTEX_ARRAYS[slot] = vertexArray;
+            RING_PROGRAMS[slot] = currentProgram;
+            RING_ATTRIBS[slot] = attribIndex;
+            RING_BUFFERS[slot] = attribBuffer;
+            ringWrite = (slot + 1) % CONTEXT_RING_CAPACITY;
+            contextsRecorded++;
+        }
+    }
+
+    /** How many drops have recorded a context since boot; the ring holds the last {@link #CONTEXT_RING_CAPACITY}. */
+    public static long contextsRecorded() {
+        synchronized (COUNTS) {
+            return contextsRecorded;
+        }
+    }
+
+    /** The ring's current contents, oldest first. */
+    public static java.util.List<DropContext> contextRing() {
+        synchronized (COUNTS) {
+            int size = (int) Math.min(contextsRecorded, CONTEXT_RING_CAPACITY);
+            java.util.List<DropContext> out = new java.util.ArrayList<>(size);
+            int oldest = contextsRecorded <= CONTEXT_RING_CAPACITY ? 0 : ringWrite;
+            for (int i = 0; i < size; i++) {
+                int slot = (oldest + i) % CONTEXT_RING_CAPACITY;
+                out.add(new DropContext(REASONS[RING_REASONS[slot]], RING_VERTEX_ARRAYS[slot],
+                        RING_PROGRAMS[slot], RING_ATTRIBS[slot], RING_BUFFERS[slot]));
+            }
+            return out;
         }
     }
 
@@ -61,7 +134,45 @@ public final class DirectGlDropCensus {
                 if (!reasons.isEmpty()) reasons.append(' ');
                 reasons.append(reason.key()).append('=').append(count);
             }
-            return "directGlDroppedDraws=" + total + " directGlDroppedByReason[" + reasons + ']';
+            return "directGlDroppedDraws=" + total + " directGlDroppedByReason[" + reasons + ']'
+                    + " " + contextSummaryLocked();
         }
+    }
+
+    /**
+     * The ring's readout for the verify summary: how many contexts were recorded in all,
+     * the retained ring aggregated by reason and vertex array, and the ring's tail with
+     * each entry's full context (the program id and the failing attribute are what split
+     * the mechanisms a bare reason cannot). Caller holds the COUNTS lock.
+     */
+    private static String contextSummaryLocked() {
+        int size = (int) Math.min(contextsRecorded, CONTEXT_RING_CAPACITY);
+        int oldest = contextsRecorded <= CONTEXT_RING_CAPACITY ? 0 : ringWrite;
+        java.util.Map<Long, Integer> byReasonVao = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < size; i++) {
+            int slot = (oldest + i) % CONTEXT_RING_CAPACITY;
+            long key = ((long) RING_REASONS[slot] << 32) | (RING_VERTEX_ARRAYS[slot] & 0xFFFF_FFFFL);
+            byReasonVao.merge(key, 1, Integer::sum);
+        }
+        StringBuilder aggregate = new StringBuilder();
+        for (java.util.Map.Entry<Long, Integer> entry : byReasonVao.entrySet()) {
+            if (!aggregate.isEmpty()) aggregate.append(' ');
+            aggregate.append(REASONS[(int) (entry.getKey() >> 32)].key())
+                    .append('@').append((int) (long) entry.getKey())
+                    .append('=').append(entry.getValue());
+        }
+        StringBuilder tail = new StringBuilder();
+        for (int i = Math.max(0, size - CONTEXT_TAIL_ENTRIES); i < size; i++) {
+            int slot = (oldest + i) % CONTEXT_RING_CAPACITY;
+            if (!tail.isEmpty()) tail.append("; ");
+            tail.append(REASONS[RING_REASONS[slot]].key())
+                    .append(" vao=").append(RING_VERTEX_ARRAYS[slot])
+                    .append(" prog=").append(RING_PROGRAMS[slot])
+                    .append(" attrib=").append(RING_ATTRIBS[slot])
+                    .append(" buf=").append(RING_BUFFERS[slot]);
+        }
+        return "directGlDropContexts=" + contextsRecorded
+                + " directGlDropContextByReasonVao[" + aggregate + ']'
+                + " directGlDropContextTail[" + tail + ']';
     }
 }

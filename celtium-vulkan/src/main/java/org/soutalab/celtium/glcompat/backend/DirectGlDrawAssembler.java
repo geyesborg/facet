@@ -48,11 +48,27 @@ final class DirectGlDrawAssembler {
     private long streamIndexSinkId;
     private long streamIndexCapacity;
     int droppedDraws;
+    // The attribute the most recent repack() failed on, for the drop census context;
+    // -1 when that failure was not an attribute bounds failure.
+    private int lastRepackAttribIndex = -1;
+    private int lastRepackAttribBuffer = -1;
 
     /** Every assembler drop counts in the total and in the reason census together. */
     private void noteDrop(DirectGlDropCensus.Reason reason) {
+        noteDrop(reason, -1, -1);
+    }
+
+    /**
+     * A drop with the attribute that failed it: the census ring keeps the context - the
+     * bound vertex array, the store's current program, the first failing attribute - so
+     * a leg can attribute the drop to the scene state behind it, not just count it.
+     * {@code attribIndex} / {@code attribBuffer} are -1 when the drop is not an
+     * attribute failure.
+     */
+    private void noteDrop(DirectGlDropCensus.Reason reason, int attribIndex, int attribBuffer) {
         this.droppedDraws++;
-        DirectGlDropCensus.note(reason);
+        DirectGlDropCensus.note(reason, this.boundVertexArray,
+                this.shell.programStore.currentProgram, attribIndex, attribBuffer);
     }
 
     DirectGlDrawAssembler(DirectGlRuntime shell) {
@@ -467,9 +483,11 @@ final class DirectGlDrawAssembler {
         for (ResolvedAttrib attrib : attribs) {
             // Readiness goes through the store's lazy sync: a buffer whose data arrived
             // while no sink was connected holds a shadow but no sink buffer, and the gate
-            // is where that sync is owed (glprobe (b) seat A).
+            // is where that sync is owed (glprobe (b) seat A). A failure is noted with
+            // the failing attribute as its census context, read after the sync attempt
+            // so the ring records the post-sync state.
             if (attrib.buffer() == 0 || !this.shell.resourceStore.ensureBufferInSink(attrib.buffer())) {
-                noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY);
+                noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY, attrib.index(), attrib.buffer());
                 return;
             }
         }
@@ -522,7 +540,8 @@ final class DirectGlDrawAssembler {
         } else {
             span = repack(attribs, canonicalStride, rangeStart, rangeCount);
             if (span == null) {
-                noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED);
+                noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
+                        this.lastRepackAttribIndex, this.lastRepackAttribBuffer);
                 return;
             }
             drawFirstVertex = 0;
@@ -658,6 +677,8 @@ final class DirectGlDrawAssembler {
     /** Re-packs the touched vertex range into the streaming buffer in canonical order. */
     private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs, int canonicalStride,
                                      int rangeStart, int rangeCount) {
+        this.lastRepackAttribIndex = -1;
+        this.lastRepackAttribBuffer = -1;
         long needed = (long) canonicalStride * rangeCount;
         ByteBuffer stream = streamVertexShadow(needed);
         if (stream == null) {
@@ -672,6 +693,8 @@ final class DirectGlDrawAssembler {
                 ByteBuffer shadow = buffer.shadow.duplicate();
                 long src = attrib.offset() + (long) srcVertex * attrib.effectiveStride();
                 if (src + attrib.byteSize() > shadow.capacity()) {
+                    this.lastRepackAttribIndex = attrib.index();
+                    this.lastRepackAttribBuffer = attrib.buffer();
                     return null;
                 }
                 for (int i = 0; i < attrib.byteSize(); i++) {

@@ -726,6 +726,14 @@ final class BackendDiagnostics {
                 // total had no readout on this line at all, so a draw lost at program
                 // resolution (glprobe (b)) was invisible in the summary the fixture reads.
                 + " " + org.soutalab.celtium.glcompat.backend.DirectGlDropCensus.dropSummary()
+                // The Lane 3 sink's since-boot cumulative arrivals, on this terminal line:
+                // the windowed CELTIUM_BACKEND_CALLS reports are deltas whose windows can
+                // both close before a probe activates (frame numbers run fast through
+                // loading), which left the probe period's sink arrivals unmeasured in
+                // glprobe (b) confirmation 3. The cumulative cannot close early, so a leg
+                // reads here whether the draws that passed the assembler reached the sink.
+                + " lane3SinkCallsTotal=" + BackendCallCounters.lane3SinkCalls()
+                + " lane3DrawsTotal=" + BackendCallCounters.lane3Draws()
                 // The native-pass refusals (DP-37): until now they existed only in the
                 // CELTIUM_NATIVE_PASS census line at snapshot time, outside this verify body.
                 + " nativePassExecRefusals=" + funnel.nativePassRegistry.executionRefusalCount()

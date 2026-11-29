@@ -133,6 +133,11 @@ public final class BackendCallCounters {
         return lane3SinkCalls;
     }
 
+    /** The Lane 3 submitted-draw total since boot. */
+    public static long lane3Draws() {
+        return lane3Draws;
+    }
+
     /** The keys as one space-separated fragment, for a reader that prints its own line. */
     public static String format() {
         return "stubDispatchCalls=" + calls + " stubDispatchNanos=" + callNanos
