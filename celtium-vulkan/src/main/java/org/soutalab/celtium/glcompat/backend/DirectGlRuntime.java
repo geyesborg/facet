@@ -124,14 +124,14 @@ final class DirectGlRuntime {
 
     private DirectGlVulkanSink sink;
 
+    final DirectGlProgramStore programStore = new DirectGlProgramStore(this);
+
     // Object spaces.
     private int nextTexture = 1;
     private int nextBuffer = 1;
     private int nextSampler = 1;
     private int nextRenderbuffer = 1;
     private int nextFramebuffer = 1;
-    private int nextShader = 1;
-    private int nextProgram = 1;
     private int nextVertexArray = 1;
     private long nextSync = 1L;
     final Map<Integer, DirectGlRecords.Texture> textures = new HashMap<>();
@@ -139,8 +139,6 @@ final class DirectGlRuntime {
     final Map<Integer, DirectGlRecords.Sampler> samplers = new HashMap<>();
     final Map<Integer, DirectGlRecords.Renderbuffer> renderbuffers = new HashMap<>();
     final Map<Integer, DirectGlRecords.Framebuffer> framebuffers = new HashMap<>();
-    final Map<Integer, DirectGlRecords.Shader> shaders = new HashMap<>();
-    final Map<Integer, DirectGlRecords.Program> programs = new HashMap<>();
     final Map<Integer, DirectGlRecords.VertexArray> vertexArrays = new HashMap<>();
 
     // Fixed-function state.
@@ -176,7 +174,6 @@ final class DirectGlRuntime {
     final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler id
     final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer id
     final Map<Long, Integer> boundIndexedBuffers = new HashMap<>(); // (target, index) -> buffer id
-    int currentProgram;
     int boundVertexArray;
     final Map<Integer, Integer> boundFramebuffers = new HashMap<>(); // target -> fbo id
     int boundRenderbuffer;
@@ -250,7 +247,7 @@ final class DirectGlRuntime {
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
     public void syncToRegister(LightStateRegister register) {
         register.setKey(stateKey());
-        register.setActiveProgramId(this.currentProgram);
+        register.setActiveProgramId(this.programStore.currentProgram);
         Integer bound = this.boundTextures.get(textureKey(this.activeTextureUnit, GL_TEXTURE_2D));
         register.setBoundTextureId(bound == null ? 0 : bound);
         float[] matrix = new float[16];
@@ -421,7 +418,7 @@ final class DirectGlRuntime {
                     this.sink.bufferOps().destroyBuffer(buffer.sinkId);
                 }
             }
-            for (DirectGlRecords.Program program : this.programs.values()) {
+            for (DirectGlRecords.Program program : this.programStore.programs.values()) {
                 if (program.sinkHandle != 0L) {
                     this.sink.shaderOps().destroyProgram(program.sinkHandle);
                 }
@@ -2283,831 +2280,238 @@ final class DirectGlRuntime {
         return rec.sinkCreated ? rec.sinkId : 0L;
     }
 
-    // -- shaders / programs / uniforms --------------------------------------------------------------
+    // -- shaders / programs / uniforms: DirectGlProgramStore (split stage 1) ---
 
-    public int createShader(int type) {
-        int id = this.nextShader++;
-        DirectGlRecords.Shader rec = new DirectGlRecords.Shader();
-        rec.type = type;
-        this.shaders.put(id, rec);
-        return id;
+    int createShader(int type) {
+        return this.programStore.createShader(type);
     }
-
-    public void deleteShader(int shader) {
-        this.shaders.remove(shader);
+    void deleteShader(int shader) {
+        this.programStore.deleteShader(shader);
     }
-
-    public boolean isShader(int obj) {
-        return this.shaders.containsKey(obj);
+    boolean isShader(int obj) {
+        return this.programStore.isShader(obj);
     }
-
-    public void shaderSource(int shader, CharSequence source) {
-        DirectGlRecords.Shader rec = this.shaders.get(shader);
-        if (rec != null) {
-            rec.source = source == null ? "" : source.toString();
-            rec.compiled = false;
-        }
+    void shaderSource(int shader, CharSequence source) {
+        this.programStore.shaderSource(shader, source);
     }
-
-    public void compileShader(int shader) {
-        DirectGlRecords.Shader rec = this.shaders.get(shader);
-        if (rec != null) {
-            // Real compilation happens at link time, where both stages are known; the flag and
-            // an empty log are the honest answers until then (GLSM reads LINK_STATUS, not this).
-            rec.compiled = true;
-            rec.infoLog = "";
-        }
+    void compileShader(int shader) {
+        this.programStore.compileShader(shader);
     }
-
-    public int getShaderi(int shader, int pname) {
-        DirectGlRecords.Shader rec = this.shaders.get(shader);
-        if (rec == null) {
-            return 0;
-        }
-        return switch (pname) {
-            case GL_COMPILE_STATUS -> rec.compiled ? 1 : 0;
-            case 0x8B4F -> rec.type; // GL_SHADER_TYPE
-            case GL_INFO_LOG_LENGTH -> rec.infoLog.length();
-            case GL_SHADER_SOURCE_LENGTH -> rec.source.length();
-            default -> 0;
-        };
+    int getShaderi(int shader, int pname) {
+        return this.programStore.getShaderi(shader, pname);
     }
-
-    public String getShaderInfoLog(int shader, int maxLength) {
-        DirectGlRecords.Shader rec = this.shaders.get(shader);
-        return rec == null ? "" : rec.infoLog;
+    String getShaderInfoLog(int shader, int maxLength) {
+        return this.programStore.getShaderInfoLog(shader, maxLength);
     }
-
-    public String getShaderInfoLog(int shader) {
-        return getShaderInfoLog(shader, 8192);
+    String getShaderInfoLog(int shader) {
+        return this.programStore.getShaderInfoLog(shader);
     }
-
-    public void getShaderInfoLog(int shader, IntBuffer length, ByteBuffer infoLog) {
-        writeInfoLog(getShaderInfoLog(shader, 8192), length, infoLog);
+    void getShaderInfoLog(int shader, IntBuffer length, ByteBuffer infoLog) {
+        this.programStore.getShaderInfoLog(shader, length, infoLog);
     }
-
-    public void getShaderInfoLog(int shader, int[] length, ByteBuffer infoLog) {
-        String log = getShaderInfoLog(shader, 8192);
-        if (length != null && length.length > 0) {
-            length[0] = log.length();
-        }
-        writeBytes(log, infoLog);
+    void getShaderInfoLog(int shader, int[] length, ByteBuffer infoLog) {
+        this.programStore.getShaderInfoLog(shader, length, infoLog);
     }
-
-    public void getShaderSource(int shader, IntBuffer length, ByteBuffer source) {
-        DirectGlRecords.Shader rec = this.shaders.get(shader);
-        String text = rec == null ? "" : rec.source;
-        if (length != null && length.hasRemaining()) {
-            length.put(length.position(), text.length());
-        }
-        writeBytes(text, source);
+    void getShaderSource(int shader, IntBuffer length, ByteBuffer source) {
+        this.programStore.getShaderSource(shader, length, source);
     }
-
-    public void getShaderSource(int shader, int[] length, ByteBuffer source) {
-        DirectGlRecords.Shader rec = this.shaders.get(shader);
-        String text = rec == null ? "" : rec.source;
-        if (length != null && length.length > 0) {
-            length[0] = text.length();
-        }
-        writeBytes(text, source);
+    void getShaderSource(int shader, int[] length, ByteBuffer source) {
+        this.programStore.getShaderSource(shader, length, source);
     }
-
-    public String getShaderSource(int shader, int maxLength) {
-        DirectGlRecords.Shader rec = this.shaders.get(shader);
-        if (rec == null) {
-            return "";
-        }
-        return rec.source.length() <= maxLength ? rec.source : rec.source.substring(0, maxLength);
+    String getShaderSource(int shader, int maxLength) {
+        return this.programStore.getShaderSource(shader, maxLength);
     }
-
-    private static void writeBytes(String text, ByteBuffer out) {
-        if (out == null) {
-            return;
-        }
-        ByteBuffer view = out.duplicate();
-        int limit = Math.min(view.remaining(), text.length());
-        for (int i = 0; i < limit; i++) {
-            view.put((byte) text.charAt(i));
-        }
-        if (view.hasRemaining()) {
-            view.put((byte) 0);
-        }
+    int createProgram() {
+        return this.programStore.createProgram();
     }
-
-    private static void writeInfoLog(String log, IntBuffer length, ByteBuffer infoLog) {
-        if (length != null && length.hasRemaining()) {
-            length.put(length.position(), log.length());
-        }
-        writeBytes(log, infoLog);
+    void deleteProgram(int program) {
+        this.programStore.deleteProgram(program);
     }
-
-    public int createProgram() {
-        int id = this.nextProgram++;
-        this.programs.put(id, new DirectGlRecords.Program());
-        return id;
+    boolean isProgram(int obj) {
+        return this.programStore.isProgram(obj);
     }
-
-    public void deleteProgram(int program) {
-        DirectGlRecords.Program rec = this.programs.remove(program);
-        if (rec != null && rec.sinkHandle != 0L && this.sink != null) {
-            this.sink.shaderOps().destroyProgram(rec.sinkHandle);
-        }
-        if (this.currentProgram == program) {
-            this.currentProgram = 0;
-        }
+    void attachShader(int program, int shader) {
+        this.programStore.attachShader(program, shader);
     }
-
-    public boolean isProgram(int obj) {
-        return this.programs.containsKey(obj);
+    void detachShader(int program, int shader) {
+        this.programStore.detachShader(program, shader);
     }
-
-    public void attachShader(int program, int shader) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec != null && !rec.attachedShaders.contains(shader)) {
-            rec.attachedShaders.add(shader);
-        }
+    void getAttachedShaders(int program, IntBuffer count, IntBuffer shadersOut) {
+        this.programStore.getAttachedShaders(program, count, shadersOut);
     }
-
-    public void detachShader(int program, int shader) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec != null) {
-            rec.attachedShaders.remove((Integer) shader);
-        }
+    void getAttachedShaders(int program, int[] count, int[] shadersOut) {
+        this.programStore.getAttachedShaders(program, count, shadersOut);
     }
-
-    public void getAttachedShaders(int program, IntBuffer count, IntBuffer shadersOut) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        int n = rec == null ? 0 : rec.attachedShaders.size();
-        if (count != null && count.hasRemaining()) {
-            count.put(count.position(), n);
-        }
-        if (shadersOut != null && rec != null) {
-            IntBuffer view = shadersOut.duplicate();
-            for (int shader : rec.attachedShaders) {
-                if (view.hasRemaining()) {
-                    view.put(shader);
-                }
-            }
-        }
+    void linkProgram(int program) {
+        this.programStore.linkProgram(program);
     }
-
-    public void getAttachedShaders(int program, int[] count, int[] shadersOut) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        int n = rec == null ? 0 : rec.attachedShaders.size();
-        if (count != null && count.length > 0) {
-            count[0] = n;
-        }
-        if (shadersOut != null && rec != null) {
-            for (int i = 0; i < Math.min(n, shadersOut.length); i++) {
-                shadersOut[i] = rec.attachedShaders.get(i);
-            }
-        }
-    }
-
-    public void linkProgram(int program) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null) {
-            return;
-        }
-        rec.linked = false;
-        rec.failed = false;
-        rec.infoLog = "";
-        String vertexSource = null;
-        String fragmentSource = null;
-        String computeSource = null;
-        int unsupportedStage = 0;
-        for (int shaderId : rec.attachedShaders) {
-            DirectGlRecords.Shader shader = this.shaders.get(shaderId);
-            if (shader == null) {
-                continue;
-            }
-            switch (shader.type) {
-                case GL_VERTEX_SHADER -> vertexSource = shader.source;
-                case GL_FRAGMENT_SHADER -> fragmentSource = shader.source;
-                case GL_COMPUTE_SHADER -> computeSource = shader.source;
-                default -> unsupportedStage = shader.type;
-            }
-        }
-        DirectGlShaderCompiler.CompiledProgram compiled;
-        if (unsupportedStage != 0) {
-            compiled = DirectGlShaderCompiler.refuse(UNSUPPORTED_STAGE,
-                    "shader stage 0x" + Integer.toHexString(unsupportedStage));
-        } else if (computeSource != null) {
-            compiled = DirectGlShaderCompiler.compileCompute(computeSource);
-        } else {
-            compiled = DirectGlShaderCompiler.compileProgram(vertexSource, fragmentSource);
-        }
-        if (compiled.ok() && this.sink != null) {
-            try {
-                rec.sinkHandle = this.sink.shaderOps().createProgram(compiled.bundle());
-                if (rec.sinkHandle == 0) throw new IllegalStateException("invalid converter program handle");
-                this.sink.shaderOps().registerProgramAttribs(rec.sinkHandle, attribDescs(compiled));
-                this.sink.shaderOps().registerProgramResources(rec.sinkHandle, compiled.samplers().size(), compiled.fragmentOutputs());
-            } catch (RuntimeException | LinkageError failure) {
-                compiled = DirectGlShaderCompiler.refuse(PIPELINE_FAILED, failure.toString());
-            }
-        }
-        rec.compiled = compiled;
-        if (compiled.ok()) {
-            rec.linked = true;
-            rec.uniformLocations.clear();
-            rec.attribLocations.clear();
-            for (int i = 0; i < compiled.uniforms().size(); i++) {
-                rec.uniformLocations.put(compiled.uniforms().get(i).name(), i);
-            }
-            rec.samplerUnits = new int[compiled.samplers().size()];
-            for (int i = 0; i < rec.samplerUnits.length; i++) {
-                rec.uniformLocations.put(compiled.samplers().get(i).name(), compiled.uniforms().size() + i);
-            }
-            for (org.soutalab.celtium.vulkan.shader.ModGlslTranslator.Attribute attribute
-                    : compiled.attributes()) {
-                Integer override = rec.preLinkAttribLocations.get(attribute.name());
-                rec.attribLocations.put(attribute.name(),
-                        override != null ? override : attribute.location());
-            }
-            int blockSize = Math.max(16, compiled.uniformBlockSize());
-            rec.uniformBlock = ByteBuffer.allocateDirect(blockSize).order(ByteOrder.nativeOrder());
-            rec.uniformsDirty = true;
-        } else {
-            rec.failed = true;
-            rec.infoLog = compiled.failure() == null ? "link failed" : compiled.failure();
-        }
-    }
-
-    private static DirectGlVulkanSink.AttribDesc[] attribDescs(
-            DirectGlShaderCompiler.CompiledProgram compiled) {
-        var attributes = compiled.attributes();
-        DirectGlVulkanSink.AttribDesc[] out = new DirectGlVulkanSink.AttribDesc[attributes.size()];
-        for (int i = 0; i < attributes.size(); i++) {
-            var attribute = attributes.get(i);
-            out[i] = new DirectGlVulkanSink.AttribDesc(attribute.location(),
-                    vkFormatFor(attribute.type()));
-        }
-        return out;
-    }
-
-    /** GLSL attribute type -> Vulkan format (the converter's canonical vertex packing). */
     static int vkFormatFor(String glslType) {
-        return switch (glslType) {
-            case "float" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32_SFLOAT;
-            case "vec2" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32_SFLOAT;
-            case "vec3" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32B32_SFLOAT;
-            case "vec4" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32B32A32_SFLOAT;
-            case "int" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32_SINT;
-            case "ivec2" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32_SINT;
-            case "ivec3" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32B32_SINT;
-            case "ivec4" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32B32A32_SINT;
-            case "uint" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32_UINT;
-            case "uvec2" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32_UINT;
-            case "uvec3" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32B32_UINT;
-            case "uvec4" -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32B32A32_UINT;
-            default -> org.lwjgl.vulkan.VK10.VK_FORMAT_R32G32B32A32_SFLOAT;
-        };
+        return DirectGlProgramStore.vkFormatFor(glslType);
     }
-
     static int componentCount(String glslType) {
-        return switch (glslType) {
-            case "float", "int", "uint" -> 1;
-            case "vec2", "ivec2", "uvec2" -> 2;
-            case "vec3", "ivec3", "uvec3" -> 3;
-            default -> 4;
-        };
+        return DirectGlProgramStore.componentCount(glslType);
     }
-
-    public void validateProgram(int program) {
+    void validateProgram(int program) {
+        this.programStore.validateProgram(program);
     }
-
-    public void programParameteri(int program, int pname, int value) {
+    void programParameteri(int program, int pname, int value) {
+        this.programStore.programParameteri(program, pname, value);
     }
-
-    public void programBinary(int program, int binaryFormat, ByteBuffer binary) {
+    void programBinary(int program, int binaryFormat, ByteBuffer binary) {
+        this.programStore.programBinary(program, binaryFormat, binary);
     }
-
-    public void getProgramBinary(int program, IntBuffer length, IntBuffer binaryFormat,
-                                 ByteBuffer binary) {
+    void useProgram(int program) {
+        this.programStore.useProgram(program);
     }
-
-    public void useProgram(int program) {
-        this.currentProgram = program;
+    String getProgramInfoLog(int program, int maxLength) {
+        return this.programStore.getProgramInfoLog(program, maxLength);
     }
-
-    public String getProgramInfoLog(int program, int maxLength) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        return rec == null ? "" : rec.infoLog;
+    String getProgramInfoLog(int program) {
+        return this.programStore.getProgramInfoLog(program);
     }
-
-    public String getProgramInfoLog(int program) {
-        return getProgramInfoLog(program, 8192);
+    void getProgramInfoLog(int program, IntBuffer length, ByteBuffer infoLog) {
+        this.programStore.getProgramInfoLog(program, length, infoLog);
     }
-
-    public void getProgramInfoLog(int program, IntBuffer length, ByteBuffer infoLog) {
-        writeInfoLog(getProgramInfoLog(program, 8192), length, infoLog);
+    void getProgramInfoLog(int program, int[] length, ByteBuffer infoLog) {
+        this.programStore.getProgramInfoLog(program, length, infoLog);
     }
-
-    public void getProgramInfoLog(int program, int[] length, ByteBuffer infoLog) {
-        String log = getProgramInfoLog(program, 8192);
-        if (length != null && length.length > 0) {
-            length[0] = log.length();
-        }
-        writeBytes(log, infoLog);
+    int getProgrami(int program, int pname) {
+        return this.programStore.getProgrami(program, pname);
     }
-
-    public int getProgrami(int program, int pname) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null) {
-            return 0;
-        }
-        return switch (pname) {
-            case GL_LINK_STATUS -> rec.linked ? 1 : 0;
-            case GL_ACTIVE_UNIFORMS -> rec.compiled == null ? 0 : rec.compiled.uniforms().size();
-            case GL_ACTIVE_ATTRIBUTES -> rec.compiled == null ? 0 : rec.compiled.attributes().size();
-            case GL_INFO_LOG_LENGTH -> rec.infoLog.length();
-            case 0x8B85 -> rec.compiled == null ? 0 : rec.compiled.uniformBlockSize(); // ACTIVE_UNIFORM_BLOCKS size proxy
-            default -> 0;
-        };
+    void getProgramiv(int program, int pname, IntBuffer params) {
+        this.programStore.getProgramiv(program, pname, params);
     }
-
-    public void getProgramiv(int program, int pname, IntBuffer params) {
-        if (params.hasRemaining()) {
-            params.put(params.position(), getProgrami(program, pname));
-        }
+    void bindAttribLocation(int program, int index, CharSequence name) {
+        this.programStore.bindAttribLocation(program, index, name);
     }
-
-    public void bindAttribLocation(int program, int index, CharSequence name) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec != null) {
-            rec.preLinkAttribLocations.put(name.toString(), index);
-        }
+    void bindFragDataLocation(int program, int colorNumber, CharSequence name) {
+        this.programStore.bindFragDataLocation(program, colorNumber, name);
     }
-
-    public void bindFragDataLocation(int program, int colorNumber, CharSequence name) {
+    int getAttribLocation(int program, CharSequence name) {
+        return this.programStore.getAttribLocation(program, name);
     }
-
-    public int getAttribLocation(int program, CharSequence name) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null) {
-            return -1;
-        }
-        return rec.attribLocations.getOrDefault(name.toString(), -1);
+    int getAttribLocation(int program, ByteBuffer name) {
+        return this.programStore.getAttribLocation(program, name);
     }
-
-    public int getAttribLocation(int program, ByteBuffer name) {
-        return getAttribLocation(program, readName(name));
+    int getUniformLocation(int program, CharSequence name) {
+        return this.programStore.getUniformLocation(program, name);
     }
-
-    public int getUniformLocation(int program, CharSequence name) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null) {
-            return -1;
-        }
-        String key = name.toString();
-        Integer location = rec.uniformLocations.get(key);
-        if (location == null && key.endsWith("[0]")) {
-            location = rec.uniformLocations.get(key.substring(0, key.length() - 3));
-        }
-        return location == null ? -1 : location;
+    int getUniformLocation(int program, ByteBuffer name) {
+        return this.programStore.getUniformLocation(program, name);
     }
-
-    public int getUniformLocation(int program, ByteBuffer name) {
-        return getUniformLocation(program, readName(name));
+    String getActiveUniform(int program, int index, int maxLength, IntBuffer sizeType) {
+        return this.programStore.getActiveUniform(program, index, maxLength, sizeType);
     }
-
-    private static String readName(ByteBuffer buffer) {
-        if (buffer == null) {
-            return "";
-        }
-        ByteBuffer view = buffer.duplicate();
-        StringBuilder out = new StringBuilder();
-        while (view.hasRemaining()) {
-            byte b = view.get();
-            if (b == 0) {
-                break;
-            }
-            out.append((char) b);
-        }
-        return out.toString();
+    String getActiveAttrib(int program, int index, int maxLength, IntBuffer sizeType) {
+        return this.programStore.getActiveAttrib(program, index, maxLength, sizeType);
     }
-
-    public String getActiveUniform(int program, int index, int maxLength, IntBuffer sizeType) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null || rec.compiled == null || index >= rec.compiled.uniforms().size()) {
-            return "";
-        }
-        var uniform = rec.compiled.uniforms().get(index);
-        if (sizeType != null) {
-            if (sizeType.hasRemaining()) {
-                sizeType.put(sizeType.position(), Math.max(1, uniform.arrayLength()));
-            }
-            if (sizeType.remaining() > 1) {
-                sizeType.put(sizeType.position() + 1, glTypeFor(uniform.type()));
-            }
-        }
-        return uniform.name();
-    }
-
-    public void getActiveUniform(int program, int index, IntBuffer length, IntBuffer size,
-                                 IntBuffer type, ByteBuffer name) {
-        String found = activeName(program, index, true, size, type);
-        if (length != null && length.hasRemaining()) {
-            length.put(length.position(), found.length());
-        }
-        writeBytes(found, name);
-    }
-
-    public void getActiveUniform(int program, int index, int[] length, int[] size, int[] type,
-                                 ByteBuffer name) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        String found = "";
-        if (rec != null && rec.compiled != null && index < rec.compiled.uniforms().size()) {
-            var uniform = rec.compiled.uniforms().get(index);
-            found = uniform.name();
-            if (size != null && size.length > 0) {
-                size[0] = Math.max(1, uniform.arrayLength());
-            }
-            if (type != null && type.length > 0) {
-                type[0] = glTypeFor(uniform.type());
-            }
-        }
-        if (length != null && length.length > 0) {
-            length[0] = found.length();
-        }
-        writeBytes(found, name);
-    }
-
-    public void getActiveAttrib(int program, int index, IntBuffer length, IntBuffer size,
-                                IntBuffer type, ByteBuffer name) {
-        String found = activeName(program, index, false, size, type);
-        if (length != null && length.hasRemaining()) {
-            length.put(length.position(), found.length());
-        }
-        writeBytes(found, name);
-    }
-
-    public String getActiveAttrib(int program, int index, int maxLength, IntBuffer sizeType) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null || rec.compiled == null || index >= rec.compiled.attributes().size()) {
-            return "";
-        }
-        var attribute = rec.compiled.attributes().get(index);
-        if (sizeType != null) {
-            if (sizeType.hasRemaining()) {
-                sizeType.put(sizeType.position(), 1);
-            }
-            if (sizeType.remaining() > 1) {
-                sizeType.put(sizeType.position() + 1, glTypeFor(attribute.type()));
-            }
-        }
-        return attribute.name();
-    }
-
-    public void getActiveAttrib(int program, int index, int[] length, int[] size, int[] type,
-                                ByteBuffer name) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        String found = "";
-        if (rec != null && rec.compiled != null && index < rec.compiled.attributes().size()) {
-            var attribute = rec.compiled.attributes().get(index);
-            found = attribute.name();
-            if (size != null && size.length > 0) {
-                size[0] = 1;
-            }
-            if (type != null && type.length > 0) {
-                type[0] = glTypeFor(attribute.type());
-            }
-        }
-        if (length != null && length.length > 0) {
-            length[0] = found.length();
-        }
-        writeBytes(found, name);
-    }
-
-    private String activeName(int program, int index, boolean uniform, IntBuffer size, IntBuffer type) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null || rec.compiled == null) {
-            return "";
-        }
-        if (uniform) {
-            if (index >= rec.compiled.uniforms().size()) {
-                return "";
-            }
-            var member = rec.compiled.uniforms().get(index);
-            if (size != null && size.hasRemaining()) {
-                size.put(size.position(), Math.max(1, member.arrayLength()));
-            }
-            if (type != null && type.hasRemaining()) {
-                type.put(type.position(), glTypeFor(member.type()));
-            }
-            return member.name();
-        }
-        if (index >= rec.compiled.attributes().size()) {
-            return "";
-        }
-        var attribute = rec.compiled.attributes().get(index);
-        if (size != null && size.hasRemaining()) {
-            size.put(size.position(), 1);
-        }
-        if (type != null && type.hasRemaining()) {
-            type.put(type.position(), glTypeFor(attribute.type()));
-        }
-        return attribute.name();
-    }
-
     static int glTypeFor(String glslType) {
-        return switch (glslType) {
-            case "float" -> 0x1406;
-            case "vec2" -> 0x8B50;
-            case "vec3" -> 0x8B51;
-            case "vec4" -> 0x8B52;
-            case "int" -> 0x1404;
-            case "ivec2" -> 0x8B53;
-            case "ivec3" -> 0x8B54;
-            case "ivec4" -> 0x8B55;
-            case "uint" -> 0x1405;
-            case "uvec2" -> 0x8DC6;
-            case "uvec3" -> 0x8DC7;
-            case "uvec4" -> 0x8DC8;
-            case "bool" -> 0x8B56;
-            case "mat3" -> 0x8B5B;
-            case "mat4" -> 0x8B5C;
-            case "sampler2D" -> 0x8B5E;
-            case "samplerCube" -> 0x8B60;
-            default -> 0x1406;
-        };
+        return DirectGlProgramStore.glTypeFor(glslType);
     }
-
-    public int getUniformBlockIndex(int program, CharSequence name) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        return rec != null && rec.linked ? 0 : -1;
+    int getUniformBlockIndex(int program, CharSequence name) {
+        return this.programStore.getUniformBlockIndex(program, name);
     }
-
-    public int getUniformBlockIndex(int program, ByteBuffer name) {
-        return getUniformBlockIndex(program, readName(name));
+    int getUniformBlockIndex(int program, ByteBuffer name) {
+        return this.programStore.getUniformBlockIndex(program, name);
     }
-
-    public void uniformBlockBinding(int program, int blockIndex, int binding) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec != null) {
-            rec.uniformBlockBindingPoint = binding;
-        }
+    void uniformBlockBinding(int program, int blockIndex, int binding) {
+        this.programStore.uniformBlockBinding(program, blockIndex, binding);
     }
-
-    // -- uniform setters: values land in the program's packed block at member offsets ----------------
-
-    private org.soutalab.celtium.vulkan.shader.ModGlslTranslator.UniformMember memberOf(int location) {
-        DirectGlRecords.Program rec = this.programs.get(this.currentProgram);
-        if (rec == null || rec.compiled == null || location < 0
-                || location >= rec.compiled.uniforms().size()) {
-            return null;
-        }
-        return rec.compiled.uniforms().get(location);
+    void uniform1f(int location, float v0) {
+        this.programStore.uniform1f(location, v0);
     }
-
-    private ByteBuffer blockOf(int location) {
-        DirectGlRecords.Program rec = this.programs.get(this.currentProgram);
-        return rec == null ? null : rec.uniformBlock;
+    void uniform1d(int location, double v0) {
+        this.programStore.uniform1d(location, v0);
     }
-
-    private void markUniformsDirty() {
-        DirectGlRecords.Program rec = this.programs.get(this.currentProgram);
-        if (rec != null) {
-            rec.uniformsDirty = true;
-        }
+    void uniform1i(int location, int v0) {
+        this.programStore.uniform1i(location, v0);
     }
-
-    private void putFloats(int location, float[] values) {
-        var member = memberOf(location);
-        ByteBuffer block = blockOf(location);
-        if (member == null || block == null) {
-            return;
-        }
-        int offset = member.offset();
-        for (int i = 0; i < values.length && offset + 4 <= block.capacity(); i++, offset += 4) {
-            block.putFloat(offset, values[i]);
-        }
-        markUniformsDirty();
+    void uniform1ui(int location, int v0) {
+        this.programStore.uniform1ui(location, v0);
     }
-
-    private void putInts(int location, int[] values) {
-        var member = memberOf(location);
-        ByteBuffer block = blockOf(location);
-        if (member == null || block == null) {
-            return;
-        }
-        int offset = member.offset();
-        for (int i = 0; i < values.length && offset + 4 <= block.capacity(); i++, offset += 4) {
-            block.putInt(offset, values[i]);
-        }
-        markUniformsDirty();
+    void uniform2f(int location, float v0, float v1) {
+        this.programStore.uniform2f(location, v0, v1);
     }
-
-    public void uniform1f(int location, float v0) {
-        putFloats(location, new float[] {v0});
+    void uniform2i(int location, int v0, int v1) {
+        this.programStore.uniform2i(location, v0, v1);
     }
-
-    public void uniform1d(int location, double v0) {
-        putFloats(location, new float[] {(float) v0});
+    void uniform2ui(int location, int v0, int v1) {
+        this.programStore.uniform2ui(location, v0, v1);
     }
-
-    public void uniform1i(int location, int v0) {
-        DirectGlRecords.Program program = this.programs.get(this.currentProgram);
-        if (program != null && program.compiled != null) {
-            int sampler = location - program.compiled.uniforms().size();
-            if (sampler >= 0 && sampler < program.samplerUnits.length) {
-                program.samplerUnits[sampler] = v0;
-                return;
-            }
-        }
-        putInts(location, new int[] {v0});
+    void uniform3f(int location, float v0, float v1, float v2) {
+        this.programStore.uniform3f(location, v0, v1, v2);
     }
-
-    public void uniform1ui(int location, int v0) {
-        putInts(location, new int[] {v0});
+    void uniform3i(int location, int v0, int v1, int v2) {
+        this.programStore.uniform3i(location, v0, v1, v2);
     }
-
-    public void uniform2f(int location, float v0, float v1) {
-        putFloats(location, new float[] {v0, v1});
+    void uniform3ui(int location, int v0, int v1, int v2) {
+        this.programStore.uniform3ui(location, v0, v1, v2);
     }
-
-    public void uniform2i(int location, int v0, int v1) {
-        putInts(location, new int[] {v0, v1});
+    void uniform4f(int location, float v0, float v1, float v2, float v3) {
+        this.programStore.uniform4f(location, v0, v1, v2, v3);
     }
-
-    public void uniform2ui(int location, int v0, int v1) {
-        putInts(location, new int[] {v0, v1});
+    void uniform4i(int location, int v0, int v1, int v2, int v3) {
+        this.programStore.uniform4i(location, v0, v1, v2, v3);
     }
-
-    public void uniform3f(int location, float v0, float v1, float v2) {
-        putFloats(location, new float[] {v0, v1, v2});
+    void uniform4ui(int location, int v0, int v1, int v2, int v3) {
+        this.programStore.uniform4ui(location, v0, v1, v2, v3);
     }
-
-    public void uniform3i(int location, int v0, int v1, int v2) {
-        putInts(location, new int[] {v0, v1, v2});
+    void uniform1fv(int location, FloatBuffer values) {
+        this.programStore.uniform1fv(location, values);
     }
-
-    public void uniform3ui(int location, int v0, int v1, int v2) {
-        putInts(location, new int[] {v0, v1, v2});
+    void uniform1fv(int location, float[] values) {
+        this.programStore.uniform1fv(location, values);
     }
-
-    public void uniform4f(int location, float v0, float v1, float v2, float v3) {
-        putFloats(location, new float[] {v0, v1, v2, v3});
+    void uniform1iv(int location, IntBuffer value) {
+        this.programStore.uniform1iv(location, value);
     }
-
-    public void uniform4i(int location, int v0, int v1, int v2, int v3) {
-        putInts(location, new int[] {v0, v1, v2, v3});
+    void uniform2(int location, FloatBuffer value) {
+        this.programStore.uniform2(location, value);
     }
-
-    public void uniform4ui(int location, int v0, int v1, int v2, int v3) {
-        putInts(location, new int[] {v0, v1, v2, v3});
+    void uniform2iv(int location, IntBuffer value) {
+        this.programStore.uniform2iv(location, value);
     }
-
-    public void uniform1fv(int location, FloatBuffer values) {
-        putFloats(location, readFloats(values, 1));
+    void uniform3(int location, FloatBuffer value) {
+        this.programStore.uniform3(location, value);
     }
-
-    public void uniform1fv(int location, float[] values) {
-        putFloats(location, values);
+    void uniform3fv(int location, float[] values) {
+        this.programStore.uniform3fv(location, values);
     }
-
-    public void uniform1iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 1));
+    void uniform3iv(int location, IntBuffer value) {
+        this.programStore.uniform3iv(location, value);
     }
-
-    public void uniform2(int location, FloatBuffer value) {
-        putFloats(location, readFloats(value, 2));
+    void uniform4(int location, FloatBuffer value) {
+        this.programStore.uniform4(location, value);
     }
-
-    public void uniform2iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 2));
+    void uniform4fv(int location, float[] values) {
+        this.programStore.uniform4fv(location, values);
     }
-
-    public void uniform3(int location, FloatBuffer value) {
-        putFloats(location, readFloats(value, 3));
+    void uniform4iv(int location, IntBuffer value) {
+        this.programStore.uniform4iv(location, value);
     }
-
-    public void uniform3fv(int location, float[] values) {
-        putFloats(location, values);
+    void uniformMatrix2(int location, boolean transpose, FloatBuffer matrices) {
+        this.programStore.uniformMatrix2(location, transpose, matrices);
     }
-
-    public void uniform3iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 3));
+    void uniformMatrix3(int location, boolean transpose, FloatBuffer matrices) {
+        this.programStore.uniformMatrix3(location, transpose, matrices);
     }
-
-    public void uniform4(int location, FloatBuffer value) {
-        putFloats(location, readFloats(value, 4));
+    void uniformMatrix4(int location, boolean transpose, FloatBuffer matrices) {
+        this.programStore.uniformMatrix4(location, transpose, matrices);
     }
-
-    public void uniform4fv(int location, float[] values) {
-        putFloats(location, values);
+    void uniformMatrix3(int location, boolean transpose, float[] matrices) {
+        this.programStore.uniformMatrix3(location, transpose, matrices);
     }
-
-    public void uniform4iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 4));
+    void uniformMatrix4(int location, boolean transpose, float[] matrices) {
+        this.programStore.uniformMatrix4(location, transpose, matrices);
     }
-
-    private static float[] readFloats(FloatBuffer buffer, int components) {
-        if (buffer == null) {
-            return new float[0];
-        }
-        FloatBuffer view = buffer.duplicate();
-        float[] out = new float[Math.min(view.remaining(), components * 256)];
-        view.get(out);
-        return out;
+    void getUniformfv(int program, int location, FloatBuffer params) {
+        this.programStore.getUniformfv(program, location, params);
     }
-
-    private static int[] readInts(IntBuffer buffer, int components) {
-        if (buffer == null) {
-            return new int[0];
-        }
-        IntBuffer view = buffer.duplicate();
-        int[] out = new int[Math.min(view.remaining(), components * 256)];
-        view.get(out);
-        return out;
+    void getUniformiv(int program, int location, IntBuffer params) {
+        this.programStore.getUniformiv(program, location, params);
     }
-
-    public void uniformMatrix2(int location, boolean transpose, FloatBuffer matrices) {
-        putMatrix(location, 2, transpose, matrices);
-    }
-
-    public void uniformMatrix3(int location, boolean transpose, FloatBuffer matrices) {
-        putMatrix(location, 3, transpose, matrices);
-    }
-
-    public void uniformMatrix4(int location, boolean transpose, FloatBuffer matrices) {
-        putMatrix(location, 4, transpose, matrices);
-    }
-
-    public void uniformMatrix3(int location, boolean transpose, float[] matrices) {
-        putMatrix(location, 3, transpose, FloatBuffer.wrap(matrices));
-    }
-
-    public void uniformMatrix4(int location, boolean transpose, float[] matrices) {
-        putMatrix(location, 4, transpose, FloatBuffer.wrap(matrices));
-    }
-
-    private void putMatrix(int location, int dimension, boolean transpose, FloatBuffer matrices) {
-        var member = memberOf(location);
-        ByteBuffer block = blockOf(location);
-        if (member == null || block == null || matrices == null) {
-            return;
-        }
-        FloatBuffer view = matrices.duplicate();
-        int count = dimension * dimension;
-        if (view.remaining() < count) {
-            return;
-        }
-        float[] values = new float[count];
-        view.get(values);
-        int offset = member.offset();
-        // The block layout is std140-style: each matrix column occupies a vec4 slot.
-        for (int column = 0; column < dimension; column++) {
-            for (int row = 0; row < dimension; row++) {
-                float value = transpose ? values[row * dimension + column]
-                        : values[column * dimension + row];
-                int at = offset + (column * 4 + row) * 4;
-                if (at + 4 <= block.capacity()) {
-                    block.putFloat(at, value);
-                }
-            }
-        }
-        markUniformsDirty();
-    }
-
-    public void getUniformfv(int program, int location, FloatBuffer params) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null || rec.uniformBlock == null || rec.compiled == null
-                || location >= rec.compiled.uniforms().size()) {
-            return;
-        }
-        var member = rec.compiled.uniforms().get(location);
-        FloatBuffer view = params.duplicate();
-        int components = Math.min(view.remaining(), Math.max(1, member.size() / 4));
-        for (int i = 0; i < components; i++) {
-            view.put(rec.uniformBlock.getFloat(member.offset() + i * 4));
-        }
-    }
-
-    public void getUniformiv(int program, int location, IntBuffer params) {
-        DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null || rec.uniformBlock == null || rec.compiled == null
-                || location >= rec.compiled.uniforms().size()) {
-            return;
-        }
-        var member = rec.compiled.uniforms().get(location);
-        IntBuffer view = params.duplicate();
-        int components = Math.min(view.remaining(), Math.max(1, member.size() / 4));
-        for (int i = 0; i < components; i++) {
-            view.put(rec.uniformBlock.getInt(member.offset() + i * 4));
-        }
-    }
-
-    /** Uploads the current program's uniform block to the sink when it changed. */
     void flushUniforms(DirectGlRecords.Program rec) {
-        if (rec == null || !rec.uniformsDirty || rec.uniformBlock == null) {
-            return;
-        }
-        if (this.sink != null && rec.sinkHandle != 0L) {
-            this.sink.shaderOps().uploadUniforms(rec.sinkHandle, MemorySegment.ofBuffer(rec.uniformBlock));
-            rec.uniformsDirty = false;
-        }
+        this.programStore.flushUniforms(rec);
     }
 
     // -- vertex arrays --------------------------------------------------------------------------------
@@ -3450,7 +2854,7 @@ final class DirectGlRuntime {
     }
 
     public void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
-        DirectGlRecords.Program program = this.programs.get(this.currentProgram);
+        DirectGlRecords.Program program = this.programStore.programs.get(this.programStore.currentProgram);
         if (program == null || !program.linked || program.sinkHandle == 0L || this.sink == null) {
             return;
         }
@@ -3476,7 +2880,7 @@ final class DirectGlRuntime {
     private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
                               long indexOffset, ByteBuffer clientIndices, int instanceCount,
                               int baseVertex, int firstInstance) {
-        DirectGlRecords.Program program = this.programs.get(this.currentProgram);
+        DirectGlRecords.Program program = this.programStore.programs.get(this.programStore.currentProgram);
         if (program == null || !program.linked || program.failed || program.sinkHandle == 0L
                 || this.sink == null || count <= 0) {
             this.droppedDraws++;
