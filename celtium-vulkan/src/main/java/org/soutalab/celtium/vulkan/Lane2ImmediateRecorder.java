@@ -10823,6 +10823,23 @@ public final class Lane2ImmediateRecorder {
                 celtium$materializeOfferState();
                 celtium$noteBatchReuse(vertexAddress, vertexCount, vertexStride, formatId, drawMode, state);
             }
+            if (LineStreamDump.enabled() && formatId == VulkanImmediateFormats.POSITION_COLOR
+                    && VulkanImmediateDrawer.isLineMode(drawMode)
+                    && vertexCount <= LineStreamDump.MAX_VERTICES) {
+                // The dump reads the captured values and the offered vertices themselves, so it needs the
+                // state materialised even on a fast merge (the reuse census above, same reason) - and it
+                // reads the source block here, at the last point where it is still the stream as offered,
+                // before either append path copies it or bakes the model view into it.
+                celtium$materializeOfferState();
+                LineStreamDump.noteLineBatch(drawMode, vertexCount, vertexStride, vertexAddress,
+                        "depthTest=" + state[3] + " depthWrite=" + state[4] + " depthFunc=" + state[7]
+                                + " blend=" + state[0]
+                                + " alphaRef=" + Float.intBitsToFloat(state[6])
+                                + " polyOff=" + (this.currentGroupPolygonOffsetEnabled ? 1 : 0)
+                                + " polyFactor=" + this.currentGroupPolygonOffsetFactor
+                                + " polyUnits=" + this.currentGroupPolygonOffsetUnits
+                                + " preTx=" + (this.currentGroupPreTransformed ? 1 : 0));
+            }
             boolean appended = retained != null || (this.currentGroupPreTransformed
                     ? (celtium$isAffineIdentity(this.glModelView)
                             // An identity model view bakes nothing: the plain copy is the same bytes and skips the
