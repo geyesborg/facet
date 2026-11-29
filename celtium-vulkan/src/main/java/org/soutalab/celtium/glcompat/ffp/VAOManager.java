@@ -496,6 +496,12 @@ public final class VAOManager {
         a.vboId = vboId;
         a.epoch = bufferEpoch;
         a.clientPointer = clientPointer;
+        // A buffer-less pointer that did not arrive as a buffer object is a client address
+        // (GL: with no ARRAY_BUFFER bound the pointer argument is the memory address). Left
+        // as a bare offset it reached the draw assembler as buffer 0 at a huge offset and
+        // the draw fell as attrib-buffer-unready; as mixed state beside uploaded attributes
+        // it also fed the repack overflow (glprobe (b) seats B and repack).
+        a.clientAddress = vboId == 0 && clientPointer == null ? offset : 0;
         if (wasClient != a.isClientSide()) clientSideEnabledCount += wasClient ? -1 : 1;
         touch();
     }
@@ -564,7 +570,7 @@ public final class VAOManager {
             e = genericSlot(index);
         }
         if (e.enabled != enabled) {
-            if (e.clientPointer != null) clientSideEnabledCount += enabled ? 1 : -1;
+            if (e.clientPointer != null || e.clientAddress != 0) clientSideEnabledCount += enabled ? 1 : -1;
             e.enabled = enabled;
         }
         return repoint;
@@ -903,8 +909,18 @@ public final class VAOManager {
         for (int i = 0; i < MAX_ATTRIBS; i++) {
             clientArraysVBOOffsets[i] = -1;
             final Attrib a = currentAttribs[i];
-            if (a == null || !a.enabled || a.clientPointer == null) continue;
-            final int uploadLength = fullUpload ? a.clientPointer.remaining() : computeUploadLength(a, first, count);
+            if (a == null || !a.enabled || (a.clientPointer == null && a.clientAddress == 0)) continue;
+            final int uploadLength;
+            if (a.clientPointer != null) {
+                uploadLength = fullUpload ? a.clientPointer.remaining() : computeUploadLength(a, first, count);
+            } else {
+                // An address-form pointer carries no extent of its own: the read is bounded
+                // by the draw's vertex range, and a full upload (no range in hand) cannot
+                // bound it, so the attribute keeps its un-uploaded state for those calls.
+                if (fullUpload) continue;
+                uploadLength = computeAddressUploadLength(a, first, count);
+                if (uploadLength <= 0) continue;
+            }
             clientArraysVBOUploadLengths[i] = uploadLength;
             clientArraysVBOOffsets[i] = totalBytes;
             totalBytes += uploadLength;
@@ -931,7 +947,9 @@ public final class VAOManager {
         for (int i = 0; i < MAX_ATTRIBS; i++) {
             if (clientArraysVBOOffsets[i] < 0) continue;
             final Attrib a = currentAttribs[i];
-            final ByteBuffer slice = a.clientPointer.duplicate();
+            final ByteBuffer slice = a.clientPointer != null
+                    ? a.clientPointer.duplicate()
+                    : MemoryUtilities.memByteBuffer(a.clientAddress, clientArraysVBOUploadLengths[i]);
             slice.limit(slice.position() + clientArraysVBOUploadLengths[i]);
             EXECUTOR.bufferSubData(GL15.GL_ARRAY_BUFFER, clientArraysVBOOffsets[i], slice);
             if (a.integer) {
@@ -955,6 +973,20 @@ public final class VAOManager {
         final int stride = a.stride > 0 ? a.stride : a.size * a.typeSizeBytes();
         final long lastByteExclusive = (long) (first + count - 1) * stride + (long) a.size * a.typeSizeBytes();
         return (int) Math.min(remaining, lastByteExclusive);
+    }
+
+    /**
+     * {@return the bytes a draw of {@code count} vertices starting at {@code first} touches
+     * through an address-form client pointer} - the same extent {@link #computeUploadLength}
+     * computes, but with no buffer object to cap it against: the address is the caller's own
+     * memory, and the draw range is the only bound a reader may use. A negative stride has
+     * no usable bound and answers 0 (the attribute is left un-uploaded).
+     */
+    public static int computeAddressUploadLength(Attrib a, int first, int count) {
+        if (count <= 0 || a.stride < 0) return 0;
+        final int stride = a.stride > 0 ? a.stride : a.size * a.typeSizeBytes();
+        final long lastByteExclusive = (long) (first + count - 1) * stride + (long) a.size * a.typeSizeBytes();
+        return lastByteExclusive > Integer.MAX_VALUE ? 0 : (int) lastByteExclusive;
     }
 
     private static ByteBuffer captureClientPointer(ByteBuffer pointer) {
@@ -1063,10 +1095,18 @@ public final class VAOManager {
         public int divisor;
         int epoch;
         public ByteBuffer clientPointer;
+        /**
+         * The client-memory address of a pointer that arrived in the long form with no buffer
+         * bound (the LWJGL memAddress spelling of a client array): with no ARRAY_BUFFER bound
+         * the pointer argument IS the address, so the attribute describes client memory exactly
+         * as the ByteBuffer form does - it just carries no extent, which the draw's vertex
+         * range has to supply when the upload materializes it.
+         */
+        public long clientAddress;
         public boolean genericPointer;
 
         public boolean isClientSide() {
-            return enabled && clientPointer != null;
+            return enabled && (clientPointer != null || clientAddress != 0);
         }
 
         void copyPointer(Attrib source) {
@@ -1080,12 +1120,13 @@ public final class VAOManager {
             divisor = source.divisor;
             epoch = source.epoch;
             clientPointer = source.clientPointer;
+            clientAddress = source.clientAddress;
         }
 
         boolean samePointer(Attrib other) {
             return size == other.size && type == other.type && normalized == other.normalized && integer == other.integer
                 && stride == other.stride && offset == other.offset && vboId == other.vboId && divisor == other.divisor
-                && clientPointer == other.clientPointer;
+                && clientPointer == other.clientPointer && clientAddress == other.clientAddress;
         }
 
         void clearPointer() {
@@ -1098,6 +1139,7 @@ public final class VAOManager {
             vboId = 0;
             divisor = 0;
             clientPointer = null;
+            clientAddress = 0;
         }
 
         public int effectiveStride() {

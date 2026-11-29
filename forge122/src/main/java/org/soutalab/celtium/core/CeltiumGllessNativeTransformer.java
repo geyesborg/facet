@@ -857,6 +857,18 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
      */
     private static boolean celtium$routeModProgram(MethodVisitor method, String name, String descriptor) {
         String hint = "org/soutalab/celtium/core/CeltiumGllessHint";
+        // glCreateProgram is routed, not generated: a name from the generic generator below is a
+        // stub-space id the converter's program store has no record for, so the attach and link
+        // calls routed above land on nothing, the status query answers its unknown-id default
+        // (linked), and the draw that binds the program falls at the assembler's no-program gate
+        // (measured: glprobe (b), 26 drops on one program id, one per frame). The ARB spelling
+        // returns a long handle, a different native shape, and stays with the generic generator,
+        // as glCreateShader's does.
+        if ((name.equals("nglCreateProgram") || name.equals("glCreateProgram")) && "()I".equals(descriptor)) {
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glCreateProgram", "()I", false);
+            method.visitInsn(Opcodes.IRETURN);
+            return true;
+        }
         // glCreateShader is routed, not generated: the hint records the stage with the name, so the registry's
         // link classifies by the caller's argument instead of guessing from the source text. The ARB spelling
         // returns a long handle, a different native shape, and stays with the generic generator.
