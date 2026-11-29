@@ -15,6 +15,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.VertexFormat;
 import net.minecraft.client.renderer.vertex.VertexFormatElement;
 import net.minecraft.util.BlockRenderLayer;
+import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
@@ -390,6 +391,22 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     /**
+     * Whether a state of this render type contributes baked-model geometry to the face
+     * table at all. Vanilla draws ENTITYBLOCK_ANIMATED and INVISIBLE states only through
+     * their tile-entity renderers - banner, skull, sign, chest, bed, shulker box and end
+     * portal have no blockstate or block model in 1.12.2 - yet the model lookup answers
+     * the missing baked model for them (not null), so without this gate {@link #fillRow}
+     * recorded the missing model's quads as terrain carrying the missing sprite (R-125:
+     * the XA exhibit banners and skulls presented as checkerboard). MODEL states keep
+     * even a genuinely broken model's faces - the missing model is the vanilla look
+     * there - and LIQUID states keep the fluid path, whose pool records are rewritten
+     * to the fluid's own sprites further down fillRow.
+     */
+    static boolean recordsGeometry(EnumBlockRenderType type) {
+        return type == EnumBlockRenderType.MODEL || type == EnumBlockRenderType.LIQUID;
+    }
+
+    /**
      * The {@link BlockFaceData#liquidMaterialGroup} of a material: water and lava keep the
      * fixed ids 1 and 2; any other liquid material takes the next free id, one per material
      * instance, so distinct modded liquids never thin each other.
@@ -483,7 +500,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             t.sideSolid[id * 6 + dir] = solid || opaqueCube;
         }
 
-        if (model == null) {
+        if (model == null || !recordsGeometry(state.getRenderType())) {
+            // No terrain geometry: either no model at all, or a render type vanilla
+            // never draws through the block-model path (TESR-only blocks answer the
+            // missing model - see recordsGeometry). The scalar rows above stay recorded
+            // either way; the row keeps the model == null shape (no faces, no pool).
             return;
         }
         if (t.fullCube[id]) {
