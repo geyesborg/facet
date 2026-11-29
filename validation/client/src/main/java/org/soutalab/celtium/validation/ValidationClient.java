@@ -1252,6 +1252,8 @@ public final class ValidationClient {
      * rects the screen itself computed through its own mouseClicked and reads the effects back.
      * {@code act} changes options, undoes them, re-applies them, closes with Done and reopens;
      * {@code verify} only reads values back (the persistence half of an act run, after a relaunch).
+     * The verdict is built from the measured page transitions and value reads: a step whose
+     * measurement misses is named in the verdict, never smoothed over by a fixed "complete" text.
      */
     private final String celtium$tourMode = HarnessConfig.string("videoSettingsTour", "");
     private int celtium$tourStep = -1;
@@ -1259,7 +1261,12 @@ public final class ValidationClient {
     private String celtium$tourFileBefore;
     private String celtium$tourCeltiumConfigBefore;
     private Object celtium$tourRenderDistanceBefore;
-    private Object celtium$tourVsyncBefore;
+    private Object celtium$tourPresentModeBefore;
+    private Object celtium$tourPresentModePending;
+    /** Measured expectations the running tour failed; the verdict names them instead of claiming completion. */
+    private final StringBuilder celtium$tourFailures = new StringBuilder();
+    /** The active page measured after each sidebar click, in click order. */
+    private final StringBuilder celtium$tourPagesMeasured = new StringBuilder();
     /**
      * The label a Sodium-style row matched the requested token by, or null when the request matched no row.
      * <p>
@@ -10745,7 +10752,7 @@ public final class ValidationClient {
      * The scripted tour of celtium's own video settings screen. The legacy chain cannot drive this
      * screen: it has no optionsRowList, no buttonList rows and no controller object (measured on
      * the S1-c leg 1: the chain stopped at "no option button could be located in the screen's row
-     * list"). The tour instead clicks where a user clicks - the tab rects, row rects and footer
+     * list"). The tour instead clicks where a user clicks - the sidebar section rects, row rects and footer
      * rects the screen itself computed - through the screen's own mouseClicked, and reads every
      * effect back from the screen's public state, the live GameSettings, the swapchain's VSync
      * request and the two settings files.
@@ -10826,6 +10833,43 @@ public final class ValidationClient {
         return String.join(" | ", titles);
     }
 
+    /** The current value of one option entry by name key, or null when the shown page does not hold it. */
+    private static Object celtium$tourValue(Object screen, String nameKey) {
+        Object entry = celtium$tourEntry(screen, nameKey);
+        return entry == null ? null : celtium$tourInvoke(entry, "getValue");
+    }
+
+    /** Records one measured expectation; a miss is named in the tour's verdict. */
+    private void celtium$tourExpect(boolean condition, String label) {
+        if (!condition) {
+            if (celtium$tourFailures.length() > 0) {
+                celtium$tourFailures.append("; ");
+            }
+            celtium$tourFailures.append(label);
+        }
+    }
+
+    /**
+     * Measures the active page after a sidebar click and records the measurement: the tour's
+     * "complete" verdict rests on these readings, never on the clicks having been dispatched.
+     */
+    private void celtium$tourExpectPage(Object screen, int expected, String label) {
+        Object actual = celtium$tourInvoke(screen, "getActivePageIndex");
+        if (celtium$tourPagesMeasured.length() > 0) {
+            celtium$tourPagesMeasured.append(", ");
+        }
+        celtium$tourPagesMeasured.append(label).append('=').append(actual);
+        celtium$tourExpect(actual instanceof Number && ((Number) actual).intValue() == expected,
+                label + ": expected page " + expected + ", measured " + actual);
+    }
+
+    /** The verdict text: "complete" only when every measured expectation held. */
+    private String celtium$tourVerdict(String mode, String completedText) {
+        return celtium$tourFailures.length() == 0
+                ? mode + " tour complete: " + completedText
+                : mode + " tour incomplete: " + celtium$tourFailures;
+    }
+
     /** A click through the screen's own dispatch, press and release, as the legacy chain does. */
     private static void celtium$tourClick(Object screen, int x, int y) throws Exception {
         java.lang.reflect.Method click = celtium$requireMethod(screen.getClass(),
@@ -10853,11 +10897,13 @@ public final class ValidationClient {
     }
 
     /**
-     * The tab rect for one page index, recomputed with the screen's own rule (title-sized tabs,
-     * surplus shared evenly, proportional shrink when the panel is too narrow) so the click lands
-     * where the screen drew the tab.
+     * The sidebar rect for one page index, recomputed with the screen's own rule (panel
+     * min(600, screenWidth - 16) wide and centred, sidebar 132 wide, items 24 high starting at
+     * panelTop + 6) so the click lands where the screen drew the section entry. The panel top is
+     * read from the screen itself (its own panelTop()), because the panel height depends on the
+     * active page's content and cannot be recomputed from the outside.
      */
-    private static int[] celtium$tourTabRect(Minecraft mc, Object screen, int index) {
+    private static int[] celtium$tourSidebarRect(Object screen, int index) {
         Object pagesValue = celtium$fieldValue(screen, new String[] {"pages"});
         if (!(pagesValue instanceof java.util.List)) {
             return null;
@@ -10866,48 +10912,19 @@ public final class ValidationClient {
         if (index < 0 || index >= pages.size()) {
             return null;
         }
+        Object topValue = celtium$tourInvoke(screen, "panelTop");
+        if (!(topValue instanceof Number)) {
+            return null;
+        }
         int screenWidth = ((Number) celtium$fieldValue(screen, new String[] {"width", "field_146294_l"})).intValue();
-        int panelWidth = Math.min(440, screenWidth - 24);
+        int panelWidth = Math.min(600, Math.max(240, screenWidth - 16));
         int left = (screenWidth - panelWidth) / 2;
-        int count = pages.size();
-        int[] widths = new int[count];
-        int natural = 0;
-        for (int i = 0; i < count; i++) {
-            widths[i] = mc.fontRenderer.getStringWidth(
-                    String.valueOf(celtium$tourInvoke(pages.get(i), "getTitle"))) + 18;
-            natural += widths[i];
-        }
-        int available = panelWidth - 3 * (count - 1);
-        int used = 0;
-        if (natural >= available) {
-            for (int i = 0; i < count; i++) {
-                if (i == count - 1) {
-                    widths[i] = Math.max(24, available - used);
-                } else {
-                    widths[i] = Math.max(24, (int) ((long) widths[i] * available / natural));
-                    used += widths[i];
-                }
-            }
-        } else {
-            int surplusEach = (available - natural) / count;
-            for (int i = 0; i < count; i++) {
-                if (i == count - 1) {
-                    widths[i] = available - used;
-                } else {
-                    widths[i] += surplusEach;
-                    used += widths[i];
-                }
-            }
-        }
-        int x = left;
-        for (int i = 0; i < index; i++) {
-            x += widths[i] + 3;
-        }
-        return new int[] {x, 10, widths[index], 22};
+        int top = ((Number) topValue).intValue();
+        return new int[] {left, top + 6 + index * 24, 132, 24};
     }
 
-    private static boolean celtium$tourClickTab(Minecraft mc, Object screen, int index) throws Exception {
-        int[] rect = celtium$tourTabRect(mc, screen, index);
+    private static boolean celtium$tourClickSidebar(Object screen, int index) throws Exception {
+        int[] rect = celtium$tourSidebarRect(screen, index);
         if (rect == null) {
             return false;
         }
@@ -10934,15 +10951,39 @@ public final class ValidationClient {
         }
     }
 
-    /** The centre of one footer button: 0 = Undo, 1 = Apply, 2 = Done, in the screen's own geometry. */
+    /**
+     * The centre of one footer button: 0 = Undo, 1 = Apply, 2 = Done, in the screen's own
+     * geometry (76x20 buttons on the panel's footer row: Undo at the panel's left edge, Apply
+     * and Done at its right; the panel top and height are the screen's own computed values).
+     * Returns null when the screen's geometry cannot be read, so the caller records the failure
+     * instead of clicking blind.
+     */
     private static int[] celtium$tourFooterCenter(Object screen, int which) {
+        Object topValue = celtium$tourInvoke(screen, "panelTop");
+        Object heightValue = celtium$tourInvoke(screen, "panelHeight");
+        if (!(topValue instanceof Number) || !(heightValue instanceof Number)) {
+            return null;
+        }
         int screenWidth = ((Number) celtium$fieldValue(screen, new String[] {"width", "field_146294_l"})).intValue();
-        int screenHeight = ((Number) celtium$fieldValue(screen, new String[] {"height", "field_146295_m"})).intValue();
-        int panelWidth = Math.min(440, screenWidth - 24);
-        int right = (screenWidth - panelWidth) / 2 + panelWidth;
-        int btnY = screenHeight - 32 + 6;
-        int x = right - 76 - (2 - which) * 82;
+        int panelWidth = Math.min(600, Math.max(240, screenWidth - 16));
+        int left = (screenWidth - panelWidth) / 2;
+        int right = left + panelWidth;
+        int btnY = ((Number) topValue).intValue() + ((Number) heightValue).intValue() - 28 + 4;
+        int doneX = right - 76 - 2;
+        int applyX = doneX - 76 - 6;
+        int undoX = left + 8;
+        int x = which == 0 ? undoX : which == 1 ? applyX : doneX;
         return new int[] {x + 38, btnY + 10};
+    }
+
+    /** Clicks one footer button (0 = Undo, 1 = Apply, 2 = Done); false when its rect is unreadable. */
+    private static boolean celtium$tourClickFooter(Object screen, int which) throws Exception {
+        int[] center = celtium$tourFooterCenter(screen, which);
+        if (center == null) {
+            return false;
+        }
+        celtium$tourClick(screen, center[0], center[1]);
+        return true;
     }
 
     /** One act-mode step per tick; returns false until the tour is finished and the capture may proceed. */
@@ -10950,159 +10991,234 @@ public final class ValidationClient {
         net.minecraft.client.gui.GuiScreen screen = mc.currentScreen;
         switch (celtium$tourStep) {
             case 0: {
+                celtium$tourFailures.setLength(0);
+                celtium$tourPagesMeasured.setLength(0);
                 report.addProperty("videoSettingsTour", "act");
                 report.addProperty("videoSettingsTourScreen", screen.getClass().getName());
                 report.addProperty("videoSettingsTourPageTitles", celtium$tourPageTitles(screen));
-                report.addProperty("videoSettingsTourGeneralRows", celtium$tourRowNames(screen));
+                report.addProperty("videoSettingsTourDisplayRows", celtium$tourRowNames(screen));
                 celtium$tourFileBefore = celtium$vsOptionsFile(mc);
                 celtium$tourCeltiumConfigBefore = celtium$tourCeltiumConfigFile(mc);
-                Object rd = celtium$tourEntry(screen, "options.renderDistance");
-                Object vs = celtium$tourEntry(screen, "options.vsync");
-                celtium$tourRenderDistanceBefore = rd == null ? null : celtium$tourInvoke(rd, "getValue");
-                celtium$tourVsyncBefore = vs == null ? null : celtium$tourInvoke(vs, "getValue");
-                report.addProperty("videoSettingsTourRenderDistanceBefore",
-                        String.valueOf(celtium$tourRenderDistanceBefore));
-                report.addProperty("videoSettingsTourVsyncBefore", String.valueOf(celtium$tourVsyncBefore));
+                celtium$tourPresentModeBefore = celtium$tourValue(screen, "celtium.options.present_mode.name");
+                celtium$tourExpect(celtium$tourPresentModeBefore != null,
+                        "present mode entry not found on Display");
+                report.addProperty("videoSettingsTourPresentModeBefore",
+                        String.valueOf(celtium$tourPresentModeBefore));
+                report.addProperty("videoSettingsTourVsyncLiveBefore",
+                        Boolean.valueOf(mc.gameSettings.enableVsync));
                 report.addProperty("videoSettingsTourVsyncSwapchainBefore", celtium$tourVsyncSwapchain());
-                celtium$captureGlScreenshot(mc, "celtium-tour-general.png", "tourGeneral");
+                celtium$captureGlScreenshot(mc, "celtium-tour-display.png", "tourDisplay");
                 celtium$tourStep = 1;
                 return false;
             }
             case 1: {
-                boolean clicked = celtium$tourClickRow(screen, "options.renderDistance", true);
-                Object rd = celtium$tourEntry(screen, "options.renderDistance");
-                report.addProperty("videoSettingsTourRenderDistanceClicked", Boolean.valueOf(clicked));
-                report.addProperty("videoSettingsTourRenderDistancePending",
-                        String.valueOf(rd == null ? null : celtium$tourInvoke(rd, "getValue")));
-                report.addProperty("videoSettingsTourPendingAfterSlider",
-                        String.valueOf(celtium$tourInvoke(screen, "hasPendingChanges")));
+                boolean clicked = celtium$tourClickRow(screen, "celtium.options.present_mode.name", false);
+                report.addProperty("videoSettingsTourPresentModeClicked", Boolean.valueOf(clicked));
+                celtium$tourExpect(clicked, "present mode row not clicked");
                 celtium$tourStep = 2;
                 return false;
             }
             case 2: {
-                boolean clicked = celtium$tourClickRow(screen, "options.vsync", false);
-                Object vs = celtium$tourEntry(screen, "options.vsync");
-                report.addProperty("videoSettingsTourVsyncClicked", Boolean.valueOf(clicked));
-                report.addProperty("videoSettingsTourVsyncPending",
-                        String.valueOf(vs == null ? null : celtium$tourInvoke(vs, "getValue")));
-                // The VSync setter runs on the click itself: the live setting and the swapchain
-                // request flip now, while options.txt is only written at Apply.
+                celtium$tourPresentModePending = celtium$tourValue(screen, "celtium.options.present_mode.name");
+                report.addProperty("videoSettingsTourPresentModePending",
+                        String.valueOf(celtium$tourPresentModePending));
+                celtium$tourExpect(celtium$tourPresentModePending != null
+                                && !celtium$tourPresentModePending.equals(celtium$tourPresentModeBefore),
+                        "present mode did not change on click");
+                // The present-mode setter runs on the click itself: the live vanilla flag and the
+                // swapchain request flip now, while the settings files are only written at Apply.
                 report.addProperty("videoSettingsTourVsyncLiveAfterClick",
                         Boolean.valueOf(mc.gameSettings.enableVsync));
                 report.addProperty("videoSettingsTourVsyncSwapchainAfterClick", celtium$tourVsyncSwapchain());
                 report.addProperty("videoSettingsTourOptionsFileChangedBeforeApply",
                         celtium$vsOptionsDiff(celtium$tourFileBefore, celtium$vsOptionsFile(mc)));
+                celtium$tourClickSidebar(screen, 1);
                 celtium$tourStep = 3;
                 return false;
             }
             case 3: {
-                boolean clicked = celtium$tourClickTab(mc, screen, 1);
-                report.addProperty("videoSettingsTourQualityTabClicked", Boolean.valueOf(clicked));
-                report.addProperty("videoSettingsTourActivePageAfterQuality",
-                        String.valueOf(celtium$tourInvoke(screen, "getActivePageIndex")));
+                celtium$tourExpectPage(screen, 1, "afterTerrainClick");
+                report.addProperty("videoSettingsTourTerrainRows", celtium$tourRowNames(screen));
+                celtium$tourRenderDistanceBefore = celtium$tourValue(screen, "options.renderDistance");
+                celtium$tourExpect(celtium$tourRenderDistanceBefore != null,
+                        "render distance entry not found on Terrain");
+                report.addProperty("videoSettingsTourRenderDistanceBefore",
+                        String.valueOf(celtium$tourRenderDistanceBefore));
+                Object lc = celtium$tourEntry(screen, "celtium.options.leaf_culling_mode.name");
+                celtium$tourExpect(lc != null, "leaf culling entry not found on Terrain");
+                report.addProperty("videoSettingsTourLeafCulling",
+                        String.valueOf(lc == null ? null : celtium$tourInvoke(lc, "getDisplayValue")));
+                celtium$captureGlScreenshot(mc, "celtium-tour-terrain.png", "tourTerrain");
                 celtium$tourStep = 4;
                 return false;
             }
             case 4: {
-                report.addProperty("videoSettingsTourQualityRows", celtium$tourRowNames(screen));
-                celtium$tourScrollToBottom(screen);
-                report.addProperty("videoSettingsTourQualityScrolled", "scrollOffset set to bottom");
+                boolean clicked = celtium$tourClickRow(screen, "options.renderDistance", true);
+                report.addProperty("videoSettingsTourRenderDistanceClicked", Boolean.valueOf(clicked));
+                celtium$tourExpect(clicked, "render distance row not clicked");
                 celtium$tourStep = 5;
                 return false;
             }
             case 5: {
-                report.addProperty("videoSettingsTourQualityRowsAfterScroll", celtium$tourRowNames(screen));
-                boolean clicked = celtium$tourClickRow(screen, "celtium.options.vignette.name", false);
-                Object vg = celtium$tourEntry(screen, "celtium.options.vignette.name");
-                report.addProperty("videoSettingsTourVignetteClicked", Boolean.valueOf(clicked));
-                report.addProperty("videoSettingsTourVignettePending",
-                        String.valueOf(vg == null ? null : celtium$tourInvoke(vg, "getValue")));
-                celtium$captureGlScreenshot(mc, "celtium-tour-quality.png", "tourQuality");
-                celtium$tourClickTab(mc, screen, 3);
-                report.addProperty("videoSettingsTourActivePageAfterLighting",
-                        String.valueOf(celtium$tourInvoke(screen, "getActivePageIndex")));
+                Object pending = celtium$tourValue(screen, "options.renderDistance");
+                report.addProperty("videoSettingsTourRenderDistancePending", String.valueOf(pending));
+                celtium$tourExpect(pending != null && !pending.equals(celtium$tourRenderDistanceBefore),
+                        "render distance did not change on click");
+                report.addProperty("videoSettingsTourPendingAfterSlider",
+                        String.valueOf(celtium$tourInvoke(screen, "hasPendingChanges")));
+                celtium$tourClickSidebar(screen, 2);
                 celtium$tourStep = 6;
                 return false;
             }
             case 6: {
+                celtium$tourExpectPage(screen, 2, "afterLightingClick");
                 report.addProperty("videoSettingsTourLightingRows", celtium$tourRowNames(screen));
                 Object dl = celtium$tourEntry(screen, "celtium.options.dynamic_lights.name");
-                Object lc = celtium$tourEntry(screen, "celtium.options.leaf_culling_mode.name");
+                celtium$tourExpect(dl != null, "dynamic lights entry not found on Lighting");
                 report.addProperty("videoSettingsTourDynamicLights",
                         String.valueOf(dl == null ? null : celtium$tourInvoke(dl, "getValue")));
-                report.addProperty("videoSettingsTourLeafCulling",
-                        String.valueOf(lc == null ? null : celtium$tourInvoke(lc, "getDisplayValue")));
                 celtium$captureGlScreenshot(mc, "celtium-tour-lighting.png", "tourLighting");
+                celtium$tourClickSidebar(screen, 3);
                 celtium$tourStep = 7;
                 return false;
             }
             case 7: {
-                celtium$tourClickTab(mc, screen, 2);
-                report.addProperty("videoSettingsTourActivePageAfterPerformance",
-                        String.valueOf(celtium$tourInvoke(screen, "getActivePageIndex")));
+                celtium$tourExpectPage(screen, 3, "afterQualityClick");
+                report.addProperty("videoSettingsTourQualityRows", celtium$tourRowNames(screen));
+                celtium$tourScrollToBottom(screen);
+                report.addProperty("videoSettingsTourQualityScrolled", "scrollOffset set to bottom");
                 celtium$tourStep = 8;
                 return false;
             }
             case 8: {
-                report.addProperty("videoSettingsTourPerformanceRows", celtium$tourRowNames(screen));
-                celtium$captureGlScreenshot(mc, "celtium-tour-performance.png", "tourPerformance");
-                celtium$tourClickTab(mc, screen, 4);
-                report.addProperty("videoSettingsTourActivePageAfterShaders",
-                        String.valueOf(celtium$tourInvoke(screen, "getActivePageIndex")));
+                report.addProperty("videoSettingsTourQualityRowsAfterScroll", celtium$tourRowNames(screen));
+                Object vgBefore = celtium$tourEntry(screen, "celtium.options.vignette.name");
+                Object vgBeforeValue = vgBefore == null ? null : celtium$tourInvoke(vgBefore, "getValue");
+                boolean clicked = celtium$tourClickRow(screen, "celtium.options.vignette.name", false);
+                Object vg = celtium$tourEntry(screen, "celtium.options.vignette.name");
+                Object vgValue = vg == null ? null : celtium$tourInvoke(vg, "getValue");
+                report.addProperty("videoSettingsTourVignetteClicked", Boolean.valueOf(clicked));
+                report.addProperty("videoSettingsTourVignettePending", String.valueOf(vgValue));
+                celtium$tourExpect(clicked, "vignette row not clicked");
+                celtium$tourExpect(vgValue != null && !vgValue.equals(vgBeforeValue),
+                        "vignette did not change on click");
+                celtium$captureGlScreenshot(mc, "celtium-tour-quality.png", "tourQuality");
+                celtium$tourClickSidebar(screen, 4);
                 celtium$tourStep = 9;
                 return false;
             }
             case 9: {
+                celtium$tourExpectPage(screen, 4, "afterShadersClick");
                 report.addProperty("videoSettingsTourShadersRows", celtium$tourRowNames(screen));
                 celtium$captureGlScreenshot(mc, "celtium-tour-shaders.png", "tourShaders");
-                celtium$tourClickTab(mc, screen, 0);
-                report.addProperty("videoSettingsTourActivePageBackToGeneral",
-                        String.valueOf(celtium$tourInvoke(screen, "getActivePageIndex")));
+                celtium$tourClickSidebar(screen, 5);
                 celtium$tourStep = 10;
                 return false;
             }
             case 10: {
-                int[] undo = celtium$tourFooterCenter(screen, 0);
-                celtium$tourClick(screen, undo[0], undo[1]);
-                Object rd = celtium$tourEntry(screen, "options.renderDistance");
-                Object vs = celtium$tourEntry(screen, "options.vsync");
-                report.addProperty("videoSettingsTourPendingAfterUndo",
-                        String.valueOf(celtium$tourInvoke(screen, "hasPendingChanges")));
-                report.addProperty("videoSettingsTourRenderDistanceAfterUndo",
-                        String.valueOf(rd == null ? null : celtium$tourInvoke(rd, "getValue")));
-                report.addProperty("videoSettingsTourVsyncAfterUndo",
-                        String.valueOf(vs == null ? null : celtium$tourInvoke(vs, "getValue")));
-                report.addProperty("videoSettingsTourVsyncSwapchainAfterUndo", celtium$tourVsyncSwapchain());
+                celtium$tourExpectPage(screen, 5, "afterPacingClick");
+                report.addProperty("videoSettingsTourPacingRows", celtium$tourRowNames(screen));
+                celtium$captureGlScreenshot(mc, "celtium-tour-pacing.png", "tourPacing");
+                celtium$tourClickSidebar(screen, 6);
                 celtium$tourStep = 11;
                 return false;
             }
             case 11: {
-                celtium$tourClickRow(screen, "options.renderDistance", true);
-                celtium$tourClickRow(screen, "options.vsync", false);
-                report.addProperty("videoSettingsTourPendingBeforeReapply",
-                        String.valueOf(celtium$tourInvoke(screen, "hasPendingChanges")));
+                celtium$tourExpectPage(screen, 6, "afterAdvancedClick");
+                report.addProperty("videoSettingsTourAdvancedRows", celtium$tourRowNames(screen));
+                celtium$captureGlScreenshot(mc, "celtium-tour-advanced.png", "tourAdvanced");
+                celtium$tourClickSidebar(screen, 7);
                 celtium$tourStep = 12;
                 return false;
             }
             case 12: {
-                celtium$tourClickTab(mc, screen, 1);
+                celtium$tourExpectPage(screen, 7, "afterDiagnosticsClick");
+                report.addProperty("videoSettingsTourDiagnosticsRows", celtium$tourRowNames(screen));
+                celtium$captureGlScreenshot(mc, "celtium-tour-diagnostics.png", "tourDiagnostics");
+                celtium$tourClickSidebar(screen, 1);
                 celtium$tourStep = 13;
                 return false;
             }
             case 13: {
-                // Back on the Quality page its scroll reset with the tab switch, so the Vignette
-                // row is below the fold again: scroll first, press it a tick later.
-                celtium$tourScrollToBottom(screen);
+                celtium$tourExpectPage(screen, 1, "backToTerrainForUndo");
+                boolean clicked = celtium$tourClickFooter(screen, 0);
+                report.addProperty("videoSettingsTourUndoClicked", Boolean.valueOf(clicked));
+                celtium$tourExpect(clicked, "undo button not clicked");
                 celtium$tourStep = 14;
                 return false;
             }
             case 14: {
+                Object pendingAfterUndo = celtium$tourInvoke(screen, "hasPendingChanges");
+                report.addProperty("videoSettingsTourPendingAfterUndo", String.valueOf(pendingAfterUndo));
+                celtium$tourExpect(Boolean.FALSE.equals(pendingAfterUndo),
+                        "changes still pending after Undo");
+                Object rdAfterUndo = celtium$tourValue(screen, "options.renderDistance");
+                report.addProperty("videoSettingsTourRenderDistanceAfterUndo", String.valueOf(rdAfterUndo));
+                celtium$tourExpect(rdAfterUndo != null && rdAfterUndo.equals(celtium$tourRenderDistanceBefore),
+                        "render distance not restored by Undo");
+                celtium$tourClickSidebar(screen, 0);
+                celtium$tourStep = 15;
+                return false;
+            }
+            case 15: {
+                celtium$tourExpectPage(screen, 0, "backToDisplayAfterUndo");
+                Object pmAfterUndo = celtium$tourValue(screen, "celtium.options.present_mode.name");
+                report.addProperty("videoSettingsTourPresentModeAfterUndo", String.valueOf(pmAfterUndo));
+                celtium$tourExpect(pmAfterUndo != null && pmAfterUndo.equals(celtium$tourPresentModeBefore),
+                        "present mode not restored by Undo");
+                report.addProperty("videoSettingsTourVsyncSwapchainAfterUndo", celtium$tourVsyncSwapchain());
+                boolean clicked = celtium$tourClickRow(screen, "celtium.options.present_mode.name", false);
+                celtium$tourExpect(clicked, "present mode row not re-clicked");
+                celtium$tourStep = 16;
+                return false;
+            }
+            case 16: {
+                Object pmReapplied = celtium$tourValue(screen, "celtium.options.present_mode.name");
+                report.addProperty("videoSettingsTourPresentModeReapplied", String.valueOf(pmReapplied));
+                celtium$tourExpect(pmReapplied != null && pmReapplied.equals(celtium$tourPresentModePending),
+                        "present mode did not return to the pre-Undo value on re-click");
+                celtium$tourClickSidebar(screen, 1);
+                celtium$tourStep = 17;
+                return false;
+            }
+            case 17: {
+                celtium$tourExpectPage(screen, 1, "terrainForReapply");
+                boolean clicked = celtium$tourClickRow(screen, "options.renderDistance", true);
+                celtium$tourExpect(clicked, "render distance row not re-clicked");
+                celtium$tourStep = 18;
+                return false;
+            }
+            case 18: {
+                Object pendingBeforeReapply = celtium$tourInvoke(screen, "hasPendingChanges");
+                report.addProperty("videoSettingsTourPendingBeforeReapply",
+                        String.valueOf(pendingBeforeReapply));
+                celtium$tourExpect(Boolean.TRUE.equals(pendingBeforeReapply),
+                        "no pending changes before re-apply");
+                celtium$tourClickSidebar(screen, 3);
+                celtium$tourStep = 19;
+                return false;
+            }
+            case 19: {
+                celtium$tourExpectPage(screen, 3, "qualityForReapply");
+                celtium$tourScrollToBottom(screen);
+                celtium$tourStep = 20;
+                return false;
+            }
+            case 20: {
                 boolean clicked = celtium$tourClickRow(screen, "celtium.options.vignette.name", false);
                 report.addProperty("videoSettingsTourVignetteReclicked", Boolean.valueOf(clicked));
-                int[] apply = celtium$tourFooterCenter(screen, 1);
-                celtium$tourClick(screen, apply[0], apply[1]);
-                report.addProperty("videoSettingsTourPendingAfterApply",
-                        String.valueOf(celtium$tourInvoke(screen, "hasPendingChanges")));
+                celtium$tourExpect(clicked, "vignette row not re-clicked");
+                boolean applied = celtium$tourClickFooter(screen, 1);
+                report.addProperty("videoSettingsTourApplyClicked", Boolean.valueOf(applied));
+                celtium$tourExpect(applied, "apply button not clicked");
+                celtium$tourStep = 21;
+                return false;
+            }
+            case 21: {
+                Object pendingAfterApply = celtium$tourInvoke(screen, "hasPendingChanges");
+                report.addProperty("videoSettingsTourPendingAfterApply", String.valueOf(pendingAfterApply));
+                celtium$tourExpect(Boolean.FALSE.equals(pendingAfterApply),
+                        "changes still pending after Apply");
                 report.addProperty("videoSettingsTourVsyncLiveAfterApply",
                         Boolean.valueOf(mc.gameSettings.enableVsync));
                 report.addProperty("videoSettingsTourVsyncSwapchainAfterApply", celtium$tourVsyncSwapchain());
@@ -11111,19 +11227,19 @@ public final class ValidationClient {
                 report.addProperty("videoSettingsTourCeltiumConfigDiff",
                         celtium$vsOptionsDiff(celtium$tourCeltiumConfigBefore, celtium$tourCeltiumConfigFile(mc)));
                 celtium$captureGlScreenshot(mc, "celtium-tour-applied.png", "tourApplied");
-                celtium$tourStep = 15;
+                celtium$tourClickSidebar(screen, 0);
+                celtium$tourStep = 22;
                 return false;
             }
-            case 15: {
-                celtium$tourClickTab(mc, screen, 0);
-                celtium$tourStep = 16;
-                return false;
-            }
-            case 16: {
-                int[] done = celtium$tourFooterCenter(screen, 2);
-                celtium$tourClick(screen, done[0], done[1]);
+            case 22: {
+                celtium$tourExpectPage(screen, 0, "backToDisplayForDone");
+                boolean clicked = celtium$tourClickFooter(screen, 2);
+                report.addProperty("videoSettingsTourDoneClicked", Boolean.valueOf(clicked));
+                celtium$tourExpect(clicked, "done button not clicked");
                 report.addProperty("videoSettingsTourScreenAfterDone", celtium$screenName(mc));
-                celtium$tourStep = 17;
+                celtium$tourExpect(!celtium$isNativeSettingsScreen(mc),
+                        "Done did not leave the settings screen");
+                celtium$tourStep = 23;
                 return false;
             }
             default: {
@@ -11131,8 +11247,10 @@ public final class ValidationClient {
                 // operated screen, as the legacy chain does.
                 celtium$vsOpenCapturedScreen(mc);
                 report.addProperty("videoSettingsTourScreenAfterReopen", celtium$screenName(mc));
+                report.addProperty("videoSettingsTourPagesMeasured", celtium$tourPagesMeasured.toString());
                 report.addProperty("videoSettingsTourVerdict",
-                        "act tour complete: tabs visited, options changed, undone, re-applied, Done, reopened");
+                        celtium$tourVerdict("act",
+                                "all 8 sections visited (measured), options changed, undone, re-applied, Done, reopened"));
                 celtium$tourStep = 99;
                 celtium$vsStep = 99;
                 return false;
@@ -11145,46 +11263,62 @@ public final class ValidationClient {
         net.minecraft.client.gui.GuiScreen screen = mc.currentScreen;
         switch (celtium$tourStep) {
             case 0: {
+                celtium$tourFailures.setLength(0);
+                celtium$tourPagesMeasured.setLength(0);
                 report.addProperty("videoSettingsTour", "verify");
                 report.addProperty("videoSettingsTourScreen", screen.getClass().getName());
                 report.addProperty("videoSettingsTourPageTitles", celtium$tourPageTitles(screen));
-                Object rd = celtium$tourEntry(screen, "options.renderDistance");
-                Object vs = celtium$tourEntry(screen, "options.vsync");
-                report.addProperty("videoSettingsTourVerifyRenderDistance",
-                        String.valueOf(rd == null ? null : celtium$tourInvoke(rd, "getValue")));
-                report.addProperty("videoSettingsTourVerifyVsync",
-                        String.valueOf(vs == null ? null : celtium$tourInvoke(vs, "getValue")));
+                Object pm = celtium$tourEntry(screen, "celtium.options.present_mode.name");
+                celtium$tourExpect(pm != null, "present mode entry not found on Display");
+                report.addProperty("videoSettingsTourVerifyPresentMode",
+                        String.valueOf(pm == null ? null : celtium$tourInvoke(pm, "getValue")));
+                report.addProperty("videoSettingsTourVerifyVsyncLive",
+                        Boolean.valueOf(mc.gameSettings.enableVsync));
                 report.addProperty("videoSettingsTourVerifyVsyncSwapchain", celtium$tourVsyncSwapchain());
                 report.addProperty("videoSettingsTourVerifyOptionsLines", celtium$tourOptionsLines(mc));
                 report.addProperty("videoSettingsTourVerifyCeltiumConfig", celtium$tourCeltiumConfigFile(mc));
-                celtium$captureGlScreenshot(mc, "celtium-tour-verify-general.png", "tourVerifyGeneral");
+                celtium$captureGlScreenshot(mc, "celtium-tour-verify-display.png", "tourVerifyDisplay");
+                celtium$tourClickSidebar(screen, 1);
                 celtium$tourStep = 1;
                 return false;
             }
             case 1: {
-                celtium$tourClickTab(mc, screen, 1);
+                celtium$tourExpectPage(screen, 1, "verifyTerrain");
+                Object rd = celtium$tourEntry(screen, "options.renderDistance");
+                celtium$tourExpect(rd != null, "render distance entry not found on Terrain");
+                report.addProperty("videoSettingsTourVerifyRenderDistance",
+                        String.valueOf(rd == null ? null : celtium$tourInvoke(rd, "getValue")));
+                Object lc = celtium$tourEntry(screen, "celtium.options.leaf_culling_mode.name");
+                celtium$tourExpect(lc != null, "leaf culling entry not found on Terrain");
+                report.addProperty("videoSettingsTourVerifyLeafCulling",
+                        String.valueOf(lc == null ? null : celtium$tourInvoke(lc, "getDisplayValue")));
+                celtium$captureGlScreenshot(mc, "celtium-tour-verify-terrain.png", "tourVerifyTerrain");
+                celtium$tourClickSidebar(screen, 3);
                 celtium$tourScrollToBottom(screen);
                 celtium$tourStep = 2;
                 return false;
             }
             case 2: {
+                celtium$tourExpectPage(screen, 3, "verifyQuality");
                 Object vg = celtium$tourEntry(screen, "celtium.options.vignette.name");
+                celtium$tourExpect(vg != null, "vignette entry not found on Quality");
                 report.addProperty("videoSettingsTourVerifyVignette",
                         String.valueOf(vg == null ? null : celtium$tourInvoke(vg, "getValue")));
                 celtium$captureGlScreenshot(mc, "celtium-tour-verify-quality.png", "tourVerifyQuality");
-                celtium$tourClickTab(mc, screen, 3);
+                celtium$tourClickSidebar(screen, 2);
                 celtium$tourStep = 3;
                 return false;
             }
             default: {
+                celtium$tourExpectPage(screen, 2, "verifyLighting");
                 Object dl = celtium$tourEntry(screen, "celtium.options.dynamic_lights.name");
-                Object lc = celtium$tourEntry(screen, "celtium.options.leaf_culling_mode.name");
+                celtium$tourExpect(dl != null, "dynamic lights entry not found on Lighting");
                 report.addProperty("videoSettingsTourVerifyDynamicLights",
                         String.valueOf(dl == null ? null : celtium$tourInvoke(dl, "getValue")));
-                report.addProperty("videoSettingsTourVerifyLeafCulling",
-                        String.valueOf(lc == null ? null : celtium$tourInvoke(lc, "getDisplayValue")));
                 celtium$captureGlScreenshot(mc, "celtium-tour-verify-lighting.png", "tourVerifyLighting");
-                report.addProperty("videoSettingsTourVerdict", "verify tour complete: values read back after relaunch");
+                report.addProperty("videoSettingsTourPagesMeasured", celtium$tourPagesMeasured.toString());
+                report.addProperty("videoSettingsTourVerdict",
+                        celtium$tourVerdict("verify", "values read back after relaunch"));
                 celtium$tourStep = 99;
                 celtium$vsStep = 99;
                 return true;
