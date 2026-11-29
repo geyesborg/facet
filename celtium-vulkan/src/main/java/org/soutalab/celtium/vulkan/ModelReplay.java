@@ -62,6 +62,15 @@ final class ModelReplay {
      * natively the difference is still 2.10 %, so the model geometry is not right yet. Keep it off until that is 0.
      */
     boolean celtium$drawModelList(int listId, int boundTextureId) {
+        // The Lane 2 capture (Sol ruling): a display list replayed inside the capture
+        // zone draws immediately, in its own pass, which is exactly the bypass the
+        // capture exists to close - so during a capture the native draw refuses
+        // (counted) and the caller falls back to the immediate path, whose batches
+        // the capture seat registers like any other.
+        if (listId > 0 && b.frame.captureActive() && b.targetRegistry.currentIsMain()) {
+            b.lane2ModelDrawRefusals++;
+            return false;
+        }
         // A display list name is at least 1 (GL reserves 0 for "no list"), so a non-positive id here means the caller
         // asked for a model draw when no list was current. That is not a missing mesh and must not be counted as one:
         // it was logged as CELTIUM_MODEL_MISSING list=-1 with texture=107 on gv-model1, which reads as "this list failed
@@ -339,8 +348,67 @@ final class ModelReplay {
      * The mesh is borrowed: the captured model meshes live for the whole run and are drawn every frame, so the retire
      * drain must not free them.
      */
+
+    /**
+     * Registers one model mesh into the open Lane 2 capture (the ModelReplay entry
+     * the ruling names as a capture seat). The mesh bytes are copied out of the
+     * mesh's own vertex buffer - the ITEM layout, 28 bytes a vertex, drawn as quads -
+     * under the matrices the enqueue was handed.
+     */
+    private void celtium$captureModelInput(VulkanDynamicMesh mesh, int texture,
+            float[] projection, float[] modelView, float[] combineColor, float[] lightCoord) {
+        if (mesh == null || !b.frame.captureActive() || !b.worldPassActive
+                || !b.targetRegistry.currentIsMain()) {
+            return;
+        }
+        org.soutalab.celtium.vulkan.pack.Lane2CaptureSession session = b.frame.captureSession();
+        if (session == null) {
+            return;
+        }
+        int vertexCount = mesh.vertexCount();
+        long address = mesh.vertexAddress();
+        byte[] bytes = new byte[0];
+        if (address != 0L && vertexCount > 0
+                && (long) vertexCount * 28L <= 64L * 1024L * 1024L) {
+            bytes = new byte[vertexCount * 28];
+            org.lwjgl.system.MemoryUtil.memByteBuffer(address, bytes.length).get(bytes);
+        }
+        long textureView = 0L;
+        long textureSampler = 0L;
+        if (texture != 0) {
+            if (b.textureRegistry == null) {
+                b.textureRegistry = b.owner.celtium$registry();
+            }
+            VulkanGlTexture image = b.textureRegistry != null
+                    ? b.textureRegistry.existing(texture) : null;
+            if (image != null) {
+                textureView = image.view();
+                textureSampler = image.sampler();
+            }
+        }
+        float[] color = combineColor != null && combineColor.length >= 4
+                ? new float[]{combineColor[0], combineColor[1], combineColor[2], combineColor[3]}
+                : new float[]{1.0f, 1.0f, 1.0f, 1.0f};
+        float[] lightmap = lightCoord != null && lightCoord.length >= 2
+                ? new float[]{lightCoord[0], lightCoord[1]}
+                : new float[]{1.0f, 1.0f};
+        var constants = new org.soutalab.celtium.core.shader.PackVertexRepack.DrawConstants(
+                color, new float[]{0.0f, 0.0f}, lightmap);
+        session.capture(
+                org.soutalab.celtium.core.shader.Lane2CaptureLedger.InputKind.MODEL,
+                b.rasterState.blendEnabled(), texture != 0,
+                new org.soutalab.celtium.vulkan.pack.Lane2CaptureSession.Payload(
+                        bytes, VulkanImmediateFormats.ITEM, 7,
+                        modelView.clone(), projection.clone(),
+                        textureView, textureSampler, 0, constants));
+    }
     boolean celtium$enqueueModelMesh(VulkanDynamicMesh mesh, int texture, int[] state, long key,
             float[] projection, float[] modelView, int quads, float[] combineColor, float[] lightCoord) {
+        // The Lane 2 capture seat for the model bypass (Sol ruling): the mesh and
+        // instance entries register into the capture here, before either fixed-path
+        // route below takes them, so a model draw inside the capture zone reaches
+        // the pack windows as a MODEL input like any other captured draw.
+        celtium$captureModelInput(mesh, texture, projection, modelView, combineColor, lightCoord);
         if (b.MODEL_INSTANCES && mesh != null && !mesh.isEmpty()
                 && celtium$appendModelInstance(mesh, texture, state, key, projection, modelView, quads, combineColor,
                         lightCoord)) {

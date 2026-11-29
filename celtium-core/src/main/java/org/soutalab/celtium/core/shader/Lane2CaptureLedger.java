@@ -53,7 +53,9 @@ public final class Lane2CaptureLedger {
         /** The kind names no program; counted rather than guessed. */
         UNCLASSIFIED,
         /** A shadow caster whose viewpoint cannot be supplied (kept for census use). */
-        VIEWPOINT_UNAVAILABLE
+        VIEWPOINT_UNAVAILABLE,
+        /** The window's per-frame staging (vertex bytes or uniform slices) ran out. */
+        STAGING_OVERFLOW
     }
 
     /** One captured input's identity: its sequential id and its classification facts. */

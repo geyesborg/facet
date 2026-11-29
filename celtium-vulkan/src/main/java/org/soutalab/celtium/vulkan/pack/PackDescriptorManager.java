@@ -90,9 +90,90 @@ final class PackDescriptorManager implements AutoCloseable {
     private final Map<String, ProgramDescriptors> programs = new LinkedHashMap<>();
     private long pool;
 
+    // -- per-draw window sets (Lane2Windows wiring) --------------------------------
+    // A window draw's values are per draw (its own model view in the uniform block,
+    // its own texture), so they cannot ride the one set per program per slot the
+    // passes above use: each window draw allocates its own set from a per-slot pool.
+    // The pool of a slot is reset when that slot's next frame begins recording -
+    // the frames-in-flight discipline the frame sets already follow - so a set is
+    // never reset while a submitted frame still references it, and no per-set free
+    // is needed. This is the managed lifetime the ruling's prerequisite asks for.
+
+    private final long[] windowPools;
+    private int windowSlot = -1;
+    private long windowSetsAllocated;
+
     PackDescriptorManager(VulkanContext context, int slots) {
         this.context = context;
         this.slots = slots;
+        this.windowPools = new long[slots];
+    }
+
+    /** Begins one frame slot's window recording: its pool resets for reuse. */
+    void beginWindowFrame(int slot) {
+        int index = Math.floorMod(slot, slots);
+        this.windowSlot = index;
+        if (windowPools[index] != 0L) {
+            vkResetDescriptorPool(context.device(), windowPools[index], 0);
+        }
+    }
+
+    /**
+     * Allocates one fresh descriptor set for a window draw of {@code programKey} in
+     * the current window slot, or 0 when the pool is exhausted for this frame (the
+     * caller counts the draw as a staging skip rather than reusing a live set).
+     */
+    long allocateWindowSet(String programKey) {
+        if (windowSlot < 0) {
+            return 0L;
+        }
+        ProgramDescriptors program = programs.get(programKey);
+        if (program == null) {
+            return 0L;
+        }
+        ensureWindowPool(windowSlot);
+        VkDevice device = context.device();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkDescriptorSetAllocateInfo allocInfo = VkDescriptorSetAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
+                    .descriptorPool(windowPools[windowSlot])
+                    .pSetLayouts(stack.longs(program.layout));
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkAllocateDescriptorSets(device, allocInfo, handle) != VK_SUCCESS) {
+                return 0L;
+            }
+            windowSetsAllocated++;
+            return handle.get(0);
+        }
+    }
+
+    private void ensureWindowPool(int slot) {
+        if (windowPools[slot] != 0L) {
+            return;
+        }
+        VkDevice device = context.device();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            int[] types = {
+                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    VK_DESCRIPTOR_TYPE_SAMPLER};
+            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(types.length, stack);
+            for (int i = 0; i < types.length; i++) {
+                sizes.get(i).type(types[i]).descriptorCount(65536);
+            }
+            VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
+                    .maxSets(8192)
+                    .pPoolSizes(sizes);
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkCreateDescriptorPool(device, poolInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateDescriptorPool failed for pack window descriptors");
+            }
+            windowPools[slot] = handle.get(0);
+        }
     }
 
     static int stageMask(EnumSet<org.soutalab.celtium.core.shader.ShaderStage> stages) {
@@ -260,6 +341,12 @@ final class PackDescriptorManager implements AutoCloseable {
         if (pool != 0L) {
             vkDestroyDescriptorPool(device, pool, null);
             pool = 0L;
+        }
+        for (int i = 0; i < windowPools.length; i++) {
+            if (windowPools[i] != 0L) {
+                vkDestroyDescriptorPool(device, windowPools[i], null);
+                windowPools[i] = 0L;
+            }
         }
         for (ProgramDescriptors program : programs.values()) {
             if (program.pipelineLayout != 0L) {

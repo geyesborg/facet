@@ -376,6 +376,33 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.frameCoordinator.notePackSuppressedTerrain();
             return;
         }
+        // The Lane 2 capture hold (Sol ruling): during the capture zone the layer is
+        // held in the coordinator's ordered hold queue instead of drawn - discarded
+        // and counted on pack success, replayed through this same entry on failure
+        // (by then the capture is settled and closed, so the replay draws normally).
+        if (this.frameCoordinator.captureActive()) {
+            final float[] heldProjection = projection.clone();
+            final float[] heldModelView = modelView.clone();
+            final VulkanBackendAdapter self = this;
+            this.frameCoordinator.holdEntry(new FrameCoordinator.HeldEntry() {
+                @Override
+                public FrameCoordinator.HeldKind kind() {
+                    return FrameCoordinator.HeldKind.LANE1;
+                }
+
+                @Override
+                public void onPackSuccess() {
+                    // Discarded: the pack's own terrain driver recorded the layer.
+                }
+
+                @Override
+                public void onPackFailure() {
+                    self.celtium$lane1DrawLayer(layerOrdinal, heldProjection, heldModelView,
+                            cameraX, cameraY, cameraZ);
+                }
+            });
+            return;
+        }
         // S2 of the fixed template: a terrain layer records into the frame's main stage.
         this.frameCoordinator.markStage(FrameCoordinator.Stage.MAIN_RENDER);
         this.lane1DrawCalls++;

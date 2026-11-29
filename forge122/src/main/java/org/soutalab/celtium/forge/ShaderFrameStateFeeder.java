@@ -171,6 +171,19 @@ public final class ShaderFrameStateFeeder {
     public static PackFrameEnvironment buildEnvironment(Minecraft mc, ShaderFrameState state,
                                                         float partialTicks,
                                                         ActiveRenderTargets swapchain) {
+        return buildEnvironment(mc, state, partialTicks, swapchain,
+                PackFrameEnvironment.Lane2Windows.NONE);
+    }
+
+    /**
+     * The executor's per-frame environment over the just-fed state, with the Lane 2
+     * windows provider of the frame - the capture-backed {@code PackLane2Windows}
+     * when the pass' head opened a capture, {@code Lane2Windows.NONE} otherwise.
+     */
+    public static PackFrameEnvironment buildEnvironment(Minecraft mc, ShaderFrameState state,
+                                                        float partialTicks,
+                                                        ActiveRenderTargets swapchain,
+                                                        PackFrameEnvironment.Lane2Windows lane2) {
         Entity view = mc.getRenderViewEntity();
         float yaw = view.prevRotationYaw + (view.rotationYaw - view.prevRotationYaw) * partialTicks;
         float pitch = view.prevRotationPitch + (view.rotationPitch - view.prevRotationPitch) * partialTicks;
@@ -238,7 +251,7 @@ public final class ShaderFrameStateFeeder {
 
             @Override
             public Lane2Windows lane2() {
-                return Lane2Windows.NONE;
+                return lane2;
             }
 
             @Override

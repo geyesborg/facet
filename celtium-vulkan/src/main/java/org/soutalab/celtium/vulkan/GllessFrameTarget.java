@@ -1121,6 +1121,58 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 && FrameCoordinator.packClearGateAny(color) == FrameCoordinator.PackClearGate.SUPPRESS) {
             return;
         }
+        // The Lane 2 capture hold (Sol ruling): a game clear landing inside the
+        // capture zone is held with its values resolved now - the latch and pending
+        // state above are already consumed, so the held entry is the only copy of
+        // this clear. Pack success discards it (the coordinator counts the drop);
+        // failure replays it in hold order against the settle's command buffer.
+        if (!first && (color || depth) && FrameCoordinator.captureActiveAny()) {
+            float[] heldRgba = null;
+            if (color) {
+                heldRgba = new float[4];
+                if (latched || initializeOnly) {
+                    heldRgba[0] = latchedRed;
+                    heldRgba[1] = latchedGreen;
+                    heldRgba[2] = latchedBlue;
+                    heldRgba[3] = latchedAlpha;
+                } else {
+                    FramebufferClearState.current().mainClearValues(heldRgba);
+                }
+            }
+            double heldDepth = 1.0D;
+            if (depth) {
+                double mainDepth = FramebufferClearState.current().mainClearValues(this.clearColourScratch);
+                heldDepth = latched || initializeOnly ? latchedDepth
+                        : Double.isNaN(mainDepth) ? FramebufferClearState.current().depth() : mainDepth;
+            }
+            final boolean heldColor = color;
+            final boolean heldDepthFlag = depth;
+            final float[] rgbaSnapshot = heldRgba;
+            final double depthSnapshot = heldDepth;
+            final GllessFrameTarget self = this;
+            boolean held = FrameCoordinator.holdEntryAny(new FrameCoordinator.HeldEntry() {
+                @Override
+                public FrameCoordinator.HeldKind kind() {
+                    return FrameCoordinator.HeldKind.CLEAR;
+                }
+
+                @Override
+                public void onPackSuccess() {
+                    // Discarded: the pack frame owns these images now.
+                }
+
+                @Override
+                public void onPackFailure() {
+                    VkCommandBuffer cmd = FrameCoordinator.currentCommandBufferAny();
+                    if (cmd != null) {
+                        self.replayHeldClear(cmd, heldColor, heldDepthFlag, rgbaSnapshot, depthSnapshot);
+                    }
+                }
+            });
+            if (held) {
+                return;
+            }
+        }
         try (MemoryStack stack = stackPush()) {
             org.lwjgl.vulkan.VkImageSubresourceRange range =
                     org.lwjgl.vulkan.VkImageSubresourceRange.calloc(stack).levelCount(1).layerCount(1);
@@ -1166,6 +1218,44 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 range.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
                 org.lwjgl.vulkan.VK10.vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT,
                         value, range);
+            }
+            recordClearToAttachment(command, color, depth);
+            if (color) {
+                this.colourClears++;
+            }
+        }
+    }
+
+    /**
+     * Replays one clear held by the Lane 2 capture, with the values resolved when
+     * it was held: the same transitions and clear commands {@link #applyGameClears}
+     * records, against the settle's command buffer.
+     */
+    void replayHeldClear(VkCommandBuffer command, boolean color, boolean depth,
+                         float[] rgba, double depthValue) {
+        try (MemoryStack stack = stackPush()) {
+            org.lwjgl.vulkan.VkImageSubresourceRange range =
+                    org.lwjgl.vulkan.VkImageSubresourceRange.calloc(stack).levelCount(1).layerCount(1);
+            recordGameClearsToTransfer(command, color, depth);
+            if (color) {
+                org.lwjgl.vulkan.VkClearColorValue value =
+                        org.lwjgl.vulkan.VkClearColorValue.calloc(stack);
+                value.float32(0, rgba[0]);
+                value.float32(1, rgba[1]);
+                value.float32(2, rgba[2]);
+                // Alpha 1, on the same default-framebuffer rule as the live path.
+                value.float32(3, 1.0f);
+                range.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT);
+                org.lwjgl.vulkan.VK10.vkCmdClearColorImage(command, colorImage(),
+                        DEPTH_TRANSFER_LAYOUT, value, range);
+            }
+            if (depth) {
+                org.lwjgl.vulkan.VkClearDepthStencilValue value =
+                        org.lwjgl.vulkan.VkClearDepthStencilValue.calloc(stack);
+                value.depth((float) depthValue).stencil(0);
+                range.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
+                org.lwjgl.vulkan.VK10.vkCmdClearDepthStencilImage(command, this.depthImage,
+                        DEPTH_TRANSFER_LAYOUT, value, range);
             }
             recordClearToAttachment(command, color, depth);
             if (color) {

@@ -13,11 +13,14 @@ import java.nio.file.Path;
  * at {@code <gameDir>/shaderpacks}), the {@link CeltiumConfig} the selection persists in, and
  * the native frame seat the frame owner opens while its frame command buffer is recording.
  *
- * <p>Frame flow: the frame-drive mixin calls {@link #onWorldPassBegin(float)} at the head of
- * every world pass - it syncs the selection from the config, feeds the pack's frame state and,
- * when the native frame seat is open (the frame coordinator's integration point), records the
- * pack frame through the runtime. With no seat open the hook is state feeding only, so it is
- * safe in every configuration.
+ * <p>Frame flow (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the frame-drive mixin
+ * calls {@link #onWorldPassBegin(float)} at the head of every world pass - it syncs the
+ * selection from the config, feeds the pack's frame state and, when the native frame seat
+ * is open (the frame coordinator's integration point), opens the Lane 2 capture through
+ * the runtime. The mixin's RETURN injection calls {@link #onWorldPassEnd()}, which builds
+ * the environment, records the pack frame with the capture feeding its windows, settles
+ * the capture on the outcome and closes the pack window. With no seat open the head hook
+ * is state feeding only, so it is safe in every configuration.
  */
 public final class ShaderPackAccess {
 
@@ -96,7 +99,16 @@ public final class ShaderPackAccess {
         return rt.activate(wanted);
     }
 
-    /** The frame-drive hook's entry: state feeding, selection sync, and the pack frame. */
+    /** The partial ticks of the pass whose head ran last (the return takes none). */
+    private static float passPartialTicks;
+
+    /**
+     * The world pass' head (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the
+     * selection sync, the frame-state feeding from the live world - the camera
+     * matrices are sampled here, right after this pass' camera setup - and the
+     * opening of the Lane 2 capture. Nothing is recorded at the head; the frame's
+     * template stays FIXED_FOUR_STAGE and the pass renders into the capture.
+     */
     public static void onWorldPassBegin(float partialTicks) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.world == null || mc.getRenderViewEntity() == null) {
@@ -110,6 +122,7 @@ public final class ShaderPackAccess {
                 return;
             }
         }
+        passPartialTicks = partialTicks;
         // Feed the pack's frame state from the live world, seat or no seat.
         ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
         // The native frame seat lives on ShaderPackRuntime (the forge module cannot name
@@ -117,23 +130,47 @@ public final class ShaderPackAccess {
         if (!ShaderPackRuntime.nativeFrameOpen()) {
             return;
         }
-        PackFrameEnvironment env = ShaderFrameStateFeeder.buildEnvironment(
-                mc, rt.compiledPack().frameState(), partialTicks,
-                ShaderPackRuntime.seatSwapchainTargets());
-        FrameContext ctx = new FrameContext(ShaderPackRuntime.seatFrameId(),
-                mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
-                        : (int) mc.world.getWorldTime(),
-                partialTicks);
-        rt.recordSeatedFrame(ctx, env);
+        rt.beginSeatedCapture();
     }
 
     /**
-     * The world pass' return (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29): closes
-     * the pack window a successful recording opened at {@link #onWorldPassBegin}, so
-     * the window spans exactly the world pass. The seat itself stays open - the frame
+     * The world pass' return: the pack frame is recorded now, with the capture the
+     * head opened feeding its Lane 2 windows; the capture settles on the recording's
+     * outcome and the frame promotes only on success (Q-B ruling,
+     * OPUS-PACK-RUNTIME-RULING-2026-11-29). Then the pack window closes, so the
+     * window spans exactly the world pass. The seat itself stays open - the frame
      * owner closes it at the frame's end, which is also the window's backstop close.
      */
     public static void onWorldPassEnd() {
-        ShaderPackRuntime.endPackWindow();
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            ShaderPackRuntime rt;
+            synchronized (ShaderPackAccess.class) {
+                rt = runtime();
+            }
+            if (mc.world != null && mc.getRenderViewEntity() != null && rt.packActive()
+                    && ShaderPackRuntime.nativeFrameOpen()) {
+                org.soutalab.celtium.vulkan.pack.Lane2CaptureSession session =
+                        ShaderPackRuntime.seatCaptureSession();
+                PackFrameEnvironment.Lane2Windows lane2 = session != null
+                        ? new org.soutalab.celtium.vulkan.pack.PackLane2Windows(session)
+                        : PackFrameEnvironment.Lane2Windows.NONE;
+                PackFrameEnvironment env = ShaderFrameStateFeeder.buildEnvironment(
+                        mc, rt.compiledPack().frameState(), passPartialTicks,
+                        ShaderPackRuntime.seatSwapchainTargets(), lane2);
+                FrameContext ctx = new FrameContext(ShaderPackRuntime.seatFrameId(),
+                        mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
+                                : (int) mc.world.getWorldTime(),
+                        passPartialTicks);
+                rt.finishSeatedCapture(ctx, env);
+            } else if (ShaderPackRuntime.seatCaptureSession() != null) {
+                // The pass cannot record (no world, no seat): the capture still
+                // settles - as failed - so its held work replays through the fixed
+                // path instead of stranding.
+                rt.finishSeatedCapture(null, null);
+            }
+        } finally {
+            ShaderPackRuntime.endPackWindow();
+        }
     }
 }
