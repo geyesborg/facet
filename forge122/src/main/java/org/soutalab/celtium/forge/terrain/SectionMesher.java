@@ -70,11 +70,67 @@ public final class SectionMesher {
     /** Meshes one snapshot into {@code out} (reset first). */
     public void mesh(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options, MeshBuffers out) {
         out.reset(options.requirements().needsAuxiliaryColumn());
+        beginPathCensus(snapshot);
         buildBoards(snapshot, data);
         applySolidify(snapshot, data, options);
         emitAxisFaces(snapshot, data, options, out);
         emitGeneralQuads(snapshot, data, out);
         emitFluids(snapshot, data, out);
+        endPathCensus(snapshot);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // R-125 instrument 5: the per-build path census for watched sections
+    // ---------------------------------------------------------------------------------------------
+
+    /** Whether this build's section is watched and at least one state is watched. */
+    private boolean pathCensusActive;
+    /** The watched state ids for this build (the census' snapshot array, read-only). */
+    private int[] pathCensusStates = new int[0];
+    /** Axis-path emissions per watched state, parallel to {@link #pathCensusStates}. */
+    private long[] pathCensusAxis = new long[0];
+    /** General-path emissions per watched state, parallel to {@link #pathCensusStates}. */
+    private long[] pathCensusGeneral = new long[0];
+
+    private void beginPathCensus(WorldSectionSnapshot snapshot) {
+        pathCensusStates = org.soutalab.celtium.vulkan.SectionQuadCensus.watchedStates();
+        pathCensusActive = pathCensusStates.length > 0
+                && org.soutalab.celtium.vulkan.SectionQuadCensus.isWatched(
+                        snapshot.sectionX(), snapshot.sectionY(), snapshot.sectionZ());
+        if (pathCensusAxis.length < pathCensusStates.length) {
+            pathCensusAxis = new long[pathCensusStates.length];
+            pathCensusGeneral = new long[pathCensusStates.length];
+        }
+        java.util.Arrays.fill(pathCensusAxis, 0L);
+        java.util.Arrays.fill(pathCensusGeneral, 0L);
+    }
+
+    private void countPath(int state, boolean axis) {
+        if (!pathCensusActive) {
+            return;
+        }
+        for (int i = 0; i < pathCensusStates.length; i++) {
+            if (pathCensusStates[i] == state) {
+                if (axis) {
+                    pathCensusAxis[i]++;
+                } else {
+                    pathCensusGeneral[i]++;
+                }
+                return;
+            }
+        }
+    }
+
+    private void endPathCensus(WorldSectionSnapshot snapshot) {
+        if (!pathCensusActive) {
+            return;
+        }
+        java.util.Map<Integer, long[]> counts = new java.util.HashMap<>();
+        for (int i = 0; i < pathCensusStates.length; i++) {
+            counts.put(pathCensusStates[i], new long[]{pathCensusAxis[i], pathCensusGeneral[i]});
+        }
+        org.soutalab.celtium.vulkan.SectionQuadCensus.notePathCounts(
+                snapshot.sectionX(), snapshot.sectionY(), snapshot.sectionZ(), counts);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -408,6 +464,7 @@ public final class SectionMesher {
         int[] cell = {cellX, cellY, cellZ};
         int snapIndex = WorldSectionSnapshot.index(cellX + 1, cellY + 1, cellZ + 1);
         int state = snapshot.stateAt(snapIndex);
+        countPath(state, true);
 
         int[] corner = new int[3];
         corner[axis] = TerrainDirs.NEGATIVE[dir] ? cell[axis] : cell[axis] + 1;
@@ -723,6 +780,7 @@ public final class SectionMesher {
                                 lightWord, quadView.normalPacked, flags, quadView.uvPacked,
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16));
+                        countPath(state, false);
                     }
                 }
             }
@@ -811,6 +869,7 @@ public final class SectionMesher {
                                 GeneralQuad.FULL_SPRITE_UV_PACKED,
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16));
+                        countPath(fluid, false);
                     }
                 }
             }

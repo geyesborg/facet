@@ -107,6 +107,55 @@ public final class AtlasSpriteIndex {
         return indices.size();
     }
 
+    /** The index assigned to the sprite, or -1 when it was never registered; never registers. */
+    public synchronized int indexOf(TextureAtlasSprite sprite) {
+        Integer existing = sprite == null ? null : indices.get(sprite);
+        return existing == null ? -1 : existing;
+    }
+
+    /** The sprite registered at {@code index}, or null when the index is unassigned. */
+    public synchronized TextureAtlasSprite spriteAt(int index) {
+        return index >= 0 && index < byIndex.size() ? byIndex.get(index) : null;
+    }
+
+    /** A snapshot of the registered sprites' icon names by index (entry 0 is null). */
+    public synchronized String[] spriteNames() {
+        String[] names = new String[nextIndex + 1];
+        for (int i = 1; i <= nextIndex; i++) {
+            TextureAtlasSprite sprite = spriteAt(i);
+            names[i] = sprite == null ? null : sprite.getIconName();
+        }
+        return names;
+    }
+
+    /**
+     * The first registered sprite whose atlas cell is {@code packedCell}
+     * ({@code cellU | cellV << 8}), or null when none resolves there. Cell (0, 0) is also
+     * the fallback every unset entry reads as, so this names the sprite a fallback quad
+     * would actually sample.
+     */
+    public synchronized TextureAtlasSprite spriteAtCell(int packedCell) {
+        for (int i = 1; i <= nextIndex; i++) {
+            TextureAtlasSprite sprite = spriteAt(i);
+            if (sprite != null && cellFor(sprite) == packedCell) {
+                return sprite;
+            }
+        }
+        return null;
+    }
+
+    /** How many registered sprites resolve to {@code packedCell}. */
+    public synchronized int spritesAtCell(int packedCell) {
+        int count = 0;
+        for (int i = 1; i <= nextIndex; i++) {
+            TextureAtlasSprite sprite = spriteAt(i);
+            if (sprite != null && cellFor(sprite) == packedCell) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /**
      * The registered sprite whose atlas rectangle contains the point {@code (u, v)}, or null
      * when none does. When several rectangles contain the point the smallest wins (the most

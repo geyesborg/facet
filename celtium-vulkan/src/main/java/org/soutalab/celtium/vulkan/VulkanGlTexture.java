@@ -2173,6 +2173,9 @@ public final class VulkanGlTexture {
         for (int level = 0; level < depth; level++) {
             MipLevelWriteCensus.noteWrite(level, levelBytes[level]);
         }
+        // The R-125 rect-hash census marks the same reach as patch-supplied for the watched
+        // atlas: a patch's assembled content has no single source buffer to hash.
+        AtlasRectHashCensus.notePatched(this, depth);
         boolean wholeImage = x == 0 && y == 0 && pixelWidth >= width && pixelHeight >= height;
         if (!wholeImage && !this.fullContentArrived) {
             // A patch smaller than the image still contributes to it: count the tiles it wrote, and treat the image as
@@ -4139,6 +4142,9 @@ public final class VulkanGlTexture {
         // Only this one level was written (see the method's contract above), so the per-level
         // write census (R-104) counts exactly it, with the uploaded byte count.
         MipLevelWriteCensus.noteWrite(level, bytes);
+        // The R-125 rect-hash census records the same supply for the watched atlas, with a
+        // hash of the source bytes, so the mirror side can be compared against the capture.
+        AtlasRectHashCensus.noteSupplyLevel(this, level, pixels, bytes);
     }
 
     /** Records a level's layout, growing the array when a recreated image has more levels than the previous one had. */
@@ -4204,6 +4210,9 @@ public final class VulkanGlTexture {
         // The request regenerates the chain, so the per-level write census (R-104) counts the
         // copied level 0 and every regenerated level, at enqueue like the provenance record.
         MipLevelWriteCensus.noteWholeImage(pixelWidth, pixelHeight, this.mipLevels, BYTES_PER_PIXEL, bytes);
+        // The R-125 rect-hash census records the same split for the watched atlas: level 0
+        // from these source bytes, the regenerated levels as blit-supplied.
+        AtlasRectHashCensus.noteSupplyWhole(this, pixels, bytes, this.mipLevels);
         return true;
     }
 
@@ -4235,6 +4244,8 @@ public final class VulkanGlTexture {
         // The request carries this one level only, so the per-level write census (R-104) counts
         // exactly it, at enqueue like the provenance record above.
         MipLevelWriteCensus.noteWrite(level, bytes);
+        // The R-125 rect-hash census records the same supply for the watched atlas.
+        AtlasRectHashCensus.noteSupplyLevel(this, level, pixels, bytes);
         return true;
     }
 
@@ -4477,6 +4488,9 @@ public final class VulkanGlTexture {
         // The per-level write census (R-104) counts the same write: level 0 with the copied byte
         // count, and every blit-regenerated level above it with that level's full byte size.
         MipLevelWriteCensus.noteWholeImage(pixelWidth, pixelHeight, this.mipLevels, BYTES_PER_PIXEL, bytes);
+        // The R-125 rect-hash census records the same split for the watched atlas: level 0
+        // from these source bytes, the regenerated levels as blit-supplied.
+        AtlasRectHashCensus.noteSupplyWhole(this, pixels, bytes, this.mipLevels);
     }
 
     /**
