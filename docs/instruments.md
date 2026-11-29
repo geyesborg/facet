@@ -2,7 +2,7 @@
 
 生成: `python3 scripts/instrument-index.py`。手で編集しない。
 
-システムプロパティの読み取りキー **348 個**／文字列内マーカー **551 個**。
+システムプロパティの読み取りキー **349 個**／文字列内マーカー **555 個**。
 機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。
 
 名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。
@@ -19,7 +19,7 @@
 | [celtium.allowCompetitors](#group-celtium-allowCompetitors) | 1 |
 | [celtium.backendCounters](#group-celtium-backendCounters) | 1 |
 | [celtium.clearlatch](#group-celtium-clearlatch) | 1 |
-| [celtium.debug](#group-celtium-debug) | 52 |
+| [celtium.debug](#group-celtium-debug) | 53 |
 | [celtium.droppedItemRange](#group-celtium-droppedItemRange) | 1 |
 | [celtium.droppedItemRangeBlocks](#group-celtium-droppedItemRangeBlocks) | 1 |
 | [celtium.droppedItemRangeSoftCap](#group-celtium-droppedItemRangeSoftCap) | 1 |
@@ -115,6 +115,7 @@
 | `celtium.debug.lineNoDepth` | `Boolean.getBoolean` | [Lane2ImmediateRecorder.java:816](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L816>) |
 | `celtium.debug.lineStreamDump` | `Boolean.getBoolean` | [LineStreamDump.java:38](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/LineStreamDump.java#L38>) |
 | `celtium.debug.logLinesPerTag` | `Integer.getInteger`, `System.getProperty` | [CeltiumLogLimiter.java:32](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumLogLimiter.java#L32>), [CeltiumLogLimiter.java:48](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumLogLimiter.java#L48>), [CeltiumLogLimiter.java:58](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumLogLimiter.java#L58>) |
+| `celtium.debug.ltCacheProbe` | `Boolean.getBoolean` | [LittleTilesTerrainAdapter.java:55](<../forge122/src/main/java/org/soutalab/celtium/impl/compat/littletiles/LittleTilesTerrainAdapter.java#L55>) |
 | `celtium.debug.mirrorFontAtlas` | `Boolean.getBoolean` | [CeltiumFontAtlas.java:45](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontAtlas.java#L45>) |
 | `celtium.debug.modelLightFrame` | `Long.getLong` | [ModelReplay.java:559](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/ModelReplay.java#L559>) |
 | `celtium.debug.modelPerCommandDraw` | `System.getProperty` | [VulkanModelInstances.java:113](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanModelInstances.java#L113>) |
@@ -356,7 +357,7 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
-| `celtium.terrain.greedy` | `System.getProperty` | [CeltiumTerrainDriver.java:79](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L79>), [MesherOptions.java:44](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/MesherOptions.java#L44>) |
+| `celtium.terrain.greedy` | `System.getProperty` | [CeltiumTerrainDriver.java:80](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L80>), [MesherOptions.java:44](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/MesherOptions.java#L44>) |
 
 <a id="group-celtium-validation"></a>
 ## `celtium.validation.*`
@@ -439,9 +440,9 @@
 | `celtium.vulkan.forceNoTerrainStatistics` | `Boolean.getBoolean` | [TerrainStatisticsReport.java:88](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TerrainStatisticsReport.java#L88>) |
 | `celtium.vulkan.forceNoTimestamps` | `Boolean.getBoolean` | [FrameCoordinator.java:1380](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L1380>) |
 | `celtium.vulkan.forceOutOfDate` | `Boolean.getBoolean` | [VulkanSwapchain.java:451](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L451>) |
-| `celtium.vulkan.fractionalPowGuard` | `System.getProperty` | [ModGlslTranslator.java:2115](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2115>) |
-| `celtium.vulkan.fractionalPowGuard.census` | `Boolean.getBoolean` | [ModGlslTranslator.java:2125](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2125>) |
-| `celtium.vulkan.fractionalPowGuard.fastSqrt` | `Boolean.getBoolean` | [ModGlslTranslator.java:2120](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2120>) |
+| `celtium.vulkan.fractionalPowGuard` | `System.getProperty` | [ModGlslTranslator.java:2606](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2606>) |
+| `celtium.vulkan.fractionalPowGuard.census` | `Boolean.getBoolean` | [ModGlslTranslator.java:2616](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2616>) |
+| `celtium.vulkan.fractionalPowGuard.fastSqrt` | `Boolean.getBoolean` | [ModGlslTranslator.java:2611](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2611>) |
 | `celtium.vulkan.frameArenaInitialIndexBytes` | `Long.getLong` | [VulkanFrameArena.java:58](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanFrameArena.java#L58>) |
 | `celtium.vulkan.frameArenaInitialVertexBytes` | `Long.getLong` | [VulkanFrameArena.java:56](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanFrameArena.java#L56>) |
 | `celtium.vulkan.frameAtWindowFrame` | `Long.getLong` | [Lane2ImmediateRecorder.java:16927](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16927>) |
@@ -875,7 +876,7 @@
 | `CELTIUM_ITEM_MESH_EMPTY` | [RenderItemMixin.java:336](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/RenderItemMixin.java#L336>) |
 | `CELTIUM_K6` | [WorldVertexBufferUploaderMixin.java:467](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L467>) |
 | `CELTIUM_LANE1_ATLAS_SAMPLER` | [Lane1TerrainFrontend.java:2025](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L2025>) |
-| `CELTIUM_LANE1_SETUP_STATS` | [CeltiumTerrainDriver.java:564](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L564>) |
+| `CELTIUM_LANE1_SETUP_STATS` | [CeltiumTerrainDriver.java:568](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L568>) |
 | `CELTIUM_LANE1_SINK` | [Lane1SinkTrace.java:289](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/Lane1SinkTrace.java#L289>) |
 | `CELTIUM_LARGE_MIRROR_REMOVED` | [VulkanTextureRegistry.java:2976](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2976>) |
 | `CELTIUM_LARGE_WINDOWS` | [BackendDiagnostics.java:1248](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1248>) |
@@ -896,6 +897,10 @@
 | `CELTIUM_LOOP_SPAN` | [FrameBudgetTimings.java:493](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameBudgetTimings.java#L493>) |
 | `CELTIUM_LOOP_SPAN_SUMMARY` | [FrameBudgetTimings.java:726](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameBudgetTimings.java#L726>) |
 | `CELTIUM_LOS_WALL` | [ValidationClient.java:3998](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L3998>), [ValidationClient.java:4018](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L4018>) |
+| `CELTIUM_LT_CACHE` | [LittleTilesTerrainAdapter.java:258](<../forge122/src/main/java/org/soutalab/celtium/impl/compat/littletiles/LittleTilesTerrainAdapter.java#L258>) |
+| `CELTIUM_LT_DISABLED` | [LittleTilesTerrainAdapter.java:119](<../forge122/src/main/java/org/soutalab/celtium/impl/compat/littletiles/LittleTilesTerrainAdapter.java#L119>), [LittleTilesTerrainAdapter.java:361](<../forge122/src/main/java/org/soutalab/celtium/impl/compat/littletiles/LittleTilesTerrainAdapter.java#L361>) |
+| `CELTIUM_LT_QUAD` | [LittleTilesTerrainAdapter.java:377](<../forge122/src/main/java/org/soutalab/celtium/impl/compat/littletiles/LittleTilesTerrainAdapter.java#L377>) |
+| `CELTIUM_LT_TRIGGER` | [LittleTilesTerrainAdapter.java:150](<../forge122/src/main/java/org/soutalab/celtium/impl/compat/littletiles/LittleTilesTerrainAdapter.java#L150>) |
 | `CELTIUM_MACHINE_GUI` | [ValidationClient.java:10324](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L10324>), [ValidationClient.java:10334](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L10334>), [ValidationClient.java:10340](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L10340>) |
 | `CELTIUM_MAP_RANGE_REFUSED` | [BufferStorageRecord.java:166](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BufferStorageRecord.java#L166>) |
 | `CELTIUM_MARK_CALLER` | [RenderGlobalMixin.java:293](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/terrain/RenderGlobalMixin.java#L293>) |
@@ -997,7 +1002,7 @@
 | `CELTIUM_POSITION_NORMAL_REFUSED` | [WorldVertexBufferUploaderMixin.java:548](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L548>) |
 | `CELTIUM_POSITION_REFUSED` | [WorldVertexBufferUploaderMixin.java:538](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L538>) |
 | `CELTIUM_POSTPROCESS` | [ValidationClient.java:6799](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L6799>) |
-| `CELTIUM_POW_GUARD_CENSUS` | [ModGlslTranslator.java:2173](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2173>) |
+| `CELTIUM_POW_GUARD_CENSUS` | [ModGlslTranslator.java:2664](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModGlslTranslator.java#L2664>) |
 | `CELTIUM_PRESENT` | [CeltiumLogLimiter.java:76](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumLogLimiter.java#L76>), [PresentSwapchain.java:750](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java#L750>) |
 | `CELTIUM_PRESENTED_DUMP_HELD` | [PresentSwapchain.java:108](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java#L108>) |
 | `CELTIUM_PRESENTED_IMAGE` | [ValidationClient.java:12446](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L12446>) |

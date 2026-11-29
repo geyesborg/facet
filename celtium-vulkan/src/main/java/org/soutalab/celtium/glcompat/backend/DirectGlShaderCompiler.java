@@ -38,6 +38,7 @@ public final class DirectGlShaderCompiler {
             int uniformBlockSize,
             List<ModGlslTranslator.SamplerBinding> samplers,
             int fragmentOutputs,
+            List<ModGlslTranslator.BlockBinding> blocks,
             String failure) {
 
         public boolean ok() {
@@ -45,7 +46,7 @@ public final class DirectGlShaderCompiler {
         }
 
         static CompiledProgram refused(String failure) {
-            return new CompiledProgram(null, List.of(), List.of(), 0, List.of(), 0, failure);
+            return new CompiledProgram(null, List.of(), List.of(), 0, List.of(), 0, List.of(), failure);
         }
     }
 
@@ -72,7 +73,7 @@ public final class DirectGlShaderCompiler {
             return new CompiledProgram(
                     SpirvModuleBundle.of(vertexWords, fragmentWords),
                     translated.attributes(), translated.uniforms(), translated.uniformBlockSize(),
-                    translated.samplers(), translated.fragOutputCount(), null);
+                    translated.samplers(), translated.fragOutputCount(), translated.blocks(), null);
         } catch (RuntimeException | LinkageError failure) {
             return refuse(COMPILE_FAILED, "compilation failed: " + failure.getMessage());
         }

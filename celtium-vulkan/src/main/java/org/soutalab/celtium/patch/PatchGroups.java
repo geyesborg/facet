@@ -278,5 +278,9 @@ public final class PatchGroups {
               "core.MixinDirection",
               "features.options.MixinGuiOptions"
         );
+        group("compat_littletiles", "LittleTiles compat (form A)", false,
+              "LittleTiles structures stop presenting: without the token redirect their tile-entity buffer caches are never built, and the terrain driver's direct consumption of them has nothing to consume; every other mod and all vanilla terrain are untouched",
+              "compat.LittleTilesRenderingThreadMixin"
+        );
     }
 }

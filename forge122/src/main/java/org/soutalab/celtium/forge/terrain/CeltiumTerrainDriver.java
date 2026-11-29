@@ -14,6 +14,7 @@ import org.soutalab.celtium.vulkan.CeltiumBackends;
 import org.soutalab.celtium.vulkan.terrain.lane1.SectionGeometryRaw;
 import org.soutalab.celtium.forge.mixin.core.terrain.ActiveRenderInfoAccessor;
 import org.soutalab.celtium.forge.mixin.core.terrain.ChunkProviderClientAccessor;
+import org.soutalab.celtium.impl.compat.littletiles.LittleTilesTerrainAdapter;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
@@ -97,6 +98,8 @@ public final class CeltiumTerrainDriver {
     private int faceDataGeneration;
     private int pushedTextureCellCount = -1;
     private FluidloggedProbe fluids;
+    /** LittleTiles form-A seat: inert (one cached boolean per call site) when LT is absent. */
+    private final LittleTilesTerrainAdapter littleTiles = new LittleTilesTerrainAdapter();
 
     /** Section keys (packed) whose geometry is in the backend store. */
     private final LongOpenHashSet resident = new LongOpenHashSet();
@@ -444,6 +447,7 @@ public final class CeltiumTerrainDriver {
         }
         pending.clear();
         pendingSinceMillis.clear();
+        littleTiles.reset();
         this.world = world;
     }
 
@@ -589,6 +593,14 @@ public final class CeltiumTerrainDriver {
                 sweepLightFingerprints();
             } finally {
                 org.soutalab.celtium.vulkan.FramePassTimings.end("stUpdate");
+            }
+            if (LittleTilesTerrainAdapter.present()) {
+                littleTiles.pollDirty(world, (sx, sy, sz) -> {
+                    long k = key(sx, sy, sz);
+                    if (present.contains(k)) {
+                        markDirty(k);
+                    }
+                });
             }
         }
         org.soutalab.celtium.vulkan.FramePassTimings.begin("stUpload");
@@ -965,6 +977,9 @@ public final class CeltiumTerrainDriver {
             } finally {
                 org.soutalab.celtium.vulkan.FramePassTimings.end("stAsync");
             }
+            if (LittleTilesTerrainAdapter.present()) {
+                littleTiles.triggerSection(world, sx, sy, sz);
+            }
             lightFingerprints.put(k, lightFingerprint(sx, sy, sz));
             if (!populatedChunks.contains(net.minecraft.util.math.ChunkPos.asLong(sx, sz))) {
                 // The chunk's light is not populated yet: this mesh will carry zero light.
@@ -1030,6 +1045,9 @@ public final class CeltiumTerrainDriver {
             }
             try {
                 if (present.contains(k)) {
+                    if (LittleTilesTerrainAdapter.present() && spriteIndex != null) {
+                        littleTiles.appendTo(buffers, world, keyX(k), keyY(k), keyZ(k), spriteIndex);
+                    }
                     backend.celtium$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), toRaw(buffers));
                     if (backend.celtium$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         resident.add(k);

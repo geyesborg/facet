@@ -640,9 +640,36 @@ final class DirectGlProgramStore {
         };
     }
 
+    /**
+     * The index of a named uniform block in the program's own block table: the translator's
+     * table (CompiledProgram.blocks) filtered to uniform storage, in declaration order - the
+     * index space glUniformBlockBinding and glBindBufferBase speak. A program whose table
+     * holds no uniform blocks at all keeps the historical answer 0 for any name (the stub this
+     * replaces answered 0 unconditionally, and callers written against it bind their one
+     * implicit block at the returned index); a program WITH blocks answers -1 for a name it
+     * does not declare, GL's INVALID_INDEX, rather than silently aliasing another block.
+     */
     public int getUniformBlockIndex(int program, CharSequence name) {
         DirectGlRecords.Program rec = this.programs.get(program);
-        return rec != null && rec.linked ? 0 : -1;
+        if (rec == null || !rec.linked) {
+            return -1;
+        }
+        if (rec.compiled == null || rec.compiled.blocks() == null) {
+            return 0;
+        }
+        int index = 0;
+        boolean anyUniformBlock = false;
+        for (org.soutalab.celtium.vulkan.shader.ModGlslTranslator.BlockBinding block : rec.compiled.blocks()) {
+            if (!"uniform".equals(block.storage())) {
+                continue;
+            }
+            anyUniformBlock = true;
+            if (block.name().contentEquals(name)) {
+                return index;
+            }
+            index++;
+        }
+        return anyUniformBlock ? -1 : 0;
     }
 
     public int getUniformBlockIndex(int program, ByteBuffer name) {
@@ -653,6 +680,7 @@ final class DirectGlProgramStore {
         DirectGlRecords.Program rec = this.programs.get(program);
         if (rec != null) {
             rec.uniformBlockBindingPoint = binding;
+            rec.uniformBlockBindingPoints.put(blockIndex, binding);
         }
     }
 
