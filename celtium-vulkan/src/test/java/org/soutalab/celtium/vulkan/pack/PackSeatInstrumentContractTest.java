@@ -87,6 +87,16 @@ class PackSeatInstrumentContractTest {
     }
 
     @Test
+    void packDescriptorReuseFollowsTheNativeCommandBufferSlot() throws IOException {
+        String runtime = read(RUNTIME);
+        assertTrue(runtime.contains("FRAMES_IN_FLIGHT = org.soutalab.celtium.vulkan.FrameSubmissionScheduler.FRAME_SLOTS"));
+        String executor = methodBody(read(EXECUTOR), "public boolean executeFrame(");
+        int slot = executor.indexOf("checkIndex(seatFrameSlot, framesInFlight)");
+        assertTrue(slot >= 0 && slot < executor.indexOf("beginWindowFrame(slot)"));
+        assertTrue(executor.contains("uniforms.slotSegment(slot)"));
+    }
+
+    @Test
     @DisplayName("pack seat census: the sink's read port is a defaulted observation and the coordinator reads its slot tracker")
     void sinkReadPortForm() throws IOException {
         String sink = read(SINK);

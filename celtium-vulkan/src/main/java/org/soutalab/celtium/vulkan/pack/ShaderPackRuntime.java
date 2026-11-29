@@ -51,7 +51,7 @@ import static org.lwjgl.vulkan.VK13.*;
 public final class ShaderPackRuntime {
 
     /** Frames in flight the executor rings its per-frame state over. */
-    public static final int FRAMES_IN_FLIGHT = 2;
+    public static final int FRAMES_IN_FLIGHT = org.soutalab.celtium.vulkan.FrameSubmissionScheduler.FRAME_SLOTS;
 
     private final Path shaderpacksRoot;
     private final CeltiumPackCompiler compiler = new CeltiumPackCompiler();
@@ -596,8 +596,8 @@ public final class ShaderPackRuntime {
         // recording below runs exactly as it would without the census.
         noteSeatConsumption(sink, frameId, frameSlot);
         boolean recorded = false;
-        if ((attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId))
-                && (sink == null || sink.beginPackRecording(frameId))) {
+        boolean due = attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId);
+        if (due && (sink == null || sink.beginPackRecording(frameId))) {
             try {
                 recorded = recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
             } finally {
@@ -605,7 +605,7 @@ public final class ShaderPackRuntime {
                     sink.endPackRecording();
                 }
             }
-        } else if (Boolean.TRUE.equals(attemptDue)) {
+        } else if (due) {
             machine.frameFailed(frameId);
         }
         boolean success = recorded && executor != null && executor.lastFrameFinalCompleted();

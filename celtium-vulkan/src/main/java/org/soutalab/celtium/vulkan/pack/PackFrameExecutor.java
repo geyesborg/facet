@@ -310,7 +310,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         } else if (!sized) {
             return false; // no extent known yet: nothing can be recorded honestly
         }
-        int slot = (int) Math.floorMod(ctx.frameId(), framesInFlight);
+        // Reuse only the resources whose command-buffer slot the frame owner has waited.
+        int slot = seatFrameSlot >= 0 ? java.util.Objects.checkIndex(seatFrameSlot, framesInFlight)
+                : Math.floorMod(ctx.frameId(), framesInFlight);
         writtenSets.clear();
         if (env.lane2() instanceof PackLane2Windows windows) {
             // The Lane 2 windows draw through this executor for this frame: the
