@@ -20,6 +20,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.soutalab.celtium.core.CeltiumNativeDraw;
+import org.soutalab.celtium.forge.util.CloudCellIndex;
 
 /**
  * Forge's clouds with geometry that only covers the clouds.

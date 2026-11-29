@@ -455,9 +455,9 @@ public final class CeltiumPackCompiler {
             // The stage attaches exactly the shadow colours its programs declare as
             // draw targets - the union over the terrain shadow kinds and the shadow
             // program, in target-index order so attachment position == shadowcolor
-            // index for every program in the stage. shadowtex1 is NOT an output: it
-            // is the second sampling view of the shadow depth, never a second depth
-            // attachment - naming it here made the scope builder demote it to a
+            // index for every program in the stage. The executor copies opaque depth
+            // into shadowtex1 outside rendering. Naming it as a second depth
+            // attachment here made the scope builder demote it to a
             // colour attachment, the composition both packs died on at shadow
             // generation time (PACK-CONFIRM-LEG-VERDICTS-2026-11-29).
             List<List<String>> shadowDraw = drawTargetsOf(terrainDrawTargets, shadowKinds);
@@ -483,12 +483,14 @@ public final class CeltiumPackCompiler {
         for (ProgramSource src : programSet.getPrepare()) {
             compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
+                List<String> outputs = drawBufferNames(src.getDirectives());
                 passes.add(new OrderedPass.PreparePass(
                         src.getName(),
                         compiled.spirv(),
                         unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
-                        drawBufferNames(src.getDirectives()),
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
+                        outputs,
+                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        fullscreenFlips(src, outputs, renderTargetNames)));
             });
         }
 
@@ -531,13 +533,15 @@ public final class CeltiumPackCompiler {
         for (ProgramSource src : programSet.getDeferred()) {
             compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
+                List<String> outputs = drawBufferNames(src.getDirectives());
                 passes.add(new OrderedPass.DeferredPass(
                         src.getName(),
                         compiled.spirv(),
                         unionInputs(List.of("colortex0", "depthtex0"), compiled.namedBindings(),
                                 renderTargetNames),
-                        drawBufferNames(src.getDirectives()),
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
+                        outputs,
+                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        fullscreenFlips(src, outputs, renderTargetNames)));
             });
         }
 
@@ -546,7 +550,6 @@ public final class CeltiumPackCompiler {
             compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
-                boolean flip = !outputs.isEmpty();
                 passes.add(new OrderedPass.CompositePass(
                         src.getName(),
                         compiled.spirv(),
@@ -554,7 +557,7 @@ public final class CeltiumPackCompiler {
                                 compiled.namedBindings(), renderTargetNames),
                         outputs,
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
-                        flip));
+                        fullscreenFlips(src, outputs, renderTargetNames)));
             });
         }
 
@@ -570,6 +573,21 @@ public final class CeltiumPackCompiler {
                 }));
 
         return passes;
+    }
+
+    private static List<String> fullscreenFlips(ProgramSource source, List<String> outputs,
+                                                Set<String> renderTargetNames) {
+        Set<String> flips = new LinkedHashSet<>(outputs);
+        source.getDirectives().getExplicitFlips().forEach((index, enabled) -> {
+            String target = "colortex" + index;
+            // Explicit false suppresses the draw-buffer flip. Explicit true adds
+            // a flip, so a target already flipped by the draw buffers stays put.
+            boolean implicit = flips.remove(target);
+            if (enabled && !implicit && renderTargetNames.contains(target)) {
+                flips.add(target);
+            }
+        });
+        return List.copyOf(flips);
     }
 
     private void addComputePasses(

@@ -614,6 +614,40 @@ public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.
 
     private Stage lastStage;
 
+    void beginPackFrame() {
+        if (this.frameBufferOpen || this.commandState.recording() || this.gpuStalled
+                || this.funnel.targetRegistry.replacementInProgress()
+                || !this.owner.ensureFrameTarget()
+                || !(this.funnel.frameTarget instanceof GllessFrameTarget)) {
+            return;
+        }
+        // Open the command buffer and its pack seat. The draw windows still own
+        // the target's beginFrame/endFrame bookkeeping.
+        try {
+            beginFrame(false);
+        } catch (RuntimeException | LinkageError error) {
+            this.reports.record("pack frame begin failed: " + error);
+        }
+    }
+
+    @Override
+    public boolean beginPackRecording(long packFrameId) {
+        if (packFrameId != this.frameId || this.gpuStalled || !this.frameBufferOpen
+                || !this.commandState.recording() || this.commandState.inRenderPass()
+                || !(this.funnel.frameTarget instanceof GllessFrameTarget target)) {
+            return false;
+        }
+        target.recordAcquireBarriers(this.commandBuffer);
+        return true;
+    }
+
+    @Override
+    public void endPackRecording() {
+        if (this.funnel.frameTarget instanceof GllessFrameTarget target) {
+            target.recordReleaseBarriers(this.commandBuffer);
+        }
+    }
+
     /**
      * Opens one frame: the E7-integrated frame head (the monolith's former beginCommands body,
      * now owned here) - slot pick and wait, the FP-1 borrowed-image acquire, the command buffer

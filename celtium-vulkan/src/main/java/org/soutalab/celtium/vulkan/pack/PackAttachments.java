@@ -17,12 +17,15 @@ import org.soutalab.celtium.vulkan.hal.TransientAttachmentSlab;
 
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_SHADER_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_TRANSFER_READ_BIT;
@@ -61,7 +64,7 @@ import static org.lwjgl.vulkan.VK13.vkGetImageMemoryRequirements;
 /**
  * The pack's render targets as real Vulkan images, all bound into the shared
  * {@link TransientAttachmentSlab} (no per-target device memory). Ping-pong targets own two
- * images and a read/write index pair; the executor flips them after a writing composite pass.
+ * images and a read/write index pair; the executor publishes alternate outputs after their producing pass.
  * Layouts are tracked per image and transitioned explicitly at pass boundaries.
  */
 final class PackAttachments implements AutoCloseable {
@@ -81,7 +84,6 @@ final class PackAttachments implements AutoCloseable {
         final PackExecutionPlan.RenderTargetSpec spec;
         final TargetImage[] images;
         int readIndex;
-        int writeIndex;
         int width;
         int height;
 
@@ -98,12 +100,11 @@ final class PackAttachments implements AutoCloseable {
         }
 
         TargetImage write() {
-            return images[writeIndex];
+            return images.length == 1 ? read() : images[1 - readIndex];
         }
 
         void flip() {
-            readIndex = writeIndex;
-            writeIndex = 1 - writeIndex;
+            readIndex = 1 - readIndex;
         }
     }
 
@@ -263,6 +264,11 @@ final class PackAttachments implements AutoCloseable {
         return targets.get(name).read().view;
     }
 
+    boolean pingPong(String name) {
+        Target target = targets.get(name);
+        return target != null && target.spec.pingPong();
+    }
+
     long readImage(String name) {
         return targets.get(name).read().image;
     }
@@ -270,7 +276,7 @@ final class PackAttachments implements AutoCloseable {
     /** Advances a ping-pong target: what was just written becomes what is read. */
     void flip(String name) {
         Target target = targets.get(name);
-        if (target.images.length > 1) {
+        if (target != null && target.spec.pingPong()) {
             target.flip();
         }
     }
@@ -294,6 +300,10 @@ final class PackAttachments implements AutoCloseable {
      *              windows load, so what earlier kinds drew survives
      */
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear) {
+        return activeTargets(outputNames, clear, outputNames);
+    }
+
+    ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear, Collection<String> alternateOutputs) {
         List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>();
         ActiveRenderTargets.RenderTargetView depth = null;
         String depthName = null;
@@ -305,7 +315,8 @@ final class PackAttachments implements AutoCloseable {
                 continue;
             }
             ActiveRenderTargets.RenderTargetView view = new ActiveRenderTargets.RenderTargetView(
-                    target.write().view, target.spec.format(),
+                    (alternateOutputs.contains(name) ? target.write() : target.read()).view,
+                    target.spec.format(),
                     clear ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
                     ActiveRenderTargets.StoreOp.STORE);
             if (isDepth(target.spec)) {
@@ -331,11 +342,15 @@ final class PackAttachments implements AutoCloseable {
 
     /** Transitions the write image of a target to an attachment layout. */
     void transitionWriteToAttachment(VkCommandBuffer cmd, String name) {
+        transitionToAttachment(cmd, name, true);
+    }
+
+    void transitionToAttachment(VkCommandBuffer cmd, String name, boolean alternate) {
         Target target = targets.get(name);
         if (target == null) {
             return;
         }
-        transition(cmd, target, target.write(),
+        transition(cmd, target, alternate ? target.write() : target.read(),
                 isDepth(target.spec) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
@@ -386,8 +401,10 @@ final class PackAttachments implements AutoCloseable {
 
     private static int accessMaskFor(int layout) {
         return switch (layout) {
-            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL -> VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL -> VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ->
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ->
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL -> VK_ACCESS_SHADER_READ_BIT;
             case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL -> VK_ACCESS_TRANSFER_READ_BIT;
             case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL -> VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -438,7 +455,6 @@ final class PackAttachments implements AutoCloseable {
                 image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
             }
             target.readIndex = 0;
-            target.writeIndex = 0;
         }
     }
 
