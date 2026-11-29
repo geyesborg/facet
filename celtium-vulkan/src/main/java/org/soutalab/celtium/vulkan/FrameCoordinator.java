@@ -571,12 +571,14 @@ public final class FrameCoordinator {
         if (!this.frameBufferOpen) {
             return;
         }
-        this.frameBufferOpen = (false);
         if (this.gpuStalled) {
             // The buffer may have been begun then stalled mid-frame: it was never submitted, so it may be reset by
             // the next beginCommands without a wait. The state object goes back to initial with it, or that begin
-            // reports a nested begin on a recording nothing will ever end.
+            // reports a nested begin on a recording nothing will ever end. The flag clears with the reset - the
+            // pair moves together, as on the funnel's mid-frame abort seat - so the flag never describes a
+            // recording the tracker has already left, nor the reverse.
             this.commandState.reset();
+            this.frameBufferOpen = (false);
             return;
         }
         markStage(Stage.UPLOAD);
@@ -602,6 +604,14 @@ public final class FrameCoordinator {
         }
         check(vkEndCommandBuffer(this.commandBuffer), "vkEndCommandBuffer(frame)");
         this.commandState.end();
+        // The flag clears here, where the recording ends - the same seat submitCommands uses. It used to clear
+        // at this method's head, as a re-entry guard, and everything recorded between that clear and this end
+        // (the upload flush, the HiZ build, the frame-end timestamp) then ran under a flag that already called
+        // the buffer closed while it was genuinely still recording: the divergence the R-111 census measured
+        // (RM-L2: 109 of 110 closed attempts at the HiZ seat, every one with commandState.recording() true).
+        // The re-entry the head clear guarded against is the defensive second call from the present path,
+        // which arrives after this call returns and still finds the flag false (Q12-3).
+        this.frameBufferOpen = (false);
         if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
             this.failImmediateSubmits--;
             throw new IllegalStateException("injected immediate submit failure before queue ownership");
@@ -1684,15 +1694,23 @@ public void setLastFrameReachedQueue(boolean reached) {
                 || this.owner.lane1 == null) {
             return;
         }
+        // The R-111 main contract (Q12-2): the build records into the frame's buffer, so a
+        // frame whose buffer is not recording - never begun, or discarded by an abandon -
+        // skips the span and the body together and files the attempt on the entry counter.
+        // A live frame is recording across this seat by the finish path's ordering (the
+        // flag and the tracker now move together there, Q12-3), so the guard stands for
+        // the dead-frame cases only. The state read is commandState.recording(), the
+        // canonical tracker.
+        if (!this.commandState.recording()) {
+            this.funnel.hizClosedAttempts++;
+            this.funnel.celtium$noteClosedRecordAttempt("hiz");
+            return;
+        }
         // K3's term (G2-31, D11-a shape): the HiZ build files as its own non-overlapping
         // span, the cull seat's twin; the pre-D11-a outer lane1_barriers nest around both
         // seats is gone (no barrier-bearing Lane 1 recording exists outside the two spans).
         int slot = this.funnel.celtium$beginNamedPassTimestamp();
         try {
-            if (!this.frameBufferOpen) {
-                this.funnel.hizClosedAttempts++;
-                this.funnel.celtium$noteClosedRecordAttempt("hiz");
-            }
             this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
         } finally {
             this.funnel.celtium$closeNamedPassTimestamp(slot, "S3_hiz");
