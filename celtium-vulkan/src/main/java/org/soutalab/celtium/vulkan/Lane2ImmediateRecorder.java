@@ -10206,6 +10206,11 @@ public final class Lane2ImmediateRecorder {
             // frame against the control's 117-120), so it measured nothing.
             boolean fastMerged = !NO_MERGE && retained == null && this.currentImmediateMesh != null
                     && this.currentGroupFormatId == formatId
+                    // The slow predicate's draw-mode term, which this expression previously lacked: the state key
+                    // separates lines from non-lines with its one line bit and nothing finer, so GL_LINES,
+                    // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
+                    // batch fast-merged past this term would be re-expanded in the open group's mode, not its own.
+                    && this.currentGroupDrawMode == drawMode
                     && this.currentGroupTexture == boundTexture
                     && this.currentGroupStateKey == stateKey
                     && this.currentGroupTextureImage != null
