@@ -1,4 +1,4 @@
-package org.soutalab.celtium.forge.mixin.core;
+package org.soutalab.celtium.forge.util;
 
 import org.junit.jupiter.api.Test;
 
