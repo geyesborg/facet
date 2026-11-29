@@ -2,7 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "refmap": "mixins.facet.refmap.json",
-  "plugin": "org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin",
+  "plugin": "org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin",
   "package": "org.soutalab.celtium.forge.mixin",
   "compatibilityLevel": "JAVA_11",
   "client": [

@@ -6,7 +6,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin;
 
 /**
  * Replaces LWJGL3's native GL methods with Java bodies, so a mod that calls them cannot abort the JVM.
@@ -148,11 +148,11 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
             if (rewritten[0] == 0) {
                 return basicClass;
             }
-            CeleritasVintageMixinPlugin.LOGGER.info(
+            CeltiumMixinPlugin.LOGGER.info(
                     "CELTIUM_GLSTUB replaced {} native GL method(s) in {}", rewritten[0], target);
             return writer.toByteArray();
         } catch (Throwable error) {
-            CeleritasVintageMixinPlugin.LOGGER.error(
+            CeltiumMixinPlugin.LOGGER.error(
                     "GL-less native replacement failed for {}; its native methods keep LWJGL's behaviour", target, error);
             return basicClass;
         }

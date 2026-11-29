@@ -390,7 +390,7 @@ public final class CaptureUploadContext implements TextureUploadContext {
         int taken = 0;
         for (StackTraceElement frame : stack) {
             String name = frame.getClassName();
-            if (name.startsWith("org.soutalab.celtium") || name.startsWith("org.taumc.celeritas")
+            if (name.startsWith("org.soutalab.celtium")
                     || name.startsWith("org.spongepowered") || name.contains("$celtium$")) {
                 continue;
             }

@@ -648,8 +648,8 @@ public final class BenchFixture {
     }
 
     /**
-     * The renderer's own debug strings, read reflectively so this fixture links against no renderer class: the same
-     * source runs against the fork and against the pinned upstream reference, which is the point of the comparison.
+     * The renderer's own debug strings, read reflectively so this fixture links against no renderer class: it
+     * resolves celtium's own terrain driver, whose debug strings describe the terrain backend this run carries.
      */
     private static List<String> debugStrings() {
         if (debugStringsUnavailable) {
@@ -657,7 +657,7 @@ public final class BenchFixture {
         }
         try {
             if (debugStringsMethod == null) {
-                Class<?> rendererClass = Class.forName("org.taumc.celeritas.impl.render.terrain.CeleritasWorldRenderer");
+                Class<?> rendererClass = Class.forName("org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver");
                 Object renderer = rendererClass.getMethod("instanceNullable").invoke(null);
                 if (renderer == null) {
                     return null;

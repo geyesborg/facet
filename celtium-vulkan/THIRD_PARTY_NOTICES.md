@@ -22,6 +22,17 @@ single virtual context and `GlCapabilities`), the Angelica event-bus surface
 (no consumer exists in celtium), the Angelica configuration classes, and the
 LWJGL2 GLU quadrics (no users).
 
+## Actinium shader-pack interpreter (LGPL-3.0)
+
+The `org.soutalab.celtium.shader` tree — celtium's built-in shader-pack
+interpreter and compiler (pack parsing, the option and profile machinery,
+GLSL preprocessing and the program model) — derives from the `shader/` tree
+of Actinium (Actinium-Dev/Actinium @ ce77eed9), itself the Iris shader-pack
+machinery carried to 1.12.2. License: LGPL-3.0. As with the GLSM above, the
+code was converted natively into celtium's own form rather than transplanted:
+execution bottoms out on celtium's own Vulkan pack pipeline, and no Actinium
+interface shapes are retained.
+
 ## GTNHLib minimal subset (LGPL-3.0)
 
 `org.soutalab.celtium.glcompat.gtnh` contains a file-by-file minimal subset of
