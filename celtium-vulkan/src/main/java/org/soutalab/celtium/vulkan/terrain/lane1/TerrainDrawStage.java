@@ -119,6 +119,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 stream.bindTerrainProgram(program);
             }
             indirectSink.drawPass(stream, kind, layerOf(kind));
+            Lane1SinkTrace.noteIndirectPass(
+                    kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(), layerOf(kind));
         } finally {
             stream.endRendering();
         }
@@ -238,6 +240,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         lastVisibleSections = cacheCount;
         lastDrawnQuads = quads;
+        Lane1SinkTrace.noteCpuPass(kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(),
+                layer, count, quads);
     }
 
     private void emit(int index, int quadCount, int firstQuad, int slot, int stream) {
