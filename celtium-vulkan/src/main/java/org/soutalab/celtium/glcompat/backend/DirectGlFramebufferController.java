@@ -399,7 +399,7 @@ final class DirectGlFramebufferController {
 
     public void readPixels(int x, int y, int width, int height, int format, int type, ByteBuffer pixels) {
         // GPU-held content is not read back in this stage; zero-fill (see getTexImage).
-        this.shell.getTexImage(GL_TEXTURE_2D, 0, format, type, pixels);
+        this.shell.resourceStore.getTexImage(GL_TEXTURE_2D, 0, format, type, pixels);
     }
 
     public void readPixels(int x, int y, int width, int height, int format, int type, FloatBuffer pixels) {

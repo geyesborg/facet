@@ -772,7 +772,7 @@ final class DirectGlResourceStore {
             this.boundBuffers.put(target, buffer);
         }
         if (target == GL_ELEMENT_ARRAY_BUFFER) {
-            this.shell.currentVertexArray().elementBuffer = buffer;
+            this.shell.drawAssembler.currentVertexArray().elementBuffer = buffer;
         }
     }
 

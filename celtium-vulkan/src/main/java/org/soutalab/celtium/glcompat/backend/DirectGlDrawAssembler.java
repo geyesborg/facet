@@ -402,7 +402,7 @@ final class DirectGlDrawAssembler {
         if (program == null || !program.linked || program.sinkHandle == 0L || this.shell.sink() == null) {
             return;
         }
-        this.shell.flushUniforms(program);
+        this.shell.programStore.flushUniforms(program);
         this.shell.sink().dispatchCompute(new ComputeProgramHandle(program.sinkHandle),
                 numGroupsX, numGroupsY, numGroupsZ);
     }
@@ -442,8 +442,8 @@ final class DirectGlDrawAssembler {
                 return;
             }
         }
-        this.shell.flushUniforms(program);
-        this.shell.pushExtendedState();
+        this.shell.programStore.flushUniforms(program);
+        this.shell.stateTracker.pushExtendedState();
 
         int canonicalStride = 0;
         for (ResolvedAttrib attrib : attribs) {
@@ -555,7 +555,7 @@ final class DirectGlDrawAssembler {
 
     private void submit(DirectGlRecords.Program program, PrimitiveTopology topology,
                         VertexBindingSpan span, IndexSpan indexSpan, DrawCommand command) {
-        int fboId = this.shell.boundFramebufferId(GL_DRAW_FRAMEBUFFER);
+        int fboId = this.shell.framebufferController.boundFramebufferId(GL_DRAW_FRAMEBUFFER);
         int renderTargetId = 0;
         if (fboId != 0) {
             DirectGlRecords.Framebuffer fbo = this.shell.framebufferController.framebuffers.get(fboId);
@@ -569,7 +569,7 @@ final class DirectGlDrawAssembler {
                     }
                 }
             }
-            if (this.shell.boundDrawIsGameMainTarget(fboId)) {
+            if (this.shell.framebufferController.boundDrawIsGameMainTarget(fboId)) {
                 // The bound framebuffer is the game's main render target: submit against the
                 // sink's main target (id 0) instead of realizing it as a side target. Game-created
                 // framebuffers have no record at this seat (their names come from the capture
@@ -579,7 +579,7 @@ final class DirectGlDrawAssembler {
                 // the presented frame. The classification is the backend's own, reused as-is.
                 DirectGlRefusalCensus.noteMainTargetRemap();
             } else {
-                long sinkFbo = this.shell.ensureSinkFramebuffer(fboId);
+                long sinkFbo = this.shell.framebufferController.ensureSinkFramebuffer(fboId);
                 if (sinkFbo == 0L) {
                     this.droppedDraws++;
                     DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE, "draw framebuffer could not be realized");
@@ -594,13 +594,13 @@ final class DirectGlDrawAssembler {
                 if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
                 Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
                 if (name != null) {
-                    long texture = this.shell.sinkTextureId(name);
+                    long texture = this.shell.framebufferController.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;
                 }
             }
             this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
         }
-        DirectGlDrawState state = new DirectGlDrawState(this.shell.stateKey(), program.sinkHandle, topology,
+        DirectGlDrawState state = new DirectGlDrawState(this.shell.stateTracker.stateKey(), program.sinkHandle, topology,
                 renderTargetId);
         this.shell.sink().submitDraw(state, span, indexSpan, command);
     }
