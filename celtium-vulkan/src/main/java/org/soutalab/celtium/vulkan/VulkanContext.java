@@ -4100,6 +4100,10 @@ public final class VulkanContext {
     /** Whether multiDrawIndirect was reported by the device and therefore enabled at creation. */
     private boolean multiDrawIndirectSupported;
     private boolean shaderInt64Supported;
+    /** Whether shaderClipDistance was reported by the device and therefore enabled at creation. */
+    private boolean shaderClipDistanceSupported;
+    /** Whether shaderCullDistance was reported by the device and therefore enabled at creation. */
+    private boolean shaderCullDistanceSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
     private boolean storageImageReadWithoutFormatSupported;
@@ -4143,6 +4147,12 @@ public final class VulkanContext {
     private boolean bindlessBindingResolved;
     /** VkPhysicalDeviceLimits.maxDrawIndirectCount, a limit rather than a feature (0 when unreported). */
     private int maxDrawIndirectCount;
+    /** VkPhysicalDeviceLimits.maxClipDistances, a limit rather than a feature (0 when unreported). */
+    private int maxClipDistances;
+    /** VkPhysicalDeviceLimits.maxCullDistances, a limit rather than a feature (0 when unreported). */
+    private int maxCullDistances;
+    /** VkPhysicalDeviceLimits.maxCombinedClipAndCullDistances, a limit rather than a feature (0 when unreported). */
+    private int maxCombinedClipAndCullDistances;
     /**
      * Whether {@code VK_EXT_mesh_shader} was advertised and both of its features (mesh and task)
      * were reported and enabled at creation (item 652, stage 0).
@@ -4152,6 +4162,16 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code multiDrawIndirect} enabled}. */
     public boolean multiDrawIndirectEnabled() {
         return this.multiDrawIndirectSupported;
+    }
+
+    /** {@return whether the device was created with {@code shaderClipDistance} enabled}. */
+    public boolean shaderClipDistanceEnabled() {
+        return this.shaderClipDistanceSupported;
+    }
+
+    /** {@return whether the device was created with {@code shaderCullDistance} enabled}. */
+    public boolean shaderCullDistanceEnabled() {
+        return this.shaderCullDistanceSupported;
     }
 
     /** {@return whether the device was created with {@code timelineSemaphore} enabled (Stage 2)}. */
@@ -4325,6 +4345,21 @@ public final class VulkanContext {
     /** {@return the device's {@code maxDrawIndirectCount}}; 0 means the limit was never read (OPT-09's clamp). */
     public int maxDrawIndirectCount() {
         return this.maxDrawIndirectCount;
+    }
+
+    /** {@return the device's {@code maxClipDistances}}; 0 means the limit was never read. */
+    public int maxClipDistances() {
+        return this.maxClipDistances;
+    }
+
+    /** {@return the device's {@code maxCullDistances}}; 0 means the limit was never read. */
+    public int maxCullDistances() {
+        return this.maxCullDistances;
+    }
+
+    /** {@return the device's {@code maxCombinedClipAndCullDistances}}; 0 means the limit was never read. */
+    public int maxCombinedClipAndCullDistances() {
+        return this.maxCombinedClipAndCullDistances;
     }
     /** The frame target's colour format and sample count: two of the native contract's fixed terms. */
     private static final String COLOR_FORMAT_NAME = "R8G8B8A8_UNORM";
@@ -4678,12 +4713,24 @@ public final class VulkanContext {
             // words); creating their modules without the feature is a validation error
             // (VUID-VkShaderModuleCreateInfo-pCode-08740, measured at Gate G1).
             this.shaderInt64Supported = supportedFeatures.shaderInt64();
+            // Pack shaders may declare the ClipDistance / CullDistance capabilities
+            // (gl_ClipDistance is part of the GLSL interface a pack is written
+            // against); a module declaring one on a device created without the
+            // matching feature is the same illegality as Int64 above
+            // (VUID-VkShaderModuleCreateInfo-pCode-08740), and ANV answered it with
+            // a SIGSEGV inside vkCreateGraphicsPipelines (PACK-CONFIRM3). The pack
+            // pipeline factory gates declarations against these answers and the
+            // limits read below before anything reaches the driver.
+            this.shaderClipDistanceSupported = supportedFeatures.shaderClipDistance();
+            this.shaderCullDistanceSupported = supportedFeatures.shaderCullDistance();
             this.drawIndirectFirstInstanceSupported = supportedFeatures.drawIndirectFirstInstance();
             this.storageImageReadWithoutFormatSupported = supportedFeatures.shaderStorageImageReadWithoutFormat();
             this.storageImageWriteWithoutFormatSupported = supportedFeatures.shaderStorageImageWriteWithoutFormat();
             this.pipelineStatisticsQuerySupported = supportedFeatures.pipelineStatisticsQuery();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
+            enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
+            enabledFeatures.shaderCullDistance(this.shaderCullDistanceSupported);
             enabledFeatures.drawIndirectFirstInstance(this.drawIndirectFirstInstanceSupported);
             enabledFeatures.shaderStorageImageReadWithoutFormat(this.storageImageReadWithoutFormatSupported);
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
@@ -4692,6 +4739,9 @@ public final class VulkanContext {
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
             this.maxDrawIndirectCount = deviceProperties.limits().maxDrawIndirectCount();
+            this.maxClipDistances = deviceProperties.limits().maxClipDistances();
+            this.maxCullDistances = deviceProperties.limits().maxCullDistances();
+            this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
 
             // What a shared-descriptor design (architecture section 11.6) can build here: the array sizes the device
             // promises and whether it can index them non-uniformly. Logged once per device because the answer decides

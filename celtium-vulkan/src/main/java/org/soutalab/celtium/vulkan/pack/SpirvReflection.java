@@ -22,6 +22,7 @@ public final class SpirvReflection {
     private static final int OP_MEMBER_NAME = 6;
     private static final int OP_ENTRY_POINT = 15;
     private static final int OP_EXECUTION_MODE = 16;
+    private static final int OP_CAPABILITY = 17;
     private static final int OP_TYPE_INT = 21;
     private static final int OP_TYPE_FLOAT = 22;
     private static final int OP_TYPE_IMAGE = 25;
@@ -31,6 +32,7 @@ public final class SpirvReflection {
     private static final int OP_TYPE_RUNTIME_ARRAY = 29;
     private static final int OP_TYPE_STRUCT = 30;
     private static final int OP_TYPE_POINTER = 32;
+    private static final int OP_CONSTANT = 43;
     private static final int OP_VARIABLE = 59;
     private static final int OP_DECORATE = 71;
     private static final int OP_MEMBER_DECORATE = 72;
@@ -38,10 +40,17 @@ public final class SpirvReflection {
     // Decorations.
     private static final int DECORATION_BLOCK = 2;
     private static final int DECORATION_BUFFER_BLOCK = 3;
+    private static final int DECORATION_BUILT_IN = 11;
     private static final int DECORATION_LOCATION = 30;
     private static final int DECORATION_BINDING = 33;
     private static final int DECORATION_DESCRIPTOR_SET = 34;
     private static final int DECORATION_OFFSET = 35;
+
+    // Capabilities and built-ins the clip/cull read names.
+    private static final int CAPABILITY_CLIP_DISTANCE = 32;
+    private static final int CAPABILITY_CULL_DISTANCE = 33;
+    private static final int BUILT_IN_CLIP_DISTANCE = 3;
+    private static final int BUILT_IN_CULL_DISTANCE = 4;
 
     // Execution modes.
     private static final int EXEC_LOCAL_SIZE = 17;
@@ -357,6 +366,151 @@ public final class SpirvReflection {
         }
         details.sort((a, b) -> Integer.compare(a.location(), b.location()));
         return List.copyOf(details);
+    }
+
+    /**
+     * One module's clip/cull distance declarations: whether the ClipDistance /
+     * CullDistance capabilities are declared, and the largest size declared for
+     * each built-in across the module's interface variables - the gl_PerVertex
+     * member form and the standalone variable form alike. A size of 0 means no
+     * variable declares the built-in. The capability flags are kept separate
+     * from the sizes because the two bind different device facts: the capability
+     * is what the matching device feature answers, the declared size is what
+     * the device limits bind.
+     */
+    public record ClipCullUsage(boolean clipDistanceCapability, boolean cullDistanceCapability,
+                                int clipDistances, int cullDistances) {
+
+        /** Whether the module uses clip distances at all (the capability or a declared built-in). */
+        public boolean usesClipDistance() {
+            return clipDistanceCapability || clipDistances > 0;
+        }
+
+        /** Whether the module uses cull distances at all (the capability or a declared built-in). */
+        public boolean usesCullDistance() {
+            return cullDistanceCapability || cullDistances > 0;
+        }
+    }
+
+    /**
+     * {@return the module's clip/cull distance usage}, read from its capability
+     * declarations and the declared sizes of the ClipDistance / CullDistance
+     * built-ins (an OpTypeArray length resolved through its OpConstant, a vector
+     * width, or 1 for a scalar). A separate walk from {@link #reflect}: that one
+     * keeps only what the format assembly consumes, and this one exists so the
+     * pipeline factory can gate a request against the device's feature set and
+     * clip/cull limits before any of it reaches the driver - a shader declaring
+     * these capabilities on a device created without the matching features is
+     * VUID-VkShaderModuleCreateInfo-pCode-08740's shape, and a declaration past
+     * the combined limit is VUID-VkGraphicsPipelineCreateInfo-pStages-00710's.
+     */
+    public static ClipCullUsage clipCullUsage(int[] words) {
+        boolean clipCapability = false;
+        boolean cullCapability = false;
+        Map<Integer, Integer> constants = new LinkedHashMap<>();
+        Map<Integer, Integer> arrayLengthIds = new LinkedHashMap<>();
+        Map<Integer, Integer> arrayElement = new LinkedHashMap<>();
+        Map<Integer, Integer> vectorWidths = new LinkedHashMap<>();
+        Map<Integer, int[]> structMembers = new LinkedHashMap<>();
+        Map<Integer, Map<Integer, Integer>> memberBuiltIns = new LinkedHashMap<>();
+        Map<Integer, Integer> variableBuiltIns = new LinkedHashMap<>();
+        Map<Integer, Integer> pointerPointee = new LinkedHashMap<>();
+        Map<Integer, int[]> variables = new LinkedHashMap<>(); // id -> [resultTypeId, storageClass]
+
+        int i = 5; // skip header
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            switch (opcode) {
+                case OP_CAPABILITY -> {
+                    if (words[i + 1] == CAPABILITY_CLIP_DISTANCE) {
+                        clipCapability = true;
+                    } else if (words[i + 1] == CAPABILITY_CULL_DISTANCE) {
+                        cullCapability = true;
+                    }
+                }
+                case OP_CONSTANT -> constants.put(words[i + 2], words[i + 3]);
+                case OP_TYPE_ARRAY -> {
+                    arrayElement.put(words[i + 1], words[i + 2]);
+                    arrayLengthIds.put(words[i + 1], words[i + 3]);
+                }
+                case OP_TYPE_RUNTIME_ARRAY -> arrayElement.put(words[i + 1], words[i + 2]);
+                case 23 -> vectorWidths.put(words[i + 1], words[i + 3]);
+                case OP_TYPE_STRUCT -> {
+                    int[] members = new int[wordCount - 2];
+                    for (int m = 0; m < members.length; m++) {
+                        members[m] = words[i + 2 + m];
+                    }
+                    structMembers.put(words[i + 1], members);
+                }
+                case OP_MEMBER_DECORATE -> {
+                    if (words[i + 3] == DECORATION_BUILT_IN) {
+                        memberBuiltIns.computeIfAbsent(words[i + 1], key -> new LinkedHashMap<>())
+                                .put(words[i + 2], words[i + 4]);
+                    }
+                }
+                case OP_DECORATE -> {
+                    if (words[i + 2] == DECORATION_BUILT_IN) {
+                        variableBuiltIns.put(words[i + 1], words[i + 3]);
+                    }
+                }
+                case OP_TYPE_POINTER -> pointerPointee.put(words[i + 1], words[i + 3]);
+                case OP_VARIABLE -> variables.put(words[i + 2], new int[]{words[i + 1], words[i + 3]});
+                default -> {
+                }
+            }
+            i += wordCount;
+        }
+
+        int clip = 0;
+        int cull = 0;
+        for (Map.Entry<Integer, int[]> entry : variables.entrySet()) {
+            int id = entry.getKey();
+            int pointee = pointerPointee.getOrDefault(entry.getValue()[0], -1);
+            Integer variableBuiltIn = variableBuiltIns.get(id);
+            if (variableBuiltIn != null) {
+                int size = declaredSize(pointee, arrayLengthIds, constants, vectorWidths);
+                if (variableBuiltIn == BUILT_IN_CLIP_DISTANCE) {
+                    clip = Math.max(clip, size);
+                } else if (variableBuiltIn == BUILT_IN_CULL_DISTANCE) {
+                    cull = Math.max(cull, size);
+                }
+            }
+            // The block form: the built-ins ride on members of the pointed-to
+            // struct (an array of structs unwraps to the same struct).
+            int base = unwrap(pointee, arrayElement);
+            int[] members = structMembers.get(base);
+            if (members == null) {
+                continue;
+            }
+            Map<Integer, Integer> builtIns = memberBuiltIns.getOrDefault(base, Map.of());
+            for (Map.Entry<Integer, Integer> member : builtIns.entrySet()) {
+                int memberIndex = member.getKey();
+                if (memberIndex < 0 || memberIndex >= members.length) {
+                    continue;
+                }
+                int size = declaredSize(members[memberIndex], arrayLengthIds, constants, vectorWidths);
+                if (member.getValue() == BUILT_IN_CLIP_DISTANCE) {
+                    clip = Math.max(clip, size);
+                } else if (member.getValue() == BUILT_IN_CULL_DISTANCE) {
+                    cull = Math.max(cull, size);
+                }
+            }
+        }
+        return new ClipCullUsage(clipCapability, cullCapability, clip, cull);
+    }
+
+    /** The declared element count of one type: an array's constant length, a vector's width, else 1. */
+    private static int declaredSize(int typeId, Map<Integer, Integer> arrayLengthIds,
+                                    Map<Integer, Integer> constants, Map<Integer, Integer> vectorWidths) {
+        Integer lengthId = arrayLengthIds.get(typeId);
+        if (lengthId != null) {
+            return Math.max(0, constants.getOrDefault(lengthId, 0));
+        }
+        return vectorWidths.getOrDefault(typeId, 1);
     }
 
     private static DescriptorKind descriptorKind(int typeId, Map<Integer, Integer> typeKinds,
