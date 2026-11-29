@@ -204,7 +204,38 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             tables.usesTint[id] = tint;
         }
+        printOccludesCensus(tables);
         return new ForgeBlockFaceData(sprites, tables);
+    }
+
+    /**
+     * Regression evidence for the occlusion table, printed once per build: the occludes
+     * bits of a fixed probe set read from the finished table, so a leg log shows the real
+     * rows - leaves, glass, ice and water hide nothing in any direction, stone hides in
+     * all six, and a bottom stone slab hides only on DOWN: the row that proves the table
+     * follows the doesSideBlockRendering overrides and not the opaque-cube seed alone.
+     * Bits are in TerrainDirs order (DOWN, UP, NORTH, SOUTH, WEST, EAST). The
+     * unit tests cannot reach this table (it is built from the live registry and the
+     * baked models), so this print is where the real rows are pinned; the decision itself
+     * is pinned by the unit test on {@link #occludesFrom}.
+     */
+    private static void printOccludesCensus(Tables tables) {
+        Block[] probes = {net.minecraft.init.Blocks.LEAVES, net.minecraft.init.Blocks.GLASS,
+                net.minecraft.init.Blocks.ICE, net.minecraft.init.Blocks.WATER,
+                net.minecraft.init.Blocks.STONE, net.minecraft.init.Blocks.STONE_SLAB};
+        StringBuilder line = new StringBuilder("[Celtium] CELTIUM_OCCLUDES_CENSUS");
+        for (Block probe : probes) {
+            int id = Block.BLOCK_STATE_IDS.get(probe.getDefaultState());
+            line.append(' ').append(Block.REGISTRY.getNameForObject(probe).getPath()).append('=');
+            if (id < 0 || id >= tables.size) {
+                line.append("absent");
+                continue;
+            }
+            for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+                line.append(tables.occludes[id * 6 + dir] ? '1' : '0');
+            }
+        }
+        System.out.println(line.toString());
     }
 
     /**
@@ -249,6 +280,24 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         (u - found.getMinU()) / du, (v - found.getMinV()) / dv));
             }
         }
+    }
+
+    /**
+     * The occlusion decision for one row and direction, as a pure function of the two facts
+     * available at the seat: the opaque-cube seed and the answer of Forge's own rendering
+     * occlusion predicate ({@code IBlockState.doesSideBlockRendering}, null when the call
+     * threw against the stub access). The predicate decides: its default is the opaque-cube
+     * test alone, and the blocks that override it - stairs and slabs, whose flat faces
+     * occlude though the block is no opaque cube - are exactly the answers the seed cannot
+     * express. The face shape must not seed this decision: it is placement/connection
+     * geometry whose default answer is SOLID for nearly every block, so letting it in made
+     * leaves, glass and ice hide every face that touches them (the mesher reads this one
+     * table on the axis path, the general-path cull and the fluid emitter alike). A state
+     * whose predicate throws keeps the conservative seed, so an unreadable block falls
+     * back to the pre-existing behaviour instead of opening holes.
+     */
+    static boolean occludesFrom(boolean opaqueCube, Boolean sideBlockRendering) {
+        return sideBlockRendering != null ? sideBlockRendering.booleanValue() : opaqueCube;
     }
 
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
@@ -297,8 +346,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // greedy merging never fired for them. A full-box leaves/breakable state whose
         // model is exactly one full-face axis-aligned full-sprite quad per facing is
         // axis-expressible and joins the axis path; anything with partial UVs, several
-        // quads per face or off-plane geometry stays in the general pool. Occlusion
-        // and side-solidity keep the opaque-cube seed below - leaves occlude only
+        // quads per face or off-plane geometry stays in the general pool. Side-solidity
+        // keeps the opaque-cube seed below, and the occlusion table follows
+        // doesSideBlockRendering (see occludesFrom) - leaves occlude only
         // once applySolidify surrounds them (the mesher sets those bits itself).
         boolean fullCube = opaqueCube;
         if (!fullCube && fullBox && model != null
@@ -309,17 +359,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         t.fullCube[id] = fullCube;
         for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
             EnumFacing facing = EnumFacing.VALUES[dir];
-            boolean occ = opaqueCube;
+            Boolean sideBlocks = null;
             boolean solid = false;
             try {
-                if (!occ) {
-                    occ = state.getBlockFaceShape(STUB_ACCESS, BlockPos.ORIGIN, facing)
-                            == net.minecraft.block.state.BlockFaceShape.SOLID;
-                }
+                sideBlocks = state.doesSideBlockRendering(STUB_ACCESS, BlockPos.ORIGIN, facing);
                 solid = state.isSideSolid(STUB_ACCESS, BlockPos.ORIGIN, facing);
             } catch (Throwable ignored) {
             }
-            t.occludes[id * 6 + dir] = occ;
+            t.occludes[id * 6 + dir] = occludesFrom(opaqueCube, sideBlocks);
             t.sideSolid[id * 6 + dir] = solid || opaqueCube;
         }
 
