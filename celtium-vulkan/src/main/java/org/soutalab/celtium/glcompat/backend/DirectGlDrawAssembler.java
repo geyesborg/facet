@@ -848,7 +848,10 @@ final class DirectGlDrawAssembler {
             }
             return out;
         }
-        DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(currentVertexArray().elementBuffer);
+        // recordWithShadow, not a raw map read: a mirror-only element buffer has no
+        // shadow yet at this point (glprobe seat A), and this reader runs before the
+        // draw gate on every indexed draw, so the materialisation is owed here too.
+        DirectGlRecords.Buffer element = this.shell.resourceStore.recordWithShadow(currentVertexArray().elementBuffer);
         if (element == null || element.shadow == null) {
             return null;
         }

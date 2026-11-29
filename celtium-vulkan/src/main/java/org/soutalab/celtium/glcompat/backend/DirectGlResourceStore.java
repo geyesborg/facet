@@ -849,17 +849,30 @@ final class DirectGlResourceStore {
     }
 
     public boolean ensureBufferInSink(int buffer) {
-        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
-        if (rec == null || rec.shadow == null) {
-            rec = materializeMirrorShadow(buffer, rec);
-            if (rec == null) {
-                return false;
-            }
+        DirectGlRecords.Buffer rec = recordWithShadow(buffer);
+        if (rec == null) {
+            return false;
         }
         if (!rec.sinkCreated) {
             syncBufferToSink(rec);
         }
         return rec.sinkCreated;
+    }
+
+    /**
+     * The buffer's record with a shadow present, materialising one from the capture
+     * mirror when the buffer's data never passed this store (see
+     * {@link #materializeMirrorShadow}); null when the buffer has no bytes anywhere.
+     * Readers that need the bytes ahead of the draw gate - the assembler's index
+     * reader, which runs before the gate on every indexed draw - go through here so
+     * the point-of-need rule holds for them as well.
+     */
+    public DirectGlRecords.Buffer recordWithShadow(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        if (rec == null || rec.shadow == null) {
+            rec = materializeMirrorShadow(buffer, rec);
+        }
+        return rec;
     }
 
     /**
