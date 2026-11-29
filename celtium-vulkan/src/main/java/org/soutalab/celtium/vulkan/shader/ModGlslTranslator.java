@@ -226,17 +226,36 @@ public final class ModGlslTranslator {
      * one. Never throws: a source outside the subset comes back with {@link Result#failure}.
      */
     public static Result translate(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, false);
+        return translate(vertexSource, fragmentSource, false, true);
     }
 
     /** Lane 3 always declares the std140 block at set 0, binding 0. */
     public static Result translateDirect(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, true);
+        return translate(vertexSource, fragmentSource, true, false);
     }
 
-    private static Result translate(String vertexSource, String fragmentSource, boolean direct) {
+    /**
+     * The shader-pack compiler's entry: same lowering as {@link #translate}, but WITHOUT the
+     * GLSM stage-1 extraction. Extraction moves the region member and the per-frame members
+     * out of the program's own block into two extra descriptors (the region SSBO after the
+     * block, the shared per-frame block after that) - descriptors the pack route's binding
+     * plan never declares and its executor never writes. On that route the extracted SPIR-V
+     * references set-0 bindings that exist in no layout and no descriptor set: the leg-6
+     * pack frames drew exactly that shape (VUID-vkCreateGraphicsPipelines-07988 naming the
+     * undeclared bindings, VUID-vkCmdDrawIndirect-08114 at draw time) and the device was
+     * lost seconds into the first presented pack frames
+     * (PACK-DEVLOST-DIAGNOSIS-2026-11-30, finding F1). Until the pack plan and executor grow
+     * the stage-1 declarations and writes, pack programs keep every uniform in the one
+     * block the executor does supply.
+     */
+    public static Result translatePack(String vertexSource, String fragmentSource) {
+        return translate(vertexSource, fragmentSource, false, false);
+    }
+
+    private static Result translate(String vertexSource, String fragmentSource, boolean direct,
+                                    boolean extractShared) {
         try {
-            return translateOrThrow(vertexSource, fragmentSource, direct);
+            return translateOrThrow(vertexSource, fragmentSource, direct, extractShared);
         } catch (IllegalArgumentException outside) {
             return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
                     Map.of(), outside.getMessage(), null, List.of(), List.of());
@@ -280,7 +299,8 @@ public final class ModGlslTranslator {
         return source.substring(0, end);
     }
 
-    private static Result translateOrThrow(String vertexSource, String fragmentSource, boolean direct) {
+    private static Result translateOrThrow(String vertexSource, String fragmentSource, boolean direct,
+                                           boolean extractShared) {
         if (vertexSource == null) {
             vertexSource = FIXED_FUNCTION_VERTEX;
         }
@@ -414,7 +434,9 @@ public final class ModGlslTranslator {
         }
 
         // GLSM stage 1 (glsm-stage1-design.md §2.2/§2.3), behind -Dceltium.vulkan.glsmPackState and
-        // only on the buffer route, whose programs are the pack terrain programs this stage targets:
+        // only on the buffer route. Callers opt in via extractShared: the shader-pack compiler
+        // does NOT (see translatePack - its plan declares no stage-1 bindings and its executor
+        // writes none, so extraction there produced descriptors that exist nowhere).
         // the REGION member leaves the block for the indexed SSBO table the built-in route already
         // proves (CeltiumRegionOffsets, binding after the block's own), and PER_FRAME standard
         // members leave for the one shared block every program declares identically (binding after
@@ -428,7 +450,7 @@ public final class ModGlslTranslator {
         List<String> glsmSharedPerFrame = new ArrayList<>();
         List<UniformMember> glsmExtracted = new ArrayList<>();
         boolean glsmFragmentRegion = false;
-        if (!direct && GlsmPackState.ENABLED && uniformsViaBuffer) {
+        if (!direct && extractShared && GlsmPackState.ENABLED && uniformsViaBuffer) {
             for (UniformMember m : members) {
                 GlsmPackState.Bucket bucket = GlsmPackState.classify(m.name(), m.type(), m.arrayLength());
                 if (bucket == GlsmPackState.Bucket.REGION && glsmRegionMember == null

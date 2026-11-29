@@ -64,7 +64,11 @@ public interface PackSpirvCompiler {
                 String vertexGlsl,
                 String fragmentGlsl,
                 @Nullable String geometryGlsl) {
-            ModGlslTranslator.Result lowered = ModGlslTranslator.translate(vertexGlsl, fragmentGlsl);
+            // translatePack, not translate: the descriptor plan below declares exactly the
+            // samplers, the images and the one uniform block, and the pack executor writes
+            // exactly those. The GLSM stage-1 extraction would add two more bindings to the
+            // SPIR-V that neither side carries (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F1).
+            ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl);
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());

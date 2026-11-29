@@ -55,10 +55,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 public final class CeltiumPackCompiler {
 
@@ -209,6 +211,10 @@ public final class CeltiumPackCompiler {
 
         // 2. Terrain 6-stage program set (Interface 1)
         Map<TerrainPassKind, TerrainStageProgram> terrainPrograms = new EnumMap<>(TerrainPassKind.class);
+        // Each kind's declared draw targets (colortex<i> / shadowcolor<i> names), kept
+        // beside the programs: TerrainStageProgram carries only the formats, and the
+        // ordered-pass derivation needs the names (see buildOrderedPasses).
+        Map<TerrainPassKind, List<String>> terrainDrawTargets = new EnumMap<>(TerrainPassKind.class);
         boolean reqMcEntity = false;
         boolean reqNormal = false;
         boolean reqTangent = false;
@@ -251,6 +257,7 @@ public final class CeltiumPackCompiler {
             namedBindings.put("terrain:" + kind.name(), compiled.namedBindings());
 
             boolean isShadowKind = isShadowPass(kind);
+            terrainDrawTargets.put(kind, drawTargetNames(src.getDirectives(), isShadowKind));
             AttachmentFormatKey formats = buildAttachmentFormats(directives, src.getDirectives(), isShadowKind);
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(), formats.colorAttachmentCount(), kind);
             float alphaThreshold = resolveAlphaThreshold(src.getDirectives(), kind);
@@ -275,6 +282,7 @@ public final class CeltiumPackCompiler {
 
         // 3. Non-terrain program catalog (Interface 2 -> Lane 2)
         Map<String, NonTerrainProgramCatalog.ProgramSpec> nonTerrainSpecs = new LinkedHashMap<>();
+        Map<String, List<String>> nonTerrainDrawTargets = new LinkedHashMap<>();
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
             Optional<ProgramSource> resolved = resolver.resolve(id);
             if (resolved.isEmpty() || !resolved.get().isValid()) {
@@ -304,6 +312,7 @@ public final class CeltiumPackCompiler {
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
             boolean isShadow = id.getSourceName().startsWith("shadow");
+            nonTerrainDrawTargets.put(id.getSourceName(), drawTargetNames(src.getDirectives(), isShadow));
             AttachmentFormatKey formats = buildAttachmentFormats(directives, src.getDirectives(), isShadow);
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(), formats.colorAttachmentCount(), null);
             float alphaThreshold = src.getDirectives().getAlphaTestOverride()
@@ -315,9 +324,13 @@ public final class CeltiumPackCompiler {
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
         // 4. Ordered pass graph (PackExecutionPlan)
+        Set<String> renderTargetNames = new LinkedHashSet<>();
+        for (RenderTargetSpec spec : renderTargets) {
+            renderTargetNames.add(spec.name());
+        }
         List<OrderedPass> passes = buildOrderedPasses(programSet, directives, terrainProgramSet.hasShadowPass(),
-                shadowColorCount(terrainProgramSet, nonTerrainCatalog), caps,
-                namedBindings, computeModules, computeIndirectPointers);
+                caps, namedBindings, computeModules, computeIndirectPointers,
+                terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames);
         PackExecutionPlan executionPlan = new PackExecutionPlan(renderTargets, uniformPacker.layout(), passes);
 
         ShaderLogger.LOGGER.info(
@@ -430,48 +443,17 @@ public final class CeltiumPackCompiler {
         return specs;
     }
 
-    /**
-     * How many shadow colour targets the shadow stage attaches: the widest colour
-     * declaration among the pack's shadow programs (the terrain shadow kinds and the
-     * non-terrain {@code shadow} program - one source family, so one width in
-     * practice; the max keeps a divergent fallback honest). At least one: a shadow
-     * stage always carries shadowcolor0.
-     *
-     * <p>The stage's output list is built from this count (see buildOrderedPasses).
-     * The list previously named {@code shadowtex1} as a second output beside
-     * {@code shadowtex0}: shadowtex1 is the second <em>sampling</em> view of the
-     * shadow depth, never a second depth attachment, and the executor's scope
-     * builder demoted it to a colour attachment - the composition both packs died
-     * on at shadow generation time (PACK-CONFIRM-LEG-VERDICTS-2026-11-29). It
-     * stays a render target and a gbuffer-stage input; it is simply not an output
-     * of the shadow stage.
-     */
-    private static int shadowColorCount(TerrainPackProgramSet terrainPrograms,
-                                        NonTerrainProgramCatalog nonTerrainCatalog) {
-        int count = 1;
-        for (TerrainPassKind kind : List.of(TerrainPassKind.SHADOW_SOLID,
-                TerrainPassKind.SHADOW_CUTOUT, TerrainPassKind.SHADOW_TRANSLUCENT)) {
-            var program = terrainPrograms.programFor(kind);
-            if (program.isPresent()) {
-                count = Math.max(count, program.get().targetFormats().colorAttachmentCount());
-            }
-        }
-        var shadow = nonTerrainCatalog.program("shadow");
-        if (shadow.isPresent()) {
-            count = Math.max(count, shadow.get().targetFormats().colorAttachmentCount());
-        }
-        return count;
-    }
-
     private List<OrderedPass> buildOrderedPasses(
             ProgramSet programSet,
             PackDirectives directives,
             boolean hasShadowPass,
-            int shadowColorCount,
             PackCompilerCapabilities caps,
             Map<String, List<NamedDescriptorBinding>> namedBindings,
             Map<String, int[]> computeModules,
-            Map<String, org.soutalab.celtium.shader.shaderpack.IndirectPointer> computeIndirectPointers) {
+            Map<String, org.soutalab.celtium.shader.shaderpack.IndirectPointer> computeIndirectPointers,
+            Map<TerrainPassKind, List<String>> terrainDrawTargets,
+            Map<String, List<String>> nonTerrainDrawTargets,
+            Set<String> renderTargetNames) {
         List<OrderedPass> passes = new ArrayList<>();
 
         // Begin compute passes
@@ -486,15 +468,29 @@ public final class CeltiumPackCompiler {
                     TerrainPassKind.SHADOW_SOLID,
                     TerrainPassKind.SHADOW_CUTOUT,
                     TerrainPassKind.SHADOW_TRANSLUCENT);
+            // The stage attaches exactly the shadow colours its programs declare as
+            // draw targets - the union over the terrain shadow kinds and the shadow
+            // program, in target-index order so attachment position == shadowcolor
+            // index for every program in the stage. shadowtex1 is NOT an output: it
+            // is the second sampling view of the shadow depth, never a second depth
+            // attachment - naming it here made the scope builder demote it to a
+            // colour attachment, the composition both packs died on at shadow
+            // generation time (PACK-CONFIRM-LEG-VERDICTS-2026-11-29).
+            List<List<String>> shadowDraw = drawTargetsOf(terrainDrawTargets, shadowKinds);
+            shadowDraw.add(nonTerrainDrawTargets.getOrDefault("shadow", List.of()));
             List<String> shadowOutputs = new ArrayList<>();
             shadowOutputs.add("shadowtex0");
-            for (int i = 0; i < shadowColorCount; i++) {
-                shadowOutputs.add("shadowcolor" + i);
+            shadowOutputs.addAll(sortedTargetUnion(shadowDraw));
+            List<String> shadowInputs = new ArrayList<>();
+            for (TerrainPassKind kind : shadowKinds) {
+                addSampledTargets(shadowInputs, namedBindings.get("terrain:" + kind.name()),
+                        renderTargetNames);
             }
+            addSampledTargets(shadowInputs, namedBindings.get("shadow"), renderTargetNames);
             passes.add(new OrderedPass.ShadowPass(
                     "shadow",
                     shadowKinds,
-                    List.of(),
+                    List.copyOf(shadowInputs),
                     List.copyOf(shadowOutputs),
                     passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS));
         }
@@ -506,7 +502,7 @@ public final class CeltiumPackCompiler {
                 passes.add(new OrderedPass.PreparePass(
                         src.getName(),
                         compiled.spirv(),
-                        List.of("colortex0"),
+                        unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
                         drawBufferNames(src.getDirectives()),
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
             });
@@ -517,11 +513,34 @@ public final class CeltiumPackCompiler {
                 TerrainPassKind.MAIN_SOLID,
                 TerrainPassKind.MAIN_CUTOUT,
                 TerrainPassKind.MAIN_TRANSLUCENT);
+        // The stage's attachment set is the union of the draw targets its programs
+        // declare (terrain kinds + the non-shadow catalog programs the stage's
+        // windows draw), in target-index order, plus the depth target. The old
+        // fixed [colortex0, depthtex0] scope left every wider program rendering
+        // into attachments the scope never declared - its pipelines carry the
+        // full draw-buffer format list - and its declared inputs covered only
+        // three shadow names while sampling is name-driven in the executor
+        // (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F2: the 00344/09592/09600 family).
+        List<List<String>> gbufferDraw = drawTargetsOf(terrainDrawTargets, mainKinds);
+        List<String> gbufferInputs = new ArrayList<>(
+                hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of());
+        for (TerrainPassKind kind : mainKinds) {
+            addSampledTargets(gbufferInputs, namedBindings.get("terrain:" + kind.name()),
+                    renderTargetNames);
+        }
+        for (Map.Entry<String, List<String>> catalog : nonTerrainDrawTargets.entrySet()) {
+            if (!"shadow".equals(catalog.getKey())) {
+                gbufferDraw.add(catalog.getValue());
+            }
+            addSampledTargets(gbufferInputs, namedBindings.get(catalog.getKey()), renderTargetNames);
+        }
+        List<String> gbufferOutputs = new ArrayList<>(sortedTargetUnion(gbufferDraw));
+        gbufferOutputs.add("depthtex0");
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
                 mainKinds,
-                hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of(),
-                List.of("colortex0", "depthtex0"),
+                List.copyOf(gbufferInputs),
+                List.copyOf(gbufferOutputs),
                 hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE));
 
         // Deferred passes
@@ -531,7 +550,8 @@ public final class CeltiumPackCompiler {
                 passes.add(new OrderedPass.DeferredPass(
                         src.getName(),
                         compiled.spirv(),
-                        List.of("colortex0", "depthtex0"),
+                        unionInputs(List.of("colortex0", "depthtex0"), compiled.namedBindings(),
+                                renderTargetNames),
                         drawBufferNames(src.getDirectives()),
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
             });
@@ -546,7 +566,8 @@ public final class CeltiumPackCompiler {
                 passes.add(new OrderedPass.CompositePass(
                         src.getName(),
                         compiled.spirv(),
-                        List.of("colortex0", "depthtex0", "depthtex1"),
+                        unionInputs(List.of("colortex0", "depthtex0", "depthtex1"),
+                                compiled.namedBindings(), renderTargetNames),
                         outputs,
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                         flip));
@@ -560,7 +581,7 @@ public final class CeltiumPackCompiler {
                     passes.add(new OrderedPass.FinalPass(
                             src.getName(),
                             compiled.spirv(),
-                            List.of("colortex0"),
+                            unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
                             BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
                 }));
 
@@ -689,6 +710,99 @@ public final class CeltiumPackCompiler {
                 trimmed, compiled.bindings(), compiled.namedBindings());
     }
 
+    /**
+     * The draw-target names one program declares: {@code colortex<i>} per draw-buffer
+     * index, or {@code shadowcolor<i>} on the shadow route (a shadow program's draw
+     * buffers index the shadow colour targets). An undeclared draw-buffer list means
+     * buffer 0, the same default {@link #buildAttachmentFormats} applies.
+     */
+    private static List<String> drawTargetNames(ProgramDirectives directives, boolean shadow) {
+        int[] buffers = directives.getDrawBuffers();
+        if (buffers == null || buffers.length == 0) {
+            buffers = new int[]{0};
+        }
+        List<String> out = new ArrayList<>(buffers.length);
+        for (int b : buffers) {
+            out.add((shadow ? "shadowcolor" : "colortex") + b);
+        }
+        return out;
+    }
+
+    private static List<List<String>> drawTargetsOf(
+            Map<TerrainPassKind, List<String>> drawTargets, List<TerrainPassKind> kinds) {
+        List<List<String>> out = new ArrayList<>();
+        for (TerrainPassKind kind : kinds) {
+            List<String> names = drawTargets.get(kind);
+            if (names != null) {
+                out.add(names);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The union of several draw-target lists in target-index order, so a stage scope
+     * built from the union puts attachment position == target index for every program
+     * sharing the stage.
+     */
+    private static List<String> sortedTargetUnion(List<List<String>> lists) {
+        Set<String> names = new LinkedHashSet<>();
+        for (List<String> list : lists) {
+            names.addAll(list);
+        }
+        List<String> out = new ArrayList<>(names);
+        out.sort(CeltiumPackCompiler::compareTargetNames);
+        return out;
+    }
+
+    private static int compareTargetNames(String a, String b) {
+        int splitA = targetIndexSplit(a);
+        int splitB = targetIndexSplit(b);
+        int cmp = a.substring(0, splitA).compareTo(b.substring(0, splitB));
+        if (cmp != 0) {
+            return cmp;
+        }
+        return Integer.compare(
+                Integer.parseInt(a.substring(splitA)), Integer.parseInt(b.substring(splitB)));
+    }
+
+    private static int targetIndexSplit(String name) {
+        int i = name.length();
+        while (i > 0 && Character.isDigit(name.charAt(i - 1))) {
+            i--;
+        }
+        return i;
+    }
+
+    /**
+     * Adds every render target {@code bindings} names (the executor resolves descriptor
+     * writes by name, so a named target is a sampled target) that is not already in
+     * {@code into}. The pass input lists are the executor's ONLY source of read-side
+     * layout transitions, so a sampled target missing from the list is bound in
+     * whatever layout its last write left it in - the leg-6 00344/09592/09600 family
+     * (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F2). The hardcoded floors at the call sites
+     * stay: they cover names the lowering does not surface (the ping-pong read names).
+     */
+    private static void addSampledTargets(List<String> into, List<NamedDescriptorBinding> bindings,
+                                          Set<String> renderTargetNames) {
+        if (bindings == null) {
+            return;
+        }
+        for (NamedDescriptorBinding binding : bindings) {
+            if (binding != null && renderTargetNames.contains(binding.name())
+                    && !into.contains(binding.name())) {
+                into.add(binding.name());
+            }
+        }
+    }
+
+    private static List<String> unionInputs(List<String> floor, List<NamedDescriptorBinding> bindings,
+                                            Set<String> renderTargetNames) {
+        List<String> out = new ArrayList<>(floor);
+        addSampledTargets(out, bindings, renderTargetNames);
+        return List.copyOf(out);
+    }
+
     private static List<String> drawBufferNames(ProgramDirectives directives) {
         int[] buffers = directives.getDrawBuffers();
         if (buffers == null || buffers.length == 0) {
@@ -727,9 +841,26 @@ public final class CeltiumPackCompiler {
         }
         int[] vkFormats = new int[drawBuffers.length];
         var rtSettings = packDirectives.getRenderTargetDirectives().getRenderTargetSettings();
+        var shadowSettings = packDirectives.getShadowDirectives().getColorSamplingSettings();
         for (int i = 0; i < drawBuffers.length; i++) {
-            var s = rtSettings.get(drawBuffers[i]);
-            InternalTextureFormat fmt = s != null ? s.getInternalFormat() : InternalTextureFormat.RGBA8;
+            InternalTextureFormat fmt;
+            if (isShadow) {
+                // A shadow program's draw buffers index the SHADOW colour targets,
+                // whose formats come from the shadow settings table - the same table
+                // buildRenderTargets builds the shadowcolor specs from. Reading the
+                // colortex table here (what this method did while ignoring isShadow)
+                // built shadow pipelines in colortex formats over shadowcolor
+                // attachments: the leg-6 VUID-08910 shape, pipeline
+                // B10G11R11_UFLOAT_PACK32 against an R8G8B8A8_UNORM attachment
+                // (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F3).
+                var setting = drawBuffers[i] >= 0 && drawBuffers[i] < shadowSettings.size()
+                        ? shadowSettings.get(drawBuffers[i])
+                        : null;
+                fmt = setting != null ? setting.getFormat() : InternalTextureFormat.RGBA8;
+            } else {
+                var s = rtSettings.get(drawBuffers[i]);
+                fmt = s != null ? s.getInternalFormat() : InternalTextureFormat.RGBA8;
+            }
             vkFormats[i] = fmt.getColorRenderableFallback().getVkFormat();
         }
         return AttachmentFormatKey.of(vkFormats, DEPTH_VK_FORMAT, AttachmentFormatKey.FORMAT_UNDEFINED);
