@@ -2399,6 +2399,26 @@ final class DirectGlRuntime {
     int getUniformLocation(int program, ByteBuffer name) {
         return this.programStore.getUniformLocation(program, name);
     }
+    void getProgramBinary(int program, IntBuffer length, IntBuffer binaryFormat, ByteBuffer binary) {
+        this.programStore.getProgramBinary(program, length, binaryFormat, binary);
+    }
+
+    void getActiveUniform(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) {
+        this.programStore.getActiveUniform(program, index, length, size, type, name);
+    }
+
+    void getActiveUniform(int program, int index, int[] length, int[] size, int[] type, ByteBuffer name) {
+        this.programStore.getActiveUniform(program, index, length, size, type, name);
+    }
+
+    void getActiveAttrib(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) {
+        this.programStore.getActiveAttrib(program, index, length, size, type, name);
+    }
+
+    void getActiveAttrib(int program, int index, int[] length, int[] size, int[] type, ByteBuffer name) {
+        this.programStore.getActiveAttrib(program, index, length, size, type, name);
+    }
+
     String getActiveUniform(int program, int index, int maxLength, IntBuffer sizeType) {
         return this.programStore.getActiveUniform(program, index, maxLength, sizeType);
     }
