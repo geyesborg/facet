@@ -52,7 +52,23 @@ public final class LittleTilesTerrainAdapter {
     private static final String TE_CLASS_NAME =
             "com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles";
     private static final int LT_LAYERS = 4;
-    private static final boolean PROBE = Boolean.getBoolean("celtium.debug.ltCacheProbe");
+
+    /** The probe arming property: {@code -Dceltium.debug.ltCacheProbe=1}. */
+    public static final String PROBE_PROPERTY = "celtium.debug.ltCacheProbe";
+
+    private static final boolean PROBE = parseProbe(System.getProperty(PROBE_PROPERTY));
+
+    /**
+     * The arming parse, in the shape of the tree's other debug instruments
+     * (Lane1SinkTrace / SampledTexelCapture): only {@code "1"} and {@code "true"} arm.
+     * This must not go back to {@code Boolean.getBoolean}: that reads the value the
+     * legs actually pass ({@code =1}) as false, which is exactly how the form A
+     * discriminator leg (COMPAT-LT-DISCRIM-VERDICTS-2026-11-30) ran two full runs
+     * with every probe line gated off and no way to tell from the logs.
+     */
+    static boolean parseProbe(String raw) {
+        return raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true"));
+    }
 
     private static Boolean present;
     private static boolean broken;
@@ -73,6 +89,8 @@ public final class LittleTilesTerrainAdapter {
     private static final class Tracked {
         final TileEntity te;
         final Object[] stamps = new Object[LT_LAYERS];
+        /** Layers whose first filled consumption already printed its CACHE line. */
+        final boolean[] cacheReported = new boolean[LT_LAYERS];
         boolean dirtySignalled;
 
         Tracked(TileEntity te) {
@@ -204,6 +222,18 @@ public final class LittleTilesTerrainAdapter {
                     LittleTilesBlockConverter.append(ByteBuffer.wrap(bytes), boundedVertices,
                             facetLayer, 0.0f, 0.0f, 0.0f, sprites, out, stats);
                     if (PROBE) {
+                        // The CACHE line's first seat is here, at first consumption: the
+                        // poll seat only prints on a later identity change, so a run
+                        // whose sections build once and never change (the discriminator
+                        // leg's shape) produced no CACHE line at all even with the
+                        // probe armed. Once per tile entity and layer is enough - the
+                        // registered reading is "a filled cache was consumed".
+                        if (!track.cacheReported[layer]) {
+                            track.cacheReported[layer] = true;
+                            System.out.println("[Celtium] CELTIUM_LT_CACHE te="
+                                    + posText(te.getPos()) + " layer=" + layer
+                                    + " len=" + length + " verts=" + vertices);
+                        }
                         probeDump(te.getPos(), layer, length, vertices, ByteBuffer.wrap(bytes));
                     }
                 }
@@ -281,6 +311,24 @@ public final class LittleTilesTerrainAdapter {
     public String census() {
         return "ltTracked=" + tracked.size() + " ltQuads=" + stats.quads
                 + " ltSpriteMisses=" + stats.spriteMisses;
+    }
+
+    /**
+     * The census as a fragment of the terrain driver's census line (which the
+     * validation fixture surfaces as renderer debug): a leading space plus
+     * {@link #census()} when LittleTiles is present, and the empty string when it
+     * is not, so a run without the mod keeps its census line byte-identical.
+     * This is the probe-independent reading of whether form A consumed anything:
+     * before this wiring existed, {@link #census()} had no caller at all and a leg
+     * could not observe the adapter's activity from any run artifact.
+     * Defensive by construction - a census seat must never break the line it rides.
+     */
+    public String censusFragment() {
+        try {
+            return present() ? " " + census() : "";
+        } catch (RuntimeException | Error e) {
+            return "";
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -365,6 +413,9 @@ public final class LittleTilesTerrainAdapter {
     // ---------------------------------------------------------------------------
     // Probe (celtium.debug.ltCacheProbe): the discriminator leg's readings - the raw
     // first quad of a filled cache settles the position space and the lightmap encoding.
+    // TRIGGER prints at each trigger, CACHE at the first filled consumption of a
+    // tile entity's layer (and again from the poll seat when LT later replaces the
+    // entry), QUAD dumps the first quads of filled caches at consumption.
     // ---------------------------------------------------------------------------
 
     private void probeDump(BlockPos pos, int layer, int length, int vertices, ByteBuffer bytes) {

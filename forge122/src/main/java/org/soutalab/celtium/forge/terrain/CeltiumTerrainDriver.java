@@ -185,7 +185,9 @@ public final class CeltiumTerrainDriver {
      * awaiting-light population no census used to print, the setupTerrain call count
      * (read against the harness's world-frame count to tell a stopped world renderer
      * from a stopped call path), the cumulative build-failure split, and the oldest
-     * queue ages (tail starvation and the pending reading's cross-check).
+     * queue ages (tail starvation and the pending reading's cross-check). When
+     * LittleTiles is loaded, the form A adapter's census rides at the end (its
+     * fragment is empty otherwise, keeping the line byte-identical without the mod).
      */
     String censusLine() {
         return "driver resident=" + resident.size() + " present=" + present.size()
@@ -198,7 +200,8 @@ public final class CeltiumTerrainDriver {
                 + " buildFailuresCancelled=" + buildFailuresCancelled
                 + buildFailureSurface.censusFragment()
                 + " oldestDirtyAgeFrames=" + oldestDirtyAgeFrames()
-                + " oldestPendingAgeMs=" + oldestPendingAgeMillis();
+                + " oldestPendingAgeMs=" + oldestPendingAgeMillis()
+                + littleTiles.censusFragment();
     }
 
 
