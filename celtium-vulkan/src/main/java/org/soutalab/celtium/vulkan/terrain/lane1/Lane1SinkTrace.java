@@ -1,6 +1,7 @@
 package org.soutalab.celtium.vulkan.terrain.lane1;
 
 import java.util.function.Consumer;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Layer-split sink trace for the Lane 1 terrain record path (GLPROBE-LANE1-LOSS-DIAG-2026-11-30):
@@ -105,7 +106,7 @@ public final class Lane1SinkTrace {
 
     /** The arming parse: {@code 1} or {@code true} (any case) arm; everything else is off. */
     public static boolean parseArmed(String raw) {
-        return raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true"));
+        return DebugProps.parse(raw, false);
     }
 
     // ------------------------------------------------------------------

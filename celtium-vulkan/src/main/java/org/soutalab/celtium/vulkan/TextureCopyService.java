@@ -5,6 +5,7 @@ import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkCommandBuffer;
 
 import java.nio.LongBuffer;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * The texture-copy path: {@code glCopyTexImage2D}/{@code glCopyTexSubImage2D} served from an image this renderer owns.
@@ -195,7 +196,7 @@ public final class TextureCopyService {
      * {@code -Dceltium.debug.copyOrderProbe=true}: read the copy's source corner back and name its content. The probe
      * pays a device wait per copy, so it is opt-in and never part of a leg's timing.
      */
-    private static final boolean COPY_ORDER_PROBE = Boolean.getBoolean("celtium.debug.copyOrderProbe");
+    private static final boolean COPY_ORDER_PROBE = DebugProps.bool("celtium.debug.copyOrderProbe");
 
     /** Bounded lines for the copy's read resolution (see {@link #ownedReadImage}). */
     private static final int READ_RESOLVE_LOG_LIMIT =

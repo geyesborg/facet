@@ -72,7 +72,7 @@ class FenceWaitFaultRetryContractTest {
     void theFaultStaysGatedOnTheOneSwitch() throws IOException {
         String source = readBackend();
         assertEquals(1, countOccurrences(source,
-                        "Boolean.getBoolean(\"celtium.vulkan.failFenceWait\")"),
+                        "DebugProps.bool(\"celtium.vulkan.failFenceWait\")"),
                 "the fault is read from the one documented switch, once");
         String wait = waitForSlot(source);
         assertEquals(4, countOccurrences(wait, FAULT_IF),

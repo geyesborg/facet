@@ -130,7 +130,7 @@ public final class CeltiumCompetitors {
     private CeltiumCompetitors() {
     }
 
-    private static final boolean ALLOW_COMPETITORS = Boolean.getBoolean("celtium.allowCompetitors");
+    private static final boolean ALLOW_COMPETITORS = DebugProps.bool("celtium.allowCompetitors");
 
     public static void check(ClassLoader loader) {
         if (ALLOW_COMPETITORS || loader == null) {

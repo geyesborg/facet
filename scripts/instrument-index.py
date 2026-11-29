@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Generate a deterministic, source-linked index of property reads and marker strings.
 
-This is a lexical index, not a Java evaluator. Only the four Java system-property
-reader APIs below are indexed; translation keys and setProperty calls are not knobs.
+This is a lexical index, not a Java evaluator. Only the Java system-property
+reader APIs below are indexed - the four JDK readers plus the project's own
+DebugProps.bool, which reads the same namespace through the shared switch parse;
+translation keys and setProperty calls are not knobs.
 Simple static String constants are resolved within a file or by an unambiguous class
 name. Computed keys/other accessors require reading the source; no defaults are guessed.
 """
@@ -30,7 +32,8 @@ CONSTANT = re.compile(
 )
 READER = re.compile(
     rf'\b(System\s*\.\s*getProperty|Boolean\s*\.\s*getBoolean|'
-    rf'Integer\s*\.\s*getInteger|Long\s*\.\s*getLong)\s*\(\s*'
+    rf'Integer\s*\.\s*getInteger|Long\s*\.\s*getLong|'
+    rf'DebugProps\s*\.\s*bool)\s*\(\s*'
     rf'({STRING}|{IDENT}(?:\s*\.\s*{IDENT})*)\s*(?=[,)])'
 )
 MARKER = re.compile(r"\bCELTIUM_[A-Z][A-Z0-9_]*\b")
@@ -111,7 +114,7 @@ def render(props, markers) -> str:
         f"システムプロパティの読み取りキー **{len(props)} 個**／文字列内マーカー **{len(markers)} 個**。",
         "機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。", "",
         "名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。",
-        "索引は `System.getProperty` / `Boolean.getBoolean` / `Integer.getInteger` / `Long.getLong` の",
+        "索引は `System.getProperty` / `Boolean.getBoolean` / `Integer.getInteger` / `Long.getLong` / `DebugProps.bool` の",
         "リテラルまたは単純な static String 定数引数だけを収録する。計算されたキー・別API・テストは対象外。",
         "マーカーは接頭辞つきの文字列も収録するが、ログ出力以外の参照も含む。`--check` は鮮度検査であり網羅性の証明ではない。", "",
         "手順と測定用途は [開発・検証手順](<development.md>)。全文を毎回ロードせず、用途から探す。", "",

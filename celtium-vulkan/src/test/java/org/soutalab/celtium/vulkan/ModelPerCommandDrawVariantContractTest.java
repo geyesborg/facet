@@ -84,7 +84,7 @@ class ModelPerCommandDrawVariantContractTest {
     void variantFlagReadsTheDebugPropertyAndDefaultsOff() throws IOException {
         String instances = read(VULKAN + "VulkanModelInstances.java");
         assertTrue(instances.contains(
-                "Boolean.parseBoolean(System.getProperty(\"celtium.debug.modelPerCommandDraw\", \"false\"))"),
+                "DebugProps.bool(\"celtium.debug.modelPerCommandDraw\")"),
                 "the variant must read -Dceltium.debug.modelPerCommandDraw and default to off");
         assertTrue(instances.contains("FORCE_PER_COMMAND_DRAW"),
                 "the flag must be held in the FORCE_PER_COMMAND_DRAW constant the issuing seat resolves with");

@@ -1,6 +1,7 @@
 package org.soutalab.celtium.glcompat.ffp;
 
 import org.joml.Matrix4f;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.glcompat.GLStateManager;
 import org.soutalab.celtium.glcompat.states.Color4;
 
@@ -42,7 +43,7 @@ public final class FfpMatrixDump {
     static final int MAX_LINES = 64;
     static final int MAX_PROGRAMS = 64;
 
-    private static volatile boolean enabled = Boolean.getBoolean("celtium.debug.ffpMatrixDump");
+    private static volatile boolean enabled = DebugProps.bool("celtium.debug.ffpMatrixDump");
     private static volatile int firstFrame = Math.max(0,
             Integer.getInteger("celtium.debug.ffpMatrixDumpFrame", 0));
     private static volatile int frameCount = Math.max(1,

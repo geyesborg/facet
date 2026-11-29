@@ -75,7 +75,19 @@ class GameLoopTimingCheck {
         stub.parent.mkdir(parents=True)
         stub.write_text("package org.soutalab.celtium.vulkan; public final class FramePassTimings "
                         "{ public static void noteTick() {} }")
-        subprocess.run([shutil.which("javac"), "-d", tmp, str(SOURCE), str(stub), str(path)], check=True)
+        # GameLoopTiming arms its tail switch through the shared DebugProps parse; a stand-in with
+        # the unset defaults keeps this check off celtium-core's classpath.
+        props = Path(tmp) / "org/soutalab/celtium/core/DebugProps.java"
+        props.parent.mkdir(parents=True, exist_ok=True)
+        props.write_text("package org.soutalab.celtium.core; public final class DebugProps "
+                         "{ private DebugProps() {} "
+                         "public static boolean bool(String name) { return false; } "
+                         "public static boolean bool(String name, boolean defaultValue) "
+                         "{ return defaultValue; } "
+                         "public static boolean parse(String raw, boolean defaultValue) "
+                         "{ return defaultValue; } }")
+        subprocess.run([shutil.which("javac"), "-d", tmp, str(SOURCE), str(stub), str(props), str(path)],
+                       check=True)
         subprocess.run([shutil.which("java"), "-cp", tmp, "GameLoopTimingCheck"], check=True)
 
 

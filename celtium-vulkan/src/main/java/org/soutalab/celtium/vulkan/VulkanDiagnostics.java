@@ -1,5 +1,6 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.harness.HarnessConfig;
 
 /**
@@ -31,7 +32,7 @@ public final class VulkanDiagnostics {
      * leg runner can pass when a leg's purpose is the census rather than the frame time.
      */
     private static final boolean ENABLED =
-            Boolean.getBoolean(PROPERTY)
+            DebugProps.bool(PROPERTY)
                     || HarnessConfig.bool("vulkanValidation", true);
 
     /**

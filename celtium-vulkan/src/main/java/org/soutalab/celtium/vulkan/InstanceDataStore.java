@@ -1,5 +1,6 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.hal.FrameLinearRing;
 import org.soutalab.celtium.vulkan.hal.RecordsRing;
 
@@ -339,7 +340,7 @@ final class InstanceDataStore {
      */
     static InstanceDataStore create(VulkanContext context) {
         RingSource source = null;
-        if (Boolean.parseBoolean(System.getProperty("celtium.vulkan.recordsDedicatedPool", "true"))) {
+        if (DebugProps.bool("celtium.vulkan.recordsDedicatedPool", true)) {
             try {
                 source = new RecordsRingSource(new RecordsRing(context));
             } catch (RuntimeException | LinkageError failure) {

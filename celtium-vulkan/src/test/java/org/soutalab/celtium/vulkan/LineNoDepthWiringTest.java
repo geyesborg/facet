@@ -51,7 +51,7 @@ class LineNoDepthWiringTest {
     void switchIsArmedByItsOwnDefaultOffProperty() throws IOException {
         String recorder = read(RECORDER);
 
-        assertEquals(1, occurrences(recorder, "Boolean.getBoolean(\"celtium.debug.lineNoDepth\")"),
+        assertEquals(1, occurrences(recorder, "DebugProps.bool(\"celtium.debug.lineNoDepth\")"),
                 "the switch arms on its own property, read once");
         assertTrue(recorder.contains("celtium$lineNoDepthTarget(int formatId, int drawMode, int vertexCount)"),
                 "the target gate is a named predicate the behaviour test can pin");

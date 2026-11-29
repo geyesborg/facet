@@ -64,7 +64,7 @@ class PackSeatInstrumentContractTest {
         String finish = methodBody(read(RUNTIME),
                 "public boolean finishSeatedCapture(FrameContext ctx, PackFrameEnvironment env)");
         int census = finish.indexOf("noteSeatConsumption(sink, frameId, frameSlot);");
-        int handoff = finish.indexOf("onFrame(context, cmd, ctx, env, factory, frameId, frameSlot)");
+        int handoff = finish.indexOf("recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot)");
         assertTrue(census >= 0, "the seated return counts its consumption");
         assertTrue(handoff > census, "the census reads before the executor is handed the buffer");
 
@@ -84,6 +84,16 @@ class PackSeatInstrumentContractTest {
                         && note.contains("packClosedLastEpoch = seatEpoch.get();")
                         && note.contains("packClosedLastCmdRecording = read.recording();"),
                 "the closed attempt files its tuple (frame:slot:pack-seat:epoch) and the read's raw truth");
+    }
+
+    @Test
+    void packDescriptorReuseFollowsTheNativeCommandBufferSlot() throws IOException {
+        String runtime = read(RUNTIME);
+        assertTrue(runtime.contains("FRAMES_IN_FLIGHT = org.soutalab.celtium.vulkan.FrameSubmissionScheduler.FRAME_SLOTS"));
+        String executor = methodBody(read(EXECUTOR), "public boolean executeFrame(");
+        int slot = executor.indexOf("checkIndex(seatFrameSlot, framesInFlight)");
+        assertTrue(slot >= 0 && slot < executor.indexOf("beginWindowFrame(slot)"));
+        assertTrue(executor.contains("uniforms.slotSegment(slot)"));
     }
 
     @Test

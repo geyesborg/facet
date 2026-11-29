@@ -5,6 +5,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.forge.terrain.AtlasSpriteIndex;
 import org.soutalab.celtium.forge.terrain.LittleTilesBlockConverter;
 import org.soutalab.celtium.forge.terrain.MeshBuffers;
@@ -59,15 +60,15 @@ public final class LittleTilesTerrainAdapter {
     private static final boolean PROBE = parseProbe(System.getProperty(PROBE_PROPERTY));
 
     /**
-     * The arming parse, in the shape of the tree's other debug instruments
-     * (Lane1SinkTrace / SampledTexelCapture): only {@code "1"} and {@code "true"} arm.
+     * The arming parse, delegated to the tree's one switch grammar
+     * ({@link DebugProps}): only {@code "1"} and {@code "true"} arm.
      * This must not go back to {@code Boolean.getBoolean}: that reads the value the
      * legs actually pass ({@code =1}) as false, which is exactly how the form A
      * discriminator leg (COMPAT-LT-DISCRIM-VERDICTS-2026-11-30) ran two full runs
      * with every probe line gated off and no way to tell from the logs.
      */
     static boolean parseProbe(String raw) {
-        return raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true"));
+        return DebugProps.parse(raw, false);
     }
 
     private static Boolean present;

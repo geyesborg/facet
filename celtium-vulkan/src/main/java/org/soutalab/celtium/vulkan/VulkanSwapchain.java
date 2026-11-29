@@ -1,5 +1,6 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.harness.HarnessConfig;
 import org.soutalab.celtium.vulkan.hal.PresentEngine;
 import org.lwjgl.glfw.GLFW;
@@ -46,7 +47,7 @@ import static org.lwjgl.vulkan.VK10.*;
  */
 public final class VulkanSwapchain {
     /** Startup constants: create() runs once per window, but the properties cannot change mid-run. */
-    private static final boolean SWAPCHAIN_REQUESTED = Boolean.getBoolean(VulkanContext.SWAPCHAIN_PROPERTY);
+    private static final boolean SWAPCHAIN_REQUESTED = DebugProps.bool(VulkanContext.SWAPCHAIN_PROPERTY);
     private static final boolean PRESENT_FROM_COMPOSITE =
             !"false".equalsIgnoreCase(System.getProperty("celtium.vulkan.presentFromComposite", "true"));
     /**
@@ -59,7 +60,7 @@ public final class VulkanSwapchain {
      */
     private static final boolean PRESENT_TRANSFER_ONLY = false;
     private static final boolean ASSUME_NO_PRESENT_SUPPORT =
-            Boolean.getBoolean("celtium.vulkan.assumeNoPresentSupport");
+            DebugProps.bool("celtium.vulkan.assumeNoPresentSupport");
     private final VulkanContext context;
     private long surface;
     private final String platform;
@@ -446,14 +447,14 @@ public final class VulkanSwapchain {
         return "keep";
     }
     /** Presents a solid marker colour instead of the frame, so the screen can be attributed to this path. */
-    private static final boolean PRESENT_MARKER = Boolean.getBoolean("celtium.vulkan.presentMarker");
+    private static final boolean PRESENT_MARKER = DebugProps.bool("celtium.vulkan.presentMarker");
     /** Test-only ({@code -Dceltium.vulkan.forceOutOfDate=true}): report out-of-date once so the rebuild runs. */
-    private static final boolean FORCE_OUT_OF_DATE = Boolean.getBoolean("celtium.vulkan.forceOutOfDate");
+    private static final boolean FORCE_OUT_OF_DATE = DebugProps.bool("celtium.vulkan.forceOutOfDate");
     /**
      * Injects the failure at the acquire itself (audit S18). The other flag forces the verdict after a successful acquire,
      * which never reaches the branch that matters - the one that must not submit or present an image the acquire refused.
      */
-    private static final boolean FORCE_ACQUIRE_OUT_OF_DATE = Boolean.getBoolean("celtium.vulkan.forceAcquireOutOfDate");
+    private static final boolean FORCE_ACQUIRE_OUT_OF_DATE = DebugProps.bool("celtium.vulkan.forceAcquireOutOfDate");
     private boolean forcedOutOfDate;
 
     private void recordOutOfDateInjection() {
@@ -491,11 +492,11 @@ public final class VulkanSwapchain {
     /** The harness's {@code presentReadback} reads the presented image back and records its mean. */
     private static final boolean PRESENT_READBACK = HarnessConfig.bool("presentReadback", true);
     /** {@code -Dceltium.debug.flickerSample=true}: compare two consecutive presented frames for temporal flicker. */
-    private static final boolean FLICKER_SAMPLE = Boolean.getBoolean("celtium.debug.flickerSample");
+    private static final boolean FLICKER_SAMPLE = DebugProps.bool("celtium.debug.flickerSample");
     private int[] flickerPrevious;
     private int flickerSamples;
     /** {@code -Dceltium.debug.flickerDump=true}: write the two frames the flicker count compares. */
-    private static final boolean FLICKER_DUMP = Boolean.getBoolean("celtium.debug.flickerDump");
+    private static final boolean FLICKER_DUMP = DebugProps.bool("celtium.debug.flickerDump");
     /** The present after which flicker pairs are sampled ({@code -Dceltium.debug.flickerFrom}, default 150). */
     private static final int FLICKER_FROM = Integer.getInteger("celtium.debug.flickerFrom", 150).intValue();
     /** How many consecutive-frame pairs are compared ({@code -Dceltium.debug.flickerPairs}, default 1). */
@@ -590,11 +591,11 @@ public final class VulkanSwapchain {
                 + " calls=" + presentStageCalls;
     }
     /** Bisection switch: present without recording anything, to separate the recording from the semaphores. */
-    private static final boolean PRESENT_NO_RECORD = Boolean.getBoolean("celtium.vulkan.presentNoRecord");
+    private static final boolean PRESENT_NO_RECORD = DebugProps.bool("celtium.vulkan.presentNoRecord");
     /** Experiment: a fresh semaphore pair per present, to test whether reuse is what validation objects to. */
-    private static final boolean FRESH_SEMAPHORES = Boolean.getBoolean("celtium.vulkan.freshPresentSemaphores");
+    private static final boolean FRESH_SEMAPHORES = DebugProps.bool("celtium.vulkan.freshPresentSemaphores");
     /** Puts the clear-and-present probe back on its earlier, previously clean submit shape. */
-    private static final boolean PROBE_OLD_SHAPE = Boolean.getBoolean("celtium.vulkan.probeOldShape");
+    private static final boolean PROBE_OLD_SHAPE = DebugProps.bool("celtium.vulkan.probeOldShape");
 
     /** {@return the mean of a centre patch of a swapchain image}, or -1 when it cannot be read. */
     public boolean lastPresentSubmitDone() {
@@ -2236,7 +2237,7 @@ public final class VulkanSwapchain {
         // The fixture therefore arms the pair at a world tick it chooses (`-Dceltium.debug.flickerArm`, set from
         // the tick handler), and the next two presents are the pair. The property is read once per present, not
         // per offer, and only while the switch is on; without it the present-count rule above is unchanged.
-        if (FLICKER_SAMPLE && !this.flickerArmed && Boolean.getBoolean("celtium.debug.flickerArm")) {
+        if (FLICKER_SAMPLE && !this.flickerArmed && DebugProps.bool("celtium.debug.flickerArm")) {
             this.flickerArmed = true;
             this.flickerSeen = 0;
             this.flickerSamples = 0;

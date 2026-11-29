@@ -1,5 +1,6 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.lane2.Lane2ImmediateState;
 
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
@@ -368,7 +369,7 @@ public final class Lane2ImmediateRecorder {
      * and the budget is never consulted or noted from this path.
      */
     static final boolean PACK_SHADOW_REBUILD_BUDGET =
-            Boolean.getBoolean("celtium.vulkan.packShadowRebuildBudget");
+            DebugProps.bool("celtium.vulkan.packShadowRebuildBudget");
 
     /**
      * The Angelica (Iris) shadow result-cache shape, applied to the pack route's shadow stage
@@ -389,7 +390,7 @@ public final class Lane2ImmediateRecorder {
      * default - the state below is then never touched and the stage records exactly as before.
      */
     static final boolean PACK_SHADOW_CACHE =
-            Boolean.getBoolean("celtium.vulkan.packShadowCache");
+            DebugProps.bool("celtium.vulkan.packShadowCache");
 
     /** Angelica's snapshot age cap: a snapshot older than this is never restored (250 ms). */
     static final long PACK_SHADOW_CACHE_MAX_AGE_NANOS = 250_000_000L;
@@ -753,7 +754,7 @@ public final class Lane2ImmediateRecorder {
 
     /** Test-only ({@code -Dceltium.vulkan.worldMatrixCensus=true}): print the world model-view once per run. */
     static final boolean WORLD_MATRIX_CENSUS =
-            Boolean.getBoolean("celtium.vulkan.worldMatrixCensus");
+            DebugProps.bool("celtium.vulkan.worldMatrixCensus");
 
     boolean worldMatrixCensusDone;
 
@@ -769,7 +770,7 @@ public final class Lane2ImmediateRecorder {
      * a per-frame count of batches in that size band, with the state each was offered under, is what tells those two
      * apart without a second guess.
      */
-    static final boolean SKY_CENSUS = Boolean.getBoolean("celtium.vulkan.skyCensus");
+    static final boolean SKY_CENSUS = DebugProps.bool("celtium.vulkan.skyCensus");
 
     /**
      * {@code -Dceltium.vulkan.skyPoison=true}: draws the sky plane's group in magenta.
@@ -779,7 +780,7 @@ public final class Lane2ImmediateRecorder {
      * magenta in both frames means the plane reaches the image and the difference is in its shading; magenta in one
      * frame only means the draw is issued but its pixels are not there.
      */
-    static final boolean SKY_POISON = Boolean.getBoolean("celtium.vulkan.skyPoison");
+    static final boolean SKY_POISON = DebugProps.bool("celtium.vulkan.skyPoison");
 
     /**
      * {@code -Dceltium.vulkan.skyNoFog=true}: draws the sky plane's group with the fog selector cleared.
@@ -788,7 +789,7 @@ public final class Lane2ImmediateRecorder {
      * a fully fogged plane is the fog colour whatever its own colour is. Clearing the selector can: an unfogged plane
      * is the sky colour, so a frame that stays the fog colour is a frame whose plane never reached the image.
      */
-    static final boolean SKY_NO_FOG = Boolean.getBoolean("celtium.vulkan.skyNoFog");
+    static final boolean SKY_NO_FOG = DebugProps.bool("celtium.vulkan.skyNoFog");
 
     /**
      * {@code -Dceltium.vulkan.skyNoDepth=true}: draws the sky plane's group with the depth test off.
@@ -798,7 +799,7 @@ public final class Lane2ImmediateRecorder {
      * draw of the frame, so anything left in the depth attachment is in front of it. This switch answers whether that
      * is what happens, without changing anything else about the draw.
      */
-    static final boolean SKY_NO_DEPTH = Boolean.getBoolean("celtium.vulkan.skyNoDepth");
+    static final boolean SKY_NO_DEPTH = DebugProps.bool("celtium.vulkan.skyNoDepth");
 
     /**
      * {@code -Dceltium.debug.lineNoDepth=true}: draws the selection outline's strip with the depth test off.
@@ -813,7 +814,7 @@ public final class Lane2ImmediateRecorder {
      * deliberately narrow - the {@code POSITION_COLOR} line strip of eighteen vertices is the only batch the
      * selection outline arrives as, so nothing else in the frame moves.
      */
-    static final boolean LINE_NO_DEPTH = Boolean.getBoolean("celtium.debug.lineNoDepth");
+    static final boolean LINE_NO_DEPTH = DebugProps.bool("celtium.debug.lineNoDepth");
 
     /**
      * Whether a batch is the selection outline's strip: the one population {@link #LINE_NO_DEPTH} edits.
@@ -1253,8 +1254,7 @@ public final class Lane2ImmediateRecorder {
      * asked for, and because the flush runs a frame later. Defaulting to off keeps vanilla's own correct image while
      * that is finished; {@code -Dceltium.vulkan.immediate=true} turns it on for measurements.
      */
-    static final boolean IMMEDIATE_DRAWING_ENABLED = "true".equalsIgnoreCase(
-            System.getProperty("celtium.vulkan.immediate", "true"));
+    static final boolean IMMEDIATE_DRAWING_ENABLED = DebugProps.bool("celtium.vulkan.immediate", true);
 
 
     /** Total time spent inside submitImmediateBatch, so the hot path's cost is measured rather than asserted. */
@@ -1733,7 +1733,7 @@ public final class Lane2ImmediateRecorder {
      * <p>
      * Off by default: seven clock pairs per window is 14 reads, and the shipping path pays none of them.
      */
-    static final boolean WINDOW_SPLIT = Boolean.getBoolean("celtium.vulkan.windowSplit");
+    static final boolean WINDOW_SPLIT = DebugProps.bool("celtium.vulkan.windowSplit");
 
     long wsRouteNanos;
 
@@ -2096,7 +2096,7 @@ public final class Lane2ImmediateRecorder {
      * (completion condition (b) is about not needing GL reads, not about assuming they agree).
      */
     static final boolean COMPARE_BOUND_TEXTURE =
-            Boolean.getBoolean("celtium.vulkan.compareBoundTexture");
+            DebugProps.bool("celtium.vulkan.compareBoundTexture");
 
     void compareBoundTextureWithGl(int mirrored) {
         if (!COMPARE_BOUND_TEXTURE) {
@@ -2455,15 +2455,15 @@ public final class Lane2ImmediateRecorder {
     int currentGroupBlendDst = -1;
 
     static final boolean LIGHT_BIND_DIAGNOSTICS =
-            Boolean.getBoolean("celtium.vulkan.lightDiagnostics");
+            DebugProps.bool("celtium.vulkan.lightDiagnostics");
 
     int lightBindPrints;
 
     /** Set for reference captures: load the mod, run the fixture, install nothing, let OpenGL draw. */
-    static final boolean REFERENCE_RENDER = Boolean.getBoolean("celtium.vulkan.referenceRender");
+    static final boolean REFERENCE_RENDER = DebugProps.bool("celtium.vulkan.referenceRender");
 
     static final boolean TEXTURE_DIAGNOSTICS =
-            Boolean.getBoolean("celtium.vulkan.textureDiagnostics");
+            DebugProps.bool("celtium.vulkan.textureDiagnostics");
 
     final it.unimi.dsi.fastutil.ints.IntOpenHashSet diagnosedTextures =
             new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
@@ -2543,7 +2543,7 @@ public final class Lane2ImmediateRecorder {
 
     /** Diagnostic only: reading GL back per batch to compare against the mirror. Off in the normal path. */
     static final boolean MATRIX_DIAGNOSTICS =
-            Boolean.getBoolean("celtium.vulkan.matrixDiagnostics");
+            DebugProps.bool("celtium.vulkan.matrixDiagnostics");
 
     /**
      * Diagnostic only: the per-group projected NDC bounds that {@link #reportGroupBounds} computes.
@@ -2558,7 +2558,7 @@ public final class Lane2ImmediateRecorder {
      * {@code -Dceltium.vulkan.groupBoundsCount=<n>} raises the six-sample cap.
      */
     static final boolean GROUP_BOUNDS_DIAGNOSTICS =
-            Boolean.getBoolean("celtium.vulkan.groupBounds");
+            DebugProps.bool("celtium.vulkan.groupBounds");
 
     static final int GROUP_BOUNDS_FORMAT =
             Integer.getInteger("celtium.vulkan.groupBoundsFormat", -1).intValue();
@@ -2619,7 +2619,7 @@ public final class Lane2ImmediateRecorder {
      * {@code -Dceltium.vulkan.groupBoundsGuiOnly=true}; see its filter in {@code reportGroupBounds}.
      */
     static final boolean GROUP_BOUNDS_GUI_ONLY =
-            Boolean.getBoolean("celtium.vulkan.groupBoundsGuiOnly");
+            DebugProps.bool("celtium.vulkan.groupBoundsGuiOnly");
 
     /**
      * How many frames report the groups created inside the HUD's own drawing function.
@@ -2724,7 +2724,7 @@ public final class Lane2ImmediateRecorder {
      * is in was drawn with. Off by default, and {@code -Dceltium.vulkan.enqFormat=<id>} narrows it to one layout.
      */
     static final boolean ENQ_ALL_GROUPS =
-            Boolean.getBoolean("celtium.vulkan.enqAll");
+            DebugProps.bool("celtium.vulkan.enqAll");
 
     static final int ENQ_FORMAT =
             Integer.getInteger("celtium.vulkan.enqFormat", -1).intValue();
@@ -2747,7 +2747,7 @@ public final class Lane2ImmediateRecorder {
      * and its own format filter leave the enqueue lines alone and change no default.
      */
     static final boolean DRAW_SITE_ENABLED =
-            Boolean.getBoolean("celtium.vulkan.drawSite");
+            DebugProps.bool("celtium.vulkan.drawSite");
 
     /** One layout's draws, from {@code -Dceltium.vulkan.drawSiteFormat=<id>}; negative means every layout. */
     static final int DRAW_SITE_FORMAT =
@@ -2993,7 +2993,7 @@ public final class Lane2ImmediateRecorder {
      * remaining group-unit difference between the invisible highlight and its visible neighbours. Four lines per side:
      * the RGB-only write mask (the highlight's) and the full mask (its neighbours', which are visible).
      */
-    static final boolean DRAW_STATE_CENSUS = Boolean.getBoolean("celtium.vulkan.drawStateCensus");
+    static final boolean DRAW_STATE_CENSUS = DebugProps.bool("celtium.vulkan.drawStateCensus");
 
     static final long DRAW_STATE_MIN_FRAME =
             Long.getLong("celtium.vulkan.drawStateMinFrame", 8L).longValue();
@@ -3226,7 +3226,7 @@ public final class Lane2ImmediateRecorder {
     }
 
     /** {@code -Dceltium.vulkan.pumpBeforePresent=true}: service SDL's queue immediately before the present. */
-    static final boolean PUMP_BEFORE_PRESENT = Boolean.getBoolean("celtium.vulkan.pumpBeforePresent");
+    static final boolean PUMP_BEFORE_PRESENT = DebugProps.bool("celtium.vulkan.pumpBeforePresent");
 
     /** Frame-target recreations refused because a recording was open; each is retried on the next recording. */
     long frameTargetRecreationDeferred;
@@ -3291,7 +3291,7 @@ public final class Lane2ImmediateRecorder {
     static final boolean FRAME_STATS = HarnessConfig.bool("frameStats", false);
 
     /** Read once: these are consulted on frame and loading paths, not at startup only. */
-    static final boolean HANDOFF_TIMINGS = Boolean.getBoolean("celtium.vulkan.handoffTimings");
+    static final boolean HANDOFF_TIMINGS = DebugProps.bool("celtium.vulkan.handoffTimings");
 
     static final String FRAME_DUMP_DIR = HarnessConfig.path("frameDumpDir");
 
@@ -3322,7 +3322,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** {@code -Dceltium.vulkan.windowDiag=true}: report what SDL and the Display shim say the window is, once a second. */
-    static final boolean WINDOW_DIAG = Boolean.getBoolean("celtium.vulkan.windowDiag");
+    static final boolean WINDOW_DIAG = DebugProps.bool("celtium.vulkan.windowDiag");
 
     int windowDiagFrames;
 
@@ -3582,7 +3582,7 @@ public final class Lane2ImmediateRecorder {
      * the acceptance leg; making it the default is a separate item after that measurement.
      */
     static final boolean TERRAIN_TO_DEPTH_TARGET =
-            Boolean.getBoolean("celtium.vulkan.terrainToDepthTarget");
+            DebugProps.bool("celtium.vulkan.terrainToDepthTarget");
 
     /**
      * Item 537, the terrain shadow lookup: {@code -Dceltium.vulkan.terrainShadow} (default true, and inert unless
@@ -3975,7 +3975,7 @@ public final class Lane2ImmediateRecorder {
      * frame, one per frame measures pixel-identical to GL on both GPUs.
      */
     static final boolean IMMEDIATE_WINDOWS_ENABLED =
-            Boolean.parseBoolean(System.getProperty("celtium.vulkan.immediateWindows", "true"));
+            DebugProps.bool("celtium.vulkan.immediateWindows", true);
 
     /**
      * Lab switch: let the frame's own GL composite be skipped once Vulkan has put the frame on the swapchain.
@@ -3986,7 +3986,7 @@ public final class Lane2ImmediateRecorder {
      * existed. The condition is a recorded fact - a frame really was presented from Vulkan - not a name or a counter.
      */
     static final boolean SKIP_GL_COMPOSITE =
-            Boolean.getBoolean("celtium.vulkan.skipGlComposite");
+            DebugProps.bool("celtium.vulkan.skipGlComposite");
 
     /**
      * Whether the frame's final composite is the present path's job rather than an immediate batch.
@@ -4029,7 +4029,7 @@ public final class Lane2ImmediateRecorder {
      * Read once at class init, like the other per-run switches here.
      */
     static final boolean RETAINED_INDEX_FLUSH_EXEMPT =
-            Boolean.getBoolean("celtium.vulkan.retainedIndexFlushExempt");
+            DebugProps.bool("celtium.vulkan.retainedIndexFlushExempt");
 
     /**
      * Per-call isolation/inspection switches, read once at class init: each of these was re-queried through
@@ -4039,7 +4039,7 @@ public final class Lane2ImmediateRecorder {
     static final int REFUSE_IMMEDIATE_FORMAT =
             Integer.getInteger("celtium.vulkan.refuseImmediateFormat", -1).intValue();
 
-    static final boolean REFUSE_TERRAIN_PASS = Boolean.getBoolean("celtium.vulkan.refuseTerrainPass");
+    static final boolean REFUSE_TERRAIN_PASS = DebugProps.bool("celtium.vulkan.refuseTerrainPass");
 
     static final boolean GAME_CLEAR_LATCH =
             !"false".equalsIgnoreCase(System.getProperty("celtium.vulkan.gameClearLatch", "true"));
@@ -4047,7 +4047,7 @@ public final class Lane2ImmediateRecorder {
     static final int PRESENTED_DUMP_EVERY =
             HarnessConfig.integer("presentedDumpEvery", 40);
 
-    static final boolean CHAIN_FRAME_DUMP = Boolean.getBoolean("celtium.vulkan.chainFrameDump");
+    static final boolean CHAIN_FRAME_DUMP = DebugProps.bool("celtium.vulkan.chainFrameDump");
 
     /**
      * {@code -Dceltium.debug.dumpPairsAtPresent=N}: at present N, write every chain pair (each mod or vanilla
@@ -4071,7 +4071,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** {@code -Dceltium.debug.sampleWindowImages=true}: read back the mean of each large window's textures. */
-    static final boolean SAMPLE_WINDOW_IMAGES = Boolean.getBoolean("celtium.debug.sampleWindowImages");
+    static final boolean SAMPLE_WINDOW_IMAGES = DebugProps.bool("celtium.debug.sampleWindowImages");
 
     int textureVertexDumps;
 
@@ -4138,7 +4138,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** {@code -Dceltium.debug.windowCensus=true}: name every window a menu frame draws. */
-    static final boolean WINDOW_CENSUS = Boolean.getBoolean("celtium.debug.windowCensus");
+    static final boolean WINDOW_CENSUS = DebugProps.bool("celtium.debug.windowCensus");
 
     int windowCensusLines;
 
@@ -4270,8 +4270,7 @@ public final class Lane2ImmediateRecorder {
      * with {@code -Dceltium.vulkan.cpuSplit=true} and reports it as an instrumented run, which is the distinction
      * OPT-01's acceptance asks for.
      */
-    public static final boolean CPU_SPLIT = Boolean.parseBoolean(
-            System.getProperty("celtium.vulkan.cpuSplit", "false"));
+    public static final boolean CPU_SPLIT = DebugProps.bool("celtium.vulkan.cpuSplit");
 
 
     /**
@@ -4307,7 +4306,7 @@ public final class Lane2ImmediateRecorder {
     int whiteTextureGlId;
 
     /** Opt-in: the per-target flush-entry census, whose lines only the end-of-run diagnostics read. */
-    static final boolean FLUSH_ENTRY_CENSUS = Boolean.getBoolean("celtium.vulkan.flushEntryCensus");
+    static final boolean FLUSH_ENTRY_CENSUS = DebugProps.bool("celtium.vulkan.flushEntryCensus");
 
     /** Per target: groups present at flush entry and flush entries, to separate "never queued" from "not drawn". */
     final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap flushEntryGroupsByTarget =
@@ -6209,7 +6208,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** Opt-in trace of the matrix multiplies the mirror receives; see {@link #multiplyMatrix}. */
-    static final boolean MATRIX_TRACE = Boolean.getBoolean("celtium.vulkan.matrixTrace");
+    static final boolean MATRIX_TRACE = DebugProps.bool("celtium.vulkan.matrixTrace");
 
     static int matrixTraceDumps;
 
@@ -6366,7 +6365,7 @@ public final class Lane2ImmediateRecorder {
      * into the frame image ({@code routeLabelForBinding}); every other non-main identity owns its own chain pair.
      */
     static final boolean CLEAR_SKIP_FLUSH =
-            Boolean.parseBoolean(System.getProperty("celtium.vulkan.clearSkipFlush", "true"));
+            DebugProps.bool("celtium.vulkan.clearSkipFlush", true);
 
 
     /** Clear-order flushes skipped because the clear's own image had no pending draws. */
@@ -6470,7 +6469,7 @@ public final class Lane2ImmediateRecorder {
      * carried.
      */
     static final boolean MAIN_CLEAR_IN_QUEUE =
-            Boolean.parseBoolean(System.getProperty("celtium.vulkan.mainClearInQueue", "true"));
+            DebugProps.bool("celtium.vulkan.mainClearInQueue", true);
 
 
     /** Main-framebuffer clears carried by the queue instead of by a window of their own. */
@@ -7750,7 +7749,7 @@ public final class Lane2ImmediateRecorder {
      * {@code -Dceltium.vulkan.targetCensus=true} or a diagnostics run turns it back on.
      */
     static final boolean TARGET_CENSUS_ENABLED =
-            Boolean.getBoolean("celtium.vulkan.targetCensus") || VulkanDiagnostics.enabled();
+            DebugProps.bool("celtium.vulkan.targetCensus") || VulkanDiagnostics.enabled();
 
     final java.util.Set<Long> tracedTargetIdentities = new java.util.HashSet<Long>();
 
@@ -11706,7 +11705,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** {@code -Dceltium.debug.noAffineBake}, read once: the pre-transform check asks it per offer. */
-    static final boolean NO_AFFINE_BAKE = Boolean.getBoolean("celtium.debug.noAffineBake");
+    static final boolean NO_AFFINE_BAKE = DebugProps.bool("celtium.debug.noAffineBake");
 
 
     /**
@@ -12479,7 +12478,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** Opt-in: which call site opens each window flush, so the count can be attacked at its cause. */
-    static final boolean FLUSH_REASON_CENSUS = Boolean.getBoolean("celtium.vulkan.flushReasonCensus");
+    static final boolean FLUSH_REASON_CENSUS = DebugProps.bool("celtium.vulkan.flushReasonCensus");
 
     final java.util.Map<String, Integer> flushReasons = new java.util.HashMap<String, Integer>();
 
@@ -13407,7 +13406,7 @@ this.frame.frameBufferOpen = false;
      * unconditional.
      */
     static final boolean PRESENT_DRAIN_FINISH_GUARD =
-            Boolean.parseBoolean(System.getProperty("celtium.vulkan.presentDrainFinishGuard", "true"));
+            DebugProps.bool("celtium.vulkan.presentDrainFinishGuard", true);
 
 
     /** Set across {@code bindFramebuffer(0L, false)} while leaving the main framebuffer. */
@@ -15530,7 +15529,7 @@ this.frame.frameBufferOpen = false;
      * runs, the RADV GPUVM fault behind the tester's black screen.
      */
     static final boolean RETIRE_RECORDING_GUARD =
-            Boolean.parseBoolean(System.getProperty("celtium.vulkan.retireRecordingGuard", "true"));
+            DebugProps.bool("celtium.vulkan.retireRecordingGuard", true);
 
     boolean celtium$recordingOpen() {
         return RETIRE_RECORDING_GUARD && (this.frame.frameBufferOpen || this.immediateWindowBusy);
@@ -16893,7 +16892,7 @@ this.frame.frameBufferOpen = false;
      * {@code -Dceltium.vulkan.uiTest=true}; a measurement switch, never a mode. (The switch's name predates the
      * removal of the UI test quad it originally also gated.)
      */
-    static final boolean UI_TEST = Boolean.getBoolean("celtium.vulkan.uiTest");
+    static final boolean UI_TEST = DebugProps.bool("celtium.vulkan.uiTest");
 
     final boolean uiTestEnabled = UI_TEST;
 
@@ -16903,7 +16902,7 @@ this.frame.frameBufferOpen = false;
      * white" and "no draw that reached the image" are distinguishable on an image that starts white.
      * {@code -Dceltium.vulkan.frameClearMark=true}; a measurement switch, never a mode.
      */
-    static final boolean FRAME_CLEAR_MARK = Boolean.getBoolean("celtium.vulkan.frameClearMark");
+    static final boolean FRAME_CLEAR_MARK = DebugProps.bool("celtium.vulkan.frameClearMark");
 
     /** The frame whose marker clear has been recorded, so the mark is once per frame. */
     long frameClearMarkFrame = -1L;
@@ -16963,7 +16962,7 @@ this.frame.frameBufferOpen = false;
      * {@code -Dceltium.vulkan.rebuildDescriptors=true}; separates the set the prepare wrote from the set the draw binds.
      */
     static final boolean REBUILD_DESCRIPTORS_AT_DRAW =
-            Boolean.getBoolean("celtium.vulkan.rebuildDescriptors");
+            DebugProps.bool("celtium.vulkan.rebuildDescriptors");
 
     /**
      * Whether the first presents report the frame image's and the pair's centre patch.
@@ -16975,7 +16974,7 @@ this.frame.frameBufferOpen = false;
      * same full-screen composite, so "the hotbar band is the world's colour" was measured on a frame that had no hotbar
      * in any image. {@code -Dceltium.vulkan.presentPatchMinPresent} aims it at the world's own presents.
      */
-    static final boolean PRESENT_PATCH_TRACE = Boolean.getBoolean("celtium.vulkan.presentPatch");
+    static final boolean PRESENT_PATCH_TRACE = DebugProps.bool("celtium.vulkan.presentPatch");
 
     /**
      * Whether the present drains the bound target's pending immediate work before it blits, matching GL's
@@ -17000,7 +16999,7 @@ this.frame.frameBufferOpen = false;
      * {@code -Dceltium.vulkan.pairProbeClear=true}; a measurement switch that makes the pair unmistakable to the draw
      * that samples it, never a mode.
      */
-    static final boolean PAIR_PROBE_CLEAR = Boolean.getBoolean("celtium.vulkan.pairProbeClear");
+    static final boolean PAIR_PROBE_CLEAR = DebugProps.bool("celtium.vulkan.pairProbeClear");
 
     long pairProbeClearFrame = -1L;
 
@@ -18646,13 +18645,13 @@ this.frame.frameBufferOpen = false;
      * the combined matrix, the fog rows, the colour and the light-map coordinates, ~40 float writes plus a 4x4 product
      * per group. Memoising it by the group's inputs replaces that with a 216-byte copy.
      */
-    static final boolean PUSH_BLOCK_CACHE = Boolean.getBoolean("celtium.vulkan.pushBlockCache");
+    static final boolean PUSH_BLOCK_CACHE = DebugProps.bool("celtium.vulkan.pushBlockCache");
 
     /**
      * {@code -Dceltium.vulkan.frameSignature=true}: per-frame batch-traffic hash, for the "could a recording be reused"
      * census. Off by default - see the hashing site for why the shipped path does not pay for it.
      */
-    static final boolean FRAME_SIGNATURE = Boolean.getBoolean("celtium.vulkan.frameSignature");
+    static final boolean FRAME_SIGNATURE = DebugProps.bool("celtium.vulkan.frameSignature");
 
 
     /** How many call-site samples were printed per format; three are enough to name the producer. */
@@ -18833,7 +18832,7 @@ this.frame.frameBufferOpen = false;
      * Measurement switch: counts this frame's immediate groups by the state that decides whether they could share one
      * command, and how many of them draw from the frame arena. Off by default.
      */
-    static final boolean MERGE_CENSUS = Boolean.getBoolean("celtium.vulkan.mergeCensus");
+    static final boolean MERGE_CENSUS = DebugProps.bool("celtium.vulkan.mergeCensus");
 
     /**
      * {@code -Dceltium.vulkan.splashCensus=true}: resolve each format-2 group's mirror source at the draw.
@@ -18843,16 +18842,16 @@ this.frame.frameBufferOpen = false;
      * answers to the loading-screen question, which is closed, so the shipping path does not pay a hash under the
      * registry's monitor on every format-2 group of every window for them.
      */
-    static final boolean SPLASH_CENSUS = Boolean.getBoolean("celtium.vulkan.splashCensus");
+    static final boolean SPLASH_CENSUS = DebugProps.bool("celtium.vulkan.splashCensus");
 
     /** {@code -Dceltium.debug.retainedCensus=true}: how much of a frame is retained geometry, and how it repeats. */
-    static final boolean RETAINED_CENSUS = Boolean.getBoolean("celtium.debug.retainedCensus");
+    static final boolean RETAINED_CENSUS = DebugProps.bool("celtium.debug.retainedCensus");
 
     /** {@code -Dceltium.debug.drawKeyCensus=true}: the distinct material keys a frame uses and how often they alternate. */
-    static final boolean DRAW_KEY_CENSUS = Boolean.getBoolean("celtium.debug.drawKeyCensus");
+    static final boolean DRAW_KEY_CENSUS = DebugProps.bool("celtium.debug.drawKeyCensus");
 
     /** {@code -Dceltium.debug.groupCensus=true}: the drawn groups' families and depth/blend state, for the ordering scope. */
-    static final boolean GROUP_CENSUS = Boolean.getBoolean("celtium.debug.groupCensus");
+    static final boolean GROUP_CENSUS = DebugProps.bool("celtium.debug.groupCensus");
 
     /** Draws per family and state: texture/litItem/unlitItem/colour/other x blend x depthWrite (5 families x 4 states = 20 buckets; index family*4 + blend*2 + depthWrite). */
     final long[] groupCensusCounts = new long[20];
@@ -18860,7 +18859,7 @@ this.frame.frameBufferOpen = false;
     long groupCensusMain;
 
     /** {@code -Dceltium.debug.bufferCensus=true}: how many distinct buffers a frame's groups draw from. */
-    static final boolean BUFFER_CENSUS = Boolean.getBoolean("celtium.debug.bufferCensus");
+    static final boolean BUFFER_CENSUS = DebugProps.bool("celtium.debug.bufferCensus");
 
     final java.util.Set<Long> bufferCensusVertexBuffers = new java.util.HashSet<Long>();
 
@@ -18907,14 +18906,14 @@ this.frame.frameBufferOpen = false;
     int retainedCensusLargest;
 
     /** {@code -Dceltium.debug.itemCensus=true}: name the groups the item pipeline draws, up to a bound. */
-    static final boolean ITEM_CENSUS = Boolean.getBoolean("celtium.debug.itemCensus");
+    static final boolean ITEM_CENSUS = DebugProps.bool("celtium.debug.itemCensus");
 
     static final int ITEM_CENSUS_LIMIT = Integer.getInteger("celtium.debug.itemCensusLimit", 40);
 
     int itemCensus;
 
     /** Keys the census run by pipeline alone, the ceiling a shared-descriptor design would reach (section 11.5). */
-    static final boolean CENSUS_BY_PIPELINE = Boolean.getBoolean("celtium.vulkan.mergeCensusPipelines");
+    static final boolean CENSUS_BY_PIPELINE = DebugProps.bool("celtium.vulkan.mergeCensusPipelines");
 
     /** Refusals by the term that actually fired, filled only when {@link #MERGE_CENSUS} is on. */
     final java.util.Map<String, Integer> mergeRefusals = new java.util.TreeMap<>();
@@ -18943,7 +18942,7 @@ this.frame.frameBufferOpen = false;
     }
 
     /** Diagnostic only: refuses every merge, so one offer is one draw - the other end of the design. */
-    static final boolean NO_MERGE = Boolean.getBoolean("celtium.vulkan.noMerge");
+    static final boolean NO_MERGE = DebugProps.bool("celtium.vulkan.noMerge");
 
 
     /**
@@ -18956,7 +18955,7 @@ this.frame.frameBufferOpen = false;
      * one that keeps the whole block from matching, and is then worth removing rather than caching.
      */
     static final boolean PUSH_COMPONENT_CENSUS =
-            Boolean.getBoolean("celtium.debug.pushComponentCensus");
+            DebugProps.bool("celtium.debug.pushComponentCensus");
 
     /** Component slots: projection, modelView, fog, lightParams, lightmapCoords, state, colour, texMatrix. */
     static final int PUSH_COMPONENTS = 12;
@@ -19001,7 +19000,7 @@ this.frame.frameBufferOpen = false;
      * lookup back with a cheaper identity than this hash.
      */
     static final boolean BATCH_REUSE_CENSUS =
-            Boolean.getBoolean("celtium.vulkan.batchReuseCensus");
+            DebugProps.bool("celtium.vulkan.batchReuseCensus");
 
 
     /**
@@ -19189,7 +19188,7 @@ this.frame.frameBufferOpen = false;
      * that attributed 237,005 groups to the terrain entry and 55 to the game's clear is recorded in the issue and in
      * this method's call site - and it is one property away when the question comes back.
      */
-    static final boolean DRAW_SITE_CENSUS = Boolean.getBoolean("celtium.vulkan.drawSiteCensus");
+    static final boolean DRAW_SITE_CENSUS = DebugProps.bool("celtium.vulkan.drawSiteCensus");
 
 
     /** Hashes each push-block component for this group, at its ordinal in the frame. */
@@ -19459,7 +19458,7 @@ this.frame.frameBufferOpen = false;
     static final boolean DEBUG_ANNOUNCE_ANY = !DEBUG_ANNOUNCE_REPEAT.isEmpty()
             || !DEBUG_ANNOUNCE_GROWTH.isEmpty() || !DEBUG_ANNOUNCE_LARGE.isEmpty();
 
-    static final boolean DEBUG_ATLAS_QUAD = Boolean.getBoolean("celtium.debug.drawAtlasQuad");
+    static final boolean DEBUG_ATLAS_QUAD = DebugProps.bool("celtium.debug.drawAtlasQuad");
 
     boolean debugAnnounceDone;
 
@@ -19901,8 +19900,7 @@ this.frame.frameBufferOpen = false;
      * and the GL replay is not cancelled, so the fallback is the replay that used to run anyway.
      * {@code -Dceltium.vulkan.modelDraw=false} restores the previous behaviour.
      */
-    static final boolean MODEL_DRAW = Boolean.parseBoolean(
-            System.getProperty("celtium.vulkan.modelDraw", "true"));
+    static final boolean MODEL_DRAW = DebugProps.bool("celtium.vulkan.modelDraw", true);
 
 
     /**
@@ -19945,7 +19943,7 @@ this.frame.frameBufferOpen = false;
      * the uncleared image). Lab switch for A/B attribution.
      */
     static final boolean GAME_CLEAR_STANDALONE =
-            !Boolean.getBoolean("celtium.vulkan.disableGameClearStandalone");
+            !DebugProps.bool("celtium.vulkan.disableGameClearStandalone");
 
 
     /**

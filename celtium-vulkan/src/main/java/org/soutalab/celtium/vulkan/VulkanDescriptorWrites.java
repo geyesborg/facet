@@ -2,6 +2,7 @@ package org.soutalab.celtium.vulkan;
 
 import org.lwjgl.vulkan.VkDescriptorImageInfo;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Bounded census of the image layouts descriptor writes declare.
@@ -18,7 +19,7 @@ import org.lwjgl.vulkan.VkWriteDescriptorSet;
  */
 final class VulkanDescriptorWrites {
     /** Whether the census prints; off by default because it is one line per descriptor write. */
-    private static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.descWriteCensus");
+    private static final boolean ENABLED = DebugProps.bool("celtium.vulkan.descWriteCensus");
     /** How many writes were printed, so a long run cannot flood the log. */
     private static int printed;
 

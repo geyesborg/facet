@@ -23,6 +23,7 @@ import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import org.soutalab.celtium.core.DebugProps;
 
 import static org.lwjgl.vulkan.VK10.*;
 
@@ -110,7 +111,7 @@ final class VulkanModelInstances {
      * reconcile what was issued each way against the runs the recorder says it drew.
      */
     private static final boolean FORCE_PER_COMMAND_DRAW =
-            Boolean.parseBoolean(System.getProperty("celtium.debug.modelPerCommandDraw", "false"));
+            DebugProps.bool("celtium.debug.modelPerCommandDraw");
 
     /** The form a run's commands go out in: the loop whenever the device cannot multi-draw, or the variant forces it. */
     static boolean celtium$perCommandLoop(boolean multiDraw, boolean forcePerCommand) {

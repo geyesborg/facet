@@ -3,6 +3,7 @@ package org.soutalab.celtium.impl.model;
 import java.lang.management.ManagementFactory;
 import java.util.HashSet;
 import java.util.Set;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Phase timing instrument for the model loading path (absorption item 338a, 2026-11-18).
@@ -31,7 +32,7 @@ import java.util.Set;
  * {@code ModelBlock} path).
  */
 public final class ModelPhaseTrace {
-    public static final boolean ENABLED = Boolean.getBoolean("celtium.modelPhaseReport");
+    public static final boolean ENABLED = DebugProps.bool("celtium.modelPhaseReport");
 
     private static int reloadCounter;
     private static boolean modelOpen;

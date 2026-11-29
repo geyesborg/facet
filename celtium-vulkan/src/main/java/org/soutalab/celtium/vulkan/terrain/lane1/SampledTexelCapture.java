@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * R-125 sampling instrument (R125-SAMPLING-SEAT-HUNT-2026-11-30 section 4): the three
@@ -77,7 +78,7 @@ public final class SampledTexelCapture {
 
     /** The arming parse: {@code 1} or {@code true} (any case) arm; everything else is off. */
     public static boolean parseArmed(String raw) {
-        return raw != null && (raw.equals("1") || raw.equalsIgnoreCase("true"));
+        return DebugProps.parse(raw, false);
     }
 
     /** Packs a cell coordinate the way the capture variants write it. */

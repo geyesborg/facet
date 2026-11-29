@@ -1,5 +1,6 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.DynamicLightService;
 import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
@@ -198,7 +199,7 @@ public final class VulkanTerrainPipeline {
             Integer.getInteger("celtium.vulkan.colourAttrOffset", 12).intValue();
 
     /** The depth-test A/B switch: a frame that stays black without depth says the loss is not in depth. */
-    private static final boolean NO_TERRAIN_DEPTH = Boolean.getBoolean("celtium.vulkan.noTerrainDepth");
+    private static final boolean NO_TERRAIN_DEPTH = DebugProps.bool("celtium.vulkan.noTerrainDepth");
 
     /**
      * {@return the vanilla-like layout's attribute offsets, built when a layout is asked for}.

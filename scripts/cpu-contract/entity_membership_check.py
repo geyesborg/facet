@@ -37,6 +37,13 @@ public class Chunk extends org.soutalab.celtium.forge.mixin.core.terrain.ChunkEn
 public interface ChunkAccessor{boolean celeritas$getHasEntities();}""",
         "org/soutalab/celtium/forge/mixin/core/terrain/ChunkProviderClientAccessor.java": """package org.soutalab.celtium.forge.mixin.core.terrain;
 public interface ChunkProviderClientAccessor{java.util.Map<Long,net.minecraft.world.chunk.Chunk> celeritas$getLoadedChunks();}""",
+        # The census reads its arm switch through the shared DebugProps parse; the stand-in keeps
+        # this check off celtium-core's classpath and leaves the census disarmed, as an unset -D does.
+        "org/soutalab/celtium/core/DebugProps.java": """package org.soutalab.celtium.core;
+public final class DebugProps{private DebugProps(){}
+ public static boolean bool(String name){return false;}
+ public static boolean bool(String name,boolean defaultValue){return defaultValue;}
+ public static boolean parse(String raw,boolean defaultValue){return defaultValue;}}""",
         "org/spongepowered/asm/mixin/Mixin.java": """package org.spongepowered.asm.mixin;
 public @interface Mixin{Class<?>[] value();}""",
         "org/spongepowered/asm/mixin/Unique.java": """package org.spongepowered.asm.mixin;

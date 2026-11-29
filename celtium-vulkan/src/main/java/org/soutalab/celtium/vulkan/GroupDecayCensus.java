@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * The {@code -Dceltium.vulkan.groupDecayCensus=true} per-frame series for QUEUE 632: one
  * {@code CELTIUM_GROUP_DECAY} line per world frame, carrying the frame's deltas of the counters that until now
@@ -21,7 +23,7 @@ package org.soutalab.celtium.vulkan;
  * matching the GROUP_BOUNDS observation, or the instrument is not seeing the path it claims to.
  */
 final class GroupDecayCensus {
-    static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.groupDecayCensus");
+    static final boolean ENABLED = DebugProps.bool("celtium.vulkan.groupDecayCensus");
     private static final int MAX_FRAMES =
             Integer.getInteger("celtium.vulkan.groupDecayCensusFrames", 900).intValue();
 

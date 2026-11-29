@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * The common counters the RenderBackend adoption gate (REV2 §4.2 item 3, gate G2) reads in one
  * shape: how many calls enter through the stub's dispatch and how much CPU time they take, how
@@ -39,7 +41,7 @@ package org.soutalab.celtium.vulkan;
  */
 public final class BackendCallCounters {
 
-    private static final boolean ENABLED = Boolean.getBoolean("celtium.backendCounters")
+    private static final boolean ENABLED = DebugProps.bool("celtium.backendCounters")
             || GpuPassTimingReport.enabled() || FrameBudgetTimings.enabled();
 
     private static long calls;
