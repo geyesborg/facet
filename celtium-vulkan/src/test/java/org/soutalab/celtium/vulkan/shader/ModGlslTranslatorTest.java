@@ -1769,7 +1769,10 @@ class ModGlslTranslatorTest {
      * supply the declarations itself, as members of the program's own block: while GLSM
      * stage 1 ran on this route its shared per-frame header declared the full set as a
      * side effect, and removing the extraction without replacing the supply made the
-     * whole pack fail shaderc with 'undeclared identifier'.
+     * whole pack fail shaderc with 'undeclared identifier'. The supply lands under the
+     * canonical gbuffer* spellings (R139-VALUE-SUPPLY-HUNT-2026-11-30 §3.2): the frame
+     * packer writes only the canonical names, so a member declared under the bare name
+     * would hold whatever bytes the shared slot already carried.
      */
     private static final String LINE_BRANCH_VERTEX = """
             #version 120
@@ -1788,7 +1791,7 @@ class ModGlslTranslatorTest {
             """;
 
     @Test
-    void packTranslationDeclaresReferencedButUndeclaredStandardMatrices() {
+    void packTranslationAliasesReferencedButUndeclaredStandardMatrices() {
         ModPushConstantLimit.noteDevice(128);
         try {
             ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(
@@ -1796,16 +1799,62 @@ class ModGlslTranslatorTest {
             assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
             List<String> memberNames = pack.uniforms().stream()
                     .map(ModGlslTranslator.UniformMember::name).toList();
-            assertTrue(memberNames.contains("modelViewMatrix"),
-                    "the referenced-but-undeclared modelViewMatrix is declared: " + memberNames);
-            assertTrue(memberNames.contains("projectionMatrix"),
-                    "the referenced-but-undeclared projectionMatrix is declared: " + memberNames);
-            assertTrue(pack.uniforms().stream().anyMatch(m -> m.name().equals("modelViewMatrix")
+            assertFalse(memberNames.contains("modelViewMatrix"),
+                    "no member is declared under the unsupplied bare name: " + memberNames);
+            assertFalse(memberNames.contains("projectionMatrix"),
+                    "no member is declared under the unsupplied bare name: " + memberNames);
+            assertTrue(pack.uniforms().stream().anyMatch(m -> m.name().equals("gbufferModelView")
                     && m.type().equals("mat4")));
-            assertTrue(pack.uniforms().stream().anyMatch(m -> m.name().equals("projectionMatrix")
+            assertTrue(pack.uniforms().stream().anyMatch(m -> m.name().equals("gbufferProjection")
                     && m.type().equals("mat4")));
+            assertTrue(pack.vertex().contains("gbufferProjection * gbufferModelView"),
+                    "the references are rewritten to the canonical spellings:\n" + pack.vertex());
+            assertFalse(pack.vertex().contains("modelViewMatrix"),
+                    "no bare reference survives the alias rewrite:\n" + pack.vertex());
             assertTrue(pack.uniformsViaBuffer(),
                     "the declared matrices travel in the program's own uniform block");
+            assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
+            assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
+
+    /**
+     * The full Complementary shape (R139-VALUE-SUPPLY-HUNT-2026-11-30 §3.2): the program
+     * declares the canonical gbuffer* matrices itself - the spelling every other branch of
+     * the pack uses - and the line branch still reads the bare names. The bare references
+     * are rewritten onto the declared canonical members: no second member is injected, no
+     * member carries the bare name, and the value the packer writes for the canonical
+     * member is the value the line branch reads.
+     */
+    @Test
+    void packTranslationAliasesBareReferencesOntoDeclaredCanonicalMatrices() {
+        String vertex = """
+                #version 120
+                attribute vec3 vaPosition;
+                uniform mat4 gbufferModelView;
+                uniform mat4 gbufferProjection;
+                uniform float frameTimeCounter;
+                void main() {
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0)
+                            + gbufferProjection * gbufferModelView * vec4(0.0)
+                            + vec4(frameTimeCounter * 0.0);
+                }
+                """;
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(
+                    vertex, LINE_BRANCH_FRAGMENT);
+            assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
+            List<String> memberNames = pack.uniforms().stream()
+                    .map(ModGlslTranslator.UniformMember::name).toList();
+            assertEquals(List.of("gbufferModelView", "gbufferProjection", "frameTimeCounter"),
+                    memberNames, "the declared members only - nothing is injected");
+            assertTrue(pack.vertex().contains("gbufferProjection * gbufferModelView"),
+                    "the bare references are rewritten to the canonical spellings:\n" + pack.vertex());
+            assertFalse(pack.vertex().contains("modelViewMatrix"),
+                    "no bare reference survives the alias rewrite:\n" + pack.vertex());
             assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
             assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
         } finally {

@@ -165,6 +165,21 @@ public final class ModGlslTranslator {
     private static final Pattern GL_MV_PATTERN = Pattern.compile("\\bgl_ModelViewMatrix\\b");
     private static final Pattern GL_PROJ_PATTERN = Pattern.compile("\\bgl_ProjectionMatrix\\b");
     private static final Pattern GL_NORMAL_SCALE_PATTERN = Pattern.compile("\\bgl_NormalScale\\b");
+    /**
+     * The standard per-frame matrix names whose supplied form is a canonical {@code gbuffer*}
+     * name: the frame packer registers writers under the canonical spellings only (the
+     * {@code gbuffer*} set every Iris program declares), so a referenced-but-undeclared bare
+     * name is aliased to its canonical counterpart at the declaration-supply seat below -
+     * the reference is rewritten and the member, when one is needed, is injected under the
+     * canonical name, where the registered writer's value lands. The remaining standard
+     * names (textureMatrix, normalMatrix, cameraUp) have no canonical counterpart in the
+     * registered set and keep the plain declaration supply.
+     */
+    private static final Map<String, String> PER_FRAME_NAME_ALIASES = Map.of(
+            "modelViewMatrix", "gbufferModelView",
+            "modelViewMatrixInverse", "gbufferModelViewInverse",
+            "projectionMatrix", "gbufferProjection",
+            "projectionMatrixInverse", "gbufferProjectionInverse");
     private static final Pattern TEX1D_LOD_PATTERN = Pattern.compile("\\btexture1DLod\\s*\\(");
     private static final Pattern TEX1D_PROJ_PATTERN = Pattern.compile("\\btexture1DProj\\s*\\(");
     private static final Pattern TEX1D_PATTERN = Pattern.compile("\\btexture1D\\s*\\(");
@@ -416,8 +431,22 @@ public final class ModGlslTranslator {
         // (PACK-CONFIRM7-LEG-VERDICTS-2026-11-30). Declare each referenced-but-undeclared
         // standard name as a member of the program's own block instead: the declaration supply
         // the premise assumes, in the one layout the plan declares. On the extracting route the
-        // injected members classify PER_FRAME and extract exactly as declared ones do, so both
-        // pack entries agree on the program's interface.
+        // injected members classify and extract exactly as declared ones do (an aliased matrix
+        // classifies as its canonical namesake does), so both pack entries agree on the
+        // program's interface.
+        //
+        // Four of the standard names are matrices the frame packer supplies under a canonical
+        // gbuffer* spelling (PER_FRAME_NAME_ALIASES): a member declared under the bare name
+        // would be a member no writer knows - the packer's registered writers key on the
+        // canonical names, and the plan carries one shared layout for every program - so for
+        // those names the reference itself is rewritten to the canonical spelling and the
+        // member, when the canonical name is not already declared, is injected under it. The
+        // plan, the writers and the descriptors do not change; the aliased member receives
+        // exactly the value a declared gbuffer* member receives. The standard names with no
+        // canonical counterpart (textureMatrix, normalMatrix, cameraUp) keep the plain
+        // declaration supply below: those declarations are UNSUPPLIED - no registered writer
+        // writes them - and stay that way until a pack actually reads one (neither yardstick
+        // pack reads any of them; R139-VALUE-SUPPLY-HUNT-2026-11-30 §3.2).
         if (!direct) {
             java.util.Set<String> declared = new java.util.HashSet<>();
             for (UniformMember m : members) {
@@ -432,12 +461,23 @@ public final class ModGlslTranslator {
                     continue;
                 }
                 Pattern reference = Pattern.compile("\\b" + Pattern.quote(name) + "\\b");
-                if (reference.matcher(vertex).find() || reference.matcher(fragment).find()) {
-                    int[] layout = std140(standard.getValue(), 0);
-                    offset = align(offset, layout[0]);
-                    members.add(new UniformMember(name, standard.getValue(), 0, offset, layout[1]));
-                    offset += layout[1];
+                if (!reference.matcher(vertex).find() && !reference.matcher(fragment).find()) {
+                    continue;
                 }
+                String canonical = PER_FRAME_NAME_ALIASES.get(name);
+                if (canonical != null) {
+                    vertex = reference.matcher(vertex).replaceAll(canonical);
+                    fragment = reference.matcher(fragment).replaceAll(canonical);
+                    if (declared.contains(canonical)) {
+                        continue;
+                    }
+                    name = canonical;
+                    declared.add(canonical);
+                }
+                int[] layout = std140(standard.getValue(), 0);
+                offset = align(offset, layout[0]);
+                members.add(new UniformMember(name, standard.getValue(), 0, offset, layout[1]));
+                offset += layout[1];
             }
         }
         // A lowered gl_NormalScale carries a default of 1.0, the value GL presents when neither
