@@ -143,7 +143,8 @@ final class BackendDiagnostics {
         float[] rects = seatOwner.lane1 == null ? null : seatOwner.lane1.textureRectTableSnapshot();
         return FaceTableCensus.summary()
                 + " " + SectionQuadCensus.summary()
-                + " " + AtlasRectHashCensus.summary(rects);
+                + " " + AtlasRectHashCensus.summary(rects)
+                + " " + AtlasWriteJournal.summary();
     }
 
     /**

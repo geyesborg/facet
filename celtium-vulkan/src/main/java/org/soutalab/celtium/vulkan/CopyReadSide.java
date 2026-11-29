@@ -1317,7 +1317,11 @@ final class CopyReadSide {
                 // The R-125 rect-hash census arms on this mirror before the establishment
                 // supply runs, so the establishment itself is part of the supply record.
                 AtlasRectHashCensus.watchAtlas(atlasId, image);
+                // The R-125 write journal arms on the same seat, so the writes that build
+                // the content and the writes that land after establishment are one record.
+                AtlasWriteJournal.watch(image, atlasId);
                 funnel.celtium$establishAtlasImage(atlasId, image, "atlas");
+                AtlasWriteJournal.markEstablished();
                 // The field names the mirror only once its supply has run. The terrain pass's skip guard asks this
                 // field for null, so assigning before the supply - which is what this method did - is how a supply that
                 // threw left an image no upload ever filled in the field: the pass then drew it as the atlas instead of

@@ -225,6 +225,21 @@ public final class VulkanGlTexture {
     /** The GL name of this object's last upload, so the encoding rule can be applied to it. */
     private int encodeLabel = -1;
 
+    /** Whether {@link AtlasWriteJournal} watches this image; set only by the journal itself. */
+    private boolean writeJournal;
+
+    /** Arms or disarms the atlas write journal for this image; called only by {@link AtlasWriteJournal}. */
+    void celtium$setWriteJournal(boolean on) {
+        this.writeJournal = on;
+    }
+
+    /** Notes one pixel write in the atlas write journal when this image is the watched one. */
+    private void journalNote(String site, int x, int y, int w, int h, int level) {
+        if (this.writeJournal) {
+            AtlasWriteJournal.note(this, site, x, y, w, h, level);
+        }
+    }
+
     /** {@return the GL texture name this mirror was last filled for}, or -1 before any fill. */
     public int glTextureName() {
         return this.encodeLabel;
@@ -2089,6 +2104,7 @@ public final class VulkanGlTexture {
             }
             this.deferredDepth = Math.max(this.deferredDepth, depth);
         } else {
+        journalNote("patch", x, y, pixelWidth, pixelHeight, depth);
         // Anything pending was staged earlier and must reach the image before this patch does.
         flushDeferredRegions();
         VkCommandBuffer commandBuffer;
@@ -2240,6 +2256,7 @@ public final class VulkanGlTexture {
     /** Clear the untouched mip chain before recording its first patch, in the same ordered submission. */
     private void celtium$clearPatchBaseline(VkCommandBuffer commandBuffer, MemoryStack stack,
             VkImageMemoryBarrier.Buffer barrier) {
+        journalNote("clear", 0, 0, this.width, this.height, this.mipLevels);
         barrier.get(0).sType$Default()
                 .srcAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
                 .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
@@ -3517,6 +3534,7 @@ public final class VulkanGlTexture {
                     .layerCount(1);
             region.get(0).dstOffsets().get(0).set(xoffset, yoffset, 0);
             region.get(0).dstOffsets().get(1).set(xoffset + width, yoffset + height, 1);
+            journalNote("blitRect", xoffset, yoffset, width, height, 0);
             if (opaqueCopy == null) {
                 vkCmdBlitImage(commandBuffer, sourceImage, VK_IMAGE_LAYOUT_GENERAL, this.image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region, VK_FILTER_NEAREST);
@@ -4035,6 +4053,7 @@ public final class VulkanGlTexture {
         if (this.mipLevels <= 1) {
             return;
         }
+        journalNote("blitChain", 0, 0, pixelWidth, pixelHeight, this.mipLevels);
         int levelWidth = pixelWidth;
         int levelHeight = pixelHeight;
         // Generating the chain here used to average texels across sprite borders, which is why
@@ -4127,6 +4146,7 @@ public final class VulkanGlTexture {
         }
         long bytes = requiredUploadBytes("a level-" + level + " upload of " + pixelWidth + "x" + pixelHeight,
                 pixelWidth, pixelHeight, pixels);
+        journalNote("copy", offsetX, offsetY, pixelWidth, pixelHeight, level);
         if (this.deferredCount > 0) submitPatchBatch(); // a deferred animation copy must not land after this write
         int previous = levelLayout(level);
         if (celtium$tryServiceUploadLevel(pixels, bytes, pixelWidth, pixelHeight, level, offsetX, offsetY, previous)) {
@@ -4426,6 +4446,7 @@ public final class VulkanGlTexture {
                     + offsetX + "," + offsetY + " does not fit the mirror image of " + this.width + "x" + this.height
                     + " (texel id " + this.encodeLabel + "); refused rather than copying past the image allocation");
         }
+        journalNote("copy", offsetX, offsetY, pixelWidth, pixelHeight, level);
         if (this.deferredCount > 0) submitPatchBatch(); // a deferred animation copy must not land after this write
         if (celtium$tryServiceUploadWhole(pixels, bytes, pixelWidth, pixelHeight, offsetX, offsetY)) {
             return;
@@ -4790,6 +4811,7 @@ public final class VulkanGlTexture {
         }
         int i = this.deferredCount++;
         this.deferredOffsets[i] = offset;
+        journalNote("deferred", x, y, w, h, level);
         int r = i * 5;
         this.deferredRects[r] = level;
         this.deferredRects[r + 1] = x;
