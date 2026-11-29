@@ -8,20 +8,24 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The R-111 instrument contracts: record attempts against a non-recording command
- * buffer are counted in-process (the validation messages for the
- * {@code commandBuffer-recording} family name neither the buffer nor the frame, so
- * the VUID census could not separate never-begun from already-ended statically).
- * The seats are device-bound methods, so the shape is pinned by source contracts in
- * the house style; the counts themselves are read on the confirmation legs against
- * the log's VUID counts. The instrument is observation-only - item five pins that
- * the timestamp writes stay unconditional - and nothing here pins the D11-a slot
- * discipline's line shape, which is {@code TimestampSlotDisciplineContractTest}'s
- * contract, so this test stays green on either side of that rewrite's details.
+ * The R-111 contracts after the Neon window's ruling (Q12): record attempts against a
+ * non-recording command buffer are stopped at guarded seats and counted in-process
+ * (the validation messages for the {@code commandBuffer-recording} family name neither
+ * the buffer nor the frame, so the VUID census could not separate never-begun from
+ * already-ended statically). The caller seats hold the main contract - they skip span
+ * and body together - and the span-writer pair is the defense guard behind them: a
+ * non-recording begin issues no {@code vkCmdWriteTimestamp}, consumes no slot and
+ * returns -1; a non-recording close discards the pair unregistered. The state every
+ * guard reads is {@code commandState.recording()}, the canonical tracker (Q12-3), and
+ * the finish path's flag ordering is pinned so the tracker and the coordinator's
+ * acceptance flag move together on a live frame. The seats are device-bound methods,
+ * so the shapes are pinned by source contracts in the house style; the counts
+ * themselves are read on the confirmation legs against the log's VUID counts. Nothing
+ * here pins the D11-a slot discipline's line shape, which is
+ * {@code TimestampSlotDisciplineContractTest}'s contract.
  */
 class ClosedBufferRecordAttemptInstrumentTest {
 
@@ -45,26 +49,35 @@ class ClosedBufferRecordAttemptInstrumentTest {
     }
 
     @Test
-    @DisplayName("R-111: the span-writer begin counts a closed attempt before its timestamp write")
+    @DisplayName("R-111: the span-writer begin counts a non-recording attempt and returns -1 before any slot or write")
     void beginCountsClosedAttempt() throws IOException {
         String body = methodBody(read(RECORDER), "int celtium$beginNamedPassTimestamp()");
-        int check = body.indexOf("if (!this.frame.frameBufferOpen)");
+        int guard = body.indexOf("if (!celtium$frameBufferRecording())");
         int count = body.indexOf("this.tsClosedBeginAttempts++;");
+        int bail = body.indexOf("return -1;", guard);
+        int slot = body.indexOf("int slot = this.timestampSlots++;");
         int write = body.indexOf("vkCmdWriteTimestamp(this.frame.commandBuffer");
-        assertTrue(check >= 0, "the begin reads the frame's recording state");
-        assertTrue(count > check, "the closed attempt is counted inside the closed branch");
-        assertTrue(write > count, "the count is taken at the attempt, ahead of the write");
+        assertTrue(guard >= 0, "the begin reads the canonical recording state");
+        assertTrue(count > guard, "the closed attempt is counted inside the guard branch");
+        assertTrue(bail > count, "the guard branch returns the unusable handle");
+        assertTrue(slot > bail, "no slot is consumed on the guard path (slot consumption 0)");
+        assertTrue(write > slot, "the write only happens on the recording path, after the slot is taken");
     }
 
     @Test
-    @DisplayName("R-111: the span-writer close counts the attempt in total and by fixed-stage name")
+    @DisplayName("R-111: the span-writer close counts a non-recording attempt in total and by fixed-stage name, and discards the pair")
     void closeCountsClosedAttemptByName() throws IOException {
         String body = methodBody(read(RECORDER), "void celtium$closeNamedPassTimestamp(int slot, String name)");
-        int check = body.indexOf("if (!this.frame.frameBufferOpen)");
+        int guard = body.indexOf("if (!celtium$frameBufferRecording())");
         int count = body.indexOf("this.tsClosedCloseAttempts++;");
+        int bail = body.indexOf("return;", guard);
         int write = body.indexOf("vkCmdWriteTimestamp(this.frame.commandBuffer");
-        assertTrue(check >= 0 && count > check, "the close counts the attempt inside the closed branch");
-        assertTrue(write > count, "the count is taken at the attempt, ahead of the write");
+        int register = body.indexOf("this.frame.timestampPasses.put(");
+        assertTrue(guard >= 0, "the close reads the canonical recording state");
+        assertTrue(count > guard, "the close counts the attempt inside the guard branch");
+        assertTrue(bail > count, "the guard branch returns before the write");
+        assertTrue(write > bail, "the write only happens on the recording path");
+        assertTrue(register > write, "the name registers only after a written close (a discarded pair stays unregistered)");
         assertTrue(body.contains("\"S1_cull_lightgrid\".equals(name)")
                         && body.contains("this.tsClosedCloseCullAttempts++;"),
                 "the cull span's closed closes file under their own name count");
@@ -74,26 +87,26 @@ class ClosedBufferRecordAttemptInstrumentTest {
     }
 
     @Test
-    @DisplayName("R-111: the cull and HiZ entry seats count a closed attempt ahead of the record body")
+    @DisplayName("R-111: the cull and HiZ entry seats guard on the recording state ahead of the record body")
     void entrySeatsCountClosedAttempts() throws IOException {
         String adapter = read(ADAPTER);
         int guard = adapter.indexOf("this.lane1CullDispatchedFrame != this.frameCoordinator.frameId");
         assertTrue(guard >= 0, "the once-per-frame cull seat exists");
         String cullSeat = adapter.substring(guard, Math.min(adapter.length(), guard + 2600));
+        int cullCheck = cullSeat.indexOf("if (!this.frameCoordinator.commandState.recording())");
         int cullCount = cullSeat.indexOf("this.funnel.cullClosedAttempts++;");
         int cullCall = cullSeat.indexOf("frontend.recordCullDispatch(");
-        assertTrue(cullSeat.contains("if (!this.frameCoordinator.frameBufferOpen)"),
-                "the cull entry reads the coordinator's recording state");
-        assertTrue(cullCount >= 0 && cullCall > cullCount,
-                "the cull entry counts the attempt ahead of the record body");
+        assertTrue(cullCheck >= 0, "the cull entry reads the coordinator's canonical recording state");
+        assertTrue(cullCount > cullCheck && cullCall > cullCount,
+                "the cull entry counts the attempt inside the guard, ahead of the record body");
 
         String hiz = methodBody(read(COORDINATOR), "void celtium$recordHiZBuild()");
+        int hizCheck = hiz.indexOf("if (!this.commandState.recording())");
         int hizCount = hiz.indexOf("this.funnel.hizClosedAttempts++;");
         int hizCall = hiz.indexOf("this.owner.lane1.recordHiZBuild(");
-        assertTrue(hiz.contains("if (!this.frameBufferOpen)"),
-                "the HiZ entry reads its own recording state");
-        assertTrue(hizCount >= 0 && hizCall > hizCount,
-                "the HiZ entry counts the attempt ahead of the record body");
+        assertTrue(hizCheck >= 0, "the HiZ entry reads the canonical recording state");
+        assertTrue(hizCount > hizCheck && hizCall > hizCount,
+                "the HiZ entry counts the attempt inside the guard, ahead of the record body");
     }
 
     @Test
@@ -126,15 +139,34 @@ class ClosedBufferRecordAttemptInstrumentTest {
     }
 
     @Test
-    @DisplayName("R-111: the instrument observes only - the timestamp writes are not gated on the state")
-    void writesStayUnconditional() throws IOException {
+    @DisplayName("R-111: the writer pair's guard reads the canonical tracker, not the acceptance flag")
+    void guardReadsCanonicalState() throws IOException {
         String recorder = read(RECORDER);
-        String begin = methodBody(recorder, "int celtium$beginNamedPassTimestamp()");
-        assertFalse(begin.contains("if (this.frame.frameBufferOpen)"),
-                "the begin's write is not gated on the buffer recording");
-        String close = methodBody(recorder, "void celtium$closeNamedPassTimestamp(int slot, String name)");
-        assertFalse(close.contains("if (this.frame.frameBufferOpen)"),
-                "the close's write is not gated on the buffer recording");
+        String helper = methodBody(recorder, "boolean celtium$frameBufferRecording()");
+        assertTrue(helper.contains("this.frame.commandState != null && this.frame.commandState.recording()"),
+                "the guard's canonical state is commandState.recording()");
+    }
+
+    @Test
+    @DisplayName("R-111: the finish path clears the acceptance flag where the recording ends, not at its head")
+    void finishClearsTheFlagWhereTheRecordingEnds() throws IOException {
+        String body = methodBody(read(COORDINATOR), "void celtium$finishFrameBuffer()");
+        int stall = body.indexOf("if (this.gpuStalled)");
+        assertTrue(stall >= 0, "the stalled early return exists");
+        String stallBranch = body.substring(stall, body.indexOf("return;", stall));
+        int reset = stallBranch.indexOf("this.commandState.reset();");
+        int stallClear = stallBranch.indexOf("this.frameBufferOpen = (false);");
+        assertTrue(reset >= 0 && stallClear > reset,
+                "the stalled path pairs the flag clear with the state reset, reset first");
+        int firstClear = body.indexOf("this.frameBufferOpen = (false);");
+        assertTrue(firstClear > stall,
+                "no flag clear stands at the method head: the first clear is the stalled path's own");
+        int hiz = body.indexOf("this.celtium$recordHiZBuild();");
+        int end = body.indexOf("this.commandState.end();");
+        int liveClear = body.indexOf("this.frameBufferOpen = (false);", hiz);
+        assertTrue(hiz >= 0 && end > hiz && liveClear > end,
+                "the live path clears the flag after the recording ends, as submitCommands does:"
+                        + " the HiZ build records while the flag is open");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */

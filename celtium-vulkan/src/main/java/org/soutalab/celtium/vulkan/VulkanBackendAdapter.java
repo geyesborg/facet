@@ -424,15 +424,23 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // this seat (and around the HiZ seat) double-counted the same recording in the
             // frame budget's terrain column; no barrier-bearing Lane 1 recording exists
             // outside the S1 / S3 spans, so the shared outer name is gone.
-            int cullSlot = this.funnel.celtium$beginNamedPassTimestamp();
-            try {
-                if (!this.frameCoordinator.frameBufferOpen) {
-                    this.funnel.cullClosedAttempts++;
-                    this.funnel.celtium$noteClosedRecordAttempt("cull");
+            // The R-111 main contract (Q12-2): the dispatch records into the frame's buffer,
+            // so a frame whose buffer is not recording - a startup transition frame that
+            // reaches this seat never-begun - skips the span and the body together and files
+            // the attempt on the entry counter. The frontend's indirect stays unarmed for
+            // the frame, which is the state its CPU visible-set fallback serves, so the
+            // layers still draw. The state read is commandState.recording(), the canonical
+            // tracker (Q12-3), not the coordinator's acceptance flag.
+            if (!this.frameCoordinator.commandState.recording()) {
+                this.funnel.cullClosedAttempts++;
+                this.funnel.celtium$noteClosedRecordAttempt("cull");
+            } else {
+                int cullSlot = this.funnel.celtium$beginNamedPassTimestamp();
+                try {
+                    frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
+                } finally {
+                    this.funnel.celtium$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
                 }
-                frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
-            } finally {
-                this.funnel.celtium$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
             }
         }
         this.funnel.celtium$preflushBeforeTerrain();
