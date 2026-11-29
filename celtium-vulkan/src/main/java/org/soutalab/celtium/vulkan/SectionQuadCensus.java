@@ -58,6 +58,23 @@ import java.util.TreeSet;
  *   generation change with no following rewrite for a slot is the raw-handle-only
  *   rewrite key of Lane1TerrainFrontend firing as a live defect.</li>
  * </ul>
+ * <p>
+ * The R-125 sampling instrument (R125-SAMPLING-SEAT-HUNT-2026-11-30 section 4, Part C)
+ * adds, behind {@code celtium.debug.sampledTexelCapture}:
+ * <ul>
+ *   <li><b>Presented general re-read.</b> The general stream's counterpart of the
+ *   presented slab re-read - the axis readings never observed the general range at
+ *   all. Cells are resolved through the sprite-rectangle table (a general quad names
+ *   a texture index, not a cell), in the same aggregation shape as the axis side, so
+ *   the path census' build counts and the presented residency can be compared
+ *   directly.</li>
+ *   <li><b>Generation correspondence.</b> The store generation each watched residency
+ *   was established under, printed against the generation the presented re-reads
+ *   observe: a mesh/upload divergence (a build that never reached residency, or a
+ *   residency replaced after the build) separates the two numbers.</li>
+ *   <li><b>Store state.</b> The store's refusal counters and current generation,
+ *   attached to this summary's tail by the frontend at the print seat.</li>
+ * </ul>
  */
 public final class SectionQuadCensus {
 
@@ -85,6 +102,20 @@ public final class SectionQuadCensus {
     private static final Map<Long, Map<Integer, long[]>> COMMANDS = new HashMap<>();
     /** Whether a section's issued commands came from the GPU cull path (else the CPU path). */
     private static final Map<Long, Boolean> COMMAND_GPU = new HashMap<>();
+    /** Presented general re-read aggregation per section key: aggKey -> quad count (Part C). */
+    private static final Map<Long, Map<Long, Integer>> PRESENTED_GENERAL = new HashMap<>();
+    /** Total general quads in the presented general re-read, per section key (Part C). */
+    private static final Map<Long, Integer> PRESENTED_GENERAL_TOTALS = new HashMap<>();
+    /** The store generation each watched residency was established under (Part C). */
+    private static final Map<Long, Long> SLAB_GENERATIONS = new HashMap<>();
+    /** The store generation the presented re-reads last observed, per section key (Part C). */
+    private static final Map<Long, Long> PRESENTED_GENERATIONS = new HashMap<>();
+    /** The store's refusal counters and generation at the last print seat (Part C). */
+    private static long storeRefusedAxis;
+    private static long storeRefusedGeneral;
+    private static long storeRefusedAux;
+    private static long storeGeneration;
+    private static boolean storeReadingsSet;
 
     /** How many atlas bind writes the summary keeps verbatim (the head, like the write journal). */
     private static final int BIND_HEAD_CAPACITY = 32;
@@ -163,6 +194,42 @@ public final class SectionQuadCensus {
         long k = key(x, y, z);
         PRESENTED.put(k, new HashMap<>(aggregation));
         PRESENTED_TOTALS.put(k, totalQuads);
+    }
+
+    /**
+     * Records the presented general re-read (sampling instrument Part C): the general
+     * range's aggregation with cells resolved through the sprite-rectangle table, in
+     * the same key and shape as the axis readings.
+     */
+    public static synchronized void notePresentedGeneralSlab(int x, int y, int z,
+                                                             Map<Long, Integer> aggregation,
+                                                             int totalQuads) {
+        long k = key(x, y, z);
+        PRESENTED_GENERAL.put(k, new HashMap<>(aggregation));
+        PRESENTED_GENERAL_TOTALS.put(k, totalQuads);
+    }
+
+    /** Records the store generation one upload established a watched residency under (Part C). */
+    public static synchronized void noteSlabGeneration(int x, int y, int z, long generation) {
+        SLAB_GENERATIONS.put(key(x, y, z), generation);
+    }
+
+    /** Records the store generation the presented re-reads observe for a section (Part C). */
+    public static synchronized void notePresentedGeneration(int x, int y, int z, long generation) {
+        PRESENTED_GENERATIONS.put(key(x, y, z), generation);
+    }
+
+    /**
+     * Records the store's refusal counters and current generation for the summary's
+     * tail (sampling instrument Part C), noted by the frontend at the print seat.
+     */
+    public static synchronized void noteStoreReadings(long refusedAxis, long refusedGeneral,
+                                                      long refusedAux, long generation) {
+        storeRefusedAxis = refusedAxis;
+        storeRefusedGeneral = refusedGeneral;
+        storeRefusedAux = refusedAux;
+        storeGeneration = generation;
+        storeReadingsSet = true;
     }
 
     /**
@@ -266,6 +333,10 @@ public final class SectionQuadCensus {
         PRESENTED_TOTALS.remove(k);
         COMMANDS.remove(k);
         COMMAND_GPU.remove(k);
+        PRESENTED_GENERAL.remove(k);
+        PRESENTED_GENERAL_TOTALS.remove(k);
+        SLAB_GENERATIONS.remove(k);
+        PRESENTED_GENERATIONS.remove(k);
     }
 
     /** Drops the atlas bind record (test seam: the record is process-global). */
@@ -380,10 +451,39 @@ public final class SectionQuadCensus {
                 }
                 out.append(']');
             }
+            out.append(' ');
+            appendAggregation(out, "presentedGeneral", PRESENTED_GENERAL.get(k),
+                    PRESENTED_GENERAL_TOTALS.getOrDefault(k, 0), null);
+            Long slabGeneration = SLAB_GENERATIONS.get(k);
+            Long presentedGeneration = PRESENTED_GENERATIONS.get(k);
+            if (slabGeneration == null && presentedGeneration == null) {
+                out.append(" gens=[absent]");
+            } else {
+                out.append(" gens=[slab=")
+                        .append(slabGeneration == null ? "absent" : String.valueOf(slabGeneration))
+                        .append(" presented=")
+                        .append(presentedGeneration == null ? "absent" : String.valueOf(presentedGeneration));
+                if (slabGeneration != null && presentedGeneration != null) {
+                    out.append(" match=").append(slabGeneration.equals(presentedGeneration));
+                }
+                out.append(']');
+            }
             out.append(']');
         }
         out.append(' ').append(bindSummary());
+        out.append(' ').append(storeSummary());
         return out.toString();
+    }
+
+    /** The store state tail (sampling instrument Part C): refusals and generation. */
+    private static String storeSummary() {
+        if (!storeReadingsSet) {
+            return "store=[absent]";
+        }
+        return "store=[refusedAxis=" + storeRefusedAxis
+                + " refusedGeneral=" + storeRefusedGeneral
+                + " refusedAux=" + storeRefusedAux
+                + " gen=" + storeGeneration + ']';
     }
 
     /** Renders one (cellU, cellV, texture) aggregation in the slab reading's shape. */

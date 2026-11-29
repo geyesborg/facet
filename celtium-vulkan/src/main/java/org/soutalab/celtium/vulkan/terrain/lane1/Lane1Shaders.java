@@ -417,4 +417,141 @@ public final class Lane1Shaders {
                 outColor = vec4(rgb, texel.a * fragColor.a);
             }
             """;
+
+    /**
+     * R-125 sampling instrument Part A, axis variant of {@link #TERRAIN_FRAGMENT}: identical
+     * shading, plus the capture write (binding {@link SampledTexelCapture#CAPTURE_BINDING}).
+     * The write sits after the atlas fetch and before the alpha-test discard, so a fragment
+     * the cutout test later discards still names the cell and texel it fetched. Compiled in
+     * only when {@code celtium.debug.sampledTexelCapture} arms the instrument; the production
+     * stage above is untouched either way.
+     */
+    public static final String TERRAIN_FRAGMENT_CAPTURE = """
+            #version 450
+            layout(set = 0, binding = 6) uniform sampler2D atlas;
+            layout(set = 0, binding = 7) uniform sampler2D lightMap;
+            layout(set = 0, binding = 8) uniform FogBlock {
+                vec4 fogColor;
+                vec3 fogCameraPos;
+                float fogStart;
+                float fogEnd;
+                float fogDensity;
+                int fogMode;
+                float alphaCutoff;
+                float atlasCellsAcross;
+            } fog;
+            layout(std430, set = 0, binding = 10) buffer SampledTexelEntries {
+                uvec4 sampledTexelEntries[];
+            };
+            layout(location = 0) in vec2 fragCell;
+            layout(location = 1) in vec4 fragColor;
+            layout(location = 2) in vec2 fragLightMap;
+            layout(location = 3) in vec3 fragWorldPos;
+            layout(location = 4) in vec3 fragDynamicLight;
+            layout(location = 0) out vec4 outColor;
+            void main() {
+                vec2 uv = (fragCell + fragColor.ba) / fog.atlasCellsAcross;
+                vec4 texel = texture(atlas, uv);
+                // R-125 sampling instrument Part A: record the cell this fragment sampled
+                // as, the texel texture() actually returned and the LOD the sampler
+                // computed, keyed by framebuffer coordinate, before the alpha test can
+                // discard the fragment.
+                {
+                    ivec2 px = ivec2(gl_FragCoord.xy);
+                    if (px.x >= 0 && px.y >= 0 && px.x < 2048 && px.y < 2048) {
+                        sampledTexelEntries[px.y * 2048 + px.x] = uvec4(
+                                uint(fragCell.x) | (uint(fragCell.y) << 16u),
+                                packUnorm4x8(texel),
+                                floatBitsToUint(textureQueryLod(atlas, uv).x),
+                                1u);
+                    }
+                }
+                if (texel.a < fog.alphaCutoff) discard;
+                vec3 light = texture(lightMap, (fragLightMap * 15.0 + 0.5) / 16.0).rgb;
+                vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
+
+                if (fog.fogMode != 0) {
+                    float dist = length(fragWorldPos - fog.fogCameraPos);
+                    float factor;
+                    if (fog.fogMode == 1) {
+                        factor = clamp((dist - fog.fogStart) / max(fog.fogEnd - fog.fogStart, 0.001), 0.0, 1.0);
+                    } else if (fog.fogMode == 2) {
+                        factor = 1.0 - exp(-fog.fogDensity * dist);
+                    } else {
+                        float d = fog.fogDensity * dist;
+                        factor = 1.0 - exp(-d * d);
+                    }
+                    rgb = mix(rgb, fog.fogColor.rgb, clamp(factor, 0.0, 1.0));
+                }
+                outColor = vec4(rgb, texel.a * fragColor.a);
+            }
+            """;
+
+    /**
+     * R-125 sampling instrument Part A, general variant of {@link #GENERAL_FRAGMENT}:
+     * identical shading, plus the capture write. The general stream carries no cell
+     * input, so the cell is reverse-derived from the composed atlas UV the way the
+     * spec prescribes ({@code floor(fragAtlasUv * atlasCellsAcross)}); the stream
+     * marker is {@link SampledTexelCapture#STREAM_GENERAL}.
+     */
+    public static final String GENERAL_FRAGMENT_CAPTURE = """
+            #version 450
+            layout(set = 0, binding = 6) uniform sampler2D atlas;
+            layout(set = 0, binding = 7) uniform sampler2D lightMap;
+            layout(set = 0, binding = 8) uniform FogBlock {
+                vec4 fogColor;
+                vec3 fogCameraPos;
+                float fogStart;
+                float fogEnd;
+                float fogDensity;
+                int fogMode;
+                float alphaCutoff;
+                float atlasCellsAcross;
+            } fog;
+            layout(std430, set = 0, binding = 10) buffer SampledTexelEntries {
+                uvec4 sampledTexelEntries[];
+            };
+            layout(location = 0) in vec2 fragAtlasUv;
+            layout(location = 1) in vec4 fragColor;
+            layout(location = 2) in vec2 fragLightMap;
+            layout(location = 3) in vec3 fragWorldPos;
+            layout(location = 4) in vec3 fragDynamicLight;
+            layout(location = 0) out vec4 outColor;
+            void main() {
+                vec4 texel = texture(atlas, fragAtlasUv);
+                // R-125 sampling instrument Part A: same capture as the axis variant;
+                // the cell is reverse-derived from the composed atlas UV.
+                {
+                    ivec2 px = ivec2(gl_FragCoord.xy);
+                    if (px.x >= 0 && px.y >= 0 && px.x < 2048 && px.y < 2048) {
+                        vec2 cell = floor(fragAtlasUv * fog.atlasCellsAcross);
+                        sampledTexelEntries[px.y * 2048 + px.x] = uvec4(
+                                uint(cell.x) | (uint(cell.y) << 16u),
+                                packUnorm4x8(texel),
+                                floatBitsToUint(textureQueryLod(atlas, fragAtlasUv).x),
+                                2u);
+                    }
+                }
+                if (texel.a < fog.alphaCutoff) discard;
+                // Same lightmap sampling contract as the shared stage: texel centres of the
+                // 16x16 grid, (block, sky) carried by fragLightMap.
+                vec3 light = texture(lightMap, (fragLightMap * 15.0 + 0.5) / 16.0).rgb;
+                vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
+
+                if (fog.fogMode != 0) {
+                    float dist = length(fragWorldPos - fog.fogCameraPos);
+                    float factor;
+                    if (fog.fogMode == 1) {
+                        factor = clamp((dist - fog.fogStart) / max(fog.fogEnd - fog.fogStart, 0.001), 0.0, 1.0);
+                    } else if (fog.fogMode == 2) {
+                        factor = 1.0 - exp(-fog.fogDensity * dist);
+                    } else {
+                        float d = fog.fogDensity * dist;
+                        factor = 1.0 - exp(-d * d);
+                    }
+                    rgb = mix(rgb, fog.fogColor.rgb, clamp(factor, 0.0, 1.0));
+                }
+                outColor = vec4(rgb, texel.a * fragColor.a);
+            }
+            """;
 }
