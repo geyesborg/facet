@@ -100,7 +100,7 @@ final class DirectGlStateTracker {
         this.shell.resourceStore.activeTextureUnit = key.activeTextureUnit();
         int bound = register.boundTextureId();
         if (bound != 0) {
-            this.shell.resourceStore.boundTextures.put(DirectGlRuntime.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D), bound);
+            this.shell.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D), bound);
         }
         float[] matrix = new float[16];
         register.currentMatrix(matrix);
@@ -111,7 +111,7 @@ final class DirectGlStateTracker {
     public void syncToRegister(LightStateRegister register) {
         register.setKey(stateKey());
         register.setActiveProgramId(this.shell.programStore.currentProgram);
-        Integer bound = this.shell.resourceStore.boundTextures.get(DirectGlRuntime.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D));
+        Integer bound = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D));
         register.setBoundTextureId(bound == null ? 0 : bound);
         float[] matrix = new float[16];
         GLSMMatrices.getModelViewMatrix().get(matrix);
@@ -265,7 +265,7 @@ final class DirectGlStateTracker {
         };
     }
 
-    static long DirectGlRuntime.textureKey(int unit, int target) {
+    static long textureKey(int unit, int target) {
         return ((long) unit << 32) | (target & 0xFFFFFFFFL);
     }
 

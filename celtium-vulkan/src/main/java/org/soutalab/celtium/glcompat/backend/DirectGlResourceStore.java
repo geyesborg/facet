@@ -111,7 +111,7 @@ final class DirectGlResourceStore {
     }
 
     public void bindTexture(int target, int texture) {
-        this.boundTextures.put(DirectGlRuntime.textureKey(this.activeTextureUnit, target), texture);
+        this.boundTextures.put(DirectGlStateTracker.textureKey(this.activeTextureUnit, target), texture);
         if (texture != 0) {
             DirectGlRecords.Texture rec = this.textures.get(texture);
             if (rec != null && rec.target == 0) {
@@ -121,7 +121,7 @@ final class DirectGlResourceStore {
     }
 
     public void bindTextureUnit(int unit, int texture) {
-        this.boundTextures.put(DirectGlRuntime.textureKey(unit, GL_TEXTURE_2D), texture);
+        this.boundTextures.put(DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D), texture);
     }
 
     public void activeTexture(int texture) {
@@ -129,7 +129,7 @@ final class DirectGlResourceStore {
     }
 
     private DirectGlRecords.Texture boundTexture(int target) {
-        Integer id = this.boundTextures.get(DirectGlRuntime.textureKey(this.activeTextureUnit, target));
+        Integer id = this.boundTextures.get(DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
         return id == null || id == 0 ? null : this.textures.get(id);
     }
 
