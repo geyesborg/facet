@@ -113,6 +113,14 @@ import org.soutalab.celtium.vulkan.hal.VulkanDynamicRendering;
  *   <li>per-program uniform blocks: the executor packs a program's uniform values into one block
  *   and hands it over through {@link ShaderOps#uploadUniforms}. Each draw snapshots the packed
  *   bytes into its own aligned slice at set 0, binding 0.</li>
+ *   <li>a program's own named guest blocks (declared through {@link ShaderOps#registerProgramBlocks}):
+ *   the program gets its own pipeline layout - set 0 widened with the blocks' bindings beside
+ *   the packed block, shared by every program whose block table has the same shape - and each
+ *   draw allocates a fresh set 0 whose block descriptors name the guest buffers the executor
+ *   resolved for that draw through {@link ShaderOps#setProgramBlockBuffers}, so a guest rebind
+ *   between draws takes effect exactly as GL says. A block with nothing bound reads through a
+ *   zero stand-in buffer. Programs without blocks never touch any of this: the shared layout
+ *   and the cached uniform set stay exactly as they were.</li>
  * </ul>
  * Draws record into the frame's own command buffer, published per frame through
  * {@link DirectGlFrameBridge}: the bridge publishes a recording buffer, not an open rendering
@@ -135,6 +143,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final int SAMPLER_SET = 1;
     private static final int MAX_SAMPLERS = 16;
     private static final int SAMPLER_SETS = 512;
+    /** Per-draw program sets (set 0 of a block program's own layout) one pool hands out. */
+    private static final int PROGRAM_SETS = 512;
+    /** Size of the zero stand-in buffer an unbound guest block reads through. */
+    private static final int DUMMY_BYTES = 65536;
 
     private final VulkanContext context;
     private final VkDevice device;
@@ -156,6 +168,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private long pipelineLayout;
     private long samplerSetLayout;
     private long samplerPool;
+    /** Pipeline layouts of programs with guest blocks, by block-plan signature. */
+    private final Map<String, BlockLayout> blockLayouts = new HashMap<>();
+    /** The pool per-draw program sets are allocated from; created on first need. */
+    private long programSetPool;
+    /** The zero stand-in an unbound guest block reads through; created on first need. */
+    private VulkanHostBuffer dummyBuffer;
     /**
      * Every descriptor pool created for program uniform sets, oldest first. Pools are only ever
      * appended, never destroyed or replaced while the sink lives: a set allocated from an earlier
@@ -205,6 +223,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             refuseDraw(TARGET_INCOMPATIBLE, "color target or fragment output tuple unsupported");
             return;
         }
+        if (!program.blockPlan.supported()) {
+            refuseDraw(TARGET_INCOMPATIBLE, program.blockPlan.unsupportedReason());
+            return;
+        }
+        boolean hasBlocks = program.blockPlan.hasBlocks();
         VulkanGlTexture[] samplers = null;
         if (program.samplerCount > 0) {
             samplers = resolveSamplers(cmd, program, fbo);
@@ -223,9 +246,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             UniformDraw uniforms;
+            ProgramSetDraw programSet = null;
             long samplerSet;
+            long drawLayout = programLayoutFor(program);
             try {
-                uniforms = snapshotUniforms(program, slot, stack);
+                if (hasBlocks) {
+                    programSet = allocateProgramSet(stack, program, slot);
+                    uniforms = null;
+                } else {
+                    uniforms = snapshotUniforms(program, slot, stack);
+                }
                 samplerSet = samplers == null ? VK_NULL_HANDLE : allocateSamplerSet(stack, samplers);
             } catch (RuntimeException | LinkageError failure) {
                 refuseDraw(DESCRIPTOR_EXHAUSTED, failure.toString());
@@ -240,6 +270,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 // contract), on failure in capture order at this draw's own position.
                 final long heldPipeline = pipeline;
                 final UniformDraw heldUniforms = uniforms;
+                final ProgramSetDraw heldProgramSet = programSet;
+                final long heldLayout = drawLayout;
                 final long heldSamplerSet = samplerSet;
                 final BufferRec heldVertexBuffer = vertexBuffer;
                 final BufferRec heldIndexBuffer = indexBuffer;
@@ -251,13 +283,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
                     @Override
                     public void onPackSuccess() {
-                        emitHeldMainDraw(heldPipeline, heldUniforms, heldSamplerSet,
+                        emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
                                 heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
                     }
 
                     @Override
                     public void onPackFailure() {
-                        emitHeldMainDraw(heldPipeline, heldUniforms, heldSamplerSet,
+                        emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
                                 heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
                     }
                 });
@@ -288,12 +320,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                 applyDynamicState(cmd, stack, targets);
-                if (uniforms != null) {
-                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipelineLayout,
+                if (programSet != null) {
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
+                            UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
+                } else if (uniforms != null) {
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
                             UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
                 }
                 if (samplerSet != VK_NULL_HANDLE) {
-                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipelineLayout,
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
                             SAMPLER_SET, stack.longs(samplerSet), null);
                 }
                 VK10.vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertexBuffer.buffer.buffer()),
@@ -326,7 +361,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * recording drops the draw silently - the settle runs inside the frame's own
      * recording, so this is a guard, not an expected path.
      */
-    private void emitHeldMainDraw(long pipeline, UniformDraw uniforms, long samplerSet,
+    private void emitHeldMainDraw(long pipeline, UniformDraw uniforms, ProgramSetDraw programSet,
+                                  long layout, long samplerSet,
                                   BufferRec vertexBuffer, BufferRec indexBuffer,
                                   VertexBindingSpan vertices, IndexSpan indices,
                                   DrawCommand draw) {
@@ -341,12 +377,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                 applyDynamicState(cmd, stack, main);
-                if (uniforms != null) {
-                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipelineLayout,
+                if (programSet != null) {
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                            UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
+                } else if (uniforms != null) {
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                             UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
                 }
                 if (samplerSet != VK_NULL_HANDLE) {
-                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipelineLayout,
+                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                             SAMPLER_SET, stack.longs(samplerSet), null);
                 }
                 VK10.vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertexBuffer.buffer.buffer()),
@@ -593,7 +632,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     // -- pipeline cache --------------------------------------------------------
 
     private record PipelineKey(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
-                               int colorFormat, int depthFormat, boolean stencilAttached) {
+                               int colorFormat, int depthFormat, boolean stencilAttached, long pipelineLayout) {
     }
 
     private long pipelineFor(DirectGlDrawState state, ProgramRec program, ActiveRenderTargets targets,
@@ -607,12 +646,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         FboRec fbo = this.framebuffers.get((long) state.renderTargetId());
         DirectGlFrameBridge.MainImages main = DirectGlFrameBridge.mainImages();
         boolean stencil = fbo == null ? main != null && main.stencilAttached() : hasStencil(fbo.depth);
-        PipelineKey key = new PipelineKey(state, this.extendedState.hash(), layoutHash, colorFormat, depthFormat, stencil);
+        long pipelineLayout = programLayoutFor(program);
+        PipelineKey key = new PipelineKey(state, this.extendedState.hash(), layoutHash, colorFormat, depthFormat,
+                stencil, pipelineLayout);
         Long cached = this.pipelineCache.get(key);
         if (cached != null) {
             return cached;
         }
-        long created = createPipeline(state, program, targets, vertices, colorFormat, depthFormat, stencil);
+        long created = createPipeline(state, program, targets, vertices, colorFormat, depthFormat, stencil,
+                pipelineLayout);
         if (created != VK_NULL_HANDLE) {
             this.pipelineCache.put(key, created);
         }
@@ -620,8 +662,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private long createPipeline(DirectGlDrawState state, ProgramRec program, ActiveRenderTargets targets,
-                                VertexBindingSpan vertices, int colorFormat, int depthFormat, boolean stencilAttached) {
-        ensurePipelineLayout();
+                                VertexBindingSpan vertices, int colorFormat, int depthFormat, boolean stencilAttached,
+                                long pipelineLayout) {
         RenderStateKey key = state.renderState();
         ExtendedFixedState ext = this.extendedState;
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -723,7 +765,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .pDepthStencilState(depthStencil)
                     .pColorBlendState(blending)
                     .pDynamicState(dynamic)
-                    .layout(this.pipelineLayout);
+                    .layout(pipelineLayout);
             // VulkanContext's wrapper supplies the persistent VkPipelineCache (and the
             // CELTIUM_PIPELINE_CREATE identity line) - the converter's pipelines ride it.
             LongBuffer pipelines = stack.longs(0);
@@ -885,13 +927,30 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private record UniformDraw(long set, int offset) {}
     private record UniformSet(long handle, int bytes) {}
 
-    private UniformDraw snapshotUniforms(ProgramRec program, int slot, MemoryStack stack) {
+    /** One frame's snapshot of a program's packed uniforms in the frame ring. */
+    private record UniformSnapshot(long ringBuffer, int offset, int bytes) {}
+
+    /** A block program's own layout pair: its widened set-0 layout and its pipeline layout. */
+    private record BlockLayout(long setLayout, long pipelineLayout) {}
+
+    /** A per-draw program set and the dynamic offset its packed block binds with. */
+    private record ProgramSetDraw(long set, int dynamicOffset) {}
+
+    /** Writes this frame's snapshot of the program's packed uniforms into the frame ring. */
+    private UniformSnapshot snapshotUniformBytes(ProgramRec program, int slot) {
         if (program.uniforms == null) return null;
         int bytes = program.uniforms.length;
         if (bytes > this.maxUniformRange) throw new IllegalStateException("uniform block exceeds maxUniformBufferRange");
         FrameLinearRing ring = this.context.celtium$frameLinearRing();
         long offset = writeUniformSnapshot(ring, slot, this.uniformAlignment, MemorySegment.ofArray(program.uniforms));
         if (offset < 0) throw new IllegalStateException("frame uniform ring exhausted");
+        return new UniformSnapshot(ring.buffer(slot), Math.toIntExact(offset), bytes);
+    }
+
+    private UniformDraw snapshotUniforms(ProgramRec program, int slot, MemoryStack stack) {
+        UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
+        if (snapshot == null) return null;
+        int bytes = snapshot.bytes();
         UniformSet set = program.uniformSets[slot];
         if (set == null || set.bytes() != bytes) {
             ensureDescriptorPool(this.programs.size());
@@ -902,14 +961,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             this.descriptorPoolUsed++;
             set = new UniformSet(handle.get(0), bytes);
             var info = VkDescriptorBufferInfo.calloc(1, stack);
-            info.get(0).buffer(ring.buffer(slot)).offset(0).range(bytes);
+            info.get(0).buffer(snapshot.ringBuffer()).offset(0).range(bytes);
             var write = VkWriteDescriptorSet.calloc(1, stack);
             write.get(0).sType$Default().dstSet(set.handle()).dstBinding(UNIFORM_BINDING).descriptorCount(1)
                     .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).pBufferInfo(info);
             VK10.vkUpdateDescriptorSets(this.device, write, null);
             program.uniformSets[slot] = set;
         }
-        return new UniformDraw(set.handle(), Math.toIntExact(offset));
+        return new UniformDraw(set.handle(), snapshot.offset());
     }
 
     static long writeUniformSnapshot(FrameLinearRingAccess ring, int slot, long alignment, MemorySegment values) {
@@ -918,6 +977,166 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         MemorySegment mapped = MemorySegment.ofAddress(ring.mappedAddress(slot, offset)).reinterpret(values.byteSize());
         MemorySegment.copy(values, 0, mapped, 0, values.byteSize());
         return offset;
+    }
+
+    // -- guest block layouts and per-draw program sets --------------------------------
+
+    /**
+     * The pipeline layout a program's draws and pipelines are created against: the shared
+     * layout for a program without blocks, the program's own widened layout for one with.
+     * Callers have already refused an unsupported plan, so this never returns null here.
+     */
+    private long programLayoutFor(ProgramRec program) {
+        if (!program.blockPlan.hasBlocks()) {
+            ensurePipelineLayout();
+            return this.pipelineLayout;
+        }
+        if (program.programLayout != VK_NULL_HANDLE) {
+            return program.programLayout;
+        }
+        BlockLayout layout = this.blockLayouts.get(program.blockPlan.signature());
+        if (layout == null) {
+            layout = buildBlockLayout(program.blockPlan);
+            this.blockLayouts.put(program.blockPlan.signature(), layout);
+        }
+        program.programLayout = layout.pipelineLayout();
+        return program.programLayout;
+    }
+
+    /** Builds one block shape's set-0 layout (binding 0 plus the plan's bindings) and pipeline layout. */
+    private BlockLayout buildBlockLayout(DirectGlBlockPlan.Plan plan) {
+        ensurePipelineLayout();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            List<DirectGlBlockPlan.Binding> planBindings = plan.bindings();
+            var bindings = VkDescriptorSetLayoutBinding.calloc(1 + planBindings.size(), stack);
+            bindings.get(0).binding(UNIFORM_BINDING).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+                    .descriptorCount(1)
+                    .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                            | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+            for (int i = 0; i < planBindings.size(); i++) {
+                DirectGlBlockPlan.Binding binding = planBindings.get(i);
+                bindings.get(i + 1).binding(binding.binding())
+                        .descriptorType(binding.storage()
+                                ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                        .descriptorCount(1)
+                        .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+            }
+            var layoutInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default().pBindings(bindings);
+            LongBuffer handle = stack.longs(0);
+            check(VK10.vkCreateDescriptorSetLayout(this.device, layoutInfo, null, handle),
+                    "vkCreateDescriptorSetLayout(converter program blocks)");
+            long setLayout = handle.get(0);
+            try {
+                var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
+                        .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout));
+                check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
+                        "vkCreatePipelineLayout(converter program blocks)");
+                return new BlockLayout(setLayout, handle.get(0));
+            } catch (RuntimeException | LinkageError failure) {
+                VK10.vkDestroyDescriptorSetLayout(this.device, setLayout, null);
+                throw failure;
+            }
+        }
+    }
+
+    /** The zero stand-in's VkBuffer: an unbound block reads zeros, never an invalid descriptor. */
+    private long ensureDummyBuffer() {
+        if (this.dummyBuffer == null) {
+            this.dummyBuffer = new VulkanHostBuffer(this.context, DUMMY_BYTES,
+                    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            MemorySegment.ofAddress(this.dummyBuffer.mappedAddress()).reinterpret(DUMMY_BYTES).fill((byte) 0);
+        }
+        return this.dummyBuffer.buffer();
+    }
+
+    /**
+     * Allocates and writes one draw's program set: binding 0 over this frame's uniform
+     * snapshot (or the zero stand-in when the program has no packed uniforms), and one
+     * descriptor per plan binding naming the guest buffer the executor resolved for this
+     * draw - or the stand-in where the guest bound nothing usable, so the descriptor is
+     * always valid. The set is freed through the retire cleanup, like the sampler set:
+     * the next draw allocates its own, which is what makes a guest rebind between draws
+     * take effect.
+     */
+    private ProgramSetDraw allocateProgramSet(MemoryStack stack, ProgramRec program, int slot) {
+        LongBuffer handle = stack.mallocLong(1);
+        if (this.programSetPool == VK_NULL_HANDLE) {
+            var sizes = VkDescriptorPoolSize.calloc(3, stack);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(PROGRAM_SETS);
+            sizes.get(1).type(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                    .descriptorCount(PROGRAM_SETS * DirectGlBlockPlan.MAX_BLOCKS);
+            sizes.get(2).type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                    .descriptorCount(PROGRAM_SETS * DirectGlBlockPlan.MAX_BLOCKS);
+            var poolInfo = VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
+                    .flags(VK10.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
+                    .maxSets(PROGRAM_SETS).pPoolSizes(sizes);
+            check(VK10.vkCreateDescriptorPool(this.device, poolInfo, null, handle),
+                    "create converter program set pool");
+            this.programSetPool = handle.get(0);
+        }
+        long pool = this.programSetPool;
+        programLayoutFor(program);
+        BlockLayout layout = this.blockLayouts.get(program.blockPlan.signature());
+        var allocate = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
+                .descriptorPool(pool).pSetLayouts(stack.longs(layout.setLayout()));
+        check(VK10.vkAllocateDescriptorSets(this.device, allocate, handle), "allocate converter program set");
+        long set = handle.get(0);
+        this.context.celtium$retireCleanup("Lane 3 program set", () -> {
+            if (programSetPool == pool) VK10.vkFreeDescriptorSets(device, pool, set);
+        });
+
+        UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
+        List<DirectGlBlockPlan.Binding> planBindings = program.blockPlan.bindings();
+        var infos = VkDescriptorBufferInfo.calloc(1 + planBindings.size(), stack);
+        var writes = VkWriteDescriptorSet.calloc(1 + planBindings.size(), stack);
+        if (snapshot != null) {
+            infos.get(0).buffer(snapshot.ringBuffer()).offset(0).range(snapshot.bytes());
+        } else {
+            infos.get(0).buffer(ensureDummyBuffer()).offset(0).range(DUMMY_BYTES);
+        }
+        writes.get(0).sType$Default().dstSet(set).dstBinding(UNIFORM_BINDING).descriptorCount(1)
+                .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+                .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(0).address(), 1));
+        for (int i = 0; i < planBindings.size(); i++) {
+            DirectGlBlockPlan.Binding binding = planBindings.get(i);
+            BlockBufferDesc resolved = resolvedBlockBuffer(program, binding.binding());
+            BufferRec guest = resolved == null || resolved.bufferHandle() == 0L
+                    ? null : this.buffers.get(resolved.bufferHandle());
+            long buffer;
+            long offset;
+            long range;
+            if (guest == null || resolved.offsetBytes() < 0 || resolved.offsetBytes() >= guest.size) {
+                buffer = ensureDummyBuffer();
+                offset = 0;
+                range = DUMMY_BYTES;
+            } else {
+                buffer = guest.buffer.buffer();
+                offset = resolved.offsetBytes();
+                long available = guest.size - offset;
+                range = resolved.sizeBytes() > 0 ? Math.min(resolved.sizeBytes(), available) : available;
+            }
+            infos.get(i + 1).buffer(buffer).offset(offset).range(range);
+            writes.get(i + 1).sType$Default().dstSet(set).dstBinding(binding.binding()).descriptorCount(1)
+                    .descriptorType(binding.storage()
+                            ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                    .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(i + 1).address(), 1));
+        }
+        VK10.vkUpdateDescriptorSets(this.device, writes, null);
+        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset());
+    }
+
+    /** The executor's resolved buffer for the block at one set-0 binding, or null when unbound. */
+    private static BlockBufferDesc resolvedBlockBuffer(ProgramRec program, int binding) {
+        if (program.blockBuffers == null) {
+            return null;
+        }
+        for (int i = 0; i < program.blocks.length; i++) {
+            if (program.blocks[i].binding() == binding) {
+                BlockBufferDesc resolved = i < program.blockBuffers.length ? program.blockBuffers[i] : null;
+                return resolved != null && resolved.blockIndex() == i ? resolved : null;
+            }
+        }
+        return null;
     }
 
     // -- texture ops -------------------------------------------------------------
@@ -993,7 +1212,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             rec.size = Math.max(16L, sizeBytes);
             rec.buffer = new VulkanHostBuffer(VulkanDirectGlSink.this.context, rec.size,
                     usageFlags | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-                            | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+                            | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             long id = VulkanDirectGlSink.this.nextBufferId++;
             VulkanDirectGlSink.this.buffers.put(id, rec);
             return id;
@@ -1517,6 +1736,25 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
 
         @Override
+        public void registerProgramBlocks(long programHandle, BlockDesc[] blocks) {
+            ProgramRec rec = VulkanDirectGlSink.this.programs.get(programHandle);
+            if (rec != null) {
+                rec.blocks = blocks == null ? new BlockDesc[0] : blocks.clone();
+                rec.blockPlan = DirectGlBlockPlan.plan(rec.blocks);
+                rec.blockBuffers = null;
+                rec.programLayout = VK_NULL_HANDLE;
+            }
+        }
+
+        @Override
+        public void setProgramBlockBuffers(long programHandle, BlockBufferDesc[] buffers) {
+            ProgramRec rec = VulkanDirectGlSink.this.programs.get(programHandle);
+            if (rec != null && buffers != null && buffers.length == rec.blocks.length && rec.blocks.length > 0) {
+                rec.blockBuffers = buffers.clone();
+            }
+        }
+
+        @Override
         public long createProgram(SpirvModuleBundle bundle) {
             BackendCallCounters.noteLane3SinkCall();
             ProgramRec rec = new ProgramRec();
@@ -1597,8 +1835,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         this.programs.clear();
         if (this.samplerPool != VK_NULL_HANDLE) VK10.vkDestroyDescriptorPool(this.device, this.samplerPool, null);
         this.samplerPool = VK_NULL_HANDLE;
+        if (this.programSetPool != VK_NULL_HANDLE) VK10.vkDestroyDescriptorPool(this.device, this.programSetPool, null);
+        this.programSetPool = VK_NULL_HANDLE;
         for (long pool : this.descriptorPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
         this.descriptorPools.clear();
+        for (BlockLayout layout : this.blockLayouts.values()) {
+            VK10.vkDestroyPipelineLayout(this.device, layout.pipelineLayout(), null);
+            VK10.vkDestroyDescriptorSetLayout(this.device, layout.setLayout(), null);
+        }
+        this.blockLayouts.clear();
+        if (this.dummyBuffer != null) {
+            this.dummyBuffer.delete();
+            this.dummyBuffer = null;
+        }
         if (this.pipelineLayout != VK_NULL_HANDLE) VK10.vkDestroyPipelineLayout(this.device, this.pipelineLayout, null);
         if (this.samplerSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.samplerSetLayout, null);
         if (this.uniformSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.uniformSetLayout, null);
@@ -1665,5 +1914,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         long[] samplerTextures;
         int fragmentOutputs;
         final UniformSet[] uniformSets = new UniformSet[FrameSubmissionScheduler.FRAME_SLOTS];
+        /** The program's named guest blocks, in the translator's table order. */
+        BlockDesc[] blocks = new BlockDesc[0];
+        /** The descriptor plan over {@link #blocks}; supported-empty for a block-free program. */
+        DirectGlBlockPlan.Plan blockPlan = DirectGlBlockPlan.plan(null);
+        /** The executor's per-draw resolved block buffers, in {@link #blocks} order. */
+        BlockBufferDesc[] blockBuffers;
+        /** The program's own pipeline layout when it has blocks; the shared one otherwise. */
+        long programLayout = VK_NULL_HANDLE;
     }
 }

@@ -692,6 +692,13 @@ final class DirectGlDrawAssembler {
             }
             this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
         }
+        if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
+            // The block seat beside the sampler push: the guest buffers feeding the
+            // program's named blocks are resolved against the bindings as they stand
+            // for this draw, so a rebind since the last draw is what the sink sees.
+            this.shell.sink().shaderOps().setProgramBlockBuffers(program.sinkHandle,
+                    DirectGlBlockBuffers.resolve(program, this.shell.resourceStore));
+        }
         DirectGlDrawState state = new DirectGlDrawState(this.shell.stateTracker.stateKey(), program.sinkHandle, topology,
                 renderTargetId);
         this.shell.sink().submitDraw(state, span, indexSpan, command);

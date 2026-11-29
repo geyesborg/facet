@@ -80,6 +80,8 @@ final class DirectGlExecutorTest {
         final List<Draw> draws = new ArrayList<>();
         final List<ExtendedFixedState> extendedStates = new ArrayList<>();
         final Map<Long, AttribDesc[]> programAttribs = new HashMap<>();
+        final Map<Long, BlockDesc[]> programBlocks = new HashMap<>();
+        final List<BlockBufferDesc[]> blockBufferPushes = new ArrayList<>();
         final Map<Long, ByteBuffer> uniformUpdates = new HashMap<>();
         final List<Clear> clears = new ArrayList<>();
         final List<Blit> blits = new ArrayList<>();
@@ -209,6 +211,16 @@ final class DirectGlExecutorTest {
                 @Override
                 public void registerProgramAttribs(long programHandle, AttribDesc[] attribs) {
                     programAttribs.put(programHandle, attribs);
+                }
+
+                @Override
+                public void registerProgramBlocks(long programHandle, BlockDesc[] blocks) {
+                    programBlocks.put(programHandle, blocks);
+                }
+
+                @Override
+                public void setProgramBlockBuffers(long programHandle, BlockBufferDesc[] buffers) {
+                    blockBufferPushes.add(buffers);
                 }
             };
         }

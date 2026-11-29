@@ -59,6 +59,8 @@ final class DirectGlResourceStore {
     final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler id
     final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer id
     final Map<Long, Integer> boundIndexedBuffers = new HashMap<>(); // (target, index) -> buffer id
+    /** (target, index) -> {offset, size} of a glBindBufferRange binding; absent = the base form. */
+    final Map<Long, long[]> boundIndexedRanges = new HashMap<>();
 
     DirectGlResourceStore(DirectGlRuntime shell) {
         this.shell = shell;
@@ -751,7 +753,13 @@ final class DirectGlResourceStore {
             this.shell.sink().bufferOps().destroyBuffer(rec.sinkId);
         }
         this.boundBuffers.values().removeIf(id -> id == buffer);
-        this.boundIndexedBuffers.values().removeIf(id -> id == buffer);
+        this.boundIndexedBuffers.entrySet().removeIf(entry -> {
+            if (entry.getValue() == buffer) {
+                this.boundIndexedRanges.remove(entry.getKey());
+                return true;
+            }
+            return false;
+        });
     }
 
     public void deleteBuffers(IntBuffer buffers) {
@@ -783,14 +791,30 @@ final class DirectGlResourceStore {
         } else {
             this.boundIndexedBuffers.put(indexedKey(target, index), buffer);
         }
+        // The base form binds the whole buffer: any range a previous range binding
+        // recorded for this point stops applying.
+        this.boundIndexedRanges.remove(indexedKey(target, index));
     }
 
     public void bindBufferRange(int target, int index, int buffer, long offset, long size) {
         bindBufferBase(target, index, buffer);
+        if (buffer != 0) {
+            this.boundIndexedRanges.put(indexedKey(target, index), new long[] {offset, size});
+        }
     }
 
     public int getIndexedBufferBinding(int target, int index) {
         return this.boundIndexedBuffers.getOrDefault(indexedKey(target, index), 0);
+    }
+
+    /**
+     * The {offset, size} a glBindBufferRange recorded for this binding point, or null
+     * when the point carries the base form (the whole buffer). The draw path reads this
+     * to resolve a program block's descriptor range; the GL query surface never sees it.
+     */
+    public long[] getIndexedBufferRange(int target, int index) {
+        long[] range = this.boundIndexedRanges.get(indexedKey(target, index));
+        return range == null ? null : range.clone();
     }
 
     private static long indexedKey(int target, int index) {
