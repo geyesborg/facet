@@ -607,11 +607,14 @@ final class DirectGlDrawAssembler {
                 // streaming index buffer.
                 indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
             } else {
-                DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(currentVertexArray().elementBuffer);
-                if (element == null || !this.shell.resourceStore.ensureBufferInSink(currentVertexArray().elementBuffer)) {
+                // No record pre-check here: ensureBufferInSink itself materialises the
+                // record for a mirror-only buffer (glprobe seat A), so a null record is
+                // not yet a verdict - the ensure call is the verdict.
+                if (!this.shell.resourceStore.ensureBufferInSink(currentVertexArray().elementBuffer)) {
                     noteDrop(DirectGlDropCensus.Reason.ELEMENT_BUFFER_UNREADY);
                     return;
                 }
+                DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(currentVertexArray().elementBuffer);
                 indexSpan = new IndexSpan(element.sinkId, indexOffset, count,
                         indexType == GL_UNSIGNED_INT ? IndexSpan.IndexType.UINT32
                                 : IndexSpan.IndexType.UINT16);
@@ -845,7 +848,10 @@ final class DirectGlDrawAssembler {
             }
             return out;
         }
-        DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(currentVertexArray().elementBuffer);
+        // recordWithShadow, not a raw map read: a mirror-only element buffer has no
+        // shadow yet at this point (glprobe seat A), and this reader runs before the
+        // draw gate on every indexed draw, so the materialisation is owed here too.
+        DirectGlRecords.Buffer element = this.shell.resourceStore.recordWithShadow(currentVertexArray().elementBuffer);
         if (element == null || element.shadow == null) {
             return null;
         }

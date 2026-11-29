@@ -1689,4 +1689,75 @@ class ModGlslTranslatorTest {
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
+
+    /**
+     * The pack-route contract (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F1): a program whose
+     * block carries the GLSM stage-1 shapes - a region member in the vertex stage and
+     * the per-frame standard members in the fragment stage, well over the push limit -
+     * is extracted by the general entry (the region SSBO and the shared per-frame block
+     * appear as extra set-0 bindings after the program's own block), and is NOT
+     * extracted by the pack entry: the pack descriptor plan declares exactly the
+     * samplers, the images and the one uniform block, and the pack executor writes
+     * exactly those, so an extracted pack program would reference bindings that exist
+     * in no layout and no descriptor set.
+     */
+    @Test
+    void packTranslationKeepsEveryUniformInTheProgramsOwnBlock() {
+        String vertex = """
+                #version 120
+                attribute vec2 position;
+                uniform vec3 chunkOffset;
+                varying vec2 uv;
+                void main(void) {
+                    gl_Position = vec4(position + chunkOffset.xy * 0.0, 0.0, 1.0);
+                    uv = position * 0.5 + 0.5;
+                }
+                """;
+        String fragment = """
+                #version 120
+                varying vec2 uv;
+                uniform mat4 modelViewMatrix;
+                uniform mat4 modelViewMatrixInverse;
+                uniform mat4 projectionMatrix;
+                uniform mat4 projectionMatrixInverse;
+                uniform mat4 textureMatrix;
+                uniform vec3 cameraPosition;
+                uniform float customGain;
+                void main() {
+                    vec4 v = textureMatrix * vec4(uv, 0.0, 1.0);
+                    v = modelViewMatrix * v + vec4(cameraPosition * customGain, 0.0);
+                    v = modelViewMatrixInverse * v;
+                    gl_FragColor = projectionMatrix * v + projectionMatrixInverse * vec4(customGain);
+                }
+                """;
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result extracted = ModGlslTranslator.translate(vertex, fragment);
+            assertNull(extracted.failure(), () -> "unexpected failure: " + extracted.failure());
+            assertTrue(extracted.uniformsViaBuffer());
+            assertEquals("chunkOffset", extracted.regionOffsetMember(),
+                    "the general entry still extracts the region member");
+            assertTrue(extracted.sharedPerFrameMembers().contains("modelViewMatrix"),
+                    "the general entry still extracts the per-frame members");
+            assertTrue(extracted.vertex().contains("CeltiumRegionOffsets"));
+            assertTrue(extracted.fragment().contains("CeltiumPerFrame"));
+
+            ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(vertex, fragment);
+            assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
+            assertTrue(pack.uniformsViaBuffer(),
+                    "the pack block still travels as the one uniform buffer the plan declares");
+            assertNull(pack.regionOffsetMember(), "no region extraction on the pack route");
+            assertTrue(pack.sharedPerFrameMembers().isEmpty(), "no per-frame extraction on the pack route");
+            assertTrue(pack.extractedUniforms().isEmpty(), "nothing leaves the pack program's block");
+            assertFalse(pack.vertex().contains("CeltiumRegionOffsets"));
+            assertFalse(pack.vertex().contains("CeltiumPerFrame"));
+            assertFalse(pack.fragment().contains("CeltiumPerFrame"));
+            assertTrue(pack.fragment().contains("modelViewMatrix"),
+                    "the per-frame members stay in the program's own block");
+            assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
+            assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
 }

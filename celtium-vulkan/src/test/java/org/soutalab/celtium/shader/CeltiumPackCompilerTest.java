@@ -339,4 +339,138 @@ class CeltiumPackCompilerTest {
                     "the stage attaches every shadow colour the shadow programs declare");
         }
     }
+
+    /**
+     * The plan-list contract (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F2): the executor
+     * transitions ONLY the targets a pass declares, but resolves descriptor writes
+     * by program name - so the declared lists must cover what the programs actually
+     * declare. A terrain program writing draw buffers 0 and 2 widens the gbuffer
+     * stage's attachment set to both targets (in index order), and a deferred
+     * program sampling colortex2 and shadowtex0 carries both in its input list.
+     * The old hardcoded lists ([colortex0, depthtex0] out, [colortex0, depthtex0]
+     * in) left colortex2 bound in COLOR_ATTACHMENT_OPTIMAL while sampled - the
+     * leg-6 VUID-00344 shape.
+     */
+    @Test
+    void passListsCoverTheTargetsTheProgramsDeclare(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        String terrainFshWide = """
+                #version 120
+                /* DRAWBUFFERS:02 */
+                uniform sampler2D gtexture;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = texture2D(gtexture, texcoord) * tint;
+                    gl_FragData[1] = vec4(0.5);
+                }
+                """;
+        String deferredFsh = """
+                #version 120
+                uniform sampler2D colortex0;
+                uniform sampler2D colortex2;
+                uniform sampler2D shadowtex0;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(colortex0, texcoord)
+                            + texture2D(colortex2, texcoord)
+                            + texture2D(shadowtex0, texcoord);
+                }
+                """;
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), terrainFshWide, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.fsh"), deferredFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        CeltiumPackCompiler compiler = new CeltiumPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.GBufferPass gbuffers = compiled.executionPlan().passes().stream()
+                    .filter(p -> p instanceof OrderedPass.GBufferPass)
+                    .map(p -> (OrderedPass.GBufferPass) p)
+                    .findFirst().orElseThrow();
+            assertEquals(List.of("colortex0", "colortex2", "depthtex0"), gbuffers.outputTargets(),
+                    "the gbuffer scope attaches every draw target the terrain program declares, in index order");
+            OrderedPass.DeferredPass deferred = compiled.executionPlan().passes().stream()
+                    .filter(p -> p instanceof OrderedPass.DeferredPass)
+                    .map(p -> (OrderedPass.DeferredPass) p)
+                    .findFirst().orElseThrow();
+            assertTrue(deferred.inputTargets().contains("colortex2"),
+                    "a target the deferred program samples is transitioned before the pass: "
+                            + deferred.inputTargets());
+            assertTrue(deferred.inputTargets().contains("shadowtex0"),
+                    "a shadow target the deferred program samples is transitioned before the pass: "
+                            + deferred.inputTargets());
+            assertTrue(deferred.inputTargets().contains("colortex0")
+                            && deferred.inputTargets().contains("depthtex0"),
+                    "the hardcoded floor stays: " + deferred.inputTargets());
+        }
+    }
+
+    /**
+     * The shadow-format contract (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F3): a shadow
+     * program's pipeline formats come from the SHADOW colour settings - the table
+     * the shadowcolor render targets are built from - not from the colortex table.
+     * With colortex0 declared R11F_G11F_B10F and shadowcolor0 at its default, the
+     * shadow pipeline must carry R8G8B8A8_UNORM (the attachment's format) while the
+     * main terrain pipeline keeps B10G11R11_UFLOAT_PACK32. Reading the colortex
+     * table for shadow programs was the leg-6 VUID-08910 shape exactly: pipeline
+     * B10G11R11_UFLOAT_PACK32 against an R8G8B8A8_UNORM attachment.
+     */
+    @Test
+    void shadowProgramsTakeTheirFormatsFromTheShadowTable(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        String formattedFsh = """
+                #version 120
+                /*
+                const int colortex0Format = R11F_G11F_B10F;
+                */
+                #include "/common.glsl"
+                uniform sampler2D gtexture;
+                uniform float myDayFactor;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = boostColor(texture2D(gtexture, texcoord) * tint) * myDayFactor;
+                }
+                """;
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), formattedFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), formattedFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        CeltiumPackCompiler compiler = new CeltiumPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            TerrainStageProgram shadow = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.SHADOW_SOLID).orElseThrow();
+            assertEquals(List.of(org.lwjgl.vulkan.VK10.VK_FORMAT_R8G8B8A8_UNORM),
+                    shadow.targetFormats().colorFormats(),
+                    "the shadow pipeline carries the shadowcolor attachment's format");
+            TerrainStageProgram main = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_SOLID).orElseThrow();
+            assertEquals(List.of(org.lwjgl.vulkan.VK10.VK_FORMAT_B10G11R11_UFLOAT_PACK32),
+                    main.targetFormats().colorFormats(),
+                    "the main pipeline still reads the colortex table");
+            assertEquals(org.lwjgl.vulkan.VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                    compiled.executionPlan().targetNamed("shadowcolor0").orElseThrow().format(),
+                    "pipeline and attachment agree on the shadow colour format");
+        }
+    }
 }

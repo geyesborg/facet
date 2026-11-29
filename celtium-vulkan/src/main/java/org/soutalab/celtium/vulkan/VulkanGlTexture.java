@@ -3873,8 +3873,13 @@ public final class VulkanGlTexture {
         int levelWidth = Math.max(1, this.width >> level);
         int levelHeight = Math.max(1, this.height >> level);
         long bytes = (long) levelWidth * levelHeight * BYTES_PER_PIXEL;
+        if (this.deferredCount > 0) submitPatchBatch(); // a deferred animation copy must not land after this read,
+        // and the submission has to precede ensureStaging: its growth path destroys the staging buffer the
+        // pending copies still read and reallocates it, so a flush after it copies the replacement buffer's
+        // unwritten bytes over the deferred rectangles instead of their payloads (L06-02's order, which every
+        // other staging entry already kept; this read entry had it reversed - R-125, where the establishment
+        // readback's level-0 demand outgrew the atlas ring and the pending poison cells landed as zeros)
         ensureStaging(bytes);
-        if (this.deferredCount > 0) submitPatchBatch(); // a deferred animation copy must not land after this write
         VkCommandBuffer commands = context.beginCommands();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
