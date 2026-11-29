@@ -124,11 +124,18 @@ class MatrixEntryWiringTest {
 
     @Test
     void nameRoutedMatrixEntriesStayOnTheNoopRow() {
-        // glLoadIdentity / glPushMatrix / glPopMatrix take no arguments and already
-        // reach GLSMMatrices through the no-op name router; they must not move.
-        assertRow("glLoadIdentity", DirectGlCaptureEntry.SEM_NOOP);
-        assertRow("glPushMatrix", DirectGlCaptureEntry.SEM_NOOP);
-        assertRow("glPopMatrix", DirectGlCaptureEntry.SEM_NOOP);
+        // glLoadIdentity / glPushMatrix / glPopMatrix already reach GLSMMatrices
+        // through the no-op name router; they must not move. (No-op rows carry the
+        // table's fixed dummy signature, so only the semantics is pinned here.)
+        assertSemantics("glLoadIdentity", DirectGlCaptureEntry.SEM_NOOP);
+        assertSemantics("glPushMatrix", DirectGlCaptureEntry.SEM_NOOP);
+        assertSemantics("glPopMatrix", DirectGlCaptureEntry.SEM_NOOP);
+    }
+
+    private void assertSemantics(String name, int semantics) {
+        Integer id = this.ids.get(name);
+        assertNotNull(id, name + " is registered");
+        assertEquals(semantics, DirectGlCaptureEntry.row(id.intValue()).semantics, name + " semantics");
     }
 
     private void assertRow(String name, int semantics, byte... args) {
