@@ -128,24 +128,16 @@ final class DirectGlRuntime {
     final DirectGlFramebufferController framebufferController = new DirectGlFramebufferController(this);
     final DirectGlResourceStore resourceStore = new DirectGlResourceStore(this);
     final DirectGlStateTracker stateTracker = new DirectGlStateTracker(this);
+    final DirectGlDrawAssembler drawAssembler = new DirectGlDrawAssembler(this);
 
     // Object spaces.
-    private int nextVertexArray = 1;
-    final Map<Integer, DirectGlRecords.VertexArray> vertexArrays = new HashMap<>();
 
     // Fixed-function state.
 
     // Bindings. (Texture/sampler/buffer bindings live in DirectGlResourceStore.)
-    int boundVertexArray;
-    final float[][] genericAttribs = new float[16][4];
 
     // Streaming (repack) buffers in sink space.
-    private long streamVertexSinkId;
-    private long streamVertexCapacity;
-    private long streamIndexSinkId;
-    private long streamIndexCapacity;
 
-    private int droppedDraws;
 
     DirectGlRuntime() {
         this.vertexArrays.put(0, new DirectGlRecords.VertexArray());
@@ -191,7 +183,7 @@ final class DirectGlRuntime {
     int logicOpVk(int gl) {
         return this.stateTracker.logicOpVk(gl);
     }
-    private void pushExtendedState() {
+    void pushExtendedState() {
         this.stateTracker.pushExtendedState();
     }
 
@@ -950,7 +942,7 @@ final class DirectGlRuntime {
     long sinkTextureId(int textureId) {
         return this.framebufferController.sinkTextureId(textureId);
     }
-    private boolean boundDrawIsGameMainTarget(int fboId) {
+    boolean boundDrawIsGameMainTarget(int fboId) {
         return this.framebufferController.boundDrawIsGameMainTarget(fboId);
     }
 
@@ -1208,710 +1200,121 @@ final class DirectGlRuntime {
         this.programStore.flushUniforms(rec);
     }
 
-    // -- vertex arrays --------------------------------------------------------------------------------
+    // -- vertex arrays / draw assembly: DirectGlDrawAssembler (split stage 5) ---
 
-    public int genVertexArrays() {
-        int id = this.nextVertexArray++;
-        this.vertexArrays.put(id, new DirectGlRecords.VertexArray());
-        return id;
+    int genVertexArrays() {
+        return this.drawAssembler.genVertexArrays();
     }
-
-    public void deleteVertexArrays(int array) {
-        this.vertexArrays.remove(array);
-        if (this.boundVertexArray == array) {
-            this.boundVertexArray = 0;
-        }
+    void deleteVertexArrays(int array) {
+        this.drawAssembler.deleteVertexArrays(array);
     }
-
-    public boolean isVertexArray(int array) {
-        return this.vertexArrays.containsKey(array);
+    boolean isVertexArray(int array) {
+        return this.drawAssembler.isVertexArray(array);
     }
-
-    public void bindVertexArray(int array) {
-        this.boundVertexArray = array;
-        if (array != 0 && !this.vertexArrays.containsKey(array)) {
-            this.vertexArrays.put(array, new DirectGlRecords.VertexArray());
-        }
-        Integer element = this.resourceStore.boundBuffers.get(GL_ELEMENT_ARRAY_BUFFER);
-        DirectGlRecords.VertexArray vao = currentVertexArray();
-        if (element != null) {
-            vao.elementBuffer = element;
-        }
+    void bindVertexArray(int array) {
+        this.drawAssembler.bindVertexArray(array);
     }
-
     DirectGlRecords.VertexArray currentVertexArray() {
-        return this.vertexArrays.computeIfAbsent(this.boundVertexArray,
-                key -> new DirectGlRecords.VertexArray());
+        return this.drawAssembler.currentVertexArray();
     }
-
-    private DirectGlRecords.Attrib attrib(int index) {
-        return currentVertexArray().attribs.computeIfAbsent(index, key -> new DirectGlRecords.Attrib());
+    void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long pointer) {
+        this.drawAssembler.vertexAttribPointer(index, size, type, normalized, stride, pointer);
     }
-
-    public void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride,
-                                    long pointer) {
-        DirectGlRecords.Attrib attrib = attrib(index);
-        attrib.size = size;
-        attrib.type = type;
-        attrib.normalized = normalized;
-        attrib.stride = stride;
-        attrib.offset = pointer;
-        attrib.integer = false;
-        Integer buffer = this.resourceStore.boundBuffers.get(GL_ARRAY_BUFFER);
-        attrib.buffer = buffer == null ? 0 : buffer;
+    void vertexAttribIPointer(int index, int size, int type, int stride, long pointer) {
+        this.drawAssembler.vertexAttribIPointer(index, size, type, stride, pointer);
     }
-
-    public void vertexAttribIPointer(int index, int size, int type, int stride, long pointer) {
-        vertexAttribPointer(index, size, type, false, stride, pointer);
-        attrib(index).integer = true;
+    void enableVertexAttribArray(int index) {
+        this.drawAssembler.enableVertexAttribArray(index);
     }
-
-    public void enableVertexAttribArray(int index) {
-        attrib(index).enabled = true;
+    void disableVertexAttribArray(int index) {
+        this.drawAssembler.disableVertexAttribArray(index);
     }
-
-    public void disableVertexAttribArray(int index) {
-        attrib(index).enabled = false;
+    void vertexAttribDivisor(int index, int divisor) {
+        this.drawAssembler.vertexAttribDivisor(index, divisor);
     }
-
-    public void vertexAttribDivisor(int index, int divisor) {
-        attrib(index).divisor = divisor;
+    void vertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) {
+        this.drawAssembler.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset);
     }
-
-    public void vertexAttribFormat(int attribindex, int size, int type, boolean normalized,
-                                   int relativeoffset) {
-        DirectGlRecords.Attrib attrib = attrib(attribindex);
-        attrib.size = size;
-        attrib.type = type;
-        attrib.normalized = normalized;
-        attrib.offset = relativeoffset;
-        attrib.integer = false;
+    void vertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) {
+        this.drawAssembler.vertexAttribIFormat(attribindex, size, type, relativeoffset);
     }
-
-    public void vertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) {
-        vertexAttribFormat(attribindex, size, type, false, relativeoffset);
-        attrib(attribindex).integer = true;
+    void vertexAttribBinding(int attribindex, int bindingindex) {
+        this.drawAssembler.vertexAttribBinding(attribindex, bindingindex);
     }
-
-    public void vertexAttribBinding(int attribindex, int bindingindex) {
-        attrib(attribindex).bindingIndex = bindingindex;
+    void bindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
+        this.drawAssembler.bindVertexBuffer(bindingindex, buffer, offset, stride);
     }
-
-    public void bindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
-        DirectGlRecords.Binding binding = currentVertexArray().bindings
-                .computeIfAbsent(bindingindex, key -> new DirectGlRecords.Binding());
-        binding.buffer = buffer;
-        binding.offset = offset;
-        binding.stride = stride;
+    void getVertexAttribi(int index, int pname, IntBuffer params) {
+        this.drawAssembler.getVertexAttribi(index, pname, params);
     }
-
-    public void getVertexAttribi(int index, int pname, IntBuffer params) {
-        DirectGlRecords.Attrib attrib = currentVertexArray().attribs.get(index);
-        int value = 0;
-        if (attrib != null) {
-            value = switch (pname) {
-                case GL_VERTEX_ATTRIB_ARRAY_ENABLED -> attrib.enabled ? 1 : 0;
-                case GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING -> attrib.buffer;
-                case GL_VERTEX_ATTRIB_ARRAY_SIZE -> attrib.size;
-                case GL_VERTEX_ATTRIB_ARRAY_STRIDE -> attrib.stride;
-                case GL_VERTEX_ATTRIB_ARRAY_TYPE -> attrib.type;
-                case GL_VERTEX_ATTRIB_ARRAY_NORMALIZED -> attrib.normalized ? 1 : 0;
-                case GL_VERTEX_ATTRIB_ARRAY_DIVISOR -> attrib.divisor;
-                default -> 0;
-            };
-        }
-        if (params.hasRemaining()) {
-            params.put(params.position(), value);
-        }
+    void vertexAttrib2f(int index, float v0, float v1) {
+        this.drawAssembler.vertexAttrib2f(index, v0, v1);
     }
-
-    public void vertexAttrib2f(int index, float v0, float v1) {
-        this.genericAttribs[index][0] = v0;
-        this.genericAttribs[index][1] = v1;
+    void vertexAttrib3f(int index, float v0, float v1, float v2) {
+        this.drawAssembler.vertexAttrib3f(index, v0, v1, v2);
     }
-
-    public void vertexAttrib3f(int index, float v0, float v1, float v2) {
-        this.genericAttribs[index][0] = v0;
-        this.genericAttribs[index][1] = v1;
-        this.genericAttribs[index][2] = v2;
+    void vertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
+        this.drawAssembler.vertexAttrib4f(index, v0, v1, v2, v3);
     }
-
-    public void vertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
-        this.genericAttribs[index][0] = v0;
-        this.genericAttribs[index][1] = v1;
-        this.genericAttribs[index][2] = v2;
-        this.genericAttribs[index][3] = v3;
+    void primitiveRestartIndex(int index) {
+        this.drawAssembler.primitiveRestartIndex(index);
     }
-
-    public void primitiveRestartIndex(int index) {
+    void drawArrays(int mode, int first, int count) {
+        this.drawAssembler.drawArrays(mode, first, count);
+    }
+    void drawArraysInstanced(int mode, int first, int count, int primcount) {
+        this.drawAssembler.drawArraysInstanced(mode, first, count, primcount);
+    }
+    void drawElements(int mode, int count, int type, long indices) {
+        this.drawAssembler.drawElements(mode, count, type, indices);
+    }
+    void drawElements(int mode, int count, int type, ByteBuffer indices) {
+        this.drawAssembler.drawElements(mode, count, type, indices);
+    }
+    void drawElements(int mode, ByteBuffer indices) {
+        this.drawAssembler.drawElements(mode, indices);
+    }
+    void drawElements(int mode, ShortBuffer indices) {
+        this.drawAssembler.drawElements(mode, indices);
+    }
+    void drawElements(int mode, IntBuffer indices) {
+        this.drawAssembler.drawElements(mode, indices);
+    }
+    void drawElementsInstanced(int mode, int count, int type, long indices, int primcount) {
+        this.drawAssembler.drawElementsInstanced(mode, count, type, indices, primcount);
+    }
+    void drawElementsBaseVertex(int mode, int count, int type, long indices, int baseVertex) {
+        this.drawAssembler.drawElementsBaseVertex(mode, count, type, indices, baseVertex);
+    }
+    void drawRangeElements(int mode, int start, int end, int count, int type, long indices) {
+        this.drawAssembler.drawRangeElements(mode, start, end, count, type, indices);
+    }
+    void drawRangeElementsBaseVertex(int mode, int start, int end, int count, int type, long indices, int baseVertex) {
+        this.drawAssembler.drawRangeElementsBaseVertex(mode, start, end, count, type, indices, baseVertex);
+    }
+    void multiDrawArrays(int mode, IntBuffer firsts, IntBuffer counts) {
+        this.drawAssembler.multiDrawArrays(mode, firsts, counts);
+    }
+    void multiDrawArrays(int mode, int[] firsts, int[] counts) {
+        this.drawAssembler.multiDrawArrays(mode, firsts, counts);
+    }
+    void multiDrawElementsBaseVertex(int mode, long pCount, int type, long pIndices, int drawcount, long pBaseVertex) {
+        this.drawAssembler.multiDrawElementsBaseVertex(mode, pCount, type, pIndices, drawcount, pBaseVertex);
+    }
+    void multiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
+        this.drawAssembler.multiDrawArraysIndirect(mode, indirect, drawcount, stride);
+    }
+    void multiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) {
+        this.drawAssembler.multiDrawElementsIndirect(mode, type, indirect, drawcount, stride);
+    }
+    void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
+        this.drawAssembler.dispatchCompute(numGroupsX, numGroupsY, numGroupsZ);
+    }
+    void dispatchComputeIndirect(long offset) {
+        this.drawAssembler.dispatchComputeIndirect(offset);
     }
 
     public void abandonTextureStaging(org.soutalab.celtium.glcompat.texture.TextureStaging staging) {
     }
 
-    // -- draw assembly -----------------------------------------------------------------------------------
-
-    private static ByteBuffer bufferOf(ShortBuffer buffer) {
-        return DirectGlResourceStore.bufferOf(buffer);
-    }
-
-    private static ByteBuffer bufferOf(IntBuffer buffer) {
-        return DirectGlResourceStore.bufferOf(buffer);
-    }
-
-    private static int typeSize(int glType) {
-        return switch (glType) {
-            case 0x1400, 0x1401 -> 1; // BYTE, UNSIGNED_BYTE
-            case 0x1402, 0x1403 -> 2; // SHORT, UNSIGNED_SHORT
-            case 0x1404, 0x1405, 0x1406 -> 4; // INT, UNSIGNED_INT, FLOAT
-            case 0x140A -> 8; // DOUBLE
-            default -> 4;
-        };
-    }
-
-    private static PrimitiveTopology topologyOf(int mode) {
-        return switch (mode) {
-            case GL_POINTS -> PrimitiveTopology.POINTS;
-            case GL_LINES -> PrimitiveTopology.LINES;
-            case GL_LINE_STRIP, GL_LINE_LOOP -> PrimitiveTopology.LINE_STRIP;
-            case GL_TRIANGLE_STRIP -> PrimitiveTopology.TRIANGLE_STRIP;
-            case GL_TRIANGLE_FAN -> PrimitiveTopology.TRIANGLE_FAN;
-            default -> PrimitiveTopology.TRIANGLES;
-        };
-    }
-
-    /** One enabled per-vertex attribute, resolved against its binding. */
-    private record ResolvedAttrib(int index, int buffer, int size, int type, boolean normalized,
-                                  int stride, long offset) {
-        int byteSize() {
-            return size * typeSize(type);
-        }
-
-        int effectiveStride() {
-            return stride == 0 ? byteSize() : stride;
-        }
-    }
-
-    private java.util.List<ResolvedAttrib> resolvedAttribs() {
-        DirectGlRecords.VertexArray vao = currentVertexArray();
-        java.util.List<ResolvedAttrib> out = new java.util.ArrayList<>();
-        java.util.List<Integer> indices = new java.util.ArrayList<>(vao.attribs.keySet());
-        java.util.Collections.sort(indices);
-        for (int index : indices) {
-            DirectGlRecords.Attrib attrib = vao.attribs.get(index);
-            if (!attrib.enabled || attrib.divisor > 0) {
-                continue; // instanced attributes are a recorded limitation (class doc)
-            }
-            int buffer = attrib.buffer;
-            long offset = attrib.offset;
-            int stride = attrib.stride;
-            if (attrib.bindingIndex >= 0) {
-                DirectGlRecords.Binding binding = vao.bindings.get(attrib.bindingIndex);
-                if (binding != null) {
-                    buffer = binding.buffer;
-                    offset += binding.offset;
-                    if (binding.stride != 0) {
-                        stride = binding.stride;
-                    }
-                }
-            }
-            out.add(new ResolvedAttrib(index, buffer, attrib.size, attrib.type, attrib.normalized,
-                    stride, offset));
-        }
-        return out;
-    }
-
-    public void drawArrays(int mode, int first, int count) {
-        assembleDraw(mode, first, count, false, 0, 0L, null, 1, 0, 0);
-    }
-
-    public void drawArraysInstanced(int mode, int first, int count, int primcount) {
-        assembleDraw(mode, first, count, false, 0, 0L, null, primcount, 0, 0);
-    }
-
-    public void drawElements(int mode, int count, int type, long indices) {
-        assembleDraw(mode, 0, count, true, type, indices, null, 1, 0, 0);
-    }
-
-    public void drawElements(int mode, int count, int type, ByteBuffer indices) {
-        assembleDraw(mode, 0, count, true, type, 0L, indices, 1, 0, 0);
-    }
-
-    public void drawElements(int mode, ByteBuffer indices) {
-        int type = GL_UNSIGNED_INT;
-        int count = indices == null ? 0 : indices.remaining() / 4;
-        assembleDraw(mode, 0, count, true, type, 0L, indices, 1, 0, 0);
-    }
-
-    public void drawElements(int mode, ShortBuffer indices) {
-        ByteBuffer bytes = bufferOf(indices);
-        int count = indices == null ? 0 : indices.remaining();
-        assembleDraw(mode, 0, count, true, GL_UNSIGNED_SHORT, 0L, bytes, 1, 0, 0);
-    }
-
-    public void drawElements(int mode, IntBuffer indices) {
-        ByteBuffer bytes = bufferOf(indices);
-        int count = indices == null ? 0 : indices.remaining();
-        assembleDraw(mode, 0, count, true, GL_UNSIGNED_INT, 0L, bytes, 1, 0, 0);
-    }
-
-    public void drawElementsInstanced(int mode, int count, int type, long indices, int primcount) {
-        assembleDraw(mode, 0, count, true, type, indices, null, primcount, 0, 0);
-    }
-
-    public void drawElementsBaseVertex(int mode, int count, int type, long indices, int baseVertex) {
-        assembleDraw(mode, 0, count, true, type, indices, null, 1, baseVertex, 0);
-    }
-
-    public void drawRangeElements(int mode, int start, int end, int count, int type, long indices) {
-        assembleDraw(mode, 0, count, true, type, indices, null, 1, 0, 0);
-    }
-
-    public void drawRangeElementsBaseVertex(int mode, int start, int end, int count, int type,
-                                            long indices, int baseVertex) {
-        assembleDraw(mode, 0, count, true, type, indices, null, 1, baseVertex, 0);
-    }
-
-    public void multiDrawArrays(int mode, IntBuffer firsts, IntBuffer counts) {
-        if (firsts == null || counts == null) {
-            return;
-        }
-        IntBuffer f = firsts.duplicate();
-        IntBuffer c = counts.duplicate();
-        while (f.hasRemaining() && c.hasRemaining()) {
-            drawArrays(mode, f.get(), c.get());
-        }
-    }
-
-    public void multiDrawArrays(int mode, int[] firsts, int[] counts) {
-        int n = Math.min(firsts.length, counts.length);
-        for (int i = 0; i < n; i++) {
-            drawArrays(mode, firsts[i], counts[i]);
-        }
-    }
-
-    public void multiDrawElementsBaseVertex(int mode, long pCount, int type, long pIndices,
-                                            int drawcount, long pBaseVertex) {
-        // The arrays live at native addresses (LWJGL callers); read them through FFM.
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment counts = MemorySegment.ofAddress(pCount)
-                    .reinterpret((long) drawcount * 4, arena, null);
-            MemorySegment indices = MemorySegment.ofAddress(pIndices)
-                    .reinterpret((long) drawcount * 8, arena, null);
-            MemorySegment bases = MemorySegment.ofAddress(pBaseVertex)
-                    .reinterpret((long) drawcount * 4, arena, null);
-            for (int i = 0; i < drawcount; i++) {
-                int count = counts.get(java.lang.foreign.ValueLayout.JAVA_INT, (long) i * 4);
-                long indexPtr = indices.get(java.lang.foreign.ValueLayout.JAVA_LONG, (long) i * 8);
-                int base = bases.get(java.lang.foreign.ValueLayout.JAVA_INT, (long) i * 4);
-                assembleDraw(mode, 0, count, true, type, indexPtr, null, 1, base, 0);
-            }
-        } catch (RuntimeException failure) {
-            this.droppedDraws++;
-        }
-    }
-
-    public void multiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
-        Integer bufferId = this.resourceStore.boundBuffers.get(0x8F3F); // GL_DRAW_INDIRECT_BUFFER
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.resourceStore.buffers.get(bufferId);
-        if (buffer == null || buffer.shadow == null) {
-            this.droppedDraws++;
-            return;
-        }
-        int step = stride == 0 ? 16 : stride;
-        for (int i = 0; i < drawcount; i++) {
-            long at = indirect + (long) i * step;
-            if (at + 16 > buffer.shadow.capacity()) {
-                break;
-            }
-            int count = buffer.shadow.getInt((int) at);
-            int instances = buffer.shadow.getInt((int) at + 4);
-            int first = buffer.shadow.getInt((int) at + 8);
-            int firstInstance = buffer.shadow.getInt((int) at + 12);
-            assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance);
-        }
-    }
-
-    public void multiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) {
-        Integer bufferId = this.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.resourceStore.buffers.get(bufferId);
-        if (buffer == null || buffer.shadow == null) {
-            this.droppedDraws++;
-            return;
-        }
-        int step = stride == 0 ? 20 : stride;
-        for (int i = 0; i < drawcount; i++) {
-            long at = indirect + (long) i * step;
-            if (at + 20 > buffer.shadow.capacity()) {
-                break;
-            }
-            int count = buffer.shadow.getInt((int) at);
-            int instances = buffer.shadow.getInt((int) at + 4);
-            int firstIndex = buffer.shadow.getInt((int) at + 8);
-            int baseVertex = buffer.shadow.getInt((int) at + 12);
-            int firstInstance = buffer.shadow.getInt((int) at + 16);
-            assembleDraw(mode, 0, count, true, type,
-                    (long) firstIndex * typeSize(type), null, instances, baseVertex, firstInstance);
-        }
-    }
-
-    public void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
-        DirectGlRecords.Program program = this.programStore.programs.get(this.programStore.currentProgram);
-        if (program == null || !program.linked || program.sinkHandle == 0L || this.sink == null) {
-            return;
-        }
-        flushUniforms(program);
-        this.sink.dispatchCompute(new ComputeProgramHandle(program.sinkHandle),
-                numGroupsX, numGroupsY, numGroupsZ);
-    }
-
-    public void dispatchComputeIndirect(long offset) {
-        Integer bufferId = this.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.resourceStore.buffers.get(bufferId);
-        if (buffer == null || buffer.shadow == null || offset + 12 > buffer.shadow.capacity()) {
-            return;
-        }
-        dispatchCompute(buffer.shadow.getInt((int) offset), buffer.shadow.getInt((int) offset + 4),
-                buffer.shadow.getInt((int) offset + 8));
-    }
-
-    /**
-     * The one draw path every draw variant funnels into: resolve the program, the canonical
-     * vertex span (direct or re-packed), the index span, the render target, and submit.
-     */
-    private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
-                              long indexOffset, ByteBuffer clientIndices, int instanceCount,
-                              int baseVertex, int firstInstance) {
-        DirectGlRecords.Program program = this.programStore.programs.get(this.programStore.currentProgram);
-        if (program == null || !program.linked || program.failed || program.sinkHandle == 0L
-                || this.sink == null || count <= 0) {
-            this.droppedDraws++;
-            return;
-        }
-        java.util.List<ResolvedAttrib> attribs = resolvedAttribs();
-        if (attribs.isEmpty()) {
-            this.droppedDraws++;
-            return;
-        }
-        for (ResolvedAttrib attrib : attribs) {
-            DirectGlRecords.Buffer buffer = this.resourceStore.buffers.get(attrib.buffer());
-            if (attrib.buffer() == 0 || buffer == null || buffer.shadow == null || !buffer.sinkCreated) {
-                this.droppedDraws++;
-                return;
-            }
-        }
-        flushUniforms(program);
-        pushExtendedState();
-
-        int canonicalStride = 0;
-        for (ResolvedAttrib attrib : attribs) {
-            canonicalStride += attrib.byteSize();
-        }
-
-        // The vertex range the draw touches.
-        int rangeStart;
-        int rangeCount;
-        int[] indexValues = null;
-        if (indexed) {
-            indexValues = readIndices(indexType, indexOffset, clientIndices, count);
-            if (indexValues == null) {
-                this.droppedDraws++;
-                return;
-            }
-            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-            for (int value : indexValues) {
-                min = Math.min(min, value);
-                max = Math.max(max, value);
-            }
-            rangeStart = min == Integer.MAX_VALUE ? 0 : min;
-            rangeCount = max == Integer.MIN_VALUE ? 0 : max - min + 1;
-        } else {
-            rangeStart = first;
-            rangeCount = count;
-        }
-        if (rangeCount <= 0) {
-            this.droppedDraws++;
-            return;
-        }
-
-        boolean canonical = isCanonical(attribs, canonicalStride);
-        VertexBindingSpan span;
-        int drawFirstVertex;
-        int drawVertexOffset;
-        if (canonical) {
-            ResolvedAttrib firstAttrib = attribs.get(0);
-            DirectGlRecords.Buffer buffer = this.resourceStore.buffers.get(firstAttrib.buffer());
-            long base = firstAttrib.offset();
-            int capacity = (int) ((buffer.shadow.capacity() - base) / canonicalStride);
-            span = new VertexBindingSpan(buffer.sinkId, base, canonicalStride, Math.max(0, capacity));
-            drawFirstVertex = indexed ? 0 : first;
-            drawVertexOffset = baseVertex;
-        } else {
-            span = repack(attribs, canonicalStride, rangeStart, rangeCount);
-            if (span == null) {
-                this.droppedDraws++;
-                return;
-            }
-            drawFirstVertex = 0;
-            drawVertexOffset = baseVertex - rangeStart;
-        }
-
-        IndexSpan indexSpan = null;
-        DrawCommand command;
-        if (indexed) {
-            if (mode == GL_QUADS) {
-                indexSpan = quadIndices(indexValues, canonical ? 0 : rangeStart);
-                if (indexSpan == null) {
-                    this.droppedDraws++;
-                    return;
-                }
-                command = DrawCommand.drawIndexedInstanced(indexSpan.indexCount(), 0, 0,
-                        instanceCount, firstInstance);
-                submit(program, PrimitiveTopology.TRIANGLES, span, indexSpan, command);
-                return;
-            }
-            if (!canonical || clientIndices != null) {
-                // On the repack path the indices are rebased (range start folded in); on the
-                // canonical path client indices upload as they are. Either way they ride the
-                // streaming index buffer.
-                indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
-            } else {
-                DirectGlRecords.Buffer element = this.resourceStore.buffers.get(currentVertexArray().elementBuffer);
-                if (element == null || !element.sinkCreated) {
-                    this.droppedDraws++;
-                    return;
-                }
-                indexSpan = new IndexSpan(element.sinkId, indexOffset, count,
-                        indexType == GL_UNSIGNED_INT ? IndexSpan.IndexType.UINT32
-                                : IndexSpan.IndexType.UINT16);
-            }
-            if (indexSpan == null) {
-                this.droppedDraws++;
-                return;
-            }
-            command = DrawCommand.drawIndexedInstanced(count, 0, drawVertexOffset,
-                    instanceCount, firstInstance);
-        } else if (mode == GL_QUADS) {
-            int[] sequential = new int[count];
-            for (int i = 0; i < count; i++) {
-                sequential[i] = rangeStart + i;
-            }
-            indexSpan = quadIndices(sequential, canonical ? 0 : rangeStart);
-            if (indexSpan == null) {
-                this.droppedDraws++;
-                return;
-            }
-            command = DrawCommand.drawIndexedInstanced(indexSpan.indexCount(), 0, 0,
-                    instanceCount, firstInstance);
-            submit(program, PrimitiveTopology.TRIANGLES, span, indexSpan, command);
-            return;
-        } else {
-            command = DrawCommand.drawInstanced(count, drawFirstVertex, instanceCount, firstInstance);
-        }
-        submit(program, topologyOf(mode), span, indexSpan, command);
-    }
-
-    private void submit(DirectGlRecords.Program program, PrimitiveTopology topology,
-                        VertexBindingSpan span, IndexSpan indexSpan, DrawCommand command) {
-        int fboId = boundFramebufferId(GL_DRAW_FRAMEBUFFER);
-        int renderTargetId = 0;
-        if (fboId != 0) {
-            DirectGlRecords.Framebuffer fbo = this.framebufferController.framebuffers.get(fboId);
-            if (fbo != null) {
-                for (int unit : program.samplerUnits) {
-                    Integer texture = this.resourceStore.boundTextures.get(textureKey(unit, GL_TEXTURE_2D));
-                    if (texture != null && texture != 0 && fbo.textureAttachments.containsValue(texture)) {
-                        this.droppedDraws++;
-                        DirectGlRefusalCensus.note(FEEDBACK, "draw samples its framebuffer attachment");
-                        return;
-                    }
-                }
-            }
-            if (boundDrawIsGameMainTarget(fboId)) {
-                // The bound framebuffer is the game's main render target: submit against the
-                // sink's main target (id 0) instead of realizing it as a side target. Game-created
-                // framebuffers have no record at this seat (their names come from the capture
-                // window and their attachments are never forwarded here), so realization refused
-                // every world-phase draw under the main binding; and realizing the main target as
-                // a side target would land the draw in a copy of the game's colour texture, not in
-                // the presented frame. The classification is the backend's own, reused as-is.
-                DirectGlRefusalCensus.noteMainTargetRemap();
-            } else {
-                long sinkFbo = ensureSinkFramebuffer(fboId);
-                if (sinkFbo == 0L) {
-                    this.droppedDraws++;
-                    DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE, "draw framebuffer could not be realized");
-                    return;
-                }
-                renderTargetId = (int) sinkFbo;
-            }
-        }
-        if (program.samplerUnits.length > 0) {
-            long[] samplerTextures = new long[program.samplerUnits.length];
-            for (int i = 0; i < samplerTextures.length; i++) {
-                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
-                Integer name = this.resourceStore.boundTextures.get(textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
-                if (name != null) {
-                    long texture = sinkTextureId(name);
-                    samplerTextures[i] = texture == 0 ? name : texture;
-                }
-            }
-            this.sink.shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
-        }
-        DirectGlDrawState state = new DirectGlDrawState(stateKey(), program.sinkHandle, topology,
-                renderTargetId);
-        this.sink.submitDraw(state, span, indexSpan, command);
-    }
-
-    private boolean isCanonical(java.util.List<ResolvedAttrib> attribs, int canonicalStride) {
-        int buffer = attribs.get(0).buffer();
-        long cumulative = 0L;
-        long base = attribs.get(0).offset();
-        for (ResolvedAttrib attrib : attribs) {
-            if (attrib.buffer() != buffer) {
-                return false;
-            }
-            if (attrib.offset() - base != cumulative) {
-                return false;
-            }
-            if (attribs.size() > 1 && attrib.effectiveStride() != canonicalStride) {
-                return false;
-            }
-            cumulative += attrib.byteSize();
-        }
-        return true;
-    }
-
-    /** Re-packs the touched vertex range into the streaming buffer in canonical order. */
-    private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs, int canonicalStride,
-                                     int rangeStart, int rangeCount) {
-        long needed = (long) canonicalStride * rangeCount;
-        ByteBuffer stream = streamVertexShadow(needed);
-        if (stream == null) {
-            return null;
-        }
-        for (int v = 0; v < rangeCount; v++) {
-            int srcVertex = rangeStart + v;
-            int dstBase = v * canonicalStride;
-            int cursor = dstBase;
-            for (ResolvedAttrib attrib : attribs) {
-                DirectGlRecords.Buffer buffer = this.resourceStore.buffers.get(attrib.buffer());
-                ByteBuffer shadow = buffer.shadow.duplicate();
-                long src = attrib.offset() + (long) srcVertex * attrib.effectiveStride();
-                if (src + attrib.byteSize() > shadow.capacity()) {
-                    return null;
-                }
-                for (int i = 0; i < attrib.byteSize(); i++) {
-                    stream.put(cursor + i, shadow.get((int) src + i));
-                }
-                cursor += attrib.byteSize();
-            }
-        }
-        stream.position(0);
-        this.sink.bufferOps().writeBuffer(this.streamVertexSinkId, 0L, MemorySegment.ofBuffer(stream));
-        return new VertexBindingSpan(this.streamVertexSinkId, 0L, canonicalStride, rangeCount);
-    }
-
-    private ByteBuffer streamVertexShadow(long needed) {
-        if (this.streamVertexCapacity < needed) {
-            long capacity = Math.max(needed, 1L << 16);
-            if (this.streamVertexSinkId != 0L) {
-                this.sink.bufferOps().destroyBuffer(this.streamVertexSinkId);
-            }
-            this.streamVertexSinkId = this.sink.bufferOps().createBuffer(capacity, 0);
-            this.streamVertexCapacity = capacity;
-        }
-        return ByteBuffer.allocateDirect((int) needed).order(ByteOrder.nativeOrder());
-    }
-
-    /** Writes rebased indices into the streaming index buffer and returns their span. */
-    private IndexSpan streamIndices(int[] values, int subtract, int glType) {
-        boolean wide = glType == GL_UNSIGNED_INT;
-        long bytes = (long) values.length * (wide ? 4 : 2);
-        if (this.streamIndexCapacity < bytes) {
-            long capacity = Math.max(bytes, 1L << 15);
-            if (this.streamIndexSinkId != 0L) {
-                this.sink.bufferOps().destroyBuffer(this.streamIndexSinkId);
-            }
-            this.streamIndexSinkId = this.sink.bufferOps().createBuffer(capacity, 0);
-            this.streamIndexCapacity = capacity;
-        }
-        ByteBuffer shadow = ByteBuffer.allocateDirect((int) bytes).order(ByteOrder.nativeOrder());
-        for (int value : values) {
-            if (wide) {
-                shadow.putInt(value - subtract);
-            } else {
-                shadow.putShort((short) (value - subtract));
-            }
-        }
-        shadow.flip();
-        this.sink.bufferOps().writeBuffer(this.streamIndexSinkId, 0L, MemorySegment.ofBuffer(shadow));
-        return new IndexSpan(this.streamIndexSinkId, 0L, values.length,
-                wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
-    }
-
-    /** Expands quad indices (four per quad) into triangle indices (six per quad). */
-    private IndexSpan quadIndices(int[] quadVertices, int subtract) {
-        int quads = quadVertices.length / 4;
-        if (quads == 0) {
-            return null;
-        }
-        int[] triangles = new int[quads * 6];
-        for (int q = 0; q < quads; q++) {
-            int a = quadVertices[q * 4], b = quadVertices[q * 4 + 1];
-            int c = quadVertices[q * 4 + 2], d = quadVertices[q * 4 + 3];
-            triangles[q * 6] = a;
-            triangles[q * 6 + 1] = b;
-            triangles[q * 6 + 2] = c;
-            triangles[q * 6 + 3] = a;
-            triangles[q * 6 + 4] = c;
-            triangles[q * 6 + 5] = d;
-        }
-        return streamIndices(triangles, subtract, GL_UNSIGNED_INT);
-    }
-
-    private int[] readIndices(int type, long offset, ByteBuffer clientIndices, int count) {
-        int[] out = new int[count];
-        if (clientIndices != null) {
-            ByteBuffer view = clientIndices.duplicate();
-            for (int i = 0; i < count; i++) {
-                if (type == GL_UNSIGNED_INT) {
-                    if (view.remaining() < 4) {
-                        return null;
-                    }
-                    out[i] = view.getInt();
-                } else if (type == GL_UNSIGNED_SHORT) {
-                    if (view.remaining() < 2) {
-                        return null;
-                    }
-                    out[i] = view.getShort() & 0xFFFF;
-                } else {
-                    if (!view.hasRemaining()) {
-                        return null;
-                    }
-                    out[i] = view.get() & 0xFF;
-                }
-            }
-            return out;
-        }
-        DirectGlRecords.Buffer element = this.resourceStore.buffers.get(currentVertexArray().elementBuffer);
-        if (element == null || element.shadow == null) {
-            return null;
-        }
-        ByteBuffer shadow = element.shadow.duplicate();
-        for (int i = 0; i < count; i++) {
-            long at = offset + (long) i * typeSize(type);
-            if (at + typeSize(type) > shadow.capacity()) {
-                return null;
-            }
-            if (type == GL_UNSIGNED_INT) {
-                out[i] = shadow.getInt((int) at);
-            } else if (type == GL_UNSIGNED_SHORT) {
-                out[i] = shadow.getShort((int) at) & 0xFFFF;
-            } else {
-                out[i] = shadow.get((int) at) & 0xFF;
-            }
-        }
-        return out;
-    }
 }
