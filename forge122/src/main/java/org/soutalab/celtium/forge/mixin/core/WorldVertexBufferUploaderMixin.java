@@ -995,7 +995,7 @@ public abstract class WorldVertexBufferUploaderMixin {
                 String celtium$name = celtium$frame.getClassName();
                 // The injected handler lives inside Minecraft's own class, so a package test is not enough: its name carries
                 // the mixin's marker and has to be skipped explicitly (everything reported the handler before this).
-                if (celtium$name.startsWith("org.taumc.celeritas") || celtium$name.startsWith("org.soutalab.celtium")
+                if (celtium$name.startsWith("org.soutalab.celtium")
                         || celtium$name.startsWith("org.spongepowered") || celtium$name.contains("$celeritas$")
                         || celtium$name.contains("$celtium$")
                         // The mixin's marker is in the METHOD name, not the class: the injected handler lives inside

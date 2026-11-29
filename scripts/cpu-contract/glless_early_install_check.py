@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PLUGIN = ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeleritasVintageMixinPlugin.java'
+PLUGIN = ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java'
 
 
 def main():

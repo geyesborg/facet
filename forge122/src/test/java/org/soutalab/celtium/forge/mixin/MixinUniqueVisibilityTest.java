@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * question Mixin asks. The defect was only caught by a fixture leg, after the jar was built.
  *
  * <p>This test asks Mixin's question of the same bytes Mixin reads. It walks the mixin package
- * exactly the way {@link CeleritasVintageMixinPlugin#getMixins()} discovers mixins at launch -
+ * exactly the way {@link CeltiumMixinPlugin#getMixins()} discovers mixins at launch -
  * every class under {@code org.soutalab.celtium.forge.mixin} carrying {@code @Mixin} - and requires
  * every {@code @Unique} field and method to carry {@code ACC_PRIVATE}. The class files are parsed
  * directly, with no ASM: the test runtime classpath also carries launchwrapper's ASM 5.2

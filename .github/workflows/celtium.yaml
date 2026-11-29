@@ -175,6 +175,17 @@ jobs:
           python3 scripts/cpu-contract/swapchain_create_args_check.py
       - name: Verify packaged mod contents
         run: python3 scripts/verify_forge_jar.py build-1122/build/libs/*/*.jar
+      # The v0.4.0 zero-code gate (S6-9): all five checks, including the shipped jar's bytecode
+      # scan, must pass on the jar this job just built and verified. The loop guards against a
+      # build-layout change silently matching no jar at all.
+      - name: Verify Celeritas zero-code state
+        run: |
+          found=0
+          for jar in build-1122/build/libs/*/*.jar; do
+            found=1
+            python3 scripts/check_celeritas_zero.py --jar "$jar"
+          done
+          test "$found" = 1
       # The artifact's name, its mcmod.info version, the build's default and the plan's header table are four places the
       # same version is written; nothing compared them, and a leg was once run against a jar left over from the previous
       # naming family because a recipe still pointed at the old path (docs/plan.md row 47). This reads all four and

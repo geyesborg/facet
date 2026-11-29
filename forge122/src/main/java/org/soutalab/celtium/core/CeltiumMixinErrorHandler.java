@@ -5,7 +5,7 @@ import org.soutalab.celtium.patch.PatchLedger;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
 import org.spongepowered.asm.mixin.extensibility.IMixinErrorHandler;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
-import org.soutalab.celtium.forge.mixin.CeleritasVintageMixinPlugin;
+import org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin;
 
 /**
  * Records a failed celtium mixin into the patch ledger (item 356-C), so the next launch skips the failing
@@ -55,7 +55,7 @@ public class CeltiumMixinErrorHandler implements IMixinErrorHandler {
                 PatchErrorRecorder.Result result =
                         PatchErrorRecorder.record(celtium$patchLedger(), phase, mixinClassName, error);
                 if (!result.line().isEmpty()) {
-                    CeleritasVintageMixinPlugin.LOGGER.error(result.line());
+                    CeltiumMixinPlugin.LOGGER.error(result.line());
                 }
             }
         } catch (Throwable ignored) {
