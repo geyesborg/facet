@@ -54,6 +54,28 @@ import java.util.Set;
  * The per-built-in target is the largest proven need across the bundle's
  * stages, so stages that declare the built-in keep one size.
  *
+ * <p>One declaration shape the shrink cannot help is a built-in that is
+ * declared but never accessed at all: its floor is 1, not 0, because an array
+ * type has no zero length. That shape is not hypothetical - glslang emits a
+ * placeholder {@code CullDistance[1]} member into every gl_PerVertex block
+ * whether or not the shader names it (measured over the pack-confirm5
+ * spirv-cache: every vertex module carries it, no module accesses it), so a
+ * shadow program that writes all 8 clip planes reads as 8 + 1 = 9 against a
+ * combined limit of 8 even though the cull declaration is pure overhead. For
+ * that shape - and only that shape - the declaration may be removed outright:
+ * the proof must hold with a needed size of exactly 0, every declaration site
+ * must be the struct-member form, and the members the removal takes out of
+ * any one struct must form that struct's tail, so no surviving member's index
+ * moves and no access chain, composite extract or decoration of a surviving
+ * member changes meaning. The removal drops the member from its
+ * {@code OpTypeStruct} together with its {@code OpMemberDecorate} /
+ * {@code OpMemberName}; the capability stays (a declared-but-unused
+ * capability is valid, and the feature gate reads it separately from the
+ * sizes). The standalone variable form is never removed - it keeps the
+ * shrink floor of 1 - and a built-in declared in the member form in one
+ * stage but the variable form in another stays in every stage: elimination,
+ * like the trim target, is a bundle-wide decision or it does not happen.
+ *
  * <p>Pure functions of the word arrays; no device access - the limits arrive
  * as parameters, exactly as they do at the gate.
  */
@@ -65,6 +87,7 @@ public final class SpirvClipCullTrim {
     // Opcodes (SPIR-V specification numbering; the reflection reader in
     // org.soutalab.celtium.vulkan.pack.SpirvReflection pins the shared subset).
     private static final int OP_UNDEF = 1;
+    private static final int OP_MEMBER_NAME = 6;
     private static final int OP_LINE = 8;
     private static final int OP_TYPE_INT = 21;
     private static final int OP_TYPE_VECTOR = 23;
@@ -73,7 +96,9 @@ public final class SpirvClipCullTrim {
     private static final int OP_TYPE_STRUCT = 30;
     private static final int OP_TYPE_POINTER = 32;
     private static final int OP_CONSTANT = 43;
+    private static final int OP_CONSTANT_COMPOSITE = 44;
     private static final int OP_SPEC_CONSTANT = 50;
+    private static final int OP_SPEC_CONSTANT_COMPOSITE = 51;
     private static final int OP_FUNCTION = 54;
     private static final int OP_FUNCTION_PARAMETER = 55;
     private static final int OP_FUNCTION_END = 56;
@@ -108,12 +133,15 @@ public final class SpirvClipCullTrim {
      * (the largest declaration per built-in, the same doctrine the gate's
      * reflection applies), the proven needed sizes (the largest constant
      * element index used, plus one; 0 when the built-in is declared but never
-     * accessed), and whether the proof held. A needed size is meaningful only
-     * when the matching {@code provable} flag is set.
+     * accessed), whether the proof held, and whether the declaration may be
+     * removed outright (the proof held with a needed size of 0 and every
+     * site is a removable struct-member tail). A needed size is meaningful
+     * only when the matching {@code provable} flag is set.
      */
     public record ModuleShape(int clipDeclared, int cullDeclared,
                               int clipNeeded, int cullNeeded,
-                              boolean clipProvable, boolean cullProvable) {
+                              boolean clipProvable, boolean cullProvable,
+                              boolean clipEliminable, boolean cullEliminable) {
     }
 
     /** {@return the module's clip/cull shape} - declared sizes and the proof outcome. */
@@ -122,7 +150,8 @@ public final class SpirvClipCullTrim {
         return new ModuleShape(
                 analysis.clip.declared, analysis.cull.declared,
                 analysis.clip.needed, analysis.cull.needed,
-                analysis.clip.provable, analysis.cull.provable);
+                analysis.clip.provable, analysis.cull.provable,
+                analysis.clip.eliminable, analysis.cull.eliminable);
     }
 
     /**
@@ -140,8 +169,8 @@ public final class SpirvClipCullTrim {
         ModuleAnalysis analysis = analyzeModule(words);
         int clipTarget = target(analysis.clip);
         int cullTarget = target(analysis.cull);
-        int postClip = postDeclared(analysis.clip, clipTarget);
-        int postCull = postDeclared(analysis.cull, cullTarget);
+        int postClip = analysis.clip.eliminable ? 0 : postDeclared(analysis.clip, clipTarget);
+        int postCull = analysis.cull.eliminable ? 0 : postDeclared(analysis.cull, cullTarget);
         if (!fits(postClip, postCull,
                 maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances)) {
             return words;
@@ -149,7 +178,18 @@ public final class SpirvClipCullTrim {
         if (postClip == analysis.clip.declared && postCull == analysis.cull.declared) {
             return words;
         }
-        return rewrite(words, analysis, clipTarget, cullTarget);
+        int[] out = words;
+        if (analysis.clip.eliminable || analysis.cull.eliminable) {
+            out = eliminate(out, analysis, true, true);
+        }
+        if (clipTarget >= 0 || cullTarget >= 0) {
+            // After an elimination the surviving built-in's sites are
+            // unchanged, but the rewrite reads instruction positions from
+            // the analysis, so it is re-run over the new words.
+            ModuleAnalysis fresh = out == words ? analysis : analyzeModule(out);
+            out = rewrite(out, fresh, target(fresh.clip), target(fresh.cull));
+        }
+        return out;
     }
 
     /**
@@ -177,8 +217,10 @@ public final class SpirvClipCullTrim {
                 analyses[s] = analyzeModule(stages[s]);
             }
         }
-        int clipTarget = bundleTarget(analyses, true);
-        int cullTarget = bundleTarget(analyses, false);
+        boolean clipEliminable = bundleEliminable(analyses, true);
+        boolean cullEliminable = bundleEliminable(analyses, false);
+        int clipTarget = clipEliminable ? -1 : bundleTarget(analyses, true);
+        int cullTarget = cullEliminable ? -1 : bundleTarget(analyses, false);
         int postClip = 0;
         int postCull = 0;
         int declaredClip = 0;
@@ -188,8 +230,10 @@ public final class SpirvClipCullTrim {
             if (analyses[s] == null) {
                 continue;
             }
-            postClip = Math.max(postClip, postDeclared(analyses[s].clip, clipTarget));
-            postCull = Math.max(postCull, postDeclared(analyses[s].cull, cullTarget));
+            postClip = Math.max(postClip,
+                    clipEliminable ? 0 : postDeclared(analyses[s].clip, clipTarget));
+            postCull = Math.max(postCull,
+                    cullEliminable ? 0 : postDeclared(analyses[s].cull, cullTarget));
             declaredClip = Math.max(declaredClip, analyses[s].clip.declared);
             declaredCull = Math.max(declaredCull, analyses[s].cull.declared);
         }
@@ -206,7 +250,15 @@ public final class SpirvClipCullTrim {
             if (stages[s] == null) {
                 continue;
             }
-            trimmed[s] = rewrite(stages[s], analyses[s], clipTarget, cullTarget);
+            int[] stageWords = stages[s];
+            ModuleAnalysis stageAnalysis = analyses[s];
+            if ((clipEliminable && stageAnalysis.clip.eliminable)
+                    || (cullEliminable && stageAnalysis.cull.eliminable)) {
+                stageWords = eliminate(stageWords, stageAnalysis,
+                        clipEliminable, cullEliminable);
+                stageAnalysis = analyzeModule(stageWords);
+            }
+            trimmed[s] = rewrite(stageWords, stageAnalysis, clipTarget, cullTarget);
             changed |= trimmed[s] != stages[s];
         }
         if (!changed) {
@@ -255,6 +307,32 @@ public final class SpirvClipCullTrim {
         return target;
     }
 
+    /**
+     * Whether one built-in may be eliminated bundle-wide: at least one stage
+     * declares it, and every stage that declares it may remove its own
+     * declaration. A stage that declares it in a form elimination cannot
+     * take (the standalone variable form, a non-tail member, any access at
+     * all) keeps the built-in declared in every stage, exactly as a proof
+     * failure keeps the bundle target untrimmed.
+     */
+    private static boolean bundleEliminable(ModuleAnalysis[] analyses, boolean clip) {
+        boolean declared = false;
+        for (ModuleAnalysis analysis : analyses) {
+            if (analysis == null) {
+                continue;
+            }
+            BuiltInAnalysis builtIn = clip ? analysis.clip : analysis.cull;
+            if (builtIn.declared == 0) {
+                continue;
+            }
+            declared = true;
+            if (!builtIn.eliminable) {
+                return false;
+            }
+        }
+        return declared;
+    }
+
     /** The declared size one built-in reads as after applying {@code target} (-1 = no trim). */
     private static int postDeclared(BuiltInAnalysis builtIn, int target) {
         int post = builtIn.fixedDeclared;
@@ -275,6 +353,18 @@ public final class SpirvClipCullTrim {
         final Map<Integer, Integer> siteLengths = new LinkedHashMap<>();
         int needed;
         boolean provable = true;
+        /** Struct type id -> member index, for the sites in the struct-member form. */
+        final Map<Integer, Integer> memberSites = new LinkedHashMap<>();
+        /** A standalone variable-form declaration site exists. */
+        boolean standaloneSite;
+        /** One struct carries this built-in at two different member indices. */
+        boolean memberSiteConflict;
+        /** A composite extract / insert selected this built-in's member as a whole value. */
+        boolean memberValueTaken;
+        /** Settled after the proof: the declaration may be removed outright. */
+        boolean eliminable;
+        /** Struct type id -> member index to remove; filled only when eliminable. */
+        final Map<Integer, Integer> removalMembers = new LinkedHashMap<>();
     }
 
     private static final class ModuleAnalysis {
@@ -391,7 +481,8 @@ public final class SpirvClipCullTrim {
             if (variableBuiltIn != null
                     && (variableBuiltIn == BUILT_IN_CLIP_DISTANCE
                             || variableBuiltIn == BUILT_IN_CULL_DISTANCE)) {
-                addSite(analysis, siteOwner, variableBuiltIn, pointee, intWidths, vectorWidths);
+                addSite(analysis, siteOwner, variableBuiltIn, pointee, intWidths, vectorWidths,
+                        -1, -1);
             }
         }
         for (int structId : reachedStructs) {
@@ -402,20 +493,45 @@ public final class SpirvClipCullTrim {
                 if (memberIndex < 0 || memberIndex >= members.length) {
                     continue;
                 }
+                // Only the two distance built-ins are sites. A gl_PerVertex
+                // block also decorates Position and PointSize, and addSite's
+                // clip/else split would otherwise fold them into the cull
+                // analysis - inflating its declared size with the position
+                // vector's width and registering member sites that are not
+                // cull's. (The variable-form loop above filters the same
+                // way; the hand-built fixtures never decorated Position, so
+                // the fold stayed latent until real modules were analysed.)
+                if (member.getValue() != BUILT_IN_CLIP_DISTANCE
+                        && member.getValue() != BUILT_IN_CULL_DISTANCE) {
+                    continue;
+                }
                 addSite(analysis, siteOwner, member.getValue(), members[memberIndex],
-                        intWidths, vectorWidths);
+                        intWidths, vectorWidths, structId, memberIndex);
             }
         }
 
         proveAccesses(words, analysis, resultTypes, pointerPointee, arrayElement,
                 structMembers, memberBuiltIns, siteOwner, intWidths);
+        settleEligibility(words, analysis, structMembers, memberBuiltIns);
         return analysis;
     }
 
     private static void addSite(ModuleAnalysis analysis, Map<Integer, Integer> siteOwner,
             int builtIn, int declaredTypeId,
-            Map<Integer, Integer> intWidths, Map<Integer, Integer> vectorWidths) {
+            Map<Integer, Integer> intWidths, Map<Integer, Integer> vectorWidths,
+            int structId, int memberIndex) {
         BuiltInAnalysis target = builtIn == BUILT_IN_CLIP_DISTANCE ? analysis.clip : analysis.cull;
+        // The declaration's form, recorded before any early return below:
+        // elimination reads it even for a site whose length cannot resolve
+        // (such a site fails the proof, which vetoes elimination anyway).
+        if (structId >= 0) {
+            Integer previous = target.memberSites.putIfAbsent(structId, memberIndex);
+            if (previous != null && previous != memberIndex) {
+                target.memberSiteConflict = true;
+            }
+        } else {
+            target.standaloneSite = true;
+        }
         int[] array = analysis.arrayTypes.get(declaredTypeId);
         if (array != null) {
             Integer length = constantValue(analysis, array[1], intWidths);
@@ -640,6 +756,18 @@ public final class SpirvClipCullTrim {
                         recordElementIndex(analysis, builtIn, words[i + 5]);
                     }
                 }
+                if (scan.structValues().contains(composite) && wordCount == 5) {
+                    // The member taken out as a whole value: no element index
+                    // is recorded (the value's own uses are classified by its
+                    // type and scanned in turn, so the shrink proof is not
+                    // affected), but the member itself is spoken for - the
+                    // extract's literal index would dangle if the member were
+                    // removed, so elimination is vetoed for that built-in.
+                    Integer builtIn = memberBuiltIn(scan, composite, words[i + 4]);
+                    if (builtIn != null) {
+                        builtIn(analysis, builtIn).memberValueTaken = true;
+                    }
+                }
             }
             case OP_COMPOSITE_INSERT -> {
                 int composite = words[i + 4];
@@ -652,6 +780,14 @@ public final class SpirvClipCullTrim {
                     Integer builtIn = memberBuiltIn(scan, composite, words[i + 5]);
                     if (builtIn != null) {
                         recordElementIndex(analysis, builtIn, words[i + 6]);
+                    }
+                }
+                if (scan.structValues().contains(composite) && wordCount == 6) {
+                    // The member replaced as a whole value: the insert-side
+                    // counterpart of the whole-member extract above.
+                    Integer builtIn = memberBuiltIn(scan, composite, words[i + 5]);
+                    if (builtIn != null) {
+                        builtIn(analysis, builtIn).memberValueTaken = true;
                     }
                 }
             }
@@ -747,6 +883,85 @@ public final class SpirvClipCullTrim {
         }
     }
 
+    /**
+     * Settles, per built-in, whether its declaration may be removed outright.
+     * The candidate shape is narrow: the access proof held with a needed size
+     * of exactly 0, every declaration site is the struct-member form, no
+     * composite extract / insert takes the member as a whole value, and no
+     * struct value of an owning struct is built wholesale (a composite
+     * construct or a constant composite would keep naming the removed member
+     * in its constituent count). On top of that, the members the surviving
+     * candidates would take out of any one struct must jointly form that
+     * struct's tail - removing a middle member would renumber every member
+     * after it, and with them every literal index and member decoration this
+     * walk does not rewrite - and at least one member must stay.
+     */
+    private static void settleEligibility(int[] words, ModuleAnalysis analysis,
+            Map<Integer, int[]> structMembers,
+            Map<Integer, Map<Integer, Integer>> memberBuiltIns) {
+        BuiltInAnalysis[] builtIns = {analysis.clip, analysis.cull};
+        for (BuiltInAnalysis builtIn : builtIns) {
+            builtIn.eliminable = builtIn.provable && builtIn.needed == 0 && builtIn.declared > 0
+                    && !builtIn.standaloneSite && !builtIn.memberSiteConflict
+                    && !builtIn.memberValueTaken && !builtIn.memberSites.isEmpty();
+        }
+        Set<Integer> builtStructs = new LinkedHashSet<>();
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            if ((opcode == OP_COMPOSITE_CONSTRUCT || opcode == OP_CONSTANT_COMPOSITE
+                    || opcode == OP_SPEC_CONSTANT_COMPOSITE) && wordCount >= 3) {
+                Map<Integer, Integer> members = memberBuiltIns.get(words[i + 1]);
+                if (members != null && structMembers.containsKey(words[i + 1])
+                        && members.values().stream().anyMatch(member ->
+                                member == BUILT_IN_CLIP_DISTANCE
+                                        || member == BUILT_IN_CULL_DISTANCE)) {
+                    builtStructs.add(words[i + 1]);
+                }
+            }
+            i += wordCount;
+        }
+        Set<Integer> structs = new LinkedHashSet<>();
+        for (BuiltInAnalysis builtIn : builtIns) {
+            if (builtIn.eliminable) {
+                structs.addAll(builtIn.memberSites.keySet());
+            }
+        }
+        for (int structId : structs) {
+            int[] members = structMembers.get(structId);
+            Set<Integer> removed = new LinkedHashSet<>();
+            for (BuiltInAnalysis builtIn : builtIns) {
+                if (builtIn.eliminable) {
+                    Integer member = builtIn.memberSites.get(structId);
+                    if (member != null) {
+                        removed.add(member);
+                    }
+                }
+            }
+            boolean tail = members != null && !builtStructs.contains(structId)
+                    && members.length - removed.size() >= 1;
+            for (int k = 0; tail && k < removed.size(); k++) {
+                tail = removed.contains(members.length - 1 - k);
+            }
+            if (!tail) {
+                for (BuiltInAnalysis builtIn : builtIns) {
+                    if (builtIn.memberSites.containsKey(structId)) {
+                        builtIn.eliminable = false;
+                    }
+                }
+            }
+        }
+        for (BuiltInAnalysis builtIn : builtIns) {
+            if (builtIn.eliminable) {
+                builtIn.removalMembers.putAll(builtIn.memberSites);
+            }
+        }
+    }
+
     /** The built-in a struct value's member carries, or null when it is not a tracked one. */
     private static Integer memberBuiltIn(Scan scan, int structValueId, int memberIndex) {
         Integer structType = scan.resultTypes().get(structValueId);
@@ -786,6 +1001,73 @@ public final class SpirvClipCullTrim {
 
     // ------------------------------------------------------------------
     // The rewrite
+
+    /**
+     * Removes the declarations of the eliminable built-ins named by
+     * {@code clip} / {@code cull}: the member drops out of its
+     * {@code OpTypeStruct} and its {@code OpMemberDecorate} /
+     * {@code OpMemberName} go with it. The members removed from one struct
+     * form its tail (the eligibility rule), so every surviving member keeps
+     * its index and every other instruction - access chains, composite
+     * extracts, decorations of surviving members - is copied verbatim. No id
+     * is created, so the header bound is untouched. Returns the input array
+     * when nothing is removed.
+     */
+    private static int[] eliminate(int[] words, ModuleAnalysis analysis,
+            boolean clip, boolean cull) {
+        Map<Integer, Set<Integer>> removals = new LinkedHashMap<>();
+        if (clip && analysis.clip.eliminable) {
+            analysis.clip.removalMembers.forEach((struct, member) ->
+                    removals.computeIfAbsent(struct, key -> new LinkedHashSet<>()).add(member));
+        }
+        if (cull && analysis.cull.eliminable) {
+            analysis.cull.removalMembers.forEach((struct, member) ->
+                    removals.computeIfAbsent(struct, key -> new LinkedHashSet<>()).add(member));
+        }
+        if (removals.isEmpty()) {
+            return words;
+        }
+        List<Integer> out = new ArrayList<>(words.length);
+        for (int k = 0; k < 5; k++) {
+            out.add(words[k]);
+        }
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            // One-word instructions (OpReturn, OpFunctionEnd) carry no target
+            // id at all; the lookups below are only for the three instruction
+            // shapes that name a struct in their first operand.
+            Set<Integer> removedMembers = wordCount >= 2 ? removals.get(words[i + 1]) : null;
+            boolean drop = removedMembers != null && wordCount >= 3
+                    && (opcode == OP_MEMBER_DECORATE || opcode == OP_MEMBER_NAME)
+                    && removedMembers.contains(words[i + 2]);
+            if (!drop) {
+                if (opcode == OP_TYPE_STRUCT && removedMembers != null) {
+                    out.add(((wordCount - removedMembers.size()) << 16) | opcode);
+                    out.add(words[i + 1]);
+                    for (int m = 0; m < wordCount - 2; m++) {
+                        if (!removedMembers.contains(m)) {
+                            out.add(words[i + 2 + m]);
+                        }
+                    }
+                } else {
+                    for (int k = 0; k < wordCount; k++) {
+                        out.add(words[i + k]);
+                    }
+                }
+            }
+            i += wordCount;
+        }
+        while (i < words.length) {
+            out.add(words[i]);
+            i++;
+        }
+        return out.stream().mapToInt(Integer::intValue).toArray();
+    }
 
     /**
      * Repoints each owned array type whose declared length exceeds its target
