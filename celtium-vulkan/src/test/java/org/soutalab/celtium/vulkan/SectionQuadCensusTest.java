@@ -53,14 +53,86 @@ class SectionQuadCensusTest {
             assertTrue(summary.contains("stamp=[gen=2 tick=123456]"), summary);
             assertTrue(summary.contains("path=[state=1234 axis=980 general=0]"), summary);
             // The neighbour section was never noted: its readings are absent, not stale.
-            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent]]"),
+            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent]]"),
                     summary);
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
         }
         String cleared = SectionQuadCensus.summary();
-        assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent]]"),
+        assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent]]"),
                 cleared);
+    }
+
+    @Test
+    void presentedSlabRendersBesideTheUploadReadingWithItsMatch() {
+        try {
+            Map<Long, Integer> upload = Map.of(SectionQuadCensus.aggKey(56, 11, 6), 900);
+            SectionQuadCensus.noteSlab(14, 3, 12, upload, 900);
+            SectionQuadCensus.notePresentedSlab(14, 3, 12, upload, 900);
+            String agreeing = SectionQuadCensus.summary();
+            assertTrue(agreeing.contains("presented=[quads=900 distinct=1 match=true"), agreeing);
+            assertTrue(agreeing.contains("tex=56/cell=(11,6):900"), agreeing);
+
+            // A bucket the upload reading does not have: the presented range was
+            // overwritten after upload, and the match flag says so without argument.
+            SectionQuadCensus.notePresentedSlab(14, 3, 12,
+                    Map.of(SectionQuadCensus.aggKey(56, 11, 6), 800,
+                            SectionQuadCensus.aggKey(56, 26, 25), 100), 900);
+            String diverged = SectionQuadCensus.summary();
+            assertTrue(diverged.contains("presented=[quads=900 distinct=2 match=false"), diverged);
+            assertTrue(diverged.contains("tex=56/cell=(26,25):100"), diverged);
+        } finally {
+            SectionQuadCensus.clearSection(14, 3, 12);
+        }
+        assertTrue(SectionQuadCensus.summary().contains("presented=[absent]"),
+                SectionQuadCensus.summary());
+    }
+
+    @Test
+    void issuedCommandsRenderPerLayerAndStreamWithTheirPath() {
+        try {
+            SectionQuadCensus.noteIssuedCommand(14, 3, 12, 0, 0, 1234, 900, 7, false);
+            SectionQuadCensus.noteIssuedCommand(14, 3, 12, 0, 1, 55, 12, 7, false);
+            SectionQuadCensus.noteIssuedCommand(14, 3, 12, 2, 0, 77, 3, 7, false);
+            String cpu = SectionQuadCensus.summary();
+            assertTrue(cpu.contains("cmds=[path=cpu l0/axis fq=1234 n=900 slot=7"
+                    + " l0/general fq=55 n=12 slot=7 l2/axis fq=77 n=3 slot=7]"), cpu);
+
+            // The GPU path replaces the tag; a new upload clears the reading entirely.
+            SectionQuadCensus.noteIssuedCommand(14, 3, 12, 1, 0, 9, 4, 7, true);
+            assertTrue(SectionQuadCensus.summary().contains("cmds=[path=gpu"), SectionQuadCensus.summary());
+            SectionQuadCensus.noteSlab(14, 3, 12, Map.of(SectionQuadCensus.aggKey(1, 0, 0), 1), 1);
+            assertTrue(SectionQuadCensus.summary().contains("cmds=[absent]"), SectionQuadCensus.summary());
+        } finally {
+            SectionQuadCensus.clearSection(14, 3, 12);
+        }
+    }
+
+    @Test
+    void atlasBindRecordRendersObservedPairAndWrites() {
+        try {
+            assertTrue(SectionQuadCensus.summary().contains("atlasBind=[none]"),
+                    SectionQuadCensus.summary());
+            SectionQuadCensus.noteAtlasObserved(0xABCDL, 0x1234L);
+            SectionQuadCensus.noteAtlasBind(0, 0xABCDL, 0x1234L, 4);
+            SectionQuadCensus.noteAtlasBind(1, 0xABCDL, 0x99L, 4);
+            String summary = SectionQuadCensus.summary();
+            assertTrue(summary.contains("atlasBind=[observed view=abcd key=1234 writes=2"), summary);
+            assertTrue(summary.contains("slot=0/view=abcd/key=1234/lod=4"), summary);
+            assertTrue(summary.contains("slot=1/view=abcd/key=99/lod=4"), summary);
+        } finally {
+            SectionQuadCensus.clearAtlasBinds();
+        }
+        assertTrue(SectionQuadCensus.summary().contains("atlasBind=[none]"),
+                SectionQuadCensus.summary());
+    }
+
+    @Test
+    void watchedSectionsDecodeBackToCoordinates() {
+        List<int[]> sections = SectionQuadCensus.watchedSections();
+        assertEquals(2, sections.size());
+        assertTrue(sections.stream().anyMatch(c -> c[0] == 14 && c[1] == 3 && c[2] == 12));
+        assertTrue(sections.stream().anyMatch(c -> c[0] == 13 && c[1] == 2 && c[2] == 13));
     }
 
     @Test

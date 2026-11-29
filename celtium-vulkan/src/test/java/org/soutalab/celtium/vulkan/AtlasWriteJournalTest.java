@@ -86,6 +86,42 @@ class AtlasWriteJournalTest {
     }
 
     @Test
+    void poisonCellsParseOnlyTheRegisteredForms() {
+        // Unarmed: unset, empty and malformed values never fire the door.
+        assertEquals(null, AtlasWriteJournal.parsePoisonCells(null));
+        assertEquals(null, AtlasWriteJournal.parsePoisonCells(""));
+        assertEquals(null, AtlasWriteJournal.parsePoisonCells("junk"));
+        assertEquals(null, AtlasWriteJournal.parsePoisonCells("1,2,3"));
+        assertEquals(null, AtlasWriteJournal.parsePoisonCells("1,2:3,4:5,6"));
+        assertEquals(null, AtlasWriteJournal.parsePoisonCells("-1,2"));
+
+        // The default pair is the R-125 symptom's two cells, in colour order.
+        int[][] defaults = AtlasWriteJournal.parsePoisonCells("true");
+        assertEquals(2, defaults.length);
+        assertEquals(11, defaults[0][0]);
+        assertEquals(6, defaults[0][1]);
+        assertEquals(26, defaults[1][0]);
+        assertEquals(25, defaults[1][1]);
+
+        int[][] explicit = AtlasWriteJournal.parsePoisonCells("3,4:5,6");
+        assertEquals(2, explicit.length);
+        assertEquals(3, explicit[0][0]);
+        assertEquals(4, explicit[0][1]);
+        assertEquals(5, explicit[1][0]);
+        assertEquals(6, explicit[1][1]);
+
+        int[][] single = AtlasWriteJournal.parsePoisonCells("7,8");
+        assertEquals(1, single.length);
+        assertEquals(7, single[0][0]);
+        assertEquals(8, single[0][1]);
+
+        // The colours are AARRGGBB and distinct: green for the first cell, orange for
+        // the second - a wall can only show one of them, and each names a verdict.
+        assertEquals(0xFF00FF00, AtlasWriteJournal.POISON_COLORS[0]);
+        assertEquals(0xFFFF8000, AtlasWriteJournal.POISON_COLORS[1]);
+    }
+
+    @Test
     void rearmingClearsThePreviousRun() {
         AtlasWriteJournal.celtium$watchTokenForTest(new Object(), 13);
         AtlasWriteJournal.celtium$recordForTest("copy", 0, 0, 512, 512, 0);

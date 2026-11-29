@@ -231,6 +231,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private ComputeProgram hiZProgram;
     private final VulkanHostBuffer[] cullCommands = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] cullCounters = new VulkanHostBuffer[FRAME_SLOTS];
+    /**
+     * R-125 discriminator (instrument 3): the atlas texture key the latest pass was handed,
+     * recorded with every image-descriptor write so the census can tell a generation change
+     * the frontend's raw-handle rewrite key let through.
+     */
+    private long lastAtlasKey;
+    /** Whether a cull dispatch has ever been recorded into the frame slot (GPU readback gate). */
+    private final boolean[] cullRecorded = new boolean[FRAME_SLOTS];
+    /** Whether the slot's cull-command readback has captured at least once. */
+    private final boolean[] cullCaptured = new boolean[FRAME_SLOTS];
+    /** The store generation the slot's cull-command readback last captured. */
+    private final long[] cullCaptureGeneration = new long[FRAME_SLOTS];
     private final HiZImage[] cullImages = new HiZImage[FRAME_SLOTS];
     private final HiZSlot[] hiZSlots = new HiZSlot[FRAME_SLOTS];
     private HiZImage dummyDepth;
@@ -409,6 +421,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return textureRectSnapshot;
     }
 
+    /**
+     * R-125 discriminator instrument 1's trigger: re-reads every watched section's slab
+     * through the range its current descriptor points at, into the census' presented
+     * reading. Called from the census' print seat (the verification summary), which is
+     * what makes the re-read a presentation-time observation rather than another
+     * upload-time one.
+     */
+    public void refreshPresentedSlabReadings() {
+        TerrainSectionStore current = store;
+        if (current == null) {
+            return;
+        }
+        for (int[] coords : org.soutalab.celtium.vulkan.SectionQuadCensus.watchedSections()) {
+            current.capturePresentedSlab(coords[0], coords[1], coords[2]);
+        }
+    }
+
 
     public int refusedUploads() {
         return refusedUploads;
@@ -567,10 +596,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public synchronized void recordPass(TerrainPassKind kind, VkCommandBuffer commandBuffer,
                                         long renderPass, int frameSlot, long atlasView, long lightmapView,
-                                        float atlasCellsAcross, int atlasMaxLod) {
+                                        float atlasCellsAcross, int atlasMaxLod, long atlasKey) {
         if (atlasCellsAcross > 0.0f) {
             this.atlasCellsAcross = atlasCellsAcross;
         }
+        // R-125 discriminator instrument 3: the (view, key) pair this pass was handed,
+        // noted beside the bind record - the key is the texture's identity including its
+        // generation, so a generation change is visible even when the view handle stands.
+        this.lastAtlasKey = atlasKey;
+        org.soutalab.celtium.vulkan.SectionQuadCensus.noteAtlasObserved(atlasView, atlasKey);
         ensureAtlasSampler(atlasMaxLod);
         if (this.frameId != indirectFrame) {
             java.util.Arrays.fill(indirectCursor, 0);
@@ -707,6 +741,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 && indirectCommandBuffer == commandBuffer.address()) {
             return;
         }
+        // R-125 discriminator instrument 2 (GPU path): read the previous dispatch's
+        // commands for this slot back before this frame's recording overwrites them. The
+        // slot was acquired only after the scheduler waited for its previous submission,
+        // so the host-visible buffers hold completed results here. Captured on the first
+        // dispatch into the slot and again whenever residency changes (the descriptor
+        // order the commands' slot indices name is the current store's; in the static
+        // residency the discriminator runs under, the two coincide).
+        if (cullRecorded[slot] && cullCommands[slot] != null && cullCounters[slot] != null
+                && (!cullCaptured[slot] || cullCaptureGeneration[slot] != store.generation())) {
+            cullCaptured[slot] = true;
+            cullCaptureGeneration[slot] = store.generation();
+            captureIssuedCullCommands(slot);
+        }
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -750,6 +797,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             push.putInt(MAX_SECTIONS).flip();
             VK10.vkCmdPushConstants(commandBuffer, cullProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
             VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+            cullRecorded[slot] = true;
 
             VkBufferMemoryBarrier.Buffer ready = VkBufferMemoryBarrier.calloc(2, stack);
             bufferBarrier(ready.get(0), commands, CULL_COMMAND_BYTES,
@@ -763,6 +811,52 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         indirectCommandBuffer = commandBuffer.address();
         indirectSlot = slot;
         drawStage.armIndirect(frameId);
+    }
+
+    /**
+     * R-125 discriminator instrument 2 (GPU path): scans one frame slot's completed cull
+     * output for the watched sections' commands. The cull shader compacts commands per
+     * region (layer * 2 + stream) by atomic counter, so a section's command is the entry
+     * whose firstInstance names the section's descriptor slot; vertex counts and first
+     * vertices are in vertices, six per quad, and are noted in quads like the CPU path's.
+     */
+    private void captureIssuedCullCommands(int slot) {
+        java.util.List<org.soutalab.celtium.core.geometry.SectionDesc> descriptors = store.descriptors();
+        java.util.Map<Integer, org.soutalab.celtium.core.geometry.SectionDesc> watchedSlots =
+                new java.util.HashMap<>();
+        for (int i = 0; i < descriptors.size(); i++) {
+            org.soutalab.celtium.core.geometry.SectionDesc desc = descriptors.get(i);
+            if (org.soutalab.celtium.vulkan.SectionQuadCensus.isWatched(
+                    desc.sectionX(), desc.sectionY(), desc.sectionZ())) {
+                watchedSlots.put(i, desc);
+            }
+        }
+        if (watchedSlots.isEmpty()) {
+            return;
+        }
+        MemorySegment counters = mapped(cullCounters[slot], COUNTER_BYTES);
+        MemorySegment commands = mapped(cullCommands[slot], CULL_COMMAND_BYTES);
+        for (int region = 0; region < 6; region++) {
+            int count = counters.get(ValueLayout.JAVA_INT, (long) region * Integer.BYTES);
+            if (count < 0 || count > MAX_SECTIONS) {
+                continue;
+            }
+            long regionBase = (long) region * MAX_SECTIONS * COMMAND_STRIDE;
+            for (int i = 0; i < count; i++) {
+                long base = regionBase + (long) i * COMMAND_STRIDE;
+                int firstInstance = commands.get(ValueLayout.JAVA_INT, base + 12L);
+                org.soutalab.celtium.core.geometry.SectionDesc desc = watchedSlots.get(firstInstance);
+                if (desc == null) {
+                    continue;
+                }
+                int vertexCount = commands.get(ValueLayout.JAVA_INT, base);
+                int firstVertex = commands.get(ValueLayout.JAVA_INT, base + 8L);
+                org.soutalab.celtium.vulkan.SectionQuadCensus.noteIssuedCommand(
+                        desc.sectionX(), desc.sectionY(), desc.sectionZ(),
+                        region / 2, region % 2, firstVertex / 6, vertexCount / 6,
+                        firstInstance, true);
+            }
+        }
     }
 
     private static void bufferBarrier(VkBufferMemoryBarrier barrier, long buffer, long bytes,
@@ -1596,6 +1690,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             VK10.vkUpdateDescriptorSets(context.device(), writes, null);
         }
+        // R-125 discriminator instrument 3: the bind as actually written - slot, the atlas
+        // view handle, the atlas key (generation included) and the live sampler's maxLod.
+        org.soutalab.celtium.vulkan.SectionQuadCensus.noteAtlasBind(
+                slot, atlasView, lastAtlasKey, atlasSamplerMaxLod);
     }
 
     private long createSampler(int filter, boolean mipmapped) {

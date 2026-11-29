@@ -1322,6 +1322,11 @@ final class CopyReadSide {
                 AtlasWriteJournal.watch(image, atlasId);
                 funnel.celtium$establishAtlasImage(atlasId, image, "atlas");
                 AtlasWriteJournal.markEstablished();
+                // The R-125 poison control's firing point (off unless
+                // -Dceltium.debug.atlasPoisonCells): the establishment supply has run
+                // and the mark is down, so the poison writes land in the journal's
+                // post-establishment window by construction.
+                AtlasWriteJournal.firePoisonIfArmed(image, atlasId);
                 // The field names the mirror only once its supply has run. The terrain pass's skip guard asks this
                 // field for null, so assigning before the supply - which is what this method did - is how a supply that
                 // threw left an image no upload ever filled in the field: the pass then drew it as the atlas instead of

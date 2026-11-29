@@ -146,6 +146,39 @@ public final class TerrainSectionStore {
         return resident == null ? null : resident.desc;
     }
 
+    /**
+     * R-125 discriminator instrument 1 (R125-SAMPLING-DIAGNOSIS-2026-11-29 section 4): the
+     * presented re-read. Reads the axis slab range the section's <em>current</em> descriptor
+     * points at - the descriptor's offset and quad count, whose span is exactly the union of
+     * the section's layer ranges (the upload packs the layers contiguously from the section
+     * base) - and aggregates it into the census with the upload reading's key, so the
+     * verification summary prints the two side by side. The upload reading describes the
+     * slab as written; this one describes the slab as it stands at presentation time, so a
+     * bucket that appears here but not there proves an overwrite after upload, and
+     * agreement clears the slab at the moment the draw samples it. Called from the census'
+     * print seat through the frontend; returns false when the section is not resident.
+     */
+    public synchronized boolean capturePresentedSlab(int sectionX, int sectionY, int sectionZ) {
+        Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));
+        if (resident == null || resident.desc == null) {
+            return false;
+        }
+        int axisCount = resident.desc.axisQuadCount();
+        java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
+        if (axisCount > 0) {
+            MemorySegment segment = axisSpace.segment(resident.desc.axisSlabOffset(),
+                    (long) axisCount * PackedAxisQuad.BYTE_SIZE);
+            for (int i = 0; i < axisCount; i++) {
+                PackedAxisQuad quad = PackedAxisQuad.readFrom(segment,
+                        (long) i * PackedAxisQuad.BYTE_SIZE);
+                aggregation.merge(SectionQuadCensus.aggKey(
+                        quad.textureIndex(), quad.cellU(), quad.cellV()), 1, Integer::sum);
+            }
+        }
+        SectionQuadCensus.notePresentedSlab(sectionX, sectionY, sectionZ, aggregation, axisCount);
+        return true;
+    }
+
     /** The per-layer ranges of a resident section (the store side table the cull stage uploads). */
     public synchronized LayerRange[] layerRanges(int sectionX, int sectionY, int sectionZ) {
         Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));

@@ -13,6 +13,7 @@ import org.soutalab.celtium.core.shader.DescriptorBindingPlan;
 import org.soutalab.celtium.core.shader.SpirvModuleBundle;
 import org.soutalab.celtium.core.shader.TerrainPassKind;
 import org.soutalab.celtium.core.shader.TerrainStageProgram;
+import org.soutalab.celtium.vulkan.SectionQuadCensus;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -134,6 +135,38 @@ class TerrainDrawStageTest {
         assertEquals(1, drawn.count, "only the x >= 0 section survives the frustum");
         assertEquals(12, drawn.copy[0], "two quads, six vertices each");
         assertEquals(0, TerrainDrawStage.layerOf(drawn.kind));
+    }
+
+    /**
+     * R-125 discriminator instrument 2 (CPU path): recording a pass over a watched
+     * section leaves the issued command - firstQuad, quad count, slot - in the census,
+     * read from the same packed emission the sink consumes.
+     */
+    @Test
+    void watchedSectionCommandsAreCapturedAtEmission() {
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        List<PackedAxisQuad> quads = List.of(
+                PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0),
+                PackedAxisQuad.of(1, 0, 0, 1, false, 1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0));
+        store.upload(14, 3, 12, new SectionGeometry(quads, List.of(), List.of(),
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        try {
+            stage.prepareMainView(new CameraPose(8, 70, 8, 0, 0), allInside(), 1L);
+            ActiveRenderTargets targets = new ActiveRenderTargets(
+                    List.of(new ActiveRenderTargets.RenderTargetView(7L, 44,
+                            ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE)),
+                    null, 64, 64);
+            stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID, program(), targets);
+            assertEquals(1, drawn.count);
+            String summary = SectionQuadCensus.summary();
+            assertTrue(summary.contains("cmds=[path=cpu l0/axis fq=0 n=2 slot=0]"), summary);
+        } finally {
+            SectionQuadCensus.clearSection(14, 3, 12);
+        }
     }
 
     @Test
