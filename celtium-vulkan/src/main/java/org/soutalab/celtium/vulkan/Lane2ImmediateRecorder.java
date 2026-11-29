@@ -17315,7 +17315,8 @@ this.frame.frameBufferOpen = false;
         float c3z = 0.5f * (projection.m32() + projection.m33());
         // No Y flip: the shared colour image already carries the orientation OpenGL expects, so flipping here (or
         // through a negative-height viewport) rendered the terrain mirror-imaged. Culling compensates instead: the
-        // pipeline uses VK_FRONT_FACE_COUNTER_CLOCKWISE for the same reason.
+        // pipelines use VK_FRONT_FACE_CLOCKWISE, because the framebuffer Y axis runs the other way from OpenGL's
+        // window coordinates, so GL's counter-clockwise front faces are Vulkan's clockwise ones.
         this.vulkanProjection.m02(c0z);
         this.vulkanProjection.m12(c1z);
         this.vulkanProjection.m22(c2z);

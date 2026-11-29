@@ -45,6 +45,18 @@ import static org.lwjgl.vulkan.VK13.*;
  */
 final class PackPipelineFactory implements AutoCloseable {
 
+    /**
+     * The rasterizer front face for every pack graphics pipeline. Pack programs render
+     * OpenGL-wound geometry through the game's own matrices - the transform chain flips
+     * Y nowhere - into the framebuffer through {@link #bindGraphics}' positive-height
+     * viewport, so GL's counter-clockwise front faces are Vulkan's clockwise ones: the
+     * mapping {@code VulkanCullState} encodes, verified against real GL in
+     * docs/evidence/cull-face-2026-11-03.md, and the same value Lane 1's terrain
+     * pipelines declare. Declaring the OpenGL value culls the outward faces of every
+     * culled pack draw instead of the back faces.
+     */
+    static final int FRONT_FACE = VK_FRONT_FACE_CLOCKWISE;
+
     /** Everything a graphics pipeline is built from; the executor composes the cache key. */
     record GraphicsRequest(
             String cacheKey,
@@ -191,7 +203,7 @@ final class PackPipelineFactory implements AutoCloseable {
                             .polygonMode(VK_POLYGON_MODE_FILL)
                             .lineWidth(1.0f)
                             .cullMode(request.cullBack() ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE)
-                            .frontFace(VK_FRONT_FACE_COUNTER_CLOCKWISE)
+                            .frontFace(FRONT_FACE)
                             .depthBiasEnable(false);
 
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
