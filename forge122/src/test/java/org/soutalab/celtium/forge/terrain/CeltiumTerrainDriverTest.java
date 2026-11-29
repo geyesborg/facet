@@ -88,6 +88,40 @@ class CeltiumTerrainDriverTest {
     }
 
     @Test
+    void buildFailureSurfaceReachesTheCensusLine() {
+        // R-124 path 3 surface: the census carries the failure-type readout at zero
+        // (keys present, like the failure split), and a surfaced failure moves it.
+        CeltiumTerrainDriver driver = new CeltiumTerrainDriver();
+        String calm = driver.censusLine();
+        assertTrue(calm.contains("buildFailureTypes=0"), calm);
+        assertTrue(calm.contains("buildFailureTop=none"), calm);
+        BuildFailureSurface surface =
+                (BuildFailureSurface) field(driver, "buildFailureSurface");
+        surface.note(3, 4, 5, new java.util.concurrent.CompletionException(
+                new ArrayIndexOutOfBoundsException("Index -324 out of bounds for length 5832")));
+        String line = driver.censusLine();
+        assertTrue(line.contains("buildFailureTypes=1"), line);
+        assertTrue(line.contains(
+                "buildFailureTop=java.lang.ArrayIndexOutOfBoundsException:1"), line);
+    }
+
+    @Test
+    void drainSurfacesTheExceptionItDrops() throws Exception {
+        // The wiring pin: the drain's exceptional branch hands the future's own
+        // error to the surface (not a paraphrase), and the debug strings - the
+        // validation fixture's VERIFY seat - carry the surface's detail lines.
+        String driver = readMainSource(
+                "org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java");
+        assertTrue(driver.contains(
+                "buildFailureSurface.note(keyX(k), keyY(k), keyZ(k), buildError(future))"),
+                "the drain surfaces the dropped build's exception");
+        assertTrue(driver.contains("lines.addAll(buildFailureSurface.detailLines())"),
+                "the debug strings carry the failure detail");
+        assertTrue(driver.contains("+ buildFailureSurface.censusFragment()"),
+                "the census line carries the failure-type fragment");
+    }
+
+    @Test
     void pendingAgeReadsTheIssueStamp() {
         // R-124: the pending reading's cross-check - an in-flight build issued five
         // seconds ago must report an age in that neighbourhood, not the constant 12

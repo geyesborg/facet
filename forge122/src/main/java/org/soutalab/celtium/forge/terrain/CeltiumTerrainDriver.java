@@ -125,6 +125,8 @@ public final class CeltiumTerrainDriver {
     /** Builds the drain dropped as failures so far, split by completion shape (R-124 path 3). */
     private long buildFailuresExceptional;
     private long buildFailuresCancelled;
+    /** What the dropped exception-completed builds actually threw (R-124 path 3 surface). */
+    private final BuildFailureSurface buildFailureSurface = new BuildFailureSurface();
 
     private int visibleSectionCount;
 
@@ -171,6 +173,7 @@ public final class CeltiumTerrainDriver {
             }
         }
         lines.add(censusLine());
+        lines.addAll(buildFailureSurface.detailLines());
         return lines;
     }
 
@@ -190,6 +193,7 @@ public final class CeltiumTerrainDriver {
                 + " buildFailures=" + (buildFailuresExceptional + buildFailuresCancelled)
                 + " buildFailuresExceptional=" + buildFailuresExceptional
                 + " buildFailuresCancelled=" + buildFailuresCancelled
+                + buildFailureSurface.censusFragment()
                 + " oldestDirtyAgeFrames=" + oldestDirtyAgeFrames()
                 + " oldestPendingAgeMs=" + oldestPendingAgeMillis();
     }
@@ -1000,7 +1004,8 @@ public final class CeltiumTerrainDriver {
                 continue;
             }
             it.remove();
-            pendingSinceMillis.remove(entry.getKey());
+            long k = entry.getKey();
+            pendingSinceMillis.remove(k);
             if (future.isCancelled()) {
                 // The silent drop, counted (R-124 path 3): a cancelled or
                 // exception-completed build used to vanish here with no counter,
@@ -1011,13 +1016,18 @@ public final class CeltiumTerrainDriver {
             }
             if (future.isCompletedExceptionally()) {
                 noteBuildFailure(true);
+                // The count alone could not say what threw: surface the exception
+                // itself (type, section, stack head) before dropping the build.
+                // The section is not lost - the next tick's diff re-queues every
+                // present section that is neither resident nor pending, which is
+                // the retry this failure is counted for.
+                buildFailureSurface.note(keyX(k), keyY(k), keyZ(k), buildError(future));
                 continue;
             }
             MeshBuffers buffers = future.getNow(null);
             if (buffers == null) {
                 continue;
             }
-            long k = entry.getKey();
             try {
                 if (present.contains(k)) {
                     backend.celtium$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), toRaw(buffers));
@@ -1047,6 +1057,21 @@ public final class CeltiumTerrainDriver {
             }
         }
         frameUploads = uploads;
+    }
+
+    /**
+     * The completion error of an exception-completed build future, for the failure
+     * surface: {@code getNow} rethrows it as a {@link java.util.concurrent.CompletionException}
+     * (or a {@link java.util.concurrent.CancellationException}); the surface unwraps.
+     * Null when the future did not in fact complete exceptionally.
+     */
+    private static Throwable buildError(CompletableFuture<?> future) {
+        try {
+            future.getNow(null);
+            return null;
+        } catch (java.util.concurrent.CompletionException | java.util.concurrent.CancellationException e) {
+            return e;
+        }
     }
 
     /**
