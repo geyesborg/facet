@@ -766,14 +766,13 @@ final class BackendDiagnostics {
                 + " texMatrixGroups=" + funnel.immediateStatistics.texMatrixGroups()
                 + " modelDrawRefusals=" + funnel.modelDrawRefusals
                 + " modelRunDropped=" + funnel.modelRunDropped
-                // The deferred flush's own tally, beside the drop counter: runs are accounted as drawn by the
-                // queue before the flush draws them, so without these three numbers a run lost between the
-                // queue and the draw was invisible in this line (the 2026-11-29 entity/TE legs: appended ==
-                // modelDraws with most model parts missing from the frame).
-                + " modelRunsDrawn=" + funnel.modelRunsDrawn
-                + " modelRunsMerged=" + funnel.modelRunsMerged
                 + " modelInstancesFailed=" + funnel.modelInstancesFailed
                 + " modelMissingMeshes=" + seatOwner.modelGeometry.modelMissingMeshes()
+                // The deferred flush's own tally: runs are accounted as drawn by the queue before the flush
+                // draws them, so without these a run lost between the queue and the draw was invisible in
+                // this line (the 2026-11-29 entity/TE legs: appended == modelDraws, most model parts gone).
+                + " modelRunsDrawn=" + funnel.modelRunsDrawn
+                + " modelRunsMerged=" + funnel.modelRunsMerged
                 + " modelLastRefusal=" + funnel.modelLastRefusal
                 + " modelMeshLists=" + (seatOwner.modelGeometry.modelMeshes() == null ? -1 : seatOwner.modelGeometry.modelMeshes().size())
                 + " " + VulkanDynamicMesh.describeModel()
