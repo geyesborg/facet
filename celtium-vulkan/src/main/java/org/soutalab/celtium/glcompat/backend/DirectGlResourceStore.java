@@ -851,12 +851,53 @@ final class DirectGlResourceStore {
     public boolean ensureBufferInSink(int buffer) {
         DirectGlRecords.Buffer rec = this.buffers.get(buffer);
         if (rec == null || rec.shadow == null) {
-            return false;
+            rec = materializeMirrorShadow(buffer, rec);
+            if (rec == null) {
+                return false;
+            }
         }
         if (!rec.sinkCreated) {
             syncBufferToSink(rec);
         }
         return rec.sinkCreated;
+    }
+
+    /**
+     * Point-of-need shadow for a buffer whose data never passed this store. Names minted
+     * on the transformer's raw-LWJGL route come from the shared RenderObjectIds window,
+     * not from {@link #genBuffers}, so no record exists for them here, and that route's
+     * buffer-data handler only mirrors the bytes into the capture layer's byte store
+     * ({@link org.soutalab.celtium.vulkan.GlsmBufferState}) without forwarding them to
+     * this store - the display-list VBOs and EBOs the renderer's own VAO helpers build
+     * take exactly that route, so their draws fell at this gate with every byte present
+     * in the mirror (glprobe seat A: record absent at compile time and at every playback,
+     * unaffected by recording pauses, which govern a different layer). When the mirror
+     * holds the buffer's bytes, adopt them as the shadow; a buffer the mirror does not
+     * know stays unready, so the gate still creates nothing from nothing.
+     */
+    private DirectGlRecords.Buffer materializeMirrorShadow(int buffer, DirectGlRecords.Buffer rec) {
+        ByteBuffer mirror = org.soutalab.celtium.vulkan.GlsmBufferState.current().storage(buffer);
+        if (mirror == null) {
+            return null;
+        }
+        int size = org.soutalab.celtium.vulkan.BufferStorageRecord.current()
+                .logicalSizeOf(buffer, mirror.capacity());
+        if (size <= 0) {
+            return null;
+        }
+        ByteBuffer shadow = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder());
+        ByteBuffer view = mirror.duplicate();
+        view.position(0);
+        view.limit(Math.min(size, view.capacity()));
+        shadow.put(view);
+        shadow.position(0);
+        shadow.limit(shadow.capacity());
+        if (rec == null) {
+            rec = new DirectGlRecords.Buffer();
+            this.buffers.put(buffer, rec);
+        }
+        rec.shadow = shadow;
+        return rec;
     }
 
     private void syncBufferToSink(DirectGlRecords.Buffer rec) {
