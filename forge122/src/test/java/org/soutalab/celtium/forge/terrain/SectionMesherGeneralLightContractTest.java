@@ -171,15 +171,17 @@ class SectionMesherGeneralLightContractTest {
         // Synthesis ruling section 4-3: a facing quad's corner fields sample
         // around the cull facing's cell (EAST here), never around the
         // normal's cell (UP here). The scene is uniformly lit except the UP
-        // cell (dark) and one tangent-plane edge cell of the EAST face cell
-        // (dimmer): every corner must read the EAST form - centre 15, the
-        // dimmed edge 7, diagonal standing in for the edge - and ignore the
-        // dark UP cell entirely.
+        // cell (dark) and the EAST face cell's upper tangent-plane edge and
+        // both upper diagonals (dimmer): every corner must read the EAST
+        // form - centre 15, the dimmed edge 7, the dimmed diagonal 7 - and
+        // ignore the dark UP cell entirely.
         WorldSectionSnapshot snap = snapshot();
         java.util.Arrays.fill(snap.skyLight(), (byte) 15);
         set(snap, 8, 8, 8, PLANT);
         light(snap, 8, 9, 8, 0, 0);
         light(snap, 9, 9, 8, 7, 0);
+        light(snap, 9, 9, 9, 7, 0);
+        light(snap, 9, 9, 7, 7, 0);
         MeshBuffers out = meshOut(snap,
                 stub(TerrainDirs.EAST, GeneralQuad.packNormal(0, 1, 0)));
         for (int c = 0; c < 4; c++) {
