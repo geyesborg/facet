@@ -396,6 +396,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (env.lane2() instanceof PackLane2Windows windows) {
             windows.unbind();
         }
+        if (finalDrawn) {
+            // The final poison (B4 diagnostic control): overwrite the swapchain
+            // image with the named colour, in this same command buffer, only on a
+            // frame whose final stage actually drew - so the poison reaching the
+            // presented image proves the final output reached present, and a frame
+            // whose final was skipped can never manufacture that proof.
+            PackFinalPoison.Spec poison = PackFinalPoison.current();
+            if (poison.enabled()) {
+                applyFinalPoison(cmd, swapchain, poison);
+            }
+        }
         if (timestampPool != 0L) {
             pendingSpansBySlot.put(slot, List.copyOf(stageQueryNames));
         }
@@ -406,6 +417,45 @@ public final class PackFrameExecutor implements AutoCloseable {
         // target and a missing final program all leave this false.
         lastFinalCompleted = finalDrawn;
         return true;
+    }
+
+    /**
+     * Records the final poison onto the swapchain image: one rendering scope over
+     * the same targets whose colour views are re-declared with a CLEAR load op and
+     * the poison colour as the clear value, and no draws - the clear is the whole
+     * application, so every texel of the image takes the colour. The depth view,
+     * when one exists, is re-declared LOAD: the poison is a colour control and
+     * never touches depth. Recorded through the tracked begin/end helpers, like
+     * every stage, so the rendering depth returns to 0 even if recording throws.
+     */
+    private void applyFinalPoison(VkCommandBuffer cmd, ActiveRenderTargets swapchain,
+                                  PackFinalPoison.Spec poison) {
+        List<ActiveRenderTargets.RenderTargetView> views = new ArrayList<>();
+        float[][] clearColors = new float[swapchain.colorAttachments().size()][];
+        for (int i = 0; i < swapchain.colorAttachments().size(); i++) {
+            ActiveRenderTargets.RenderTargetView view = swapchain.colorAttachments().get(i);
+            views.add(new ActiveRenderTargets.RenderTargetView(
+                    view.imageViewHandle(), view.format(),
+                    ActiveRenderTargets.LoadOp.CLEAR, view.storeOp()));
+            clearColors[i] = poison.rgba();
+        }
+        ActiveRenderTargets.RenderTargetView depth = swapchain.depthAttachment();
+        if (depth != null && depth.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
+            depth = new ActiveRenderTargets.RenderTargetView(
+                    depth.imageViewHandle(), depth.format(),
+                    ActiveRenderTargets.LoadOp.LOAD, depth.storeOp());
+        }
+        ActiveRenderTargets targets = new ActiveRenderTargets(
+                views, depth, swapchain.width(), swapchain.height());
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginRendering(cmd, stack, targets, clearColors);
+            try {
+                // No draws: the CLEAR load op is the whole application.
+            } finally {
+                endRendering(cmd);
+            }
+        }
+        PackFinalPoison.noteApplied();
     }
 
     /**

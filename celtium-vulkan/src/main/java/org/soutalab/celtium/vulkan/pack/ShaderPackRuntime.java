@@ -288,6 +288,8 @@ public final class ShaderPackRuntime {
                 + " finalSkipped=" + PackFrameCorrespondence.finalSkipped()
                 + " presentPack=" + PackFrameCorrespondence.presentPack()
                 + " presentNormal=" + PackFrameCorrespondence.presentNormal()
+                + " packFinalPoison=" + poisonLabel()
+                + " packFinalPoisonApplied=" + PackFinalPoison.applied()
                 // The seat lifetime census (diagnosis section 7.3): a close the
                 // next frame's begin had to issue (nextBeginGuard > 0) is the direct
                 // detection of a seat that outlived its own frame, and a stale
@@ -300,6 +302,12 @@ public final class ShaderPackRuntime {
                 + " overwritten=" + seatsOverwritten.get() + "]"
                 + " seatsConsumed=" + seatsConsumed.get()
                 + " seatsConsumedStale=" + seatsConsumedStale.get();
+    }
+
+    /** The final poison's VERIFY label: its AARRGGBB colour, or OFF when unset. */
+    private static String poisonLabel() {
+        PackFinalPoison.Spec poison = PackFinalPoison.current();
+        return poison.enabled() ? poison.hex() : "OFF";
     }
 
     /** The executor of the active pack, once built (integration + diagnostics seat). */
