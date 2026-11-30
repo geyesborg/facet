@@ -404,7 +404,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             // The Lane 2 windows draw through this executor for this frame: the
             // per-slot window rings reset here, under the frames-in-flight discipline.
             beginWindowFrame(slot);
-            windows.bind(this, slot, env);
+            // The pack's shadow content directives ride on the plan's shadow
+            // pass; the window consumes casters of a turned-off kind as
+            // skipped instead of drawing them. No shadow pass (or a pack
+            // without directives) leaves every caster kind on.
+            boolean shadowEntities = true;
+            boolean shadowBlockEntities = true;
+            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
+                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                    shadowEntities = shadowPass.renderEntities();
+                    shadowBlockEntities = shadowPass.renderBlockEntities();
+                }
+            }
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities);
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
@@ -666,7 +678,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (TerrainPassKind kind : pass.terrainKinds()) {
             if (kind == TerrainPassKind.SHADOW_TRANSLUCENT && !windowDone) {
                 runShadowWindow(cmd, first ? clear : load, slot, env,
-                        first ? clearColorsOf(pass.outputTargets()) : null);
+                        first ? clearColorsOf(pass.outputTargets()) : null, pass);
                 first = false;
                 snapshotShadowDepth(cmd);
                 windowDone = true;
@@ -680,7 +692,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         if (!windowDone) {
             runShadowWindow(cmd, first ? clear : load, slot, env,
-                        first ? clearColorsOf(pass.outputTargets()) : null);
+                        first ? clearColorsOf(pass.outputTargets()) : null, pass);
             snapshotShadowDepth(cmd);
         }
     }
@@ -694,11 +706,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void runShadowWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
-                                 int slot, PackFrameEnvironment env, float[][] clearColors) {
+                                 int slot, PackFrameEnvironment env, float[][] clearColors,
+                                 PackExecutionPlan.OrderedPass.ShadowPass pass) {
         List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
-        terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
-                (x, y, z, typeId) -> entities.add(
-                        new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
+        if (pass.renderBlockEntities()) {
+            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
+                    (x, y, z, typeId) -> entities.add(
+                            new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             beginRendering(cmd, stack, targets, clearColors);
             try {
@@ -1324,9 +1339,15 @@ public final class PackFrameExecutor implements AutoCloseable {
             // colour images and a prefix test bound them compare samplers, while
             // plain sampler2D declarations of shadowtex* got them too (diagnosis
             // T0-5f). Render targets clamp: REPEAT wrapped blur/bloom/SSR/shadow
-            // sampling across the screen and shadow-map edges.
+            // sampling across the screen and shadow-map edges. The filter follows
+            // the plan: a target the pack declared nearest-filtered (the shadow
+            // buffers' *Nearest directives, baked into the spec at compile time)
+            // samples without blur.
+            boolean nearest = pack.executionPlan().targetNamed(name)
+                    .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
+                    .orElse(false);
             long sampler = textures.sampler(
-                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true),
+                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(!nearest, true),
                     shadowSampler);
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
                     attachments.readView(name), sampler);

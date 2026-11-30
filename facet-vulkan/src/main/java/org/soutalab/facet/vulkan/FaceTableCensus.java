@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
+
 import java.util.List;
 
 /**
@@ -31,7 +33,7 @@ public final class FaceTableCensus {
         public final int stateId;
         /** Per-direction texture indices (TerrainDirs order), null when unresolved. */
         public final int[] textures;
-        /** Per-direction packed cells ({@code cellU | cellV << 8}), null when unresolved. */
+        /** Per-direction packed cells ({@link PackedAxisQuad#packCell}), null when unresolved. */
         public final int[] cells;
 
         public WatchedFace(String label, int stateId, int[] textures, int[] cells) {
@@ -130,14 +132,14 @@ public final class FaceTableCensus {
             out.append(" state=").append(face.stateId);
             for (int dir = 0; dir < 6; dir++) {
                 out.append(' ').append(DIR_NAMES[dir]).append(":tex=").append(face.textures[dir])
-                        .append("/cell=(").append(face.cells[dir] & 0xFF).append(',')
-                        .append((face.cells[dir] >>> 8) & 0xFF).append(')');
+                        .append("/cell=(").append(PackedAxisQuad.cellU(face.cells[dir])).append(',')
+                        .append(PackedAxisQuad.cellV(face.cells[dir])).append(')');
             }
         }
         out.append("] missing=[name=").append(missingName == null ? "none" : missingName)
                 .append(" index=").append(missingIndex)
-                .append(" cell=(").append(missingCell & 0xFF).append(',')
-                .append((missingCell >>> 8) & 0xFF).append(")]")
+                .append(" cell=(").append(PackedAxisQuad.cellU(missingCell)).append(',')
+                .append(PackedAxisQuad.cellV(missingCell)).append(")]")
                 .append(" cell00=[name=").append(cell00Name == null ? "none" : cell00Name)
                 .append(" index=").append(cell00Index)
                 .append(" sharers=").append(cell00Sharers)
