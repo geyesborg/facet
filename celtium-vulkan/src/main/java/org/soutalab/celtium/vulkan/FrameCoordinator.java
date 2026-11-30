@@ -1304,6 +1304,15 @@ public void setLastFrameReachedQueue(boolean reached) {
                 || !org.soutalab.celtium.vulkan.GpuPassTimingReport.enabled() || this.commandBuffer == null) {
             return;
         }
+        // R-101: a mark against a buffer that is not recording is
+        // VUID-vkCmdWriteTimestamp-commandBuffer-recording. The R-111 form is to
+        // refuse it here and file the attempt on the funnel's counter, not to
+        // write and let validation find it.
+        if (!this.commandState.recording()) {
+            this.funnel.timestampClosedAttempts++;
+            this.funnel.celtium$noteClosedRecordAttempt("gpuMark");
+            return;
+        }
         this.gpuMarkLabels[this.gpuMarkCount] = label;
         vkCmdWriteTimestamp(this.commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, this.timestampPool,
                 celtium$timestampPoolBase() + MARK_BASE + this.gpuMarkCount);
@@ -1811,6 +1820,15 @@ public void setLastFrameReachedQueue(boolean reached) {
     void recordFrameEndTimestamp() {
         if (this.timestampPool == 0L || !this.timestampsUsable
                 || !org.soutalab.celtium.vulkan.GpuPassTimingReport.enabled()) {
+            return;
+        }
+        // R-101: the pair below (the end gpuMark and the direct write) is only
+        // lawful while the buffer is recording; a frame end that arrives after
+        // an abandon or before a begin files the attempt instead of writing,
+        // and leaves frameEndTimestampWritten unset for a live retry.
+        if (!this.commandState.recording()) {
+            this.funnel.timestampClosedAttempts++;
+            this.funnel.celtium$noteClosedRecordAttempt("frameEnd");
             return;
         }
         // One write per frame: the batched path ends the buffer in the coordinator's finish, the direct path ends it in

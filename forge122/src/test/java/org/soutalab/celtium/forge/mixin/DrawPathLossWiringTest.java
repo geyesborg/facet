@@ -116,6 +116,30 @@ class DrawPathLossWiringTest {
                         + "leaves the vanilla body to run");
     }
 
+    /**
+     * Lux Fix B §3-1 (bridge half): the cancelled vanilla bind/unbind would have carried the
+     * array binding into the converter's state mirrors, so the mixin forwards it - the native
+     * id at bind, zero at unbind and after the upload - and the excursion draw's pointers then
+     * name the buffer whose bytes the gate adopts from the native residence.
+     */
+    @Test
+    void vertexBufferBindReachesTheConverterBindingMirrors() throws Exception {
+        String mixin = read(
+                "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/VertexBufferMixin.java",
+                "src/main/java/org/soutalab/celtium/forge/mixin/core/VertexBufferMixin.java");
+        int bindAt = mixin.indexOf("this.celtium$geometry.bind();");
+        int forwardAt = mixin.indexOf(
+                "GLSMBuffers.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, this.celtium$geometry.id())", bindAt);
+        assertTrue(bindAt >= 0 && forwardAt > bindAt,
+                "the native bind is mirrored into the converter's binding state with the same id");
+        int unbindMethodAt = mixin.indexOf("private void celtium$unbind");
+        int unbindAt = mixin.indexOf("NativeGeometryBuffer.unbind();", unbindMethodAt);
+        int forwardZeroAt = mixin.indexOf(
+                "GLSMBuffers.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0)", unbindAt);
+        assertTrue(unbindMethodAt >= 0 && unbindAt > unbindMethodAt && forwardZeroAt > unbindAt,
+                "the native unbind clears the converter's binding mirror too");
+    }
+
     /** DP-27: the loading progress stop at three failures names itself. */
     @Test
     void loadingProgressStopIsNamed() throws Exception {
