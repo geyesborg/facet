@@ -556,6 +556,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
                             this.atlasTexture.width() / 16.0f, this.atlasTexture.samplerMaxLod(),
                             this.atlasTexture.key());
+                    if (this.funnel.selectionMatrixDump != null
+                            && kind == org.soutalab.celtium.core.shader.TerrainPassKind.MAIN_SOLID) {
+                        this.funnel.selectionMatrixDump.noteTerrain(this.frameCoordinator.frameId,
+                                frontend.selectionMatrixSnapshot(new SelectionMatrixDump.Viewport(
+                                        this.funnel.passVpX, this.funnel.passVpY, this.funnel.passVpW, this.funnel.passVpH)));
+                    }
                 } finally {
                     FramePassTimings.end("terrainRecord");
                 }
