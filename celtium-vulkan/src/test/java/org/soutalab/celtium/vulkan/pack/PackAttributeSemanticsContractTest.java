@@ -181,8 +181,27 @@ class PackAttributeSemanticsContractTest {
         Files.writeString(shaders.resolve("final.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
 
         CeltiumPackCompiler compiler = new CeltiumPackCompiler();
-        try (CompiledShaderPack compiled = compiler.compile(
-                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+        CompiledShaderPack pack;
+        try {
+            pack = compiler.compile(
+                    shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13);
+        } catch (Throwable failure) {
+            // The CI console prints only the exception class and top frame; flatten
+            // the whole cause chain into the assertion message so a compile failure
+            // is diagnosable from the log alone.
+            StringBuilder chain = new StringBuilder("compile threw:");
+            for (Throwable t = failure; t != null; t = t.getCause()) {
+                chain.append(" [").append(t.getClass().getSimpleName()).append(": ")
+                        .append(String.valueOf(t.getMessage()).replace('\n', ' '))
+                        .append("]");
+            }
+            StackTraceElement[] trace = failure.getStackTrace();
+            for (int i = 0; i < Math.min(6, trace.length); i++) {
+                chain.append(" at ").append(trace[i]);
+            }
+            throw new AssertionError(chain.toString());
+        }
+        try (CompiledShaderPack compiled = pack) {
             for (String program : List.of("gbuffers_entities", "gbuffers_skybasic")) {
                 var spec = compiled.nonTerrainPrograms().program(program);
                 assertTrue(spec.isPresent(), "catalog holds " + program);
