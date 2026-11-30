@@ -29,12 +29,68 @@ import org.soutalab.facet.forge.mixin.FacetMixinPlugin;
  * The visitor API is a literal for the reason {@code FacetGllessWindowTransformer} records:
  * this module compiles against an ASM whose {@code Opcodes} predates the ASM9 constant, while
  * the game's ASM (9.10.1) is what has to read the transformed class.
+ * <p>
+ * Unlike its siblings, which match one exact target name and return before touching any Facet
+ * machinery, this transformer consults the profile table for every class - and the consult is
+ * itself a static call into {@link ModGlVersionProfiles}, so the transformer's own load order
+ * is part of its contract. Measured at the F1 decisive leg (2026-11-30): the first transform
+ * of an unrelated class started {@code ModGlVersionProfiles} loading, the loader applied this
+ * transformer to {@code ModGlVersionProfiles} itself, and the nested call consulted the table
+ * on the class still being defined - {@code ClassCircularityError}, and the launch died. Two
+ * shapes are therefore held off before the table is touched:
+ * <ul>
+ *   <li><b>Own machinery passes through by name.</b> This class and {@code ModGlVersionProfiles}
+ *   (nested classes included) return untouched, decided by string comparison only, before any
+ *   reference to the table. This covers the shape the guard cannot: the transform whose
+ *   outermost frame is the machinery class's own definition, where no outer transform exists
+ *   to be guarded. Profiles target other mods' gate classes by construction, so Facet's own
+ *   machinery is never a seat.
+ *   <li><b>A same-thread re-entry passes through.</b> A transform entered while another
+ *   transform is already running on this thread returns the class untouched: the class being
+ *   defined was loaded as a side effect of the outer consult (any class in the machinery's
+ *   load closure, not only the two named above), and consulting the table again from inside
+ *   it is the circularity shape itself. The guard is a {@link ThreadLocal} because a transform
+ *   on another thread is legitimate and must not be suppressed - a suppressed seat rewrite is
+ *   lost for the whole run, as the class is defined only once.
+ * </ul>
  */
 public class FacetModProfileTransformer implements IClassTransformer {
     private static final int ASM_API = 9 << 16;
     private static final String HELPER_OWNER = "org/soutalab/facet/core/compat/ModGlVersionProfiles";
     private static final String HELPER_METHOD = "resolveAdvertisedFlag";
     private static final String HELPER_DESC = "(Ljava/lang/Object;Ljava/lang/String;)Z";
+    private static final String TRANSFORMER_NAME =
+            "org.soutalab.facet.core.compat.FacetModProfileTransformer";
+    private static final String PROFILES_NAME =
+            "org.soutalab.facet.core.compat.ModGlVersionProfiles";
+    private static final ThreadLocal<Boolean> IN_TRANSFORM =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /**
+     * Marks this thread as inside a transform, for the re-entry contract in the class doc.
+     *
+     * @return false when a transform is already running on this thread (this call is a
+     * re-entry and the class must pass through); the caller that gets true owns the mark
+     * and must clear it with {@link #endTransform()}
+     */
+    static boolean beginTransform() {
+        if (IN_TRANSFORM.get().booleanValue()) {
+            return false;
+        }
+        IN_TRANSFORM.set(Boolean.TRUE);
+        return true;
+    }
+
+    /** Clears the mark {@link #beginTransform()} set. */
+    static void endTransform() {
+        IN_TRANSFORM.remove();
+    }
+
+    /** This transformer's own machinery: never a profile seat, never table-consulted. */
+    private static boolean isOwnMachinery(String target) {
+        return target.equals(TRANSFORMER_NAME) || target.startsWith(TRANSFORMER_NAME + "$")
+                || target.equals(PROFILES_NAME) || target.startsWith(PROFILES_NAME + "$");
+    }
 
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
@@ -42,11 +98,25 @@ public class FacetModProfileTransformer implements IClassTransformer {
             return null;
         }
         String target = transformedName != null ? transformedName : name;
-        List<Profile> profiles = ModGlVersionProfiles.profilesForTarget(target);
-        if (profiles.isEmpty()) {
+        if (isOwnMachinery(target)) {
+            return basicClass;
+        }
+        if (!beginTransform()) {
             return basicClass;
         }
         try {
+            return transformProfiled(target, basicClass);
+        } finally {
+            endTransform();
+        }
+    }
+
+    private byte[] transformProfiled(String target, byte[] basicClass) {
+        try {
+            List<Profile> profiles = ModGlVersionProfiles.profilesForTarget(target);
+            if (profiles.isEmpty()) {
+                return basicClass;
+            }
             ClassReader reader = new ClassReader(basicClass);
             ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
             int[] rewritten = {0};
