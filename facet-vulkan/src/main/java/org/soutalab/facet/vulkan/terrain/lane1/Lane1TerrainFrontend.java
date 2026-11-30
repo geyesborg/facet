@@ -176,6 +176,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private TerrainSectionStore store;
     private TerrainWorld world;
     private TerrainDrawStage drawStage;
+    /**
+     * The vertex requirements last pushed through the backend seat, remembered
+     * across {@link #clearWorld()}: a world drop rebuilds the store, and a
+     * fresh store starts at NONE - without this memory the pack active across
+     * the drop would silently lose its auxiliary columns until the next pack
+     * switch pushed them again (diagnosis T1-2).
+     */
+    private org.soutalab.facet.core.shader.TerrainVertexRequirements appliedRequirements =
+            org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
 
     private final VulkanHostBuffer descBuffer;
     private final VulkanHostBuffer rangesBuffer;
@@ -391,9 +400,25 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // World / section lifecycle (backend entry points)
     // ------------------------------------------------------------------
 
+    /**
+     * Applies the active pack's terrain vertex requirements to the resident
+     * store (the backend seat's frontend end): the store materializes or
+     * releases only the auxiliary columns whose requirement flipped, from the
+     * sections' retained values where it can.
+     */
+    public synchronized void setVertexRequirements(
+            org.soutalab.facet.core.shader.TerrainVertexRequirements requirements, long timeline) {
+        this.appliedRequirements = requirements != null
+                ? requirements : org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
+        this.store.setRequirements(this.appliedRequirements, timeline);
+    }
+
     /** Drops every resident section and rebuilds the store over the same slab spaces. */
     public synchronized void clearWorld() {
         this.store = new TerrainSectionStore(axisSpace, generalSpace, auxSpace);
+        if (appliedRequirements != org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE) {
+            this.store.setRequirements(appliedRequirements, 0L);
+        }
         this.world = new TerrainWorld(store);
         rebuildDrawStage();
         cameraSection = null;

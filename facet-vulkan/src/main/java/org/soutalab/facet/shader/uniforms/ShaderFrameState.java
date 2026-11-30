@@ -93,6 +93,33 @@ public final class ShaderFrameState {
     public float fogEnd = 192.0f;
     public FogMode fogMode = FogMode.PER_VERTEX;
     public int fogShape = 0;
+    /**
+     * The alpha of the frame's fog colour (the fourth component of the host's
+     * GL_FOG_COLOR): the transformer-injected {@code iris_FogColor} is a vec4,
+     * and its alpha is this value, not a constant - a host that fades its fog
+     * colour's alpha (dimension transitions do) must reach the packs. One -
+     * opaque fog - until the feeder reads a frame.
+     */
+    public float fogColorAlpha = 1.0f;
+
+    /**
+     * The frame's colour modulator (the transformer-injected
+     * {@code iris_ColorModulator}): the host's current colour for a draw that
+     * carries no vertex colour of its own. White - the GL initial colour -
+     * at frame level; the Lane 2 windows patch the captured per-draw colour
+     * over it for each entity-side draw.
+     */
+    public final Vector4f colorModulator = new Vector4f(1.0f, 1.0f, 1.0f, 1.0f);
+
+    /**
+     * The render stage ordinal (the packs' {@code renderStage}, valued by the
+     * MC_RENDER_STAGE_* defines) of the draw the frame block is being written
+     * for. Zero (NONE) at frame level: terrain programs bake their stage as a
+     * compile-time constant per pass kind, and the Lane 2 windows patch the
+     * captured input's stage over this value per draw, so the field is the
+     * fallback a stage-less consumer reads, never a terrain value.
+     */
+    public int renderStage = 0;
 
     public final Matrix4f gbufferModelView = new Matrix4f().identity();
     public final Matrix4f gbufferModelViewInverse = new Matrix4f().identity();
@@ -177,6 +204,10 @@ public final class ShaderFrameState {
 
     public Vector4fc entityColor() {
         return entityColor;
+    }
+
+    public Vector4fc colorModulator() {
+        return colorModulator;
     }
 
     public Matrix4fc gbufferModelView() {

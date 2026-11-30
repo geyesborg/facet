@@ -90,16 +90,47 @@ public final class FacetTerrainDriver {
         configuredPackBlockSettings = settings;
     }
 
+    // ---- the pack vertex-requirements seat (diagnosis T1-2) ------------------------------------
+    // Pushed by ShaderPackAccess at the same three seats as the block settings:
+    // the compiled pack's terrain vertex requirements. They steer both sides of
+    // the auxiliary columns - the mesher emits them (through buildOptions) and
+    // the resident store arms them (through the backend seat, applied in
+    // ensureBuildSide). Until this seat existed the compiled requirements had
+    // no production consumer: the mesher always ran with NONE and the store
+    // was never told, so the columns were never generated.
+    private static volatile org.soutalab.facet.core.shader.TerrainVertexRequirements
+            configuredPackVertexRequirements;
+    /** The requirements the backend store was last handed (NONE until the first hand-off). */
+    private org.soutalab.facet.core.shader.TerrainVertexRequirements appliedPackVertexRequirements =
+            org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
+
+    /** Records the active pack's terrain vertex requirements (null when no pack is active). */
+    public static void setPackVertexRequirements(
+            org.soutalab.facet.core.shader.TerrainVertexRequirements requirements) {
+        configuredPackVertexRequirements = requirements;
+    }
+
     /** The build options for the next mesh: the settings' ask, with the K2 leg arm's last word. */
     private MesherOptions buildOptions() {
         MesherOptions configured = configuredBuildOptions;
-        if (configured == null) {
-            return MesherOptions.packOffFromProperty();
-        }
+        MesherOptions base = configured == null
+                ? MesherOptions.packOffFromProperty()
+                : configured;
         if ("false".equals(System.getProperty("facet.terrain.greedy"))) {
-            return configured.withGreedyEnabled(false);
+            base = base.withGreedyEnabled(false);
         }
-        return configured;
+        // The pack seat's overlay: while a pack is active its requirements -
+        // and packInUse itself, the switch the options document as "a shader
+        // pack is in use" - come from the compiled pack, not from the
+        // settings' pack-OFF shape. The settings keep the leaf mode and the
+        // greedy switch.
+        org.soutalab.facet.core.shader.TerrainVertexRequirements packRequirements =
+                configuredPackVertexRequirements;
+        if (packRequirements != null) {
+            base = new MesherOptions(base.leafMode(), true, packRequirements,
+                    base.greedyEnabled());
+        }
+        return base;
     }
 
     /** The thread count a scheduler created now would use. */
@@ -667,6 +698,30 @@ public final class FacetTerrainDriver {
             faceData = null;
             for (long k : present) {
                 markDirty(k);
+            }
+        }
+        org.soutalab.facet.core.shader.TerrainVertexRequirements wantedRequirements =
+                configuredPackVertexRequirements != null
+                        ? configuredPackVertexRequirements
+                        : org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
+        if (!wantedRequirements.equals(appliedPackVertexRequirements)) {
+            // The pack's vertex requirements changed (diagnosis T1-2): hand the
+            // new set to the resident store - it materializes or releases the
+            // auxiliary columns from retained values where it can - and requeue
+            // every present section, so sections whose uploads predate the
+            // requirements are remeshed with the columns the mesher now emits.
+            // Until a backend exists there is no store to hand to (a fresh
+            // store starts at NONE, so only a non-NONE want waits).
+            FacetBackend backend = FacetBackends.current();
+            if (backend != null) {
+                backend.facet$lane1SetVertexRequirements(wantedRequirements);
+                appliedPackVertexRequirements = wantedRequirements;
+                for (long k : present) {
+                    markDirty(k);
+                }
+            } else if (wantedRequirements
+                    == org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE) {
+                appliedPackVertexRequirements = wantedRequirements;
             }
         }
         if (faceData == null) {

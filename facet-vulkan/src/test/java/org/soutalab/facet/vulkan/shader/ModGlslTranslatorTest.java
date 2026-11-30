@@ -1,5 +1,8 @@
 package org.soutalab.facet.vulkan.shader;
 
+import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
+import org.soutalab.facet.shader.uniforms.ShaderFrameState;
+import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
 import org.soutalab.facet.vulkan.shader.ModPushConstantLimit;
 import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 
@@ -1752,8 +1755,9 @@ class ModGlslTranslatorTest {
             assertFalse(pack.vertex().contains("FacetRegionOffsets"));
             assertFalse(pack.vertex().contains("FacetPerFrame"));
             assertFalse(pack.fragment().contains("FacetPerFrame"));
-            assertTrue(pack.fragment().contains("modelViewMatrix"),
-                    "the per-frame members stay in the program's own block");
+            assertTrue(pack.fragment().contains("gbufferModelView"),
+                    "the per-frame members stay in the program's own block, under the"
+                            + " canonical spelling a declared bare alias converges to (T1-2)");
             assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
             assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
         } finally {
@@ -1857,6 +1861,136 @@ class ModGlslTranslatorTest {
                     "no bare reference survives the alias rewrite:\n" + pack.vertex());
             assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
             assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
+
+    /**
+     * The declared-alias shape (diagnosis T1-2): a program that DECLARES the bare
+     * standard matrices itself - older packs and hand-written ones do - used to
+     * keep the bare member, which no writer supplies (the packer's writers key
+     * on the canonical gbuffer* spellings), so the harvest zero-wrote it while
+     * an undeclared reference in the next program got the real matrix. A
+     * declared alias converges onto the canonical member exactly like a
+     * referenced one: references rewritten, member renamed, nothing left under
+     * the bare name.
+     */
+    @Test
+    void packTranslationConvergesDeclaredBareMatrixAliases() {
+        String vertex = """
+                #version 120
+                attribute vec3 vaPosition;
+                uniform mat4 modelViewMatrix;
+                uniform mat4 projectionMatrix;
+                void main() {
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0);
+                }
+                """;
+        String fragment = """
+                #version 120
+                uniform mat4 modelViewMatrixInverse;
+                void main() {
+                    gl_FragColor = vec4(modelViewMatrixInverse[0][0] * 0.0 + 1.0);
+                }
+                """;
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(vertex, fragment);
+            assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
+            List<String> memberNames = pack.uniforms().stream()
+                    .map(ModGlslTranslator.UniformMember::name).toList();
+            assertTrue(memberNames.contains("gbufferModelView"), memberNames.toString());
+            assertTrue(memberNames.contains("gbufferProjection"), memberNames.toString());
+            assertTrue(memberNames.contains("gbufferModelViewInverse"), memberNames.toString());
+            assertFalse(memberNames.contains("modelViewMatrix"), memberNames.toString());
+            assertFalse(memberNames.contains("projectionMatrix"), memberNames.toString());
+            assertFalse(memberNames.contains("modelViewMatrixInverse"), memberNames.toString());
+            assertTrue(pack.vertex().contains("gbufferProjection * gbufferModelView"),
+                    "the references are rewritten to the canonical spellings:\n" + pack.vertex());
+            assertFalse(pack.vertex().contains("modelViewMatrix"),
+                    "no bare reference survives the alias rewrite:\n" + pack.vertex());
+            assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
+            assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
+
+    /**
+     * Both spellings of one matrix declared in a single program (diagnosis
+     * T1-2): the alias convergence must not mint a second member - the first
+     * declaration's canonical member is the one member, and both spellings'
+     * references read it.
+     */
+    @Test
+    void packTranslationMergesBothSpellingsOfOneMatrix() {
+        String vertex = """
+                #version 120
+                attribute vec3 vaPosition;
+                uniform mat4 modelViewMatrix;
+                uniform mat4 gbufferModelView;
+                void main() {
+                    gl_Position = modelViewMatrix * vec4(vaPosition, 1.0)
+                            + gbufferModelView * vec4(0.0);
+                }
+                """;
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(
+                    vertex, LINE_BRANCH_FRAGMENT);
+            assertNull(pack.failure(), () -> "unexpected failure: " + pack.failure());
+            List<String> memberNames = pack.uniforms().stream()
+                    .map(ModGlslTranslator.UniformMember::name).toList();
+            assertEquals(1, memberNames.stream().filter("gbufferModelView"::equals).count(),
+                    "one canonical member, not two: " + memberNames);
+            assertFalse(memberNames.contains("modelViewMatrix"), memberNames.toString());
+            assertFalse(pack.vertex().contains("modelViewMatrix"),
+                    "no bare reference survives the alias rewrite:\n" + pack.vertex());
+            assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
+            assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
+
+    /**
+     * The plan-agreement type-category check (diagnosis T1-2): the layout
+     * agreement used to compare byte sizes only, so a member whose GLSL type
+     * is a different category of the same size (float vs the plan's INT
+     * frameCounter - the eyeBrightnessSmooth shape) was seated silently and
+     * read the writer's foreign bit pattern. It now refuses the translation;
+     * the same member at the plan's own category still translates.
+     */
+    @Test
+    void packTranslationRefusesSameSizeDifferentCategoryMember() {
+        PackUniformLayout layout = Std140UniformPacker
+                .buildStandard(null, new ShaderFrameState()).layout();
+        String vertex = """
+                #version 120
+                attribute vec3 vaPosition;
+                void main() { gl_Position = vec4(vaPosition, 1.0); }
+                """;
+        String wrongCategory = """
+                #version 120
+                uniform float frameCounter;
+                void main() { gl_FragColor = vec4(frameCounter * 0.0 + 1.0); }
+                """;
+        String rightCategory = """
+                #version 120
+                uniform int frameCounter;
+                void main() { gl_FragColor = vec4(float(frameCounter) * 0.0 + 1.0); }
+                """;
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result bad = ModGlslTranslator.translatePack(
+                    vertex, wrongCategory, layout);
+            assertNotNull(bad.failure(), "a float member over the INT plan field must refuse");
+            assertTrue(bad.failure().contains("frameCounter"), bad.failure());
+            assertTrue(bad.failure().contains("different type category"), bad.failure());
+            ModGlslTranslator.Result good = ModGlslTranslator.translatePack(
+                    vertex, rightCategory, layout);
+            assertNull(good.failure(), () -> "unexpected failure: " + good.failure());
         } finally {
             ModPushConstantLimit.forgetDeviceForTest();
         }

@@ -14,6 +14,8 @@ import org.soutalab.facet.core.shader.TerrainStageProgram;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+import org.soutalab.facet.shader.uniforms.ShaderFrameState;
+import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 
 import java.io.IOException;
@@ -398,6 +400,135 @@ class FacetPackCompilerTest {
                 .stream().anyMatch(p -> p.getKey().equals("MC_RENDER_STAGE_SUN") && p.getValue().equals("4")));
         assertTrue(FacetPackCompiler.defaultEnvironmentDefines(PackCompilerCapabilities.DEFAULT_VULKAN_13)
                 .stream().anyMatch(p -> p.getKey().equals("MC_RENDER_STAGE_MOON") && p.getValue().equals("5")));
+    }
+
+    /**
+     * Diagnosis T1-2 (Wave 3): the per-program constants and the injected
+     * uniform supply. A terrain program's alpha discard threshold and render
+     * stage are fixed by its pass kind, so both are baked as compile-time
+     * constants and never become block members; a catalog program's render
+     * stage varies per captured draw, so it stays a member with a writer. The
+     * transformer-injected fog set and colour modulator carry real writers
+     * over the frame state, and frameCounter reads the state's single source
+     * even when the engine frame id disagrees with it.
+     */
+    @Test
+    void bakesPerProgramConstantsAndSuppliesInjectedUniforms(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), """
+                #version 120
+                uniform int renderStage;
+                varying vec2 texcoord;
+                varying float stageBit;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    stageBit = renderStage == MC_RENDER_STAGE_TERRAIN_SOLID ? 1.0 : 0.0;
+                    gl_Position = ftransform();
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), """
+                #version 120
+                uniform sampler2D gtexture;
+                uniform int renderStage;
+                varying vec2 texcoord;
+                varying float stageBit;
+                void main() {
+                    vec4 c = texture2D(gtexture, texcoord);
+                    gl_FragData[0] = vec4(c.rgb, c.a + stageBit * 0.0 + float(renderStage) * 0.0);
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.vsh"), ENTITY_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.fsh"), """
+                #version 120
+                uniform sampler2D gtexture;
+                uniform int renderStage;
+                varying vec2 texcoord;
+                void main() {
+                    vec4 c = texture2D(gtexture, texcoord);
+                    gl_FragData[0] = vec4(c.rgb, c.a + float(renderStage) * 0.0);
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackExecutionPlan plan = compiled.executionPlan();
+            assertTrue(compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_SOLID).isPresent());
+            assertTrue(compiled.nonTerrainPrograms().program("gbuffers_entities").isPresent());
+
+            // Baked, not carried: neither the injected alpha-test uniform nor
+            // the terrain renderStage is a plan field.
+            assertTrue(plan.uniformLayout().fieldNamed("iris_currentAlphaTest").isEmpty(),
+                    "the alpha discard threshold is baked per program, not carried");
+            // The catalog program's renderStage stays a member (per-draw patch).
+            var renderStage = plan.uniformLayout().fieldNamed("renderStage");
+            assertTrue(renderStage.isPresent(),
+                    "the catalog renderStage stays a plan field for the per-draw patch");
+            // The injected fog set carries writers. (The colour modulator is
+            // asserted on the standard packer below: the catalog patch injects
+            // its member only for colour-less instanced programs, which this
+            // synthetic pack does not contain.)
+            for (String name : List.of("iris_FogDensity", "iris_FogStart", "iris_FogEnd",
+                    "iris_FogColor")) {
+                assertTrue(plan.uniformLayout().fieldNamed(name).isPresent(),
+                        "injected uniform " + name + " must be a plan field with a writer");
+            }
+
+            // The writers read the frame state: fog span and colour (with the
+            // host alpha), and the frame counter from the state alone - the
+            // engine frame id passed here would give a different count under
+            // the old dual-source write.
+            compiled.frameState().fogDensity = 0.125f;
+            compiled.frameState().fogStart = 33.0f;
+            compiled.frameState().fogEnd = 99.0f;
+            compiled.frameState().fogColor.set(0.25f, 0.5f, 0.75f);
+            compiled.frameState().fogColorAlpha = 0.5f;
+            compiled.frameState().frameCounter = 424242;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ubo = arena.allocate(plan.uniformLayout().blockSizeBytes());
+                compiled.terrainPrograms().updateFrameUniforms(
+                        ubo, new FrameContext(999_999_999L, 120, 0.5f));
+                assertEquals(0.125f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                        plan.uniformLayout().fieldNamed("iris_FogDensity").orElseThrow()
+                                .offsetBytes()), 1e-6f);
+                assertEquals(33.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                        plan.uniformLayout().fieldNamed("iris_FogStart").orElseThrow()
+                                .offsetBytes()), 1e-6f);
+                assertEquals(99.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                        plan.uniformLayout().fieldNamed("iris_FogEnd").orElseThrow()
+                                .offsetBytes()), 1e-6f);
+                long fogColor = plan.uniformLayout().fieldNamed("iris_FogColor")
+                        .orElseThrow().offsetBytes();
+                assertEquals(0.25f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, fogColor), 1e-6f);
+                assertEquals(0.5f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, fogColor + 4), 1e-6f);
+                assertEquals(0.75f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, fogColor + 8), 1e-6f);
+                assertEquals(0.5f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, fogColor + 12), 1e-6f);
+                assertEquals(424242, ubo.get(ValueLayout.JAVA_INT_UNALIGNED,
+                        plan.uniformLayout().fieldNamed("frameCounter").orElseThrow()
+                                .offsetBytes()));
+            }
+        }
+
+        // The colour modulator's writer on the standard packer: wherever the
+        // member exists (the colour-less instanced programs the transformer
+        // injects it into), the value behind it is the frame state's colour -
+        // white by default, the GL initial colour - not the harvest's zeros.
+        ShaderFrameState stdState = new ShaderFrameState();
+        Std140UniformPacker stdPacker = Std140UniformPacker.buildStandard(null, stdState);
+        PackExecutionPlan.PackUniformLayout stdLayout = stdPacker.layout();
+        var modulatorField = stdLayout.fieldNamed("iris_ColorModulator").orElseThrow();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(stdLayout.blockSizeBytes());
+            stdPacker.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), stdState);
+            assertEquals(1.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                    modulatorField.offsetBytes()), 1e-6f);
+            assertEquals(1.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                    modulatorField.offsetBytes() + 12), 1e-6f);
+        }
     }
 
     @Test

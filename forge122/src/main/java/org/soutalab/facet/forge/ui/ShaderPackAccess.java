@@ -125,6 +125,8 @@ public final class ShaderPackAccess {
         if (applied && rt.compiledPack() != null) {
             // The recompile produced a fresh settings instance (T1-2f seat refresh).
             FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+            FacetTerrainDriver.setPackVertexRequirements(
+                    rt.compiledPack().terrainPrograms().vertexRequirements());
         }
         if (applied) {
             FacetConfig cfg = config();
@@ -162,6 +164,8 @@ public final class ShaderPackAccess {
             rt.deactivate();
             // T1-2f: no pack - the face table's mc_Entity column returns to raw ids.
             FacetTerrainDriver.setPackBlockSettings(null);
+            // T1-2: no pack - the terrain's auxiliary columns stand down too.
+            FacetTerrainDriver.setPackVertexRequirements(null);
             failedSelectionFingerprint = null;
             return true;
         }
@@ -172,6 +176,10 @@ public final class ShaderPackAccess {
             // T1-2f: the terrain face table packs mc_Entity through this pack's
             // block.properties settings from the next table build on.
             FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+            // T1-2: the compiled pack's terrain vertex requirements reach the
+            // mesher and the resident store through the driver's seat.
+            FacetTerrainDriver.setPackVertexRequirements(
+                    rt.compiledPack().terrainPrograms().vertexRequirements());
         }
         failedSelectionFingerprint = !activated
                 && rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
