@@ -1340,8 +1340,8 @@ public final class ModGlslTranslator {
                 block.set = block.specifiedSet == null ? 0 : block.specifiedSet;
                 block.binding = block.specifiedBinding;
                 if (!used.add(descriptorPair(block.set, block.binding))) {
-                    throw new IllegalArgumentException(\"block \" + block.name + \" declares set \" + block.set
-                            + \", binding \" + block.binding + \", which another part of the lowered program owns\");
+                    throw new IllegalArgumentException("block " + block.name + " declares set " + block.set
+                            + ", binding " + block.binding + ", which another part of the lowered program owns");
                 }
                 block.resolved = true;
             }
