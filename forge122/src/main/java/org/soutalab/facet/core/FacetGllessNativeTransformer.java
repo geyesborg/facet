@@ -1382,13 +1382,16 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
         // Uniform locations are the exception: vanilla's ShaderManager drops every uniform and sampler whose location
         // is -1, and the native post chain (ShaderGroupMixin) reads exactly those ShaderUniform objects, so -1 left
         // every post shader without its uniforms ("Uniform 'BlurDir' does not exist", entity_outline.json; leg
-        // postshader-creeper-amd-1). The answer is a stable non-negative location derived from the name; the glUniform
-        // calls that receive it are no-ops here.
+        // postshader-creeper-amd-1). The program argument is forwarded with the name: for a program the store has
+        // linked, the hint answers the canonical location, so two names whose GL-less hashes collide still receive
+        // distinct locations; only an unknown program or an absent name falls back to a stable non-negative value
+        // derived from the name (R-169).
         if ("(IJ)I".equals(descriptor) && (name.endsWith("nglGetUniformLocation")
                 || name.endsWith("nglGetUniformLocationARB"))) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.LLOAD, 1);
             method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                    "glUniformLocation", "(J)I", false);
+                    "glUniformLocation", "(IJ)I", false);
             method.visitInsn(Opcodes.IRETURN);
             return;
         }
