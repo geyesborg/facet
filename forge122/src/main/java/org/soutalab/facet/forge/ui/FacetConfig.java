@@ -431,7 +431,7 @@ public class FacetConfig {
                 return json; // Already the per-pack form (or something else entirely).
             }
         }
-        if (overrides.isEmpty()) {
+        if (overrides.size() == 0) {
             return json;
         }
         com.google.gson.JsonElement packElement = shaders.get("shader_pack");
