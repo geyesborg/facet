@@ -25,6 +25,17 @@ public final class ShaderFrameState {
     public int viewWidth = 1280;
     public int viewHeight = 720;
 
+    /**
+     * The block atlas's pixel extent - the terrain atlas the frame's terrain
+     * pass samples (the game's block TextureMap, mirrored into Vulkan at
+     * exactly this size) - filled by the host feeder each frame from the
+     * atlas's own recorded allocation. Zero while no atlas allocation is known
+     * (before the first stitch, or in a driver that runs no feeder): the packs'
+     * {@code atlasSize} then reads (0, 0), the defined no-atlas value.
+     */
+    public int atlasWidth = 0;
+    public int atlasHeight = 0;
+
     public long worldTime = 6000L;
     public int worldDay = 0;
     public int moonPhase = 0;
