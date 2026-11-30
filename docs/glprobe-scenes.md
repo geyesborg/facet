@@ -1,8 +1,10 @@
 # glprobe 場面カタログ（正本）
 
 glprobe 汎用テストモッド化の場面カタログ。設計は
-`GLPROBE-EVOLUTION-DESIGN-2026-11-30.md`（移行段階 0: 宣言→生成のみ、
-Facet 本体・プローブ mod・計器の意味論は無変更）。
+`GLPROBE-EVOLUTION-DESIGN-2026-11-30.md`（移行段階 0: 宣言→生成のみ。
+移行段階 1: 上限のプロパティ化＋到達マーカー＋署名照準。いずれも
+Facet 本体・プローブ mod・判定基準の意味論は無変更で、バンドルと場面の
+版が「どの形で生成されるか」を記録する）。
 
 - **正本はこの文書と `docs/glprobe-scenes.json`**（機械可読形。内容は同一で、
   変更は同じコミットで両方へ入れる）。
@@ -31,9 +33,10 @@ Facet 本体・プローブ mod・計器の意味論は無変更）。
 | バンドル id | 計器 | 生成ノブ | requires | 備考 |
 |---|---|---|---|---|
 | `bundle-verify-core` | 終端 FACET_VERIFY census（恒常）・VUID・ハーネス JSON | なし | なし | 全場面の土台 |
-| `bundle-drawuv` | `facet.debug.glprobeDrawUv`（GlProbeDrawUvLog、内部上限 512 行） | `glprobeDrawUv=true` | `logLinesPerTag=100000` | 上限到達マーカーと上限のプロパティ化は段階 1（設計 §4.2） |
-| `bundle-discriminator` | `facet.debug.glprobeDiscriminator`・`facet.debug.ffpMatrixDump`（上限 64 行） | `glprobeDiscriminator=true`・`ffpMatrixDump=true` | `logLinesPerTag=100000` | 段階 0 形では窓ノブ（ffpMatrixDumpFrame/Frames）を持たない。再受理3の手書き集合と一致させるためで、窓の捕捉 tick からの導出は後の改版で扱う |
-| `bundle-mirror` | FACET_MIRROR_SOURCE 行・`facet.vulkan.mirrorDump` | `mirrorDumpDir={run}/mirrordump` | `logLinesPerTag=100000` | `mirrorDumpIds` は生成しない。GL 名は run ごとに非決定的で staging 時点では照準不能（設計 §4.1）。MIRROR_SOURCE の 16 行キャップのプロパティ化は段階 1 |
+| `bundle-drawuv`（版 2） | `facet.debug.glprobeDrawUv`（GlProbeDrawUvLog） | `glprobeDrawUv=true`・`glprobeDrawUvLimit=4096` | `logLinesPerTag=100000` | 段階 1 形: 行上限は `facet.debug.glprobeDrawUvLimit`（既定 512＝段階 1 以前の上限）で、初回の抑制行が `FACET_GLPROBE_DRAW_UV_CAP` を出す。総数が上限と同数でも「到達」と「偶然」を判別できる（設計 §4.2。段階 0 証明 run の 512 行が判別不能だった実例への処分）。バンドルは上限を 4096 へ上げる |
+| `bundle-discriminator`（版 2） | `facet.debug.glprobeDiscriminator`・`facet.debug.ffpMatrixDump` | `glprobeDiscriminator=true`・`ffpMatrixDump=true`・`glprobeDiscriminatorCompileLimit=128`・`glprobeDiscriminatorPlaybackLimit=128`・`ffpMatrixDumpLimit=256` | `logLinesPerTag=100000` | 段階 1 形: 3つの内部上限（既定 32/32/64）は全てプロパティ化され、到達マーカー（`FACET_GLPROBE_LIST_COMPILE_CAP`／`FACET_GLPROBE_LIST_PLAYBACK_CAP`／`FACET_GLPROBE_FFP_MATRIX_CAP`）を持つ。窓ノブは依然として持たない。窓つき形は別バンドル `bundle-discriminator-window`（段階 0 §5-1 の裁定: 版上げバリアントとして登録し、土台を黙って書き換えない） |
+| `bundle-discriminator-window`（版 1） | `facet.debug.ffpMatrixDumpFrame`・`facet.debug.ffpMatrixDumpFrames` | `ffpMatrixDumpFrame=0`・`ffpMatrixDumpFrames=1000000` | なし | `bundle-discriminator` の後に適用する窓つきバリアント。窓を実質全 run（フレーム 0〜1000000）に開き、行列ダンプは行上限だけで縛られる形にする。捕捉 tick から窓を導出する形が要る leg は、このバリアントの後の版で2ノブを狭める |
+| `bundle-mirror`（版 2） | FACET_MIRROR_SOURCE 行・`facet.vulkan.mirrorDump`・`facet.debug.mirrorSourceWatch` | `mirrorDumpDir={run}/mirrordump`・`mirrorSourceLogLimit=4096`・`mirrorSourceWatch=2x2:*` | `logLinesPerTag=100000` | 段階 1 形: 上限は `facet.debug.mirrorSourceLogLimit`（既定 16＝目的行を埋もれさせた旧上限）＋到達マーカー `FACET_MIRROR_SOURCE_CAP`。照準は署名ベース: `mirrorSourceWatch=2x2:*` の fill は上限と dedup を越えて常時印字され、自 run のチェッカー id は読み側で `[glprobe] checker texture uploaded, id=N` とクロスチェックして束縛する。`mirrorDumpIds` は生成しない。GL 名は run ごとに非決定的で staging 時点では照準不能（設計 §4.1）であり、署名照準がその代替である |
 | `bundle-fn-census` | `facet.debug.fnCensus` | `fnCensus=true` | なし | 段階 0 で KNOB_PROPS へ登録済み（設計 §3.4 手順 3） |
 
 `{run}` は生成時に run dir の絶対パスへ展開される（frameDumpDir の自動導出と同型）。
@@ -70,7 +73,7 @@ Facet 本体・プローブ mod・計器の意味論は無変更）。
 `probe-core7` のバニラ GL 側（Facet 製品 jar を入れない）。物差しの生産と
 検疫が仕事。定義要素は `probe-core7` を継承し、製品 jar が無い点だけが違う。
 
-### probe-checker-focus（判定軸プロファイル・版 1・較正済み）
+### probe-checker-focus（判定軸プロファイル・版 2・較正済み）
 
 **新場面ではない。** `probe-core7` に対する判定軸プロファイル。
 チェッカー系 leg は一度も別場面を作っていないという実態を形にしたもの。
@@ -82,15 +85,22 @@ Facet 本体・プローブ mod・計器の意味論は無変更）。
   (2) 正立提示フレームのチェッカー quad に純黒画素があり 2×2
   （白・黒・黒・白）の構造が見える、(3) NEAREST の硬いセル境界
   （中間グレーのランプが無い）、(4) 終端 VERIFY census（拒否 0）＋VUID 0。
-- 段階 0 の出口証明: 本宣言から生成されるノブ集合は、チェッカー再受理3
-  （2026-11-30、agera）の手書き集合と完全一致する（論理 19 件、
-  両 config へ各 37 エントリ）。
+- 段階 0 の出口証明（版 1 形）: 生成ノブ集合は、チェッカー再受理3
+  （2026-11-30、agera）の手書き集合と完全一致した（論理 19 件、
+  両 config へ各 37 エントリ）。版 2 形は段階 1 のバンドル版を解決する:
+  追加は上限ノブのみ（glprobeDrawUvLimit=4096、
+  glprobeDiscriminatorCompileLimit=128、glprobeDiscriminatorPlaybackLimit=128、
+  ffpMatrixDumpLimit=256）で、上限を引き上げるだけで読み出しの意味論は
+  変えない。
 
-### probe-mirror-focus（判定軸プロファイル・版 1・未較正）
+### probe-mirror-focus（判定軸プロファイル・版 2・未較正）
 
 `probe-core7`＋`bundle-mirror`。bind 名違いと内容白化の分離専用。
-前提条件は移行段階 1（設計 §4.1）: 現行形では MIRROR_SOURCE の 16 行
-キャップに目的の行が埋もれることがある。
+前提条件だった移行段階 1（設計 §4.1）は着地済み: 自 run のチェッカー行は
+`bundle-mirror` 版 2 の署名照準（`2x2:*`）で狙い、16 行キャップに埋もれない。
+判定軸: (1) 自 run のチェッカー id についての FACET_MIRROR_SOURCE 行
+（`watch=2x2:*` を持ち、`id=` が `[glprobe] checker texture uploaded, id=N`
+の N と一致する 2×2 fill 行）、(2) ミラーダンプの内容と提示パターンの対応。
 
 ### probe-forge-stage2（場面・版 1・未較正・未実走）
 

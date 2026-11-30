@@ -279,6 +279,23 @@ public final class Std140UniformPacker {
         h.uniformMatrix(perFrame, "shadowModelViewInverse", s::shadowModelViewInverse);
         h.uniformMatrix(perFrame, "shadowProjection", s::shadowProjection);
         h.uniformMatrix(perFrame, "shadowProjectionInverse", s::shadowProjectionInverse);
+        // The block writers below carried these names without a stareval input
+        // (diagnosis T1-2): a pack custom uniform whose expression reads the
+        // celestial positions, the entity colour or the atlas extent could not
+        // resolve them even though the block supplied them.
+        h.uniform3f(perFrame, "sunPosition", () -> s.sunPosition);
+        h.uniform3f(perFrame, "moonPosition", () -> s.moonPosition);
+        h.uniform3f(perFrame, "shadowLightPosition", () -> s.shadowLightPosition);
+        h.uniform3f(perFrame, "upPosition", () -> s.upPosition);
+        h.uniform4f(perFrame, "entityColor", s::entityColor);
+        h.uniform1f(perFrame, "darknessLightFactor", () -> s.darknessLightFactor);
+        h.uniform1i(perFrame, "currentRenderedItemId", () -> s.currentRenderedItemId);
+        h.uniform1i(perFrame, "fogShape", () -> s.fogShape);
+        h.uniform2i(perFrame, "atlasSize", () -> new Vector2i(s.atlasWidth, s.atlasHeight));
+        h.uniform1f(perFrame, "currentPlayerHunger", () -> s.currentPlayerHunger);
+        h.uniform1f(perFrame, "maxPlayerHunger", () -> s.maxPlayerHunger);
+        h.uniform1f(perFrame, "currentPlayerAir", () -> s.currentPlayerAir);
+        h.uniform1f(perFrame, "maxPlayerAir", () -> s.maxPlayerAir);
     }
 
     private static void registerBuiltins(Builder b) {
@@ -357,7 +374,12 @@ public final class Std140UniformPacker {
         b.addInt("worldTime", (c, s) -> (int) (s.worldTime % 24000L));
         b.addInt("worldDay", (c, s) -> s.worldDay);
         b.addInt("moonPhase", (c, s) -> s.moonPhase);
-        b.addInt("frameCounter", (c, s) -> (int) (c.frameId() % 720720L));
+        // One source for both readers (diagnosis T1-2): the feeder advances
+        // SystemTimeUniforms.COUNTER once per fed frame and stores it on the
+        // state, and the block writer and the stareval input above both read
+        // that field. The block used to derive its own count from the engine
+        // frame id, so the two readers could disagree within one frame.
+        b.addInt("frameCounter", (c, s) -> s.frameCounter);
         b.addInt("isEyeInWater", (c, s) -> s.isEyeInWater);
         b.addInt("heldItemId", (c, s) -> s.heldItemId);
         b.addInt("heldBlockLightValue", (c, s) -> s.heldBlockLightValue);
@@ -430,6 +452,51 @@ public final class Std140UniformPacker {
         // The block atlas's extent, fed per frame from the atlas's own
         // recorded allocation (see ShaderFrameState.atlasWidth).
         b.addIVec2("atlasSize", (c, s) -> s.atlasWidth, (c, s) -> s.atlasHeight);
+
+        // The transformer-injected fog set (diagnosis T1-2): CommonTransformer
+        // declares iris_FogDensity / iris_FogStart / iris_FogEnd / iris_FogColor
+        // into every patched stage and builds the iris_Fog struct from them.
+        // They are not aliases of the bare fog* fields - a program carries both
+        // spellings as separate members - so they take their own writers over
+        // the same state fields, and the vec4's alpha is the host fog colour's
+        // own alpha. Until these were registered the members fell to the
+        // harvest's zero writer: density / start / end all read 0 (and the
+        // struct's scale divided by end - start = 0), and the fog colour read
+        // transparent black.
+        b.addFloat("iris_FogDensity", (c, s) -> s.fogDensity);
+        b.addFloat("iris_FogStart", (c, s) -> s.fogStart);
+        b.addFloat("iris_FogEnd", (c, s) -> s.fogEnd);
+        b.addVec4("iris_FogColor", (c, s) -> new org.joml.Vector4f(
+                s.fogColor.x, s.fogColor.y, s.fogColor.z, s.fogColorAlpha));
+        // The fixed-function colour modulator (AttributeTransformer rewrites
+        // gl_Color reads of colour-less Lane 2 programs onto it): the frame
+        // state's colour - white unless a host seat sets it - with the Lane 2
+        // windows patching the captured per-draw colour over it.
+        b.addVec4("iris_ColorModulator", (c, s) -> s.colorModulator());
+        // The render stage fallback (see ShaderFrameState.renderStage):
+        // terrain programs bake their stage as a constant and never read this
+        // field; the Lane 2 windows patch the captured input's stage over it
+        // per draw. Registered so a program that declares it in a stage with
+        // no per-draw patch reads the frame value instead of zeros.
+        b.addInt("renderStage", (c, s) -> s.renderStage);
+        // The player-state booleans the stareval inputs already carried: the
+        // block side registered only is_invisible, so a program declaring any
+        // of these in its block read zeros while a custom uniform over the
+        // same fact read the live value. Declared as GLSL bools by the packs;
+        // bool members lower onto INT plan fields.
+        b.addInt("is_sneaking", (c, s) -> s.isSneaking ? 1 : 0);
+        b.addInt("is_sprinting", (c, s) -> s.isSprinting ? 1 : 0);
+        b.addInt("is_on_ground", (c, s) -> s.isOnGround ? 1 : 0);
+        b.addInt("is_spectator", (c, s) -> s.isSpectator ? 1 : 0);
+        b.addInt("is_hurt", (c, s) -> s.isHurt ? 1 : 0);
+        b.addInt("is_burning", (c, s) -> s.isBurning ? 1 : 0);
+        // The hunger and air gauges beside the health pair registered above:
+        // the state carried them (and the feeder now fills them) but no block
+        // writer did, so a declaring program read the harvest's zeros.
+        b.addFloat("currentPlayerHunger", (c, s) -> s.currentPlayerHunger);
+        b.addFloat("maxPlayerHunger", (c, s) -> s.maxPlayerHunger);
+        b.addFloat("currentPlayerAir", (c, s) -> s.currentPlayerAir);
+        b.addFloat("maxPlayerAir", (c, s) -> s.maxPlayerAir);
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */

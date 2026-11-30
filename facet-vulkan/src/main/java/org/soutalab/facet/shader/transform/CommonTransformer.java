@@ -89,7 +89,13 @@ public class CommonTransformer {
 		root.injectVariable("uniform float iris_FogEnd;");
 		root.injectVariable("uniform vec4 iris_FogColor;");
 		root.injectFunction("struct iris_FogParameters {vec4 color;float density;float start;float end;float scale;};");
-		root.injectFunction("iris_FogParameters iris_Fog = iris_FogParameters(iris_FogColor, iris_FogDensity, iris_FogStart, iris_FogEnd, 1.0f / (iris_FogEnd - iris_FogStart));");
+		// The scale guards its degenerate span (diagnosis T1-2): a host whose fog
+		// start equals its fog end (fog disabled states report both as the same
+		// value) made the unguarded division produce +INF, and a reversed span
+		// NaN through the packs' fog factor math. A zero scale is the defined
+		// no-gradient value: the packs' clamp01(fogFactor) idiom then applies
+		// fog by density alone instead of poisoning every fogged fragment.
+		root.injectFunction("iris_FogParameters iris_Fog = iris_FogParameters(iris_FogColor, iris_FogDensity, iris_FogStart, iris_FogEnd, iris_FogEnd > iris_FogStart ? 1.0f / (iris_FogEnd - iris_FogStart) : 0.0f);");
 
 		root.renameFunctionCall(GlslTransformHelpers.TEXTURE_RENAMES);
 		root.renameAndWrapShadow("shadow2D", "texture");

@@ -837,8 +837,73 @@ public final class FacetPackCompiler {
         if (patchedVsh == null || patchedFsh == null) {
             return Optional.empty();
         }
-        return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
-                transformed.get(PatchShaderType.GEOMETRY)));
+        // Per-program constants baked over the transformer's uniform seats
+        // (diagnosis T1-2): a terrain program's alpha discard threshold and
+        // render stage are fixed by its pass kind for the pack's whole life,
+        // so they compile as constants instead of travelling in the shared
+        // frame block - the block is written once per frame for every stage
+        // slice and could never carry a per-program value. The same patched
+        // sources feed the uniform harvest, so the baked names never become
+        // block members at all.
+        int stage = renderStageOrdinal(kind);
+        patchedVsh = bakeRenderStage(patchedVsh, stage);
+        patchedFsh = bakeRenderStage(
+                bakeAlphaDiscardThreshold(patchedFsh, resolveAlphaThreshold(src.getDirectives(), kind)),
+                stage);
+        String patchedGsh = bakeRenderStage(transformed.get(PatchShaderType.GEOMETRY), stage);
+        return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh, patchedGsh));
+    }
+
+    /** The MC_RENDER_STAGE_* ordinal a terrain pass kind draws under, main and shadow alike. */
+    private static int renderStageOrdinal(TerrainPassKind kind) {
+        return switch (kind) {
+            case MAIN_SOLID, SHADOW_SOLID -> 8;
+            case MAIN_CUTOUT, SHADOW_CUTOUT -> 10;
+            case MAIN_TRANSLUCENT, SHADOW_TRANSLUCENT -> 17;
+        };
+    }
+
+    private static final java.util.regex.Pattern RENDER_STAGE_DECLARATION =
+            java.util.regex.Pattern.compile("uniform\\s+int\\s+renderStage\\s*;");
+
+    /**
+     * Replaces a stage's {@code renderStage} uniform declaration with the
+     * compile-time constant of the same value, in whichever stage declares
+     * it. A stage that does not declare it is returned unchanged.
+     */
+    private static String bakeRenderStage(String source, int stageOrdinal) {
+        if (source == null) {
+            return null;
+        }
+        return RENDER_STAGE_DECLARATION.matcher(source)
+                .replaceAll("const int renderStage = " + stageOrdinal + ";");
+    }
+
+    /**
+     * Replaces the transformer-injected {@code iris_currentAlphaTest} uniform
+     * declaration with the program's own discard threshold as a constant, so
+     * the injected discard compares against the value the program record
+     * carries (until this bake the member fell to the harvest's zero writer
+     * and the discard compared against 0.0 - alpha testing silently off).
+     */
+    private static final java.util.regex.Pattern ALPHA_TEST_DECLARATION =
+            java.util.regex.Pattern.compile("uniform\\s+float\\s+iris_currentAlphaTest\\s*;");
+
+    private static String bakeAlphaDiscardThreshold(String fragment, float threshold) {
+        if (fragment == null) {
+            return null;
+        }
+        return ALPHA_TEST_DECLARATION.matcher(fragment).replaceAll(
+                "const float iris_currentAlphaTest = " + floatLiteral(threshold) + ";");
+    }
+
+    /** A GLSL float literal for a compile-time constant: plain decimal, always with a point. */
+    private static String floatLiteral(float value) {
+        if (!Float.isFinite(value)) {
+            value = 0.0f;
+        }
+        String plain = new java.math.BigDecimal(Float.toString(value)).toPlainString();
+        return plain.indexOf('.') >= 0 ? plain : plain + ".0";
     }
 
     private Optional<PatchedSources> patchCatalogSource(
@@ -864,6 +929,16 @@ public final class FacetPackCompiler {
         if (patchedVsh == null || patchedFsh == null) {
             return Optional.empty();
         }
+        // The catalog program's alpha discard threshold is its own constant
+        // for the same reason as the terrain one (see patchTerrainSource):
+        // the value its ProgramSpec record carries, baked over the injected
+        // uniform seat. renderStage is NOT baked here - a Lane 2 program's
+        // stage varies per captured draw, so the member stays a uniform and
+        // the windows patch it per draw.
+        float alphaThreshold = src.getDirectives().getAlphaTestOverride()
+                .map(AlphaTestOverride::getReference)
+                .orElse(0.0f);
+        patchedFsh = bakeAlphaDiscardThreshold(patchedFsh, alphaThreshold);
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
                 transformed.get(PatchShaderType.GEOMETRY)));
     }

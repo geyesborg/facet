@@ -58,6 +58,10 @@ class StarevalAndCustomUniformsTest {
         state.viewHeight = 720;
         state.gbufferModelView.set(new Matrix4f().translation(3.0f, 4.0f, 5.0f));
         state.cameraPosition.set(10.5, 64.25, -22.75);
+        // frameCounter's one source is the state field (diagnosis T1-2): the
+        // frame context below deliberately carries a different id (77) and
+        // the written value must still be the state's.
+        state.frameCounter = 78;
 
         Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
         PackUniformLayout layout = packer.layout();
@@ -83,7 +87,7 @@ class StarevalAndCustomUniformsTest {
             assertEquals(64.25f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, camField.offsetBytes() + 4), 1e-5f);
             assertEquals(-22.75f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, camField.offsetBytes() + 8), 1e-5f);
 
-            assertEquals(77, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, fcField.offsetBytes()));
+            assertEquals(78, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, fcField.offsetBytes()));
         }
     }
 }

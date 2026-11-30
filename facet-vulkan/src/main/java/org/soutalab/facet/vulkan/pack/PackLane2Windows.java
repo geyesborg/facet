@@ -195,7 +195,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (staged == null || ubo == null) {
             return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
         }
-        patchUniforms(ubo.segment(), payload, shadow);
+        patchUniforms(ubo.segment(), payload, input, shadow);
         PackFrameEnvironment.ResolvedTexture drawTexture = payload.textureView() != 0L
                 ? new PackFrameEnvironment.ResolvedTexture(
                         payload.textureView(), payload.textureSampler())
@@ -239,7 +239,24 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * normal matrix is the model view's, in the packer's own derivation.
      */
     private void patchUniforms(MemorySegment slice, Lane2CaptureSession.Payload payload,
-                               boolean shadow) {
+                               Lane2CaptureLedger.Input input, boolean shadow) {
+        // The per-draw facts only this window knows (diagnosis T1-2): the
+        // render stage of the captured input's kind - the frame block carries
+        // the NONE fallback, and a program's stage comparisons (the sky
+        // programs' sun / moon split) are meaningless until the draw's own
+        // stage lands here - and the captured GL colour as the colour
+        // modulator, for the draws whose colour arrives as fixed-function
+        // state rather than as a vertex attribute. A draw that captured no
+        // colour keeps the frame value (the state's, white by default).
+        writeInt(slice, "renderStage", renderStageOrdinal(input.kind(), input.translucent()));
+        float[] color = payload.constants() != null ? payload.constants().color() : null;
+        if (color != null && color.length > 0) {
+            writeVec4(slice, "iris_ColorModulator",
+                    color[0],
+                    color.length > 1 ? color[1] : 1.0f,
+                    color.length > 2 ? color[2] : 1.0f,
+                    color.length > 3 ? color[3] : 1.0f);
+        }
         float[] modelView = new float[16];
         float[] inverse = new float[16];
         System.arraycopy(payload.modelView(), 0, modelView, 0, 16);
@@ -328,5 +345,45 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         for (int i = 0; i < 16; i++) {
             slice.set(ValueLayout.JAVA_FLOAT, offset + (long) i * Float.BYTES, matrix[i]);
         }
+    }
+
+    private void writeInt(MemorySegment slice, String fieldName, int value) {
+        int offset = executor.windowUniformFieldOffset(fieldName);
+        if (offset < 0) {
+            return;
+        }
+        slice.set(ValueLayout.JAVA_INT, offset, value);
+    }
+
+    private void writeVec4(MemorySegment slice, String fieldName,
+                           float x, float y, float z, float w) {
+        int offset = executor.windowUniformFieldOffset(fieldName);
+        if (offset < 0) {
+            return;
+        }
+        slice.set(ValueLayout.JAVA_FLOAT, offset, x);
+        slice.set(ValueLayout.JAVA_FLOAT, offset + (long) Float.BYTES, y);
+        slice.set(ValueLayout.JAVA_FLOAT, offset + 2L * Float.BYTES, z);
+        slice.set(ValueLayout.JAVA_FLOAT, offset + 3L * Float.BYTES, w);
+    }
+
+    /**
+     * The MC_RENDER_STAGE_* ordinal of a captured input's kind. The capture
+     * classifies whole draws, so the sky's sub-stages (SUN / MOON / STARS /
+     * SUNSET) are not distinguishable here and a sky draw reports SKY; a hand
+     * draw splits solid from translucent on the input's own flag.
+     */
+    static int renderStageOrdinal(Lane2CaptureLedger.InputKind kind, boolean translucent) {
+        return switch (kind) {
+            case SKY -> 1;
+            case ENTITY, MODEL -> 11;
+            case BLOCK_ENTITY, TESR -> 12;
+            case PARTICLE -> 19;
+            case HAND -> translucent ? 23 : 16;
+            case WATER -> 17;
+            case CLOUD -> 20;
+            case WEATHER -> 21;
+            case OTHER -> 0;
+        };
     }
 }

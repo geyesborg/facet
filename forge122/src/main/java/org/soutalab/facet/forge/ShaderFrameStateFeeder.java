@@ -17,7 +17,9 @@ import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.forge.light.MinecraftDynamicLightService;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
+import org.soutalab.facet.shader.uniforms.SystemTimeUniforms;
 import org.soutalab.facet.vulkan.LightmapIdSource;
 import org.soutalab.facet.vulkan.VulkanTextureRegistry;
 import org.soutalab.facet.vulkan.pack.PackFrameEnvironment;
@@ -45,7 +47,6 @@ public final class ShaderFrameStateFeeder {
     private static boolean havePrevious;
     private static long lastFrameNanos;
     private static float frameTimeCounter;
-    private static int frameCounter;
 
     private ShaderFrameStateFeeder() {
     }
@@ -61,7 +62,15 @@ public final class ShaderFrameStateFeeder {
                 : Math.min((now - lastFrameNanos) / 1_000_000_000.0f, 0.5f);
         lastFrameNanos = now;
         frameTimeCounter += frameTime;
-        frameCounter++;
+        // The shared time uniforms advance with the fed frame (diagnosis
+        // T1-2): TIMER is the stareval smoothing dt's source - it sat at its
+        // 1/60 initial value forever while nothing called beginFrame - and
+        // COUNTER is the one frameCounter source, wrapping at 720720 exactly
+        // as the packs expect. The state field below is what both the block
+        // writer and the stareval input read; the feeder's own counter that
+        // used to shadow it is gone.
+        SystemTimeUniforms.TIMER.beginFrame(now);
+        SystemTimeUniforms.COUNTER.beginFrame();
 
         state.viewWidth = mc.displayWidth;
         state.viewHeight = mc.displayHeight;
@@ -74,7 +83,7 @@ public final class ShaderFrameStateFeeder {
         state.skyAngle = celestial;
         state.frameTime = frameTime;
         state.frameTimeCounter = frameTimeCounter;
-        state.frameCounter = frameCounter;
+        state.frameCounter = SystemTimeUniforms.COUNTER.getAsInt();
         state.rainStrength = world.getRainStrength(partialTicks);
         state.thunderStrength = world.getThunderStrength(partialTicks);
         state.wetness = Math.max(state.wetness * 0.99f, state.rainStrength);
@@ -117,13 +126,57 @@ public final class ShaderFrameStateFeeder {
             if (!off.isEmpty()) {
                 state.heldItemId2 = Item.getIdFromItem(off.getItem());
             }
+            // The player facts the packer writes but nothing fed (diagnosis
+            // T1-2): the held stacks' light values (the dynamic-light
+            // service's own stack light, so the uniform and the light agree),
+            // the health / hunger / air gauges and the state booleans. The
+            // maxima with no host getter are the vanilla construction caps.
+            state.heldBlockLightValue = MinecraftDynamicLightService.stackLight(main);
+            state.heldBlockLightValue2 = MinecraftDynamicLightService.stackLight(off);
+            state.currentPlayerHealth = mc.player.getHealth();
+            state.maxPlayerHealth = mc.player.getMaxHealth();
+            state.currentPlayerHunger = mc.player.getFoodStats().getFoodLevel();
+            state.maxPlayerHunger = 20.0f;
+            state.currentPlayerAir = mc.player.getAir();
+            state.maxPlayerAir = 300.0f;
+            state.isSneaking = mc.player.isSneaking();
+            state.isSprinting = mc.player.isSprinting();
+            state.isOnGround = mc.player.onGround;
+            state.isSpectator = mc.player.isSpectator();
+            state.isHurt = mc.player.hurtTime > 0;
+            state.isInvisible = mc.player.isInvisible();
+            state.isBurning = mc.player.isBurning();
         }
+        state.screenBrightness = mc.gameSettings.gammaSetting;
+        state.hideGUI = mc.gameSettings.hideGUI;
+        state.firstPersonCamera = mc.gameSettings.thirdPersonView == 0;
+
+        // The biome at the view position (diagnosis T1-2): id, temperature
+        // category, temperature and rainfall off the biome itself, and the
+        // precipitation form - none where the biome cannot rain, snow under
+        // the freezing temperature the host itself uses for it, rain else.
+        BlockPos viewPos = new BlockPos(view);
+        net.minecraft.world.biome.Biome biome = world.getBiome(viewPos);
+        state.biomeId = net.minecraft.world.biome.Biome.getIdForBiome(biome);
+        state.biomeCategory = biome.getTempCategory().ordinal();
+        state.biomeTemperature = biome.getTemperature(viewPos);
+        state.biomeRainfall = biome.getRainfall();
+        state.biomePrecipitation = !biome.canRain() ? 0
+                : state.biomeTemperature < 0.15f ? 2 : 1;
 
         Vec3d sky = world.getSkyColor(view, partialTicks);
         state.skyColor.set((float) sky.x, (float) sky.y, (float) sky.z);
         COLOR_BUFFER.clear();
         GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
         state.fogColor.set(COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2));
+        state.fogColorAlpha = COLOR_BUFFER.get(3);
+        // The host's fog span beside its colour (diagnosis T1-2): the state
+        // carried its plausible defaults (144 / 192 / 0) forever because
+        // nothing read the GL fog state, so the packs' fog uniforms described
+        // a fog that was never in effect.
+        state.fogDensity = glGetFloat(GL11.GL_FOG_DENSITY);
+        state.fogStart = glGetFloat(GL11.GL_FOG_START);
+        state.fogEnd = glGetFloat(GL11.GL_FOG_END);
 
         // Matrices: the gbuffer pair is the live GL state of the world pass; the previous
         // pair is last frame's. The celestial positions and the shadow pair are filled
@@ -138,6 +191,15 @@ public final class ShaderFrameStateFeeder {
         readGlMatrix(GL11.GL_PROJECTION_MATRIX, state.gbufferProjection);
         state.gbufferModelViewInverse.set(state.gbufferModelView).invert();
         state.gbufferProjectionInverse.set(state.gbufferProjection).invert();
+        // The near plane is a fact of the projection just read, not a
+        // constant (diagnosis T1-2): the state sat at its 0.05 default while
+        // the host's actual near (0.05 in vanilla, but a modded camera's may
+        // differ) went unreported. A projection that does not yield a
+        // positive finite near (ortho, identity) keeps the previous value.
+        float near = nearPlaneFromProjection(state.gbufferProjection);
+        if (near > 0.0f && Float.isFinite(near)) {
+            state.nearPlane = near;
+        }
         PREVIOUS_MODEL_VIEW.set(state.gbufferModelView);
         PREVIOUS_PROJECTION.set(state.gbufferProjection);
         havePrevious = true;
@@ -271,6 +333,24 @@ public final class ShaderFrameStateFeeder {
         MATRIX_BUFFER.clear();
         GL11.glGetFloat(pname, MATRIX_BUFFER);
         out.set(MATRIX_BUFFER);
+    }
+
+    private static float glGetFloat(int pname) {
+        COLOR_BUFFER.clear();
+        GL11.glGetFloat(pname, COLOR_BUFFER);
+        return COLOR_BUFFER.get(0);
+    }
+
+    /**
+     * The near plane of a GL perspective projection from its column-major
+     * elements: with P[2][2] = -(far+near)/(far-near) and
+     * P[2][3] = -2*far*near/(far-near), near = P[2][3] / (P[2][2] - 1).
+     * A projection without that form (ortho, identity) yields a non-positive
+     * or non-finite value and the caller keeps its previous near.
+     */
+    static float nearPlaneFromProjection(Matrix4f projection) {
+        float[] flat = projection.get(new float[16]);
+        return flat[14] / (flat[10] - 1.0f);
     }
 
     /** The executor's per-frame environment over the just-fed state. */

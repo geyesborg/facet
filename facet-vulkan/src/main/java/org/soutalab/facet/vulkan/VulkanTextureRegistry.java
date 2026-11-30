@@ -347,11 +347,33 @@ public final class VulkanTextureRegistry {
             new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
     private final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap droppedAnnouncementsById =
             new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
-    /** Lines printed, bounded like every other per-texture census in this class. */
-    private static final int MIRROR_SOURCE_LOG_LIMIT = 16;
+    /** The MIRROR_SOURCE line bound every run before the limit property existed was capped by. */
+    private static final int MIRROR_SOURCE_LOG_DEFAULT = 16;
+    /**
+     * Lines printed, bounded like every other per-texture census in this class. The bound is
+     * {@code -Dfacet.debug.mirrorSourceLogLimit} when set (values below 1 fall back to the
+     * default of {@value #MIRROR_SOURCE_LOG_DEFAULT}); the first line it suppresses prints one
+     * {@code FACET_MIRROR_SOURCE_CAP} marker, so a capped census is never silently
+     * indistinguishable from a complete one (glprobe evolution stage 1, design sections
+     * 4.1-4.2 - at the old hard-coded 16 the startup fills spent the whole budget before the
+     * texture a leg was aiming at was ever filled).
+     */
+    private static final int MIRROR_SOURCE_LOG_LIMIT = boundedLogLimit(
+            Integer.getInteger("facet.debug.mirrorSourceLogLimit", MIRROR_SOURCE_LOG_DEFAULT),
+            MIRROR_SOURCE_LOG_DEFAULT);
+    /**
+     * The signature watch for the MIRROR_SOURCE readout ({@code -Dfacet.debug.mirrorSourceWatch}):
+     * fills matching an entry print regardless of the bound above and of the once-per-source
+     * dedup, and do not spend the bound's budget. GL names cannot be aimed at staging time -
+     * they are assigned per run - so the watch names fills by size and source kind, and the
+     * run's own id is bound on the reading side against the owner's declaration line.
+     */
+    private static final MirrorSourceWatch MIRROR_SOURCE_WATCH =
+            MirrorSourceWatch.parse(System.getProperty("facet.debug.mirrorSourceWatch", ""));
     /** Bounded count of FACET_ANNOUNCE_EXTENT lines, so an announcement-heavy run stays readable. */
     private static int ANNOUNCE_EXTENT_LOGS;
     private int mirrorSourceLogs;
+    private boolean mirrorSourceCapMarked;
     /** Announcements an image-less delete kept alive, because no mirror had consumed them yet. */
     private int retainedAnnouncements;
     /**
@@ -2124,6 +2146,11 @@ public final class VulkanTextureRegistry {
             // establishment supply's announced-fallback arm lands its pixels through here.
             AtlasWriteJournal.watch(target, glTextureId);
             try {
+                // Name the target before the unnamed upload, as the capture door now does:
+                // the dump this fill writes is named from the texture's label, and a directly
+                // held texture filled from an announcement otherwise dumps under -1 or a
+                // stale name (glprobe evolution stage 1, design section 4.1 item 4).
+                target.noteGlTextureName(glTextureId);
                 boolean uploaded = target.uploadFromImage(image.getWidth(), image.getHeight(), rgba);
                 if (!uploaded) {
                     this.imageUploadsSkipped++;
@@ -2264,10 +2291,24 @@ public final class VulkanTextureRegistry {
         this.mirrorFillsBySource.merge(source, Integer.valueOf(1), Integer::sum);
         Integer id = Integer.valueOf(glTextureId);
         String previous = this.mirrorSourceById.put(glTextureId, source);
-        if (source.equals(previous) || this.mirrorSourceLogs >= MIRROR_SOURCE_LOG_LIMIT) {
-            return;
+        // The signature watch is consulted before both gates: an aimed fill prints even when
+        // this name's source is unchanged and even when the census bound is spent, and it does
+        // not spend the bound itself. The bound's first suppression prints the cap marker once,
+        // so a reader can tell "the census was capped" from "nothing more was filled".
+        MirrorSourceWatch.Entry watched = MIRROR_SOURCE_WATCH.match(width, height, source);
+        if (watched == null) {
+            if (source.equals(previous)) {
+                return;
+            }
+            if (this.mirrorSourceLogs >= MIRROR_SOURCE_LOG_LIMIT) {
+                if (!this.mirrorSourceCapMarked) {
+                    this.mirrorSourceCapMarked = true;
+                    System.out.println("[Facet] FACET_MIRROR_SOURCE_CAP limit=" + MIRROR_SOURCE_LOG_LIMIT);
+                }
+                return;
+            }
+            this.mirrorSourceLogs++;
         }
-        this.mirrorSourceLogs++;
         Entry filled = this.entries.get((int) (id));
         // The mirror's own identity and content state are on the line because they are what the other two instruments
         // are keyed by: the mirror dump names its PNGs by the object's identity hash, and "full=" is the image's own
@@ -2282,11 +2323,17 @@ public final class VulkanTextureRegistry {
                 + (levels > 0 ? " levels=" + levels + " samplerMaxLod=" + filled.texture.samplerMaxLod() : "")
                 + (filled == null ? "" : " obj=" + Integer.toHexString(System.identityHashCode(filled.texture))
                         + " full=" + filled.texture.hasFullContent())
-                + " glLess=true");
+                + " glLess=true"
+                + (watched == null ? "" : " watch=" + watched.spec()));
     }
 
     private static int countFor(it.unimi.dsi.fastutil.ints.Int2IntMap counts, int id) {
         return counts.get(id);
+    }
+
+    /** A log bound read from a property: values below 1 fall back to the bound's own default. */
+    private static int boundedLogLimit(int value, int defaultValue) {
+        return value >= 1 ? value : defaultValue;
     }
 
     /**
