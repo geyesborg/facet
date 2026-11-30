@@ -699,7 +699,7 @@ final class DirectGlStateTracker {
             case GL_MAX_VERTEX_ATTRIBS -> org.soutalab.facet.vulkan.GlDeviceLimits.maxVertexInputAttributes();
             case 0x935C -> org.soutalab.facet.vulkan.ClipControlState.current().origin(); // GL_CLIP_ORIGIN
             case 0x935D -> org.soutalab.facet.vulkan.ClipControlState.current().depthMode(); // GL_CLIP_DEPTH_MODE
-            case 0x0D32 -> org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(); // GL_MAX_VIEWPORT_DIMS, buffer form writes both
+            case 0x0D3A -> org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(); // GL_MAX_VIEWPORT_DIMS, buffer form writes both
             default -> 0;
         };
     }
@@ -711,7 +711,7 @@ final class DirectGlStateTracker {
             }
             return;
         }
-        if (pname == 0x0D32) { // GL_MAX_VIEWPORT_DIMS: a two-component answer.
+        if (pname == 0x0D3A) { // GL_MAX_VIEWPORT_DIMS: a two-component answer.
             if (params.remaining() >= 1) {
                 params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
             }

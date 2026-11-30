@@ -3642,14 +3642,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         int value;
         switch (pname) {
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - two limits
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                MemoryUtil.memPutInt(out, dimension);
-                MemoryUtil.memPutInt(out + 4, dimension);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the device's viewport limits, both components
+                MemoryUtil.memPutInt(out, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+                MemoryUtil.memPutInt(out + 4, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
                 return;
             }
             case 0x0BA2: // GL_VIEWPORT
@@ -3857,14 +3852,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                putFloatOrDouble(out, 0, dimension, asDouble);
-                putFloatOrDouble(out, 1, dimension, asDouble);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the float spelling of the int answer
+                putFloatOrDouble(out, 0, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(), asDouble);
+                putFloatOrDouble(out, 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight(), asDouble);
                 return;
             }
             case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - points are not rasterized; one supported size
