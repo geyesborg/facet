@@ -22,6 +22,14 @@ package org.soutalab.celtium.vulkan.pack;
  * per-frame path releases them: {@link #frameAttemptDue(long)} is a pure query and
  * never changes a terminal state.
  *
+ * <p>Every granted attempt must settle exactly once - by {@link #frameSucceeded},
+ * {@link #frameFailed}, or {@link #attemptAbandoned} when the frame that was granted
+ * the attempt ended without either (diagnosis T1-5e: a retry granted at the world
+ * pass' head whose return seat never ran left the machine in BACKOFF forever,
+ * because the outstanding flag was only ever cleared by a settle that could no
+ * longer happen). An abandoned attempt counts as a failure: the attempt was
+ * consumed and did not succeed, and honesty about that is what unsticks BACKOFF.
+ *
  * <p>The budget numbers are the ruling's uncalibrated [見積] values, named constants
  * here; changing one takes a new ruling, not a code review opinion.
  */
@@ -68,7 +76,8 @@ public final class PackActivationMachine {
     private int cumulativeFailures;
     private long successStreak;
     private long backoffFramesRemaining;
-    private boolean retryOutstanding;
+    /** A frame attempt was granted by {@link #frameAttemptDue} and has not settled yet. */
+    private boolean attemptOutstanding;
     private boolean firstFailurePending = true;
 
     // Lifetime counters (the VERIFY readings).
@@ -141,7 +150,7 @@ public final class PackActivationMachine {
         cumulativeFailures = 0;
         successStreak = 0L;
         backoffFramesRemaining = 0L;
-        retryOutstanding = false;
+        attemptOutstanding = false;
         firstFailurePending = true;
         state = State.ACTIVE;
         fire(packName, from, State.ACTIVE, "activated", frame);
@@ -156,7 +165,7 @@ public final class PackActivationMachine {
         cumulativeFailures = 0;
         successStreak = 0L;
         backoffFramesRemaining = 0L;
-        retryOutstanding = false;
+        attemptOutstanding = false;
         firstFailurePending = true;
         state = State.COMPILE_FAILED;
         fire(packName, from, State.COMPILE_FAILED, "compile_failed", frame);
@@ -172,7 +181,7 @@ public final class PackActivationMachine {
         cumulativeFailures = 0;
         successStreak = 0L;
         backoffFramesRemaining = 0L;
-        retryOutstanding = false;
+        attemptOutstanding = false;
         firstFailurePending = true;
         state = State.OFF;
         if (from != State.OFF) {
@@ -188,15 +197,18 @@ public final class PackActivationMachine {
      * the wait; the call that completes the wait is the single retry attempt (counted
      * in {@link #retries()}) and is due. In OFF / COMPILE_FAILED / FAILED no frame is
      * ever due - in particular, polling this method cannot release a terminal state.
+     * A due answer marks the attempt outstanding ({@link #attemptOutstanding()})
+     * until it settles; while an attempt is outstanding no second attempt is granted.
      *
      * @return true when this seat frame must attempt a pack frame
      */
     public boolean frameAttemptDue(long frame) {
         switch (state) {
             case ACTIVE:
+                attemptOutstanding = true;
                 return true;
             case BACKOFF:
-                if (retryOutstanding) {
+                if (attemptOutstanding) {
                     return false;
                 }
                 if (backoffFramesRemaining > 0L) {
@@ -204,7 +216,7 @@ public final class PackActivationMachine {
                 }
                 if (backoffFramesRemaining == 0L) {
                     retries++;
-                    retryOutstanding = true;
+                    attemptOutstanding = true;
                     return true;
                 }
                 return false;
@@ -215,7 +227,7 @@ public final class PackActivationMachine {
 
     /** A pack frame was recorded successfully. */
     public void frameSucceeded(long frame) {
-        retryOutstanding = false;
+        attemptOutstanding = false;
         if (state == State.BACKOFF) {
             State from = state;
             state = State.ACTIVE;
@@ -241,7 +253,7 @@ public final class PackActivationMachine {
      *         it with a full stack trace; later failures log the summary only)
      */
     public boolean frameFailed(long frame) {
-        retryOutstanding = false;
+        attemptOutstanding = false;
         frameFailures++;
         consecutiveFailures++;
         cumulativeFailures++;
@@ -263,6 +275,31 @@ public final class PackActivationMachine {
             fire(selectedName, from, State.BACKOFF, "frame_failed", frame);
         }
         return first;
+    }
+
+    /** Whether an attempt granted by {@link #frameAttemptDue} has not settled yet. */
+    public boolean attemptOutstanding() {
+        return attemptOutstanding;
+    }
+
+    /**
+     * Settles an attempt whose frame ended without a settle (diagnosis T1-5e): the
+     * attempt was granted - in BACKOFF, the single retry - but the seat that would
+     * have reported its outcome never ran (the world pass died between its head and
+     * its return, or the frame was abandoned at the seat close). The frame owner
+     * calls this on every frame-exit path; it is a no-op unless an attempt is
+     * actually outstanding, so a normally settled frame is never double-counted.
+     * An abandoned attempt is accounted exactly like a failed one - it was consumed
+     * and did not succeed - which is what releases BACKOFF instead of sticking it.
+     *
+     * @return true when an outstanding attempt was settled by this call
+     */
+    public boolean attemptAbandoned(long frame) {
+        if (!attemptOutstanding) {
+            return false;
+        }
+        frameFailed(frame);
+        return true;
     }
 
     private void fire(String packName, State from, State to, String reason, long frame) {
