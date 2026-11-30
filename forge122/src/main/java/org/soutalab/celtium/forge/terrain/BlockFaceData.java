@@ -37,6 +37,21 @@ public interface BlockFaceData {
     boolean cullsSameState(int state);
 
     /**
+     * The same-block cull group of this state: 0 when the state's faces thin only against
+     * the identical state (the {@link #cullsSameState} rule), otherwise an id shared by
+     * exactly the states of one block whose internal faces vanilla culls across states.
+     * Vanilla {@code BlockBreakable.shouldSideBeRendered} drops the face against the same
+     * block whatever the state - except the glass family ({@code Blocks.GLASS} and
+     * {@code Blocks.STAINED_GLASS} themselves), which keeps the face when the state
+     * differs, so glass-family states carry 0 here and thin only identically. Liquids
+     * carry 0 too: their thinning is the material-group rule
+     * ({@link #liquidMaterialGroup}), not this one. Two cells of a
+     * {@link #cullsSameState} state cull their shared face when their states are
+     * identical or their non-zero groups here are equal.
+     */
+    int sameBlockCullGroup(int state);
+
+    /**
      * The liquid material group of this state: 0 when the state is not a liquid, otherwise an
      * id shared by exactly the states whose liquid material is the same material (1 = water,
      * 2 = lava, 3 and above = other materials, one id per material). A face between two cells
