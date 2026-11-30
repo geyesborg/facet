@@ -4039,20 +4039,23 @@ public final class VulkanContext {
                 }
                 // The push-constant budget is part of the device contract, and it is checked here so a device that
                 // cannot carry it is *passed over at selection* with its own number rather than failing later inside
-                // pipeline creation. Vulkan guarantees only 128 bytes (1.0-1.3; 256 from 1.4), and the renderer spends
-                // PUSH_CONSTANT_BYTES_USED per immediate draw: a 128-byte device is not "supported" - the capability
-                // branch that would move the payload to a UBO (task-29/57) does not exist yet - so it is skipped
-                // rather than selected and then refused.
+                // pipeline creation. Vulkan guarantees only 128 bytes (1.0-1.3; 256 from 1.4), and the renderer's
+                // full form spends PUSH_CONSTANT_BYTES_USED per immediate draw - but a device in the 128..255 window
+                // is no longer skipped for it: the immediate pipelines are built in the narrow form there (the
+                // colour and bindless-array fragments take their fog through flat varyings and the item range caps
+                // at 128; see celtium$pushFallbackFor). Only a device below the guaranteed 128 itself is skipped,
+                // because neither form fits it.
                 int candidatePushLimit = properties.properties().limits().maxPushConstantsSize();
-                if (candidatePushLimit < PUSH_CONSTANT_BYTES_USED) {
+                if (candidatePushLimit < PUSH_CONSTANT_BYTES_MINIMUM) {
                     if (this.skippedForPushConstants == null) {
                         this.skippedForPushConstants = new ArrayList<String>();
                     }
                     this.skippedForPushConstants.add(properties.properties().deviceNameString()
-                            + "(maxPushConstantsSize=" + candidatePushLimit + " < " + PUSH_CONSTANT_BYTES_USED + ")");
+                            + "(maxPushConstantsSize=" + candidatePushLimit + " < " + PUSH_CONSTANT_BYTES_MINIMUM + ")");
                     continue;
                 }
                 this.physicalDevice = candidate;
+                this.maxPushConstantsSize = candidatePushLimit;
                 // Register it with the depth-format contract here, where a device first exists: the terrain pipeline and
                 // the render-pass builder are static callers that need a depth format whether or not a frame target
                 // exists, and only the GL-less frame target used to choose one.
@@ -4060,7 +4063,7 @@ public final class VulkanContext {
                 // The same number, for the mod-program lowering: glLinkProgram reaches the translator through a static
                 // registry with no context in scope, and the translator used to refuse every block above the 128-byte
                 // Vulkan minimum - including the 192-byte fixed-function emulation program GLSM generates. The device
-                // that got this far carries at least PUSH_CONSTANT_BYTES_USED, so its own limit is the honest ceiling.
+                // that got this far carries at least the guaranteed 128, so its own limit is the honest ceiling.
                 org.soutalab.celtium.vulkan.shader.ModPushConstantLimit.noteDevice(candidatePushLimit);
                 this.deviceName = properties.properties().deviceNameString();
                 this.deviceUuid = uuid;
@@ -4073,10 +4076,10 @@ public final class VulkanContext {
                         : " Candidates skipped for lacking the interop fd extensions: "
                                 + String.join(", ", this.skippedForInteropExtensions) + ".")
                         + (this.skippedForPushConstants == null ? ""
-                                : " Candidates skipped for a push-constant budget below " + PUSH_CONSTANT_BYTES_USED
+                                : " Candidates skipped for a push-constant budget below " + PUSH_CONSTANT_BYTES_MINIMUM
                                         + " bytes: " + String.join(", ", this.skippedForPushConstants)
-                                        + " (the immediate draws spend that much and the UBO fallback is not"
-                                        + " implemented).");
+                                        + " (even the narrow immediate form spends the 128 bytes Vulkan"
+                                        + " guarantees).");
                 throw new IllegalStateException(openGl == null
                         ? "No Vulkan physical device satisfies the requirements (no OpenGL identity to match against, which"
                                 + " is the no-bridge case)." + skipped
@@ -4214,6 +4217,12 @@ public final class VulkanContext {
     private int maxCullDistances;
     /** VkPhysicalDeviceLimits.maxCombinedClipAndCullDistances, a limit rather than a feature (0 when unreported). */
     private int maxCombinedClipAndCullDistances;
+    /**
+     * The selected device's {@code maxPushConstantsSize}, recorded at selection (0 before a device is chosen).
+     * The immediate pipelines read it through {@link #celtium$pushConstantFallback()} when they are built, which
+     * is always after selection, to pick the full or the narrow push form.
+     */
+    private int maxPushConstantsSize;
     /**
      * Whether {@code VK_EXT_mesh_shader} was advertised and both of its features (mesh and task)
      * were reported and enabled at creation (item 652, stage 0).
@@ -4427,6 +4436,26 @@ public final class VulkanContext {
     public int maxCombinedClipAndCullDistances() {
         return this.maxCombinedClipAndCullDistances;
     }
+
+    /** {@return the selected device's {@code maxPushConstantsSize}}; 0 means no device has been selected yet. */
+    public int celtium$maxPushConstantsSize() {
+        return this.maxPushConstantsSize;
+    }
+
+    /**
+     * {@return whether a device with this push-constant limit takes the immediate path's narrow form}: below
+     * {@link #PUSH_CONSTANT_BYTES_USED} the widest declared range does not fit, so the colour and bindless-array
+     * fragments receive their fog through flat varyings instead of the push range and the item range caps at the
+     * guaranteed 128. At or above it the full form runs unchanged.
+     */
+    static boolean celtium$pushFallbackFor(int maxPushConstantsSize) {
+        return maxPushConstantsSize < PUSH_CONSTANT_BYTES_USED;
+    }
+
+    /** {@return whether the selected device takes the narrow push form}; false before selection. */
+    public boolean celtium$pushConstantFallback() {
+        return this.maxPushConstantsSize > 0 && celtium$pushFallbackFor(this.maxPushConstantsSize);
+    }
     /** The frame target's colour format and sample count: two of the native contract's fixed terms. */
     private static final String COLOR_FORMAT_NAME = "R8G8B8A8_UNORM";
     private static final int REQUIRED_SAMPLES = 1;
@@ -4435,13 +4464,21 @@ public final class VulkanContext {
      * ({@code VulkanImmediateItemRecordsPipeline.PUSH_CONSTANT_BYTES_LIT}) - the shared 128, the five-vec4 lighting payload,
      * the light-map coordinate pair at 208 and the fog block at 224/240. The fog-carrying POSITION layout spends 208.
      * <p>
-     * This number is the device contract, not a report: a device whose {@code maxPushConstantsSize} is below it is
-     * skipped at selection with its own number, because the lit pipeline's layout declares the whole block and a
-     * shorter device would fail inside {@code vkCreatePipelineLayout}. It used to read 208 while the lit layout already
+     * This number names the largest block any family declares in the full form. It is no longer the selection
+     * floor: a device below it is selected and runs the narrow form instead ({@link #PUSH_CONSTANT_BYTES_MINIMUM}
+     * is the floor), because the ranges are only declared as wide as the form in use spends. It used to read 208 while the lit layout already
      * declared 216, so a device in that 8-byte window would have been selected and then failed; the number now names
      * the largest block any family declares.
      */
     private static final int PUSH_CONSTANT_BYTES_USED = 256;
+
+    /**
+     * The push budget the narrow form needs: the 128 bytes every Vulkan 1.0-1.3 device guarantees. On a device
+     * below {@link #PUSH_CONSTANT_BYTES_USED} the immediate pipelines are built in that form (see
+     * {@link #celtium$pushFallbackFor(int)}), so this - not 256 - is the selection floor: a device below even
+     * the guaranteed minimum cannot host either form and is still skipped at selection.
+     */
+    static final int PUSH_CONSTANT_BYTES_MINIMUM = 128;
 
     /**
      * Prints the device contract this run was selected under, once, as {@code CELTIUM_DEVICE_CONTRACT}.
@@ -4474,9 +4511,9 @@ public final class VulkanContext {
         // Kept for glGetIntegerv(GL_MAX_TEXTURE_SIZE): the stub answered a fixed 16384, which is wrong on a device whose
         // limit is lower - a mod sizing a texture from that answer asked for an image this device cannot create.
         this.maxImageDimension2D = properties.limits().maxImageDimension2D();
-        // The requirement is named, not assumed: the number comes from the same constant the pipeline layouts
-        // spend, so the contract line and the code cannot drift apart.
-        required.add("pushConstants>=" + PUSH_CONSTANT_BYTES_USED);
+        // The requirement is named, not assumed: the floor is the narrow form's budget, the same constant the
+        // selection gate tests, so the contract line and the code cannot drift apart.
+        required.add("pushConstants>=" + PUSH_CONSTANT_BYTES_MINIMUM);
         System.out.println("[Celtium] CELTIUM_DEVICE_CONTRACT name=\"" + this.deviceName + "\" uuid=" + this.deviceUuid
                 + " deviceType=" + properties.deviceType()
                 + " apiVersion=" + VK_VERSION_MAJOR(properties.apiVersion()) + "."
@@ -4488,7 +4525,8 @@ public final class VulkanContext {
                 // Available, not enabled: whether the animated-sprite path could write the atlas from the host without a
                 // command buffer per sprite (the warm-window profile puts that path at ~1/5 of the client tick).
                 + " hostImageCopyAvailable=" + celtium$deviceOffers("VK_EXT_host_image_copy")
-                + " limits=[maxPushConstantsSize=" + pushConstantLimit + " immediatePushBytes=" + PUSH_CONSTANT_BYTES_USED
+                + " limits=[maxPushConstantsSize=" + pushConstantLimit + " immediatePushBytes="
+                + (celtium$pushFallbackFor(pushConstantLimit) ? PUSH_CONSTANT_BYTES_MINIMUM : PUSH_CONSTANT_BYTES_USED)
                 + " maxImageDimension2D=" + properties.limits().maxImageDimension2D() + "]"
                 + " indirect=[multiDrawIndirect=" + this.multiDrawIndirectSupported
                 + " drawIndirectFirstInstance=" + this.drawIndirectFirstInstanceSupported

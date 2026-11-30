@@ -20058,8 +20058,10 @@ this.frame.frameBufferOpen = false;
                 MemoryUtil.memFree(vertices);
             }
         }
-        // 208, not 128: the pipeline's push range now covers the fog block the fragment stage reads at 128..207, and a
-        // push shorter than the layout's range would leave those bytes undefined for this draw.
+        // 208, not 128: the block is written whole because it becomes this draw's record below, and the record is
+        // the full block whatever the form. The push issued from it follows the pipeline's declared size instead
+        // (see the push inside): in the full form that is the same 208 the fragment stage reads its fog from; in
+        // the narrow form the fragment declares no push block and nothing is pushed.
         ByteBuffer push = MemoryUtil.memAlloc(208);
         try {
             // Identity matrices: with z = 0 the vertex is already inside Vulkan's 0..1 depth range, so no clip-depth
@@ -20095,9 +20097,13 @@ this.frame.frameBufferOpen = false;
                     // The records set is now inside the open recording: a later window's
                     // lightmap change must defer to the frame boundary, not rewrite it here.
                     this.drawRecords.noteSetBound();
-                    org.lwjgl.vulkan.VK10.vkCmdPushConstants(this.frame.commandBuffer,
-                            this.immediatePipeline.celtium$pipelineLayout(),
-                            org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0, push);
+                    int isolationPushBytes = this.immediatePipeline.celtium$pushConstantBytes();
+                    if (isolationPushBytes > 0) {
+                        push.position(0).limit(isolationPushBytes);
+                        org.lwjgl.vulkan.VK10.vkCmdPushConstants(this.frame.commandBuffer,
+                                this.immediatePipeline.celtium$pipelineLayout(),
+                                org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0, push);
+                    }
                     this.isolationMesh.bindAndDrawInstanced(this.frame.commandBuffer, recordIndex);
                 }
                 java.util.Arrays.fill(this.immediateBindCache, -1L);
