@@ -1104,7 +1104,7 @@ public final class FacetPackCompiler {
         List<List<String>> draw = drawTargetsOf(terrainDrawTargets, List.of(
                 TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT, TerrainPassKind.MAIN_TRANSLUCENT));
         for (Map.Entry<String, List<String>> catalog : nonTerrainDrawTargets.entrySet()) {
-            if (!"shadow".equals(catalog.getKey())) {
+            if (!isShadowCatalogProgram(catalog.getKey())) {
                 draw.add(catalog.getValue());
             }
         }
@@ -1112,18 +1112,32 @@ public final class FacetPackCompiler {
     }
 
     /**
+     * Whether a catalog program belongs to the shadow stage: the plain shadow
+     * program and its water variant. Their draw targets live in the shadow
+     * colour namespace, so they compose the shadow union and never the gbuffer
+     * union - counting them here would attach shadow targets to the main stage
+     * (and its format key) that no main-stage program declares.
+     */
+    private static boolean isShadowCatalogProgram(String sourceName) {
+        return "shadow".equals(sourceName) || "shadow_water".equals(sourceName);
+    }
+
+    /**
      * The shadow stage's colour attachment union: the shadow terrain kinds plus
-     * the shadow catalog program, in target-index order. The scope's depth entry
-     * (shadowtex0) is not part of the colour union.
+     * the shadow catalog programs (the plain shadow program and its water
+     * variant), in target-index order. The scope's depth entry (shadowtex0) is
+     * not part of the colour union.
      */
     private static List<String> shadowColorUnion(
             Map<TerrainPassKind, List<String>> terrainDrawTargets,
             Map<String, List<String>> nonTerrainDrawTargets) {
         List<List<String>> draw = drawTargetsOf(terrainDrawTargets, List.of(
                 TerrainPassKind.SHADOW_SOLID, TerrainPassKind.SHADOW_CUTOUT, TerrainPassKind.SHADOW_TRANSLUCENT));
-        List<String> shadowCatalog = nonTerrainDrawTargets.get("shadow");
-        if (shadowCatalog != null) {
-            draw.add(shadowCatalog);
+        for (String name : List.of("shadow", "shadow_water")) {
+            List<String> catalogTargets = nonTerrainDrawTargets.get(name);
+            if (catalogTargets != null) {
+                draw.add(catalogTargets);
+            }
         }
         return sortedTargetUnion(draw);
     }
