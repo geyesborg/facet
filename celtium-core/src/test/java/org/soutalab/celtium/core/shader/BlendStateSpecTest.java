@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The blend-spec widening contract (pack shadow generation fix, 2026-11-29): a
@@ -62,5 +63,40 @@ class BlendStateSpecTest {
     void coveringRejectsNegativeCounts() {
         assertThrows(IllegalArgumentException.class,
                 () -> BlendStateSpec.opaque(1).covering(-1));
+    }
+
+    @Test
+    void uniformAcrossAttachmentsReadsValueEquality() {
+        assertTrue(BlendStateSpec.opaque(3).uniformAcrossAttachments(),
+                "a uniform spec is uniform");
+        assertTrue(new BlendStateSpec(java.util.List.of(AttachmentBlendSpec.opaque()))
+                        .uniformAcrossAttachments(),
+                "a single attachment is trivially uniform");
+        assertFalse(new BlendStateSpec(java.util.List.of(
+                        AttachmentBlendSpec.alphaBlend(), AttachmentBlendSpec.opaque()))
+                        .uniformAcrossAttachments(),
+                "a per-buffer override breaks uniformity");
+    }
+
+    @Test
+    void flattenedToFirstSharesAttachmentZeroWithEverySlot() {
+        BlendStateSpec declared = new BlendStateSpec(java.util.List.of(
+                AttachmentBlendSpec.alphaBlend(), AttachmentBlendSpec.opaque(),
+                AttachmentBlendSpec.noWrite()));
+        BlendStateSpec flattened = declared.flattenedToFirst();
+        assertEquals(3, flattened.attachmentCount(), "flattening keeps the attachment count");
+        for (int i = 0; i < 3; i++) {
+            assertEquals(AttachmentBlendSpec.alphaBlend(), flattened.forAttachment(i),
+                    "every slot takes attachment 0's state");
+        }
+        assertEquals(AttachmentBlendSpec.opaque(), declared.forAttachment(1),
+                "flattening does not mutate the original");
+    }
+
+    @Test
+    void flattenedToFirstReturnsTheSameSpecWhenAlreadyUniform() {
+        BlendStateSpec declared = BlendStateSpec.opaque(2);
+        assertSame(declared, declared.flattenedToFirst(),
+                "a uniform spec needs no flattening");
     }
 }
