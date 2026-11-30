@@ -612,6 +612,66 @@ class FacetPackCompilerTest {
         }
     }
 
+    /**
+     * The render targets' default clear colours follow the Iris rule
+     * (ClearPassCreator): with no clear-colour directive of its own,
+     * colortex0 clears to the frame's fog colour (the spec carries the fog
+     * mark; the executor resolves it per frame), colortex1 to solid white,
+     * and every other buffer to black. BSL declares no clear colours, and
+     * the sky region no gbuffer draw covers - below the horizon, past the
+     * terrain's edge, which the dome plane does not reach - keeps the clear,
+     * so a black default there presented as a near-black band (R-188).
+     */
+    @Test
+    void renderTargetClearDefaultsFollowTheIrisRule(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeClearColorPack(tempDir, null);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackExecutionPlan plan = compiled.executionPlan();
+            var colortex0 = plan.targetNamed("colortex0").orElseThrow();
+            assertTrue(colortex0.clearColorFromFog(),
+                    "colortex0 with no directive must clear to the fog colour");
+            assertArrayEquals(new float[]{0.2f, 0.4f, 0.6f, 1.0f},
+                    colortex0.resolvedClearColor(0.2f, 0.4f, 0.6f), 1e-6f);
+            var colortex1 = plan.targetNamed("colortex1").orElseThrow();
+            assertFalse(colortex1.clearColorFromFog());
+            assertArrayEquals(new float[]{1f, 1f, 1f, 1f}, colortex1.clearColor(), 1e-6f);
+            assertArrayEquals(new float[]{1f, 1f, 1f, 1f},
+                    colortex1.resolvedClearColor(0.2f, 0.4f, 0.6f), 1e-6f);
+            var colortex2 = plan.targetNamed("colortex2").orElseThrow();
+            assertFalse(colortex2.clearColorFromFog());
+            assertArrayEquals(new float[]{0f, 0f, 0f, 0f}, colortex2.clearColor(), 1e-6f);
+        }
+    }
+
+    @Test
+    void packDeclaredClearColorOverridesTheFogDefault(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeClearColorPack(tempDir,
+                "const vec4 colortex0ClearColor = vec4(0.25, 0.5, 0.75, 1.0);");
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var colortex0 = compiled.executionPlan().targetNamed("colortex0").orElseThrow();
+            assertFalse(colortex0.clearColorFromFog(),
+                    "a declared clear colour must win over the fog default");
+            assertArrayEquals(new float[]{0.25f, 0.5f, 0.75f, 1.0f},
+                    colortex0.clearColor(), 1e-6f);
+        }
+    }
+
+    private static Path writeClearColorPack(Path tempDir, String clearColorConst) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        String terrainFsh = clearColorConst == null ? ENTITY_FSH
+                : ENTITY_FSH.replace("void main()", clearColorConst + "\n            void main()");
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), ENTITY_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), terrainFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        return shaders;
+    }
+
     @Test
     void shadowEnabledFalseRemovesTheShadowStageEntirely(@TempDir Path tempDir) throws IOException {
         // EXE-07: shadow.enabled = false means the pack has no shadow stage at

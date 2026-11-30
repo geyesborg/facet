@@ -891,7 +891,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (PackAttachments.isDepth(spec)) {
                 clearDepth = spec.clearColor()[0];
             } else {
-                clearColors[colorIndex++] = spec.clearColor();
+                clearColors[colorIndex++] = resolvedClearColor(spec);
             }
         }
         Consumer<TerrainStageProgram> binder =
@@ -1042,10 +1042,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         int colorIndex = 0;
         for (String output : outputs) {
             if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
-                clearColors[colorIndex++] = attachments.spec(output).clearColor();
+                clearColors[colorIndex++] = resolvedClearColor(attachments.spec(output));
             }
         }
         return clearColors;
+    }
+
+    /**
+     * The clear colour a target actually clears with this frame: a fog-cleared
+     * target (the Iris default for {@code colortex0} with no pack directive)
+     * resolves against the frame state's fog colour; every other target uses
+     * its spec colour unchanged.
+     */
+    private float[] resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec) {
+        var fog = pack.frameState().fogColor();
+        return spec.resolvedClearColor(fog.x(), fog.y(), fog.z());
     }
 
     private void runComputePass(VkCommandBuffer cmd, String passName,

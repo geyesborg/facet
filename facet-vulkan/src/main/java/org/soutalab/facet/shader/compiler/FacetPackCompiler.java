@@ -574,6 +574,7 @@ public final class FacetPackCompiler {
                         setting == null || setting.getClear(),
                         setting != null && setting.getMipmap(),
                         1.0f, 0, 0,
+                        false,
                         setting != null && setting.getNearest()));
             }
             var buffers = shadowDir.getColorSamplingSettings();
@@ -591,6 +592,7 @@ public final class FacetPackCompiler {
                         setting.getClear(),
                         setting.getMipmap(),
                         1.0f, 0, 0,
+                        false,
                         setting.getNearest()));
             }
         }
@@ -617,11 +619,23 @@ public final class FacetPackCompiler {
             InternalTextureFormat fmt = setting != null ? setting.getInternalFormat() : InternalTextureFormat.RGBA;
             int vkFormat = fmt.getColorRenderableFallback().getVkFormat();
             float[] clear = new float[]{0, 0, 0, 0};
-            if (setting != null) {
-                var c = setting.getClearColor().orElse(null);
-                if (c != null) {
-                    clear = new float[]{c.x, c.y, c.z, c.w};
-                }
+            boolean clearFromFog = false;
+            var declaredClear = setting != null ? setting.getClearColor().orElse(null) : null;
+            if (declaredClear != null) {
+                clear = new float[]{declaredClear.x, declaredClear.y, declaredClear.z, declaredClear.w};
+            } else if (i == 0) {
+                // The Iris defaults for a buffer with no clear-colour directive
+                // of its own (ClearPassCreator): colortex0 clears to the frame's
+                // fog colour at alpha 1.0, colortex1 to solid white, every other
+                // buffer to black. The fog colour is per-frame, so the spec only
+                // carries the mark and the executor resolves it. Without this,
+                // the sky region no gbuffer draw covers - everything below the
+                // horizon past the terrain's edge, which the dome plane does not
+                // reach - started each frame from black instead of the fog
+                // colour and presented as a near-black band (R-188).
+                clearFromFog = true;
+            } else if (i == 1) {
+                clear = new float[]{1, 1, 1, 1};
             }
             // The pack's own per-target directives ride into the plan: the clear
             // flag (colortexNClear) decides load behaviour at the executor, the
@@ -659,6 +673,7 @@ public final class FacetPackCompiler {
                     scaleY,
                     fixedWidth,
                     fixedHeight,
+                    clearFromFog,
                     false));
         }
 
