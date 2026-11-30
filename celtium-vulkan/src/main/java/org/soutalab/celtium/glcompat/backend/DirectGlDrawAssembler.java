@@ -119,10 +119,22 @@ final class DirectGlDrawAssembler {
         if (array != 0 && !this.vertexArrays.containsKey(array)) {
             this.vertexArrays.put(array, new DirectGlRecords.VertexArray());
         }
-        Integer element = this.shell.resourceStore.boundBuffers.get(GL_ELEMENT_ARRAY_BUFFER);
+        // The element binding is VAO state, and the array record is its single
+        // ledger: the incoming array's own recorded binding becomes the live one.
+        // The store's target map mirrors the CURRENT array's binding (bindBuffer
+        // maintains it, target-based buffer operations read it), so the array's
+        // binding is exported into it here - never imported the other way. The old
+        // import overwrote the incoming array's element buffer with whatever a
+        // previous array had left bound at the target, while the array's
+        // attributes (written straight into the record) stayed its own: an indexed
+        // draw then assembled its IndexSpan from the wrong element buffer and
+        // rasterised degenerate triangles without a single refusal (glprobe S1 -
+        // the display list's uint32 EBO read as uint16 under the probe's VAO).
         DirectGlRecords.VertexArray vao = currentVertexArray();
-        if (element != null) {
-            vao.elementBuffer = element;
+        if (vao.elementBuffer == 0) {
+            this.shell.resourceStore.boundBuffers.remove(GL_ELEMENT_ARRAY_BUFFER);
+        } else {
+            this.shell.resourceStore.boundBuffers.put(GL_ELEMENT_ARRAY_BUFFER, vao.elementBuffer);
         }
     }
 

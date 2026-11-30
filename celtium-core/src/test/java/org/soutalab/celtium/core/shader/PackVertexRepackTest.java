@@ -157,6 +157,77 @@ class PackVertexRepackTest {
     }
 
     @Test
+    void texCoordWIsOne() {
+        // The vaUV0 seat: a vec4 texture coordinate whose source field is vec2
+        // still carries w = 1, not the zero initialisation.
+        var uv = new PackVertexRepack.Attribute("vaUV0", 4, PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(uv), 0, NONE);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        assertEquals(0.0f, out.getFloat(0), 0.0f);
+        assertEquals(0.0f, out.getFloat(4), 0.0f);
+        assertEquals(0.0f, out.getFloat(8), 0.0f);
+        assertEquals(1.0f, out.getFloat(12), 0.0f);
+    }
+
+    @Test
+    void irisEntityIsTheNormalisedInfoVector() {
+        var info = new PackVertexRepack.Attribute("iris_Entity", 4,
+                PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(info), 100, NONE);
+        assertNotNull(result);
+        assertEquals(0, result.unknownAttributes());
+        ByteBuffer out = out(result);
+        // The vertex stage decodes round(x * 65535); the id travels normalised,
+        // and the ids the repack does not carry sit in the 65535 "none" seat (1.0).
+        assertEquals(100 / 65535.0f, out.getFloat(0), 1.0e-9f);
+        assertEquals(1.0f, out.getFloat(4), 0.0f);
+        assertEquals(1.0f, out.getFloat(8), 0.0f);
+        var none = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(info), -1, NONE);
+        assertNotNull(none);
+        assertEquals(1.0f, out(none).getFloat(0), 0.0f);
+    }
+
+    @Test
+    void strippedNamesResolveThroughTheLocationContract() {
+        // The production shape (T0-3): shaderc strips every name, so the reflected
+        // attributes arrive as "" and identity comes from the location alone.
+        List<PackVertexRepack.Attribute> stripped = List.of(
+                new PackVertexRepack.Attribute("", 4, PackVertexRepack.Scalar.FLOAT, 0),
+                new PackVertexRepack.Attribute("", 4, PackVertexRepack.Scalar.FLOAT, 1),
+                new PackVertexRepack.Attribute("", 4, PackVertexRepack.Scalar.FLOAT, 2),
+                new PackVertexRepack.Attribute("", 3, PackVertexRepack.Scalar.FLOAT, 4),
+                new PackVertexRepack.Attribute("", 2, PackVertexRepack.Scalar.FLOAT, 5),
+                new PackVertexRepack.Attribute("", 4, PackVertexRepack.Scalar.FLOAT, 10));
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                stripped, 100, NONE);
+        assertNotNull(result);
+        assertEquals(0, result.unknownAttributes());
+        assertEquals(0b111111L, result.filledMask());
+        ByteBuffer out = out(result);
+        int stride = result.strideBytes();
+        assertEquals((4 + 4 + 4 + 3 + 2 + 4) * 4, stride);
+        // Second vertex is source vertex 1: position (1,0,0) at offset 0.
+        assertEquals(1.0f, out.getFloat(stride), 0.0f);
+        // Texture coordinate (location 2, offset 32): vertex 0 uv (0,0), w = 1.
+        assertEquals(1.0f, out.getFloat(32 + 12), 0.0f);
+        // mc_midTexCoord (location 5, offset 60): the quad centroid (0.5, 0.5).
+        assertEquals(0.5f, out.getFloat(60), 0.0f);
+        assertEquals(0.5f, out.getFloat(64), 0.0f);
+        // iris_Entity (location 10, offset 68): the normalised id.
+        assertEquals(100 / 65535.0f, out.getFloat(68), 1.0e-9f);
+        // A location outside the contract is still counted, never guessed.
+        var outside = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(new PackVertexRepack.Attribute("", 2,
+                        PackVertexRepack.Scalar.FLOAT, 7)), 0, NONE);
+        assertNotNull(outside);
+        assertEquals(1, outside.unknownAttributes());
+    }
+
+    @Test
     void matrixMultiplyAndInverseRoundTrip() {
         float[] translate = new float[16];
         PackMatrixMath.identity(translate);

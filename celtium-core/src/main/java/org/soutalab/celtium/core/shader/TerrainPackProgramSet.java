@@ -33,6 +33,21 @@ public interface TerrainPackProgramSet extends AutoCloseable {
      */
     void updateFrameUniforms(MemorySegment packUniformUbo, FrameContext ctx);
 
+    /**
+     * The stage-sliced form of {@link #updateFrameUniforms(MemorySegment, FrameContext)}:
+     * fills the block as the given stage must read it (see {@link PackStageSlice}). The
+     * default writes the {@link PackStageSlice#GBUFFER} view, which is what the two-argument
+     * form has always written; program sets whose packer is slice-aware override it.
+     *
+     * @param packUniformUbo the writable block of the stage's slice, sized by the layout
+     * @param ctx            the frame being prepared
+     * @param slice          the stage the block is written for
+     */
+    default void updateFrameUniforms(MemorySegment packUniformUbo, FrameContext ctx,
+                                     PackStageSlice slice) {
+        updateFrameUniforms(packUniformUbo, ctx);
+    }
+
     @Override
     void close();
 }
