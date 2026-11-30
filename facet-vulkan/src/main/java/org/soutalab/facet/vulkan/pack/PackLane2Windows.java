@@ -248,7 +248,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // modulator, for the draws whose colour arrives as fixed-function
         // state rather than as a vertex attribute. A draw that captured no
         // colour keeps the frame value (the state's, white by default).
-        writeInt(slice, "renderStage", renderStageOrdinal(input.kind(), input.translucent()));
+        writeInt(slice, "renderStage", renderStageOrdinal(input));
         float[] color = payload.constants() != null ? payload.constants().color() : null;
         if (color != null && color.length > 0) {
             writeVec4(slice, "iris_ColorModulator",
@@ -368,18 +368,30 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
-     * The MC_RENDER_STAGE_* ordinal of a captured input's kind. The capture
-     * classifies whole draws, so the sky's sub-stages (SUN / MOON / STARS /
-     * SUNSET) are not distinguishable here and a sky draw reports SKY; a hand
-     * draw splits solid from translucent on the input's own flag.
+     * The MC_RENDER_STAGE_* ordinal of a captured input. A sky input reports
+     * the sub-stage the capture seat read for it (render-stage subdivision,
+     * EXE-08): the sunset glow fan, the sun and moon quads, the star field and
+     * the below-horizon void carry their own stages, and the dome and horizon
+     * plane - drawn outside every sub-section - report the plain SKY stage.
+     * A hand draw splits solid from translucent on the input's own flag. The
+     * numbers are the pack compiler's define table (FacetPackCompiler's
+     * {@code renderStages}); the render-stage contract test pins the two
+     * against each other.
      */
-    static int renderStageOrdinal(Lane2CaptureLedger.InputKind kind, boolean translucent) {
-        return switch (kind) {
-            case SKY -> 1;
+    static int renderStageOrdinal(Lane2CaptureLedger.Input input) {
+        return switch (input.kind()) {
+            case SKY -> switch (input.skySubStage()) {
+                case SUNSET -> 2;
+                case SUN -> 4;
+                case MOON -> 5;
+                case STARS -> 6;
+                case VOID -> 7;
+                case NONE -> 1;
+            };
             case ENTITY, MODEL -> 11;
             case BLOCK_ENTITY, TESR -> 12;
             case PARTICLE -> 19;
-            case HAND -> translucent ? 23 : 16;
+            case HAND -> input.translucent() ? 23 : 16;
             case WATER -> 17;
             case CLOUD -> 20;
             case WEATHER -> 21;
