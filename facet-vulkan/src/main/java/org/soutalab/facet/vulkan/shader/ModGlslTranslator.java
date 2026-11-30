@@ -96,13 +96,17 @@ public final class ModGlslTranslator {
     public record Attribute(String name, String type, int location) { }
 
     /**
-     * A uniform or buffer block the source declares as a block (not as loose uniforms). The
-     * descriptor set and binding are the lowering's own assignment - private allocation,
-     * always in set 0, in first-appearance order - and say nothing about GL state. The GL
-     * binding point the source spelled in its layout is carried separately as
-     * {@code declaredPoint} (per storage class: uniform points and buffer points are
-     * separate index spaces in GL), or -1 when the source spelled none; that point, not
-     * the descriptor seat, is what supply resolves the guest's buffers against.
+     * A uniform or buffer block the source declares as a block (not as loose uniforms). On
+     * the guest routes the descriptor set and binding are the lowering's own assignment -
+     * private allocation, always in set 0, in first-appearance order - and say nothing
+     * about GL state: the GL binding point the source spelled in its layout is carried
+     * separately as {@code declaredPoint} (per storage class: uniform points and buffer
+     * points are separate index spaces in GL), or -1 when the source spelled none; that
+     * point, not the descriptor seat, is what supply resolves the guest's buffers against.
+     * On the pack route a spelled pair is a descriptor claim instead - pack sources are
+     * written against Vulkan, and the pack's binding plan is built from the spelled
+     * numbers (the terrain fetch ABI above all) - so the seat IS the spelled pair and
+     * {@code declaredPoint} records the same spelling.
      */
     public record BlockBinding(String name, String storage, int set, int binding, int declaredPoint) { }
 
@@ -860,21 +864,27 @@ public final class ModGlslTranslator {
         // unassigned block outright, so a source in the desktop language's regular form died
         // here. The blocks keep their place in the body text (their members reference the
         // source's own struct types, declared in the body in source order) and gain a
-        // deterministic (set, binding) in their layout instead: the pair is always the
-        // lowering's own assignment - the first set-0 binding this lowering does not itself
-        // own, in first-appearance order - because a spelled pair is GL state, not a
+        // deterministic (set, binding) in their layout instead. What a spelled pair means
+        // depends on the route. On the guest routes the pair is the lowering's own
+        // assignment - the first set-0 binding this lowering does not itself own, in
+        // first-appearance order - because a spelled pair there is GL state, not a
         // descriptor claim: desktop GL keeps uniform-block and buffer binding points in
         // separate index spaces, so two blocks may legally spell the same point, and a
         // spelled 0 is the common case, not a claim on the packed block's seat. The spelled
-        // binding survives in the block table as the block's declared GL point. The runtime
-        // half of the contract - supply resolving each block against the ledger point
-        // glUniformBlockBinding assigned, else that declared point, else 0 - is the program
-        // store's block table (Result.blocks).
+        // binding survives in the block table as the block's declared GL point, and the
+        // runtime half of that contract - supply resolving each block against the ledger
+        // point glUniformBlockBinding assigned, else that declared point, else 0 - is the
+        // program store's block table (Result.blocks). On the pack route the source is
+        // written against Vulkan and its binding plan is built from the spelled numbers
+        // (the terrain fetch ABI spells bindings 48-51 and the plan declares exactly
+        // those), so a spelled pair is a descriptor claim and is kept; a claim colliding
+        // with a seat this lowering owns or with another block's claim refuses the
+        // translation instead of silently re-pointing one side at the other's descriptor.
         List<BlockBinding> blocks = new ArrayList<>();
         boolean stage1Headers = glsmRegionMember != null || !glsmSharedPerFrame.isEmpty();
         String[] blockStages = assignBlockBindings(vertex, fragment, direct, samplers.size(), images.size(),
                 uniformsViaBuffer && (!members.isEmpty() || stage1Headers),
-                glsmRegionMember != null, !glsmSharedPerFrame.isEmpty(), blocks);
+                glsmRegionMember != null, !glsmSharedPerFrame.isEmpty(), packRoute, blocks);
         vertex = blockStages[0];
         fragment = blockStages[1];
 
@@ -1238,6 +1248,7 @@ public final class ModGlslTranslator {
         Integer specifiedBinding;
         int set;
         int binding;
+        boolean resolved;
 
         MergedBlock(BlockDecl first) {
             this.name = first.name;
@@ -1254,17 +1265,23 @@ public final class ModGlslTranslator {
      * Gives every named uniform/buffer block in the two stage bodies a deterministic descriptor
      * pair and rewrites the declarations' layouts to carry it, in place. Returns the rewritten
      * stage bodies and appends the resolved table to {@code out}, in first-appearance order
-     * (vertex stage first). The pair is always assigned here - the first set-0 binding this
-     * lowering does not itself own (the packed uniform block, the samplers and images, the
-     * GLSM stage-1 headers) - never taken from the source's spelling: a spelled binding is a
-     * GL binding point, state in a per-storage-class index space, and is recorded in the
-     * table as the block's declared point instead. A block declared in both stages must
+     * (vertex stage first). An unspelled block's pair is assigned here - the first set-0
+     * binding this lowering does not itself own (the packed uniform block, the samplers and
+     * images, the GLSM stage-1 headers). A spelled pair's fate depends on
+     * {@code spelledPairsAreClaims}: on the guest routes a spelled binding is a GL binding
+     * point, state in a per-storage-class index space, never a descriptor claim, so the pair
+     * is assigned the same way and the spelling is recorded in the table as the block's
+     * declared point instead; on the pack route the spelled pair is a descriptor claim the
+     * pack's binding plan is built from, so it is kept - and a claim that collides with a
+     * seat this lowering owns or with another block's claim is a refusal, never a silent
+     * renumbering of one side away from the other. A block declared in both stages must
      * agree on storage, member text and spelled layout, the same agreement GL's link step
      * demands.
      */
     private static String[] assignBlockBindings(String vertex, String fragment, boolean direct,
                                                 int samplerCount, int imageCount, boolean packedBlockReserved,
                                                 boolean regionReserved, boolean perFrameReserved,
+                                                boolean spelledPairsAreClaims,
                                                 List<BlockBinding> out) {
         List<BlockDecl> vertexBlocks = scanBlocks(vertex, "vertex");
         List<BlockDecl> fragmentBlocks = scanBlocks(fragment, "fragment");
@@ -1312,14 +1329,33 @@ public final class ModGlslTranslator {
                 used.add(descriptorPair(0, samplerCount + imageCount + 2));
             }
         }
-        for (MergedBlock block : merged.values()) {
-            int binding = 0;
-            while (used.contains(descriptorPair(0, binding))) {
-                binding++;
+        if (spelledPairsAreClaims) {
+            // Claims are seated before any assignment, so an unspelled block can never
+            // take a claimed seat; a claim on a seat this lowering owns, or on another
+            // block's claim, refuses instead of re-pointing either side.
+            for (MergedBlock block : merged.values()) {
+                if (block.specifiedBinding == null) {
+                    continue;
+                }
+                block.set = block.specifiedSet == null ? 0 : block.specifiedSet;
+                block.binding = block.specifiedBinding;
+                if (!used.add(descriptorPair(block.set, block.binding))) {
+                    throw new IllegalArgumentException(\"block \" + block.name + \" declares set \" + block.set
+                            + \", binding \" + block.binding + \", which another part of the lowered program owns\");
+                }
+                block.resolved = true;
             }
-            block.set = 0;
-            block.binding = binding;
-            used.add(descriptorPair(0, binding));
+        }
+        for (MergedBlock block : merged.values()) {
+            if (!block.resolved) {
+                int binding = 0;
+                while (used.contains(descriptorPair(0, binding))) {
+                    binding++;
+                }
+                block.set = 0;
+                block.binding = binding;
+                used.add(descriptorPair(0, binding));
+            }
             out.add(new BlockBinding(block.name, block.storage, block.set, block.binding,
                     block.specifiedBinding == null ? -1 : block.specifiedBinding));
         }
