@@ -2739,6 +2739,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             int range = (int) c[0];
             return range <= 0 ? 0 : GLSMDraws.glGenLists(range);
         }
+        if ("glCreateShaderProgramv".equals(fn.name)) {
+            // Scalar-return form whose pointer argument is an INPUT (the shader source
+            // strings): the program name is the return value. This seat used to fall
+            // through to the array form below, which reads the last pointer as an out[]
+            // and wrote the string count's worth of fresh names over the caller's
+            // source pointers, returning 0 - the call always failed and corrupted its
+            // input. The program family has one id space (family 5), as at the
+            // glCreateProgram seat inside the scalar branch.
+            int id = GLSMPrograms.glCreateProgram();
+            GlsmNameLedger.current().addName(id);
+            return id;
+        }
         if (fn.ret == R_INT && fn.args.length <= 1 && lastPointerArg(fn) < 0) {
             // Scalar-return form (glCreateShader, glCreateProgram): the id is the return value.
             int range = 1;
