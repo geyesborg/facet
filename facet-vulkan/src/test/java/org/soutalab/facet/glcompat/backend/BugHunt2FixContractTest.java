@@ -13,8 +13,8 @@ import org.soutalab.facet.core.glcompat.DirectGlDrawState;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink;
 import org.soutalab.facet.core.glcompat.DrawCommand;
 import org.soutalab.facet.core.glcompat.IndexSpan;
-import org.soutalab.facet.core.glcompat.SpirvModuleBundle;
 import org.soutalab.facet.core.glcompat.VertexBindingSpan;
+import org.soutalab.facet.core.shader.SpirvModuleBundle;
 
 /**
  * The bug-hunt-2 fix contracts (BUG-HUNT-2-2026-12-01.md).
