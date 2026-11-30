@@ -133,7 +133,8 @@ public interface PackSpirvCompiler {
             for (ModGlslTranslator.SamplerBinding sampler : lowered.samplers()) {
                 named.add(new NamedDescriptorBinding(
                         sampler.name(), sampler.binding(),
-                        DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER));
+                        DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                        sampler.type().contains("Shadow")));
             }
             for (ModGlslTranslator.ImageBinding image : lowered.images()) {
                 named.add(new NamedDescriptorBinding(
@@ -160,7 +161,8 @@ public interface PackSpirvCompiler {
                 String name = matcher.group(2);
                 if (type.startsWith("sampler") || type.startsWith("texture")) {
                     samplers.add(new NamedDescriptorBinding(name, samplers.size(),
-                            DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER));
+                            DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                            type.contains("Shadow")));
                 } else if (type.startsWith("image")) {
                     images.add(new NamedDescriptorBinding(name, images.size(),
                             DescriptorBindingPlan.Kind.STORAGE_IMAGE));
@@ -175,13 +177,13 @@ public interface PackSpirvCompiler {
             java.util.List<NamedDescriptorBinding> all = new ArrayList<>();
             int binding = 0;
             for (NamedDescriptorBinding b : samplers) {
-                all.add(new NamedDescriptorBinding(b.name(), binding++, b.kind()));
+                all.add(new NamedDescriptorBinding(b.name(), binding++, b.kind(), b.shadowSampler()));
             }
             for (NamedDescriptorBinding b : images) {
-                all.add(new NamedDescriptorBinding(b.name(), binding++, b.kind()));
+                all.add(new NamedDescriptorBinding(b.name(), binding++, b.kind(), b.shadowSampler()));
             }
             for (NamedDescriptorBinding b : buffers) {
-                all.add(new NamedDescriptorBinding(b.name(), binding++, b.kind()));
+                all.add(new NamedDescriptorBinding(b.name(), binding++, b.kind(), b.shadowSampler()));
             }
             return all;
         }

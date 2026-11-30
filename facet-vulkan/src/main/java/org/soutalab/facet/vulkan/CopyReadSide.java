@@ -1335,8 +1335,11 @@ final class CopyReadSide {
                 // The R-125 poison control's firing point (off unless
                 // -Dfacet.debug.atlasPoisonCells): the establishment supply has run
                 // and the mark is down, so the poison writes land in the journal's
-                // post-establishment window by construction.
-                AtlasWriteJournal.firePoisonIfArmed(image, atlasId);
+                // post-establishment window by construction. The door itself fires
+                // once per image instance (NEON-PORTAL-B2-RULING section 4.3): this
+                // block re-enters every 401 frames for the same live instance, and
+                // re-firing here was seat 3B's transient green window.
+                AtlasWriteJournal.firePoisonIfArmed(image, atlasId, frame.frameId);
                 // The field names the mirror only once its supply has run. The terrain pass's skip guard asks this
                 // field for null, so assigning before the supply - which is what this method did - is how a supply that
                 // threw left an image no upload ever filled in the field: the pass then drew it as the atlas instead of
