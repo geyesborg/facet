@@ -52,8 +52,25 @@ public final class VertexShaderGenerator {
         if (key.clipPlanesEnabled()) {
             emitClipDistances(sb, key);
         }
+        emitClipDepthRemap(sb);
         sb.append("}\n");
         return sb.toString();
+    }
+
+    /**
+     * Maps the final clip position from GL's depth convention to Vulkan's: clip z in
+     * [-1, 1] becomes [0, 1]. This is the same remap Lane 2 applies to its projection
+     * (Lane2ImmediateRecorder.vulkanProjection) and the guest-shader translator appends
+     * to its wrapper main (ModGlslTranslator), and it is what lets FFP draws share a
+     * depth image with those paths. It runs last, after every gl_Position write, so the
+     * emitters above keep working in GL convention - the wide-line widening's near-plane
+     * test (z + w &lt; 0) depends on that - and only the position the rasteriser sees is
+     * remapped. The matrices themselves are uploaded unmodified (Uniforms), so no path
+     * is remapped twice.
+     */
+    private static void emitClipDepthRemap(StringBuilder sb) {
+        sb.append("  // Clip depth: GL [-1, 1] to Vulkan [0, 1]\n");
+        sb.append("  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n");
     }
 
     private static void emitAttributes(StringBuilder sb, VertexKey key) {
