@@ -27,6 +27,8 @@ import org.soutalab.facet.core.shader.TerrainVertexRequirements;
 import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.block_rendering.BlockRenderingSettings;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+import org.soutalab.facet.shader.model.AlphaTest;
+import org.soutalab.facet.shader.model.AlphaTestFunction;
 import org.soutalab.facet.shader.model.AlphaTestOverride;
 import org.soutalab.facet.shader.model.BlendModeOverride;
 import org.soutalab.facet.shader.model.BufferBlendInformation;
@@ -339,7 +341,8 @@ public final class FacetPackCompiler {
 
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
                     effectiveDrawBuffers(src.getDirectives()), kind).scattered(remap, union.size());
-            float alphaThreshold = resolveAlphaThreshold(src.getDirectives(), kind);
+            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
+                    .getReference();
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
             boolean faceCull = !isShadowKind;
 
@@ -388,9 +391,8 @@ public final class FacetPackCompiler {
 
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
                     effectiveDrawBuffers(src.getDirectives()), null).scattered(remap, union.size());
-            float alphaThreshold = src.getDirectives().getAlphaTestOverride()
-                    .map(AlphaTestOverride::getReference)
-                    .orElse(0.0f);
+            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride())
+                    .getReference();
             // The raster state the terrain programs already carry (diagnosis
             // T1-1 (1c)): depth write follows the program's stage - the
             // translucent-stage programs resolve to the pack's stained-glass
@@ -1101,7 +1103,7 @@ public final class FacetPackCompiler {
         int stage = renderStageOrdinal(kind);
         patchedVsh = bakeRenderStage(patchedVsh, stage);
         patchedFsh = bakeRenderStage(
-                bakeAlphaDiscardThreshold(patchedFsh, resolveAlphaThreshold(src.getDirectives(), kind)),
+                bakeAlphaTest(patchedFsh, resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)),
                 stage);
         String patchedGsh = bakeRenderStage(transformed.get(PatchShaderType.GEOMETRY), stage);
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh, patchedGsh));
@@ -1133,21 +1135,37 @@ public final class FacetPackCompiler {
     }
 
     /**
-     * Replaces the transformer-injected {@code iris_currentAlphaTest} uniform
-     * declaration with the program's own discard threshold as a constant, so
-     * the injected discard compares against the value the program record
-     * carries (until this bake the member fell to the harvest's zero writer
-     * and the discard compared against 0.0 - alpha testing silently off).
+     * Bakes the program's resolved alpha test over the transformer-injected
+     * seats: the {@code iris_currentAlphaTest} uniform declaration becomes the
+     * reference constant (until this bake the member fell to the harvest's
+     * zero writer and the discard compared against 0.0), and the injected
+     * discard statement - which the transformer writes with a fixed
+     * {@code <=} comparison - is rewritten to the resolved comparison
+     * function. A disabled test (the pack's {@code alphaTest.<program> = off}
+     * or an ALWAYS override) removes the discard outright; NEVER makes it
+     * unconditional. The declaration stays as a constant in every form so a
+     * stray reference to the injected name still compiles.
      */
     private static final java.util.regex.Pattern ALPHA_TEST_DECLARATION =
             java.util.regex.Pattern.compile("uniform\\s+float\\s+iris_currentAlphaTest\\s*;");
 
-    private static String bakeAlphaDiscardThreshold(String fragment, float threshold) {
+    private static final java.util.regex.Pattern ALPHA_TEST_DISCARD =
+            java.util.regex.Pattern.compile(
+                    "if\\s*\\(\\s*iris_FragData0\\.a\\s*<=\\s*iris_currentAlphaTest\\s*\\)\\s*discard\\s*;");
+
+    static String bakeAlphaTest(String fragment, AlphaTest alphaTest) {
         if (fragment == null) {
             return null;
         }
-        return ALPHA_TEST_DECLARATION.matcher(fragment).replaceAll(
-                "const float iris_currentAlphaTest = " + floatLiteral(threshold) + ";");
+        String baked = ALPHA_TEST_DECLARATION.matcher(fragment).replaceAll(
+                "const float iris_currentAlphaTest = " + floatLiteral(alphaTest.getReference()) + ";");
+        return switch (alphaTest.getFunction()) {
+            case ALWAYS -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll("");
+            case NEVER -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll("discard;");
+            default -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll(
+                    java.util.regex.Matcher.quoteReplacement(
+                            alphaTest.toExpression("iris_FragData0.a", "iris_currentAlphaTest", "")));
+        };
     }
 
     /** A GLSL float literal for a compile-time constant: plain decimal, always with a point. */
@@ -1186,16 +1204,14 @@ public final class FacetPackCompiler {
         if (patchedVsh == null || patchedFsh == null) {
             return Optional.empty();
         }
-        // The catalog program's alpha discard threshold is its own constant
-        // for the same reason as the terrain one (see patchTerrainSource):
-        // the value its ProgramSpec record carries, baked over the injected
-        // uniform seat. renderStage is NOT baked here - a Lane 2 program's
+        // The catalog program's alpha test is its own constant for the same
+        // reason as the terrain one (see patchTerrainSource): the resolved
+        // test its ProgramSpec record's reference comes from, baked over the
+        // injected seats. renderStage is NOT baked here - a Lane 2 program's
         // stage varies per captured draw, so the member stays a uniform and
         // the windows patch it per draw.
-        float alphaThreshold = src.getDirectives().getAlphaTestOverride()
-                .map(AlphaTestOverride::getReference)
-                .orElse(0.0f);
-        patchedFsh = bakeAlphaDiscardThreshold(patchedFsh, alphaThreshold);
+        AlphaTest alphaTest = resolveAlphaTest(src.getDirectives().getAlphaTestOverride());
+        patchedFsh = bakeAlphaTest(patchedFsh, alphaTest);
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
                 transformed.get(PatchShaderType.GEOMETRY)));
     }
@@ -1753,17 +1769,38 @@ public final class FacetPackCompiler {
         return new BlendStateSpec(list);
     }
 
-    private static float resolveAlphaThreshold(ProgramDirectives directives, TerrainPassKind kind) {
-        Optional<AlphaTestOverride> override = directives.getAlphaTestOverride();
+    /**
+     * The terrain program's alpha test: the pack's {@code alphaTest.<program>}
+     * override wins as declared - function and reference together, with the
+     * OFF form resolving to a disabled test rather than a clamped threshold.
+     * Without an override the pass kind's default applies; the defaults keep
+     * the historical pass semantics (discard at or below the reference) by
+     * naming GREATER explicitly.
+     */
+    static AlphaTest resolveAlphaTest(Optional<AlphaTestOverride> override, TerrainPassKind kind) {
         if (override.isPresent()) {
-            float ref = override.get().getReference();
-            return ref < 0.0f ? 0.0f : ref;
+            return override.get().getAlphaTest() == null
+                    ? AlphaTest.ALWAYS
+                    : override.get().getAlphaTest();
         }
         return switch (kind) {
-            case MAIN_SOLID, SHADOW_SOLID -> 0.0f;
-            case MAIN_CUTOUT, SHADOW_CUTOUT -> 0.1f;
-            case MAIN_TRANSLUCENT, SHADOW_TRANSLUCENT -> 0.0001f;
+            case MAIN_SOLID, SHADOW_SOLID -> new AlphaTest(AlphaTestFunction.GREATER, 0.0f);
+            case MAIN_CUTOUT, SHADOW_CUTOUT -> new AlphaTest(AlphaTestFunction.GREATER, 0.1f);
+            case MAIN_TRANSLUCENT, SHADOW_TRANSLUCENT -> new AlphaTest(AlphaTestFunction.GREATER, 0.0001f);
         };
+    }
+
+    /**
+     * The non-terrain program's alpha test: the pack's override as declared,
+     * or the historical default (GREATER 0.0) when the pack declares none.
+     */
+    static AlphaTest resolveAlphaTest(Optional<AlphaTestOverride> override) {
+        if (override.isPresent()) {
+            return override.get().getAlphaTest() == null
+                    ? AlphaTest.ALWAYS
+                    : override.get().getAlphaTest();
+        }
+        return new AlphaTest(AlphaTestFunction.GREATER, 0.0f);
     }
 
     private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, TerrainPassKind kind) {
