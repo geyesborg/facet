@@ -36,6 +36,17 @@ public final class MeshBuffers {
     private final int[] generalCounts = new int[TerrainLayer.COUNT];
     private boolean auxEnabled;
 
+    // The distinct texture indices this build's quads sample, in first-use order. The
+    // animation gate's residency ledger (AnimatedTextureActivity) is fed from this set:
+    // a section's sprites are known exactly here, where every quad of both kinds passes,
+    // and nowhere downstream - the upload arrays carry the indices only inside the packed
+    // quad words. Membership is a stamp walk (one int per index, stamped with the build's
+    // serial), so noting costs one array read per quad and allocates nothing once warm.
+    private int[] textureStamps = new int[256];
+    private int textureStampSerial = 1;
+    private int[] distinctTextures = new int[64];
+    private int distinctTextureCount;
+
     public MeshBuffers() {
         for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
             axisWords[layer] = new int[256 * 4];
@@ -52,6 +63,43 @@ public final class MeshBuffers {
         Arrays.fill(axisCounts, 0);
         Arrays.fill(generalCounts, 0);
         this.auxEnabled = aux;
+        distinctTextureCount = 0;
+        if (++textureStampSerial == Integer.MAX_VALUE) {
+            Arrays.fill(textureStamps, 0);
+            textureStampSerial = 1;
+        }
+    }
+
+    /** Records one quad's texture index in this build's distinct set (first use only). */
+    private void noteTextureIndex(int textureIndex) {
+        if (textureIndex < 0) {
+            return;
+        }
+        if (textureIndex >= textureStamps.length) {
+            int length = textureStamps.length;
+            while (textureIndex >= length) {
+                length *= 2;
+            }
+            textureStamps = Arrays.copyOf(textureStamps, length);
+        }
+        if (textureStamps[textureIndex] == textureStampSerial) {
+            return;
+        }
+        textureStamps[textureIndex] = textureStampSerial;
+        if (distinctTextureCount == distinctTextures.length) {
+            distinctTextures = Arrays.copyOf(distinctTextures, distinctTextures.length * 2);
+        }
+        distinctTextures[distinctTextureCount++] = textureIndex;
+    }
+
+    /** How many distinct texture indices this build's quads sample. */
+    public int distinctTextureCount() {
+        return distinctTextureCount;
+    }
+
+    /** The {@code i}-th distinct texture index this build samples, in first-use order. */
+    public int distinctTextureAt(int i) {
+        return distinctTextures[i];
     }
 
     public boolean auxEnabled() {
@@ -76,6 +124,7 @@ public final class MeshBuffers {
         axisLight[layer][count * 2] = cornerLight0;
         axisLight[layer][count * 2 + 1] = cornerLight1;
         axisCounts[layer] = count + 1;
+        noteTextureIndex(quad.textureIndex());
     }
 
     public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
@@ -98,6 +147,7 @@ public final class MeshBuffers {
         generalLight[layer][count * 2] = cornerLight0;
         generalLight[layer][count * 2 + 1] = cornerLight1;
         generalCounts[layer] = count + 1;
+        noteTextureIndex(textureIndex);
     }
 
     // The raw backing arrays, for the store's zero-materialisation upload path

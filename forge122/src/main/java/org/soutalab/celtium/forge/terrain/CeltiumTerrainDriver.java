@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ChunkProviderClient;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.culling.ICamera;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
@@ -12,9 +13,11 @@ import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 import org.soutalab.celtium.vulkan.CeltiumBackend;
 import org.soutalab.celtium.vulkan.CeltiumBackends;
 import org.soutalab.celtium.vulkan.terrain.lane1.SectionGeometryRaw;
+import org.soutalab.celtium.FacetMod;
 import org.soutalab.celtium.forge.mixin.core.terrain.ActiveRenderInfoAccessor;
 import org.soutalab.celtium.forge.mixin.core.terrain.ChunkProviderClientAccessor;
 import org.soutalab.celtium.impl.compat.littletiles.LittleTilesTerrainAdapter;
+import org.soutalab.celtium.impl.render.terrain.sprite.SpriteUtil;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
@@ -113,6 +116,17 @@ public final class CeltiumTerrainDriver {
     /** Light-array fingerprint per resident section, taken when its mesh was built. */
     private final Long2IntOpenHashMap lightFingerprints = new Long2IntOpenHashMap();
     private int lightSweepCursor;
+
+    /**
+     * The animated textures of the resident sections, registered per accepted build and
+     * re-marked every tick for the visible-only animation gate (see
+     * {@link AnimatedTextureActivity}): residency is the gate's set maintenance, so a
+     * sprite stays in the set exactly while a section sampling it is in the store.
+     */
+    private final AnimatedTextureActivity animatedTextures = new AnimatedTextureActivity();
+
+    /** Scratch for one section's animated texture indices, refilled per accepted build. */
+    private int[] animatedScratch = new int[64];
     /** The resident keys as one flat array for the sweep, rebuilt only when residency changed. */
     private long[] sweepKeys;
     private boolean sweepKeysDirty = true;
@@ -439,6 +453,7 @@ public final class CeltiumTerrainDriver {
             }
         }
         resident.clear();
+        animatedTextures.clear();
         lightFingerprints.clear();
         present.clear();
         dirty.clear();
@@ -597,6 +612,7 @@ public final class CeltiumTerrainDriver {
             } finally {
                 org.soutalab.celtium.vulkan.FramePassTimings.end("stUpdate");
             }
+            markAnimatedTexturesActive();
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.pollDirty(world, (sx, sy, sz) -> {
                     long k = key(sx, sy, sz);
@@ -634,6 +650,10 @@ public final class CeltiumTerrainDriver {
             spriteIndex.setAtlasSize(atlasPx, atlasPx);
             faceData = ForgeBlockFaceData.build(spriteIndex);
             faceDataGeneration++;
+            // The new index renumbers every sprite: the animation ledger's entries name
+            // indices of the previous numbering and are dropped, to be re-registered as
+            // the resident sections' rebuilds are accepted.
+            animatedTextures.clear();
             noteFaceTableCensus(atlasPx);
         }
         pushTextureCellTableIfGrown();
@@ -762,6 +782,7 @@ public final class CeltiumTerrainDriver {
                     backend.celtium$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
                 }
                 residentIt.remove();
+                animatedTextures.removeSection(k);
                 sweepKeysDirty = true;
                 lightFingerprints.remove(k);
                 unmarkDirty(k);
@@ -1054,6 +1075,7 @@ public final class CeltiumTerrainDriver {
                     backend.celtium$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), toRaw(buffers));
                     if (backend.celtium$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         resident.add(k);
+                        noteSectionAnimatedTextures(k, buffers);
                         // R-125 instrument 4: the build stamp of the accepted upload, so a
                         // resident section's face-table generation is a reading, not a guess.
                         org.soutalab.celtium.vulkan.SectionQuadCensus.noteBuildStamp(
@@ -1078,6 +1100,55 @@ public final class CeltiumTerrainDriver {
             }
         }
         frameUploads = uploads;
+    }
+
+    /**
+     * Registers one accepted build's animated textures in the animation gate's ledger:
+     * the build's distinct sampled textures, filtered to the sprites carrying animation
+     * metadata (the same population vanilla's animation list is built from). Runs before
+     * the buffers return to the pool, while their distinct set still describes this build.
+     */
+    private void noteSectionAnimatedTextures(long k, MeshBuffers buffers) {
+        if (spriteIndex == null) {
+            animatedTextures.removeSection(k);
+            return;
+        }
+        int distinct = buffers.distinctTextureCount();
+        if (distinct > animatedScratch.length) {
+            animatedScratch = new int[distinct];
+        }
+        int count = 0;
+        for (int i = 0; i < distinct; i++) {
+            int index = buffers.distinctTextureAt(i);
+            TextureAtlasSprite sprite = spriteIndex.spriteAt(index);
+            if (sprite != null && sprite.hasAnimationMetadata()) {
+                animatedScratch[count++] = index;
+            }
+        }
+        animatedTextures.setSection(k, java.util.Arrays.copyOf(animatedScratch, count));
+    }
+
+    /**
+     * The per-tick upkeep of the visible-only animation gate: re-marks every animated
+     * sprite the resident sections sample, so the gate's consume-once activity flags are
+     * fed for as long as the geometry using them is in the store. Without this feed the
+     * flags were set only as a side effect of building (UV queries), and terrain
+     * animation froze once building settled. Marking happens on the tick, ahead of the
+     * animation pass of the same or the next tick; the flags are idempotent, so the
+     * exact hand-off tick does not matter. With the option off the vanilla pass ticks
+     * every sprite and the flags are never read, so nothing is marked.
+     */
+    private void markAnimatedTexturesActive() {
+        if (spriteIndex == null || animatedTextures.activeCount() == 0
+                || !FacetMod.options().performance.animateOnlyVisibleTextures) {
+            return;
+        }
+        animatedTextures.forEachActive(index -> {
+            TextureAtlasSprite sprite = spriteIndex.spriteAt(index);
+            if (sprite != null) {
+                SpriteUtil.markSpriteActive(sprite);
+            }
+        });
     }
 
     /**
