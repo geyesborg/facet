@@ -250,6 +250,7 @@ public final class FacetPackCompiler {
         boolean reqNormal = false;
         boolean reqTangent = false;
         boolean reqMidTex = false;
+        boolean reqMidBlock = false;
 
         // Patching runs ahead of compilation for every stage program (diagnosis
         // T0-6): a program's fragment outputs, formats and blend state are all
@@ -273,6 +274,7 @@ public final class FacetPackCompiler {
             reqNormal |= stageReqs.normal();
             reqTangent |= stageReqs.tangent();
             reqMidTex |= stageReqs.midTexCoord();
+            reqMidBlock |= stageReqs.midBlock();
 
             // Method A (diagnosis T0-2): the general-stream variant of the same kind.
             // Its vertex stage is transformed against the general fetch; the fragment
@@ -367,7 +369,7 @@ public final class FacetPackCompiler {
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
-                reqMcEntity, reqNormal, reqTangent, reqMidTex);
+                reqMcEntity, reqNormal, reqTangent, reqMidTex, reqMidBlock);
         CompiledTerrainProgramSet terrainProgramSet = new CompiledTerrainProgramSet(
                 terrainPrograms, combinedReqs, uniformPacker, frameState);
 
@@ -1081,7 +1083,8 @@ public final class FacetPackCompiler {
             return Optional.empty();
         }
         Map<PatchShaderType, String> transformed = TransformPatcher.patchFacetTerrain(
-                vsh, gsh, fsh, directives.getTextureMap(), stream);
+                vsh, gsh, fsh, directives.getTextureMap(), stream,
+                directives.shouldUseSeparateAo());
         if (transformed == null) {
             return Optional.empty();
         }

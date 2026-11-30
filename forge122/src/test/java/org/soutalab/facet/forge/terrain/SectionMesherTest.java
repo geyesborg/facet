@@ -515,6 +515,104 @@ class SectionMesherTest {
     }
 
     @Test
+    void generalAuxCarriesTheBlocksOwnEntityId() {
+        // D-3 (hunt bundle L-I): general-path quads carry their own block's mc_Entity
+        // id in the shared column, after every axis quad - the value the general
+        // fetch reads back at the axis-then-general index.
+        Stub stub = new Stub();
+        stub.rows[STONE].mcEntity = 42;
+        stub.rows[MODEL].mcEntity = 99;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 3, 4, 5, MODEL);
+        MeshBuffers out = mesh(snap, stub, new MesherOptions(
+                NativeLeafCulling.Mode.SOLID, true,
+                new TerrainVertexRequirements(true, false, false, false)));
+        assertEquals(6, out.axisTotal());
+        assertEquals(1, out.generalTotal());
+        assertEquals(99, out.generalAux(0, 0), "the model quad's own block id");
+        short[] column = out.auxColumn();
+        assertEquals(7, column.length, "axis quads first, then general quads");
+        for (int i = 0; i < 6; i++) {
+            assertEquals(42, column[i]);
+        }
+        assertEquals(99, column[6], "the general part starts after the axis part");
+    }
+
+    private static int midBlockComponent(int packed, int shift) {
+        return (byte) ((packed >> shift) & 0xFF);
+    }
+
+    @Test
+    void midBlockColumnFollowsRequirements() {
+        // C4-04 (hunt bundle L-I): at_midBlock is baked per corner - axis corners sit
+        // exactly on block corners (offsets ±32 in 1/64 units), general corners take
+        // (0.5 - local) * 64 of their own block-local position, and w is the block's
+        // light emission.
+        Stub stub = new Stub();
+        stub.rows[STONE].emission = 15;
+        stub.rows[MODEL].emission = 7;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 3, 4, 5, MODEL);
+        MeshBuffers out = mesh(snap, stub, new MesherOptions(
+                NativeLeafCulling.Mode.SOLID, true,
+                new TerrainVertexRequirements(false, false, false, false, true)));
+        assertTrue(out.midBlockEnabled());
+        assertEquals(6, out.axisTotal());
+        assertEquals(1, out.generalTotal());
+        assertEquals((6 + 1) * 4, out.midBlockColumn().length,
+                "four packed ints per quad, axis quads first");
+        for (int q = 0; q < 6; q++) {
+            for (int c = 0; c < 4; c++) {
+                int packed = out.axisMidBlock(0, q, c);
+                assertEquals(15, (packed >> 24) & 0xFF, "axis w = the block's emission");
+                for (int shift = 0; shift <= 16; shift += 8) {
+                    int component = midBlockComponent(packed, shift);
+                    assertTrue(component == 32 || component == -32,
+                            "axis corners sit on block corners: " + component);
+                }
+            }
+        }
+        // The model quad's corners are (0,1,0), (0,1,1), (1,1,1), (1,1,0) block-local.
+        int corner0 = out.generalMidBlock(0, 0, 0);
+        assertEquals(32, midBlockComponent(corner0, 0));
+        assertEquals(-32, midBlockComponent(corner0, 8));
+        assertEquals(32, midBlockComponent(corner0, 16));
+        assertEquals(7, (corner0 >> 24) & 0xFF, "general w = the block's emission");
+        int corner2 = out.generalMidBlock(0, 0, 2);
+        assertEquals(-32, midBlockComponent(corner2, 0));
+        assertEquals(-32, midBlockComponent(corner2, 8));
+        assertEquals(-32, midBlockComponent(corner2, 16));
+
+        MeshBuffers without = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertFalse(without.midBlockEnabled());
+        assertEquals(0, without.midBlockColumn().length);
+    }
+
+    @Test
+    void midBlockRequirementKeepsMergedRectanglesEmissionHomogeneous() {
+        // The axis path emits one at_midBlock.w per logical quad: while the column is
+        // built, the greedy merge key folds the emission in, so two same-texture
+        // neighbours with different emissions stay separate quads (each with its own
+        // exact w) instead of merging into one quad with a wrong w for half of it.
+        Stub stub = new Stub();
+        stub.rows[STONE].emission = 15;
+        stub.rows[STONE2].texture = 10;
+        stub.rows[STONE2].emission = 3;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 9, 8, 8, STONE2);
+        MeshBuffers merged = mesh(snap, stub, MesherOptions.PACK_OFF);
+        MeshBuffers split = mesh(snap, stub, new MesherOptions(
+                NativeLeafCulling.Mode.SOLID, true,
+                new TerrainVertexRequirements(false, false, false, false, true)));
+        assertTrue(split.axisTotal() > merged.axisTotal(),
+                "emission-homogeneous merging: " + merged.axisTotal()
+                        + " merged vs " + split.axisTotal() + " split");
+    }
+
+    @Test
     void midColumnFollowsRequirementsAndCarriesOriginalCentres() {
         // Q8 (ledger D-137): the mesher computes each logical quad's UV centre from the
         // original face data - for an axis face (a canonical full-sprite face) the centre

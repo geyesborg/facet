@@ -1278,7 +1278,14 @@ public final class FacetTerrainDriver {
                         buffers.axisMidArray(2)},
                 new float[][]{buffers.generalMidArray(0), buffers.generalMidArray(1),
                         buffers.generalMidArray(2)},
-                buffers.midEnabled());
+                buffers.midEnabled(),
+                new short[][]{buffers.generalAuxArray(0), buffers.generalAuxArray(1),
+                        buffers.generalAuxArray(2)},
+                new int[][]{buffers.axisMidBlockArray(0), buffers.axisMidBlockArray(1),
+                        buffers.axisMidBlockArray(2)},
+                new int[][]{buffers.generalMidBlockArray(0), buffers.generalMidBlockArray(1),
+                        buffers.generalMidBlockArray(2)},
+                buffers.midBlockEnabled());
     }
 
     // ------------------------------------------------------------------
