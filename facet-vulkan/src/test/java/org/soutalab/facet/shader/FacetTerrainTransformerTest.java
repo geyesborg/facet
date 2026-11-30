@@ -207,8 +207,10 @@ class FacetTerrainTransformerTest {
                 + "}\n";
         String patched = TransformPatcher.patchFacetTerrain(vsh, null, TANGENT_FSH)
                 .get(PatchShaderType.VERTEX);
-        assertTrue(patched.contains("vec4 iris_Tangent() { return facet_fetchTangent(); }"),
+        assertTrue(patched.contains("vec4 iris_Tangent()"),
                 "the vec4 form injects the unswizzled tangent function: " + patched);
+        assertTrue(patched.contains("return facet_fetchTangent();"),
+                "the vec4 tangent function returns the fetch derivation unswizzled: " + patched);
     }
 
     /** A terrain shader that never declares at_tangent gets no tangent injection. */

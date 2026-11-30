@@ -40,14 +40,14 @@ class FacetTerrainTangentParityTest {
         }
         float[] e1 = sub(p[1], p[0]);
         float[] e2 = sub(p[2], p[0]);
-        float[] d1 = sub(q[1], q[0]);
-        float[] d2 = sub(q[2], q[0]);
+        float[] d1 = sub2(q[1], q[0]);
+        float[] d2 = sub2(q[2], q[0]);
         float det = d1[0] * d2[1] - d2[0] * d1[1];
         if (Math.abs(det) < 1e-12f) {
             e1 = sub(p[2], p[0]);
             e2 = sub(p[3], p[0]);
-            d1 = sub(q[2], q[0]);
-            d2 = sub(q[3], q[0]);
+            d1 = sub2(q[2], q[0]);
+            d2 = sub2(q[3], q[0]);
             det = d1[0] * d2[1] - d2[0] * d1[1];
         }
         if (Math.abs(det) >= 1e-12f) {
@@ -79,6 +79,10 @@ class FacetTerrainTangentParityTest {
 
     private static float[] sub(float[] a, float[] b) {
         return new float[]{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    }
+
+    private static float[] sub2(float[] a, float[] b) {
+        return new float[]{a[0] - b[0], a[1] - b[1]};
     }
 
     private static float[] cross(float[] a, float[] b) {

@@ -296,8 +296,27 @@ class FacetPackCompilerTest {
         Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
 
         FacetPackCompiler compiler = new FacetPackCompiler();
-        try (CompiledShaderPack compiled = compiler.compile(
-                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+        CompiledShaderPack pack;
+        try {
+            pack = compiler.compile(
+                    shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13);
+        } catch (Throwable failure) {
+            // Same self-diagnosing form as PackAttributeSemanticsContractTest: the
+            // CI console prints only the exception class and top frame, so flatten
+            // the whole cause chain into the assertion message.
+            StringBuilder chain = new StringBuilder("compile threw:");
+            for (Throwable t = failure; t != null; t = t.getCause()) {
+                chain.append(" [").append(t.getClass().getSimpleName()).append(": ")
+                        .append(String.valueOf(t.getMessage()).replace('\n', ' '))
+                        .append("]");
+            }
+            StackTraceElement[] trace = failure.getStackTrace();
+            for (int i = 0; i < Math.min(6, trace.length); i++) {
+                chain.append(" at ").append(trace[i]);
+            }
+            throw new AssertionError(chain.toString());
+        }
+        try (CompiledShaderPack compiled = pack) {
             TerrainPackProgramSet terrain = compiled.terrainPrograms();
             for (TerrainPassKind kind : TerrainPassKind.values()) {
                 TerrainStageProgram axisProgram = terrain.programFor(kind).orElseThrow(
