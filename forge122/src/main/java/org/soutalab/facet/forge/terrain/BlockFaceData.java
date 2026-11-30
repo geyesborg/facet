@@ -69,7 +69,7 @@ public interface BlockFaceData {
     int faceTexture(int state, int dir);
 
     /**
-     * The face texture's atlas cell origin, packed as {@code cellU | (cellV << 8)} - the
+     * The face texture's atlas cell origin, packed as {@link org.soutalab.facet.core.geometry.PackedAxisQuad#packCell} - the
      * {@code PackedAxisQuad} cell fields. Non-atlas textures return 0.
      */
     int faceCell(int state, int dir);

@@ -2,140 +2,201 @@ package org.soutalab.facet.forge.terrain;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
-import net.minecraft.util.math.Vec3d;
-
 import org.junit.jupiter.api.Test;
 
 /**
- * The terrain draw's camera contract, pinned after the draw-y-displacement defect of
- * 2026-11-29: the stored slab held the selection stone as a unit cube, yet at draw time its
- * texture rendered displaced upward out of its (correctly placed) selection box, entities
- * looked buried in the ground, and the measured shift was exactly +1.62 - the standing eye
- * height. Extended for the selection-frame offset measured on 2026-11-30: the terrain
- * viewpoint sat exactly 0.05 behind the model-view's effective viewpoint along the view
- * axis, so the terrain rendered a fraction small inside the (correctly placed) selection
- * box.
+ * The terrain draw's camera contract. The backend
+ * ({@code VulkanBackendAdapter.facet$lane1PrepareFrame}) strips the model-view
+ * translation and re-derives every terrain vertex position from the pose the
+ * draw call hands it, so the pose must be the model-view's own effective
+ * viewpoint - the world point the matrix maps to the view origin. The defect
+ * history behind the contract: handing the feet position displaced the whole
+ * terrain one eye height (+1.62, measured 2026-11-29) against everything drawn
+ * through the matrices themselves (entities, the selection box); reconstructing
+ * the viewpoint as eye-plus-nudge then left it exactly 0.05 behind the matrix's
+ * viewpoint along the view axis (measured 2026-11-30). The reconstruction still
+ * missed a third term it could not see at all: the third-person pullback, up to
+ * four blocks and shortened by {@code EntityRenderer.orientCamera}'s internal
+ * obstacle raycast, which displaced the terrain against Lane 2 by that amount
+ * in third person (R2-6).
  * <p>
- * The backend ({@code VulkanBackendAdapter.facet$lane1PrepareFrame}) strips the model-view
- * translation and re-derives every terrain vertex position from the pose the draw call hands
- * it. Relative to the feet origin vanilla's renderBlockLayer arguments carry, that stripped
- * translation has two contents, not one: the eye-height offset, and - in first person only -
- * the 0.05 camera nudge {@code EntityRenderer.orientCamera} applies along the view
- * direction. The pose paired with the translation-free matrix must therefore be the
- * model-view's effective viewpoint: the eye position, advanced by the nudge in first
- * person. These pins hold both halves of the contract: the arithmetic (interpolate the
- * feet, add the entity's eye height, then advance along its look vector when in first
- * person) and the wiring (the mixin seat actually routes the draw's pose through both
- * helpers, with the entity's own eye height and look vector and vanilla's own
- * first-person condition).
+ * The pinned form therefore derives the viewpoint from the matrix itself
+ * ({@code FacetTerrainDriver.viewpointFromModelView}): the matrix already
+ * composes the eye height, the first-person nudge, the hurt/bobbing rotations
+ * and the pullback, so the derivation returns all of them and the manual
+ * eye-height addition and nudge advance are gone - keeping either would count
+ * its term twice. These pins hold the arithmetic (a composed matrix yields
+ * back exactly the viewpoint it encodes, in first and third person), the
+ * degenerate cases (an unwritten or non-finite matrix yields no viewpoint, so
+ * the caller keeps its fallback pose), and the wiring (the mixin hands the
+ * driver the plain interpolated feet as that fallback, the driver derives the
+ * pose from the matrix it already reads, and the backend still pairs the pose
+ * with the translation-free matrix).
  */
 class TerrainDrawCameraEyeContractTest {
 
     private static final String MIXIN =
             "forge122/src/main/java/org/soutalab/facet/forge/mixin/core/terrain/RenderGlobalMixin.java";
+    private static final String DRIVER =
+            "forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java";
     private static final String ADAPTER =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java";
 
-    // The eye height arrives as a float (Entity.getEyeHeight), so expectations carry a
-    // float-conversion tolerance rather than an exact decimal delta.
-    private static final double TOLERANCE = 1e-6;
+    // The matrix arrives as floats, so expectations carry a float-storage tolerance.
+    private static final double TOLERANCE = 1e-3;
 
     @Test
     void theDiscriminatorSceneYieldsTheEyePosition() {
-        // The XA discriminator scene: feet at y=12, standing eye height 1.62. The selection
-        // box (drawn through the matrices) fit the projection from eye y=13.62; the terrain
-        // pose must be that same 13.62, not the feet 12.0 the arguments carry.
-        assertEquals(13.62, FacetTerrainDriver.interpolatedEyeY(12.0, 12.0, 0.5, 1.62f), TOLERANCE);
+        // The XA discriminator scene: feet at y=12, standing eye height 1.62, so
+        // the matrix encodes the viewpoint (0, 13.62, 0) and the derivation must
+        // hand back that same 13.62 - not the feet 12.0 the draw arguments carry.
+        float[] mv = modelViewEncoding(0.0, 0.0, new double[] {0.0, 13.62, 0.0});
+        double[] viewpoint = FacetTerrainDriver.viewpointFromModelView(mv);
+        assertEquals(0.0, viewpoint[0], TOLERANCE);
+        assertEquals(13.62, viewpoint[1], TOLERANCE);
+        assertEquals(0.0, viewpoint[2], TOLERANCE);
     }
 
     @Test
-    void theEyeOffsetAppliesAfterInterpolation() {
-        assertEquals(10.0 + 1.62, FacetTerrainDriver.interpolatedEyeY(10.0, 14.0, 0.0, 1.62f), TOLERANCE);
-        assertEquals(11.0 + 1.62, FacetTerrainDriver.interpolatedEyeY(10.0, 14.0, 0.25, 1.62f), TOLERANCE);
-        assertEquals(14.0 + 1.62, FacetTerrainDriver.interpolatedEyeY(10.0, 14.0, 1.0, 1.62f), TOLERANCE);
+    void aHalfTurnYawKeepsTheWorldViewpoint() {
+        // Rotation must be undone, not ignored: with a 180-degree yaw the same
+        // world viewpoint is encoded by a sign-flipped translation.
+        double[] eye = {10.0, 13.62, 20.0};
+        double[] viewpoint = FacetTerrainDriver.viewpointFromModelView(
+                modelViewEncoding(180.0, 0.0, eye));
+        assertEquals(eye[0], viewpoint[0], TOLERANCE);
+        assertEquals(eye[1], viewpoint[1], TOLERANCE);
+        assertEquals(eye[2], viewpoint[2], TOLERANCE);
     }
 
     @Test
-    void zeroEyeHeightDegeneratesToTheFeetInterpolation() {
-        assertEquals(11.0, FacetTerrainDriver.interpolatedEyeY(10.0, 14.0, 0.25, 0.0f), 1e-9);
+    void theFirstPersonTermsComeFromTheMatrixNotAManualAdvance() {
+        // First person, yaw 30 / pitch -20: the encoded viewpoint is the eye
+        // position (feet + eye height) advanced 0.05 along the look vector.
+        // The derivation must return it whole; the removed helpers added the
+        // same terms by hand, which is exactly the double count this form avoids.
+        double yaw = 30.0;
+        double pitch = -20.0;
+        double[] look = lookVector(yaw, pitch);
+        double[] viewpoint = {100.5 + 0.05 * look[0], 65.0 + 1.62 + 0.05 * look[1],
+                -40.25 + 0.05 * look[2]};
+        double[] derived = FacetTerrainDriver.viewpointFromModelView(
+                modelViewEncoding(yaw, pitch, viewpoint));
+        assertEquals(viewpoint[0], derived[0], TOLERANCE);
+        assertEquals(viewpoint[1], derived[1], TOLERANCE);
+        assertEquals(viewpoint[2], derived[2], TOLERANCE);
     }
 
     @Test
-    void theFirstPersonNudgeAdvancesTheEyeAlongTheLookVector() {
-        // Looking straight down -Z: the nudge moves the origin 0.05 toward -Z and
-        // leaves X and Y alone.
-        double[] origin = FacetTerrainDriver.effectiveCameraOrigin(
-                10.0, 13.62, 20.0, new Vec3d(0.0, 0.0, -1.0), true);
-        assertEquals(10.0, origin[0], 1e-9);
-        assertEquals(13.62, origin[1], 1e-9);
-        assertEquals(20.0 - 0.05, origin[2], 1e-9);
+    void theThirdPersonPullbackIsRecovered() {
+        // Third person: the viewpoint sits 3.7 blocks behind the eye along the
+        // look vector (orientCamera's raycast-shortened pullback). The old
+        // reconstruction passed the bare eye position through, so this is the
+        // term whose absence displaced the terrain by up to four blocks.
+        double yaw = -75.0;
+        double pitch = 10.0;
+        double[] look = lookVector(yaw, pitch);
+        double[] viewpoint = {-20.0 - 3.7 * look[0], 80.0 + 1.62 - 3.7 * look[1],
+                55.5 - 3.7 * look[2]};
+        double[] derived = FacetTerrainDriver.viewpointFromModelView(
+                modelViewEncoding(yaw, pitch, viewpoint));
+        assertEquals(viewpoint[0], derived[0], TOLERANCE);
+        assertEquals(viewpoint[1], derived[1], TOLERANCE);
+        assertEquals(viewpoint[2], derived[2], TOLERANCE);
     }
 
     @Test
-    void theNudgeAppliesPerComponentOfAPitchedLook() {
-        // A unit look vector with a downward pitch: every component advances by
-        // 0.05 * look, so the advance stays on the view axis at any pitch.
-        double[] origin = FacetTerrainDriver.effectiveCameraOrigin(
-                10.0, 13.62, 20.0, new Vec3d(0.6, -0.8, 0.0), true);
-        assertEquals(10.0 + 0.05 * 0.6, origin[0], 1e-9);
-        assertEquals(13.62 + 0.05 * -0.8, origin[1], 1e-9);
-        assertEquals(20.0, origin[2], 1e-9);
+    void anUnwrittenMatrixYieldsNoViewpoint() {
+        assertNull(FacetTerrainDriver.viewpointFromModelView(new float[16]),
+                "an all-zero matrix was never written: no viewpoint, the caller falls back");
     }
 
     @Test
-    void thirdPersonKeepsTheBareEyePosition() {
-        // Vanilla applies the nudge only in first person; third person must pass the
-        // eye position through untouched, look vector notwithstanding.
-        double[] origin = FacetTerrainDriver.effectiveCameraOrigin(
-                10.0, 13.62, 20.0, new Vec3d(0.0, 0.0, -1.0), false);
-        assertEquals(10.0, origin[0], 0.0);
-        assertEquals(13.62, origin[1], 0.0);
-        assertEquals(20.0, origin[2], 0.0);
+    void aNonFiniteMatrixYieldsNoViewpoint() {
+        float[] mv = modelViewEncoding(0.0, 0.0, new double[] {1.0, 2.0, 3.0});
+        mv[12] = Float.NaN;
+        assertNull(FacetTerrainDriver.viewpointFromModelView(mv));
     }
 
     @Test
-    void theMixinRoutesTheDrawYThroughTheEyeHelper() throws Exception {
+    void theMixinHandsTheDriverThePlainFeetFallback() throws Exception {
         String mixin = Files.readString(findRepoFile(MIXIN, "../" + MIXIN));
-        assertTrue(mixin.contains("FacetTerrainDriver.interpolatedEyeY("),
-                "renderBlockLayer computes the terrain draw's camera Y through the eye helper");
-        assertTrue(mixin.contains("entityIn.getEyeHeight()"),
-                "the eye offset is the view entity's own eye height, the value vanilla's "
-                        + "camera setup paired with these arguments");
-        assertFalse(mixin.contains(
-                "double d4 = entityIn.lastTickPosY + (entityIn.posY - entityIn.lastTickPosY) * partialTicks;"),
-                "the plain feet interpolation no longer feeds the terrain draw directly");
+        assertTrue(mixin.contains("this.renderer.drawChunkLayer(blockLayerIn, d3, d4, d5);"),
+                "renderBlockLayer hands the draw the interpolated feet position, which "
+                        + "the driver keeps only as the fallback pose");
+        assertFalse(mixin.contains("interpolatedEyeY"),
+                "the manual eye-height addition is removed: the matrix carries the term");
+        assertFalse(mixin.contains("effectiveCameraOrigin"),
+                "the manual nudge advance is removed: the matrix carries the term");
     }
 
     @Test
-    void theMixinRoutesTheDrawOriginThroughTheNudgeHelper() throws Exception {
-        String mixin = Files.readString(findRepoFile(MIXIN, "../" + MIXIN));
-        assertTrue(mixin.contains("FacetTerrainDriver.effectiveCameraOrigin("),
-                "renderBlockLayer routes the terrain draw's pose through the nudge helper");
-        assertTrue(mixin.contains("entityIn.getLook((float) partialTicks)"),
-                "the nudge direction is the view entity's interpolated look vector, built "
-                        + "from the same pitch/yaw orientCamera rotates by");
-        assertTrue(mixin.contains("this.mc.gameSettings.thirdPersonView == 0"),
-                "the nudge condition is vanilla's own first-person branch");
-        assertTrue(mixin.contains(
-                "this.renderer.drawChunkLayer(blockLayerIn, cameraOrigin[0], cameraOrigin[1], cameraOrigin[2]);"),
-                "the draw receives the effective viewpoint, not the bare eye position");
+    void theDriverDerivesThePoseFromTheMatrixItReads() throws Exception {
+        String driver = Files.readString(findRepoFile(DRIVER, "../" + DRIVER));
+        assertTrue(driver.contains("viewpointFromModelView(modelView)"),
+                "drawChunkLayer derives the backend pose from the model-view it already reads");
+        assertFalse(driver.contains("effectiveCameraOrigin"),
+                "the reconstruction helper is gone from the driver");
+        assertFalse(driver.contains("interpolatedEyeY"),
+                "the eye-height helper is gone from the driver");
     }
 
     @Test
     void theBackendStillPairsThePoseWithTheTranslationFreeMatrix() throws Exception {
         String adapter = Files.readString(findRepoFile(ADAPTER, "../" + ADAPTER));
         assertTrue(adapter.contains("mvZero.m31(0.0f)"),
-                "the premise of the eye contract: the backend zeroes the model-view translation");
+                "the premise of the camera contract: the backend zeroes the model-view translation");
         assertTrue(adapter.contains("CameraPose(cameraX, cameraY, cameraZ"),
-                "the premise of the eye contract: the frame pose is built from the draw "
+                "the premise of the camera contract: the frame pose is built from the draw "
                         + "call's camera arguments, so those arguments must carry the "
                         + "effective viewpoint");
+    }
+
+    /**
+     * A rigid model-view {@code [R | -R*V]} (R = Ry(yaw) * Rx(pitch), the
+     * composition orientCamera builds) whose encoded viewpoint is V, stored
+     * column-major in the order ActiveRenderInfo keeps.
+     */
+    private static float[] modelViewEncoding(double yawDeg, double pitchDeg, double[] viewpoint) {
+        double[][] r = rotation(yawDeg, pitchDeg);
+        float[] mv = new float[16];
+        for (int col = 0; col < 3; col++) {
+            for (int row = 0; row < 3; row++) {
+                mv[col * 4 + row] = (float) r[row][col];
+            }
+        }
+        for (int row = 0; row < 3; row++) {
+            mv[12 + row] = (float) -(r[row][0] * viewpoint[0]
+                    + r[row][1] * viewpoint[1] + r[row][2] * viewpoint[2]);
+        }
+        mv[15] = 1.0f;
+        return mv;
+    }
+
+    /** The look vector of the same yaw/pitch pair: R applied to (0, 0, -1). */
+    private static double[] lookVector(double yawDeg, double pitchDeg) {
+        double[][] r = rotation(yawDeg, pitchDeg);
+        return new double[] {-r[0][2], -r[1][2], -r[2][2]};
+    }
+
+    private static double[][] rotation(double yawDeg, double pitchDeg) {
+        double yaw = Math.toRadians(yawDeg);
+        double pitch = Math.toRadians(pitchDeg);
+        double cy = Math.cos(yaw);
+        double sy = Math.sin(yaw);
+        double cp = Math.cos(pitch);
+        double sp = Math.sin(pitch);
+        return new double[][] {
+                {cy, sy * sp, sy * cp},
+                {0.0, cp, -sp},
+                {-sy, cy * sp, cy * cp}};
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
