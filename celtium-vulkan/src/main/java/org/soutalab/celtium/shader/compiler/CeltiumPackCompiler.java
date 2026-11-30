@@ -742,6 +742,12 @@ public final class CeltiumPackCompiler {
      * does not carry. A program whose lowering fails contributes nothing here; its
      * compile pass surfaces the failure. Compute programs are not harvested: they
      * compile without the graphics lowering and bind no plan buffer.
+     * <p>
+     * A member some program declares with a constant initializer carries that
+     * initializer as its extra's default value instead of the zero default: the
+     * lowering already evaluates it (its uniform defaults), and GL presents the
+     * initializer for a uniform the host never sets - which every harvested member
+     * is. The first initializer seen for a name wins, like the first member does.
      */
     private List<Std140UniformPacker.ExtraUniform> harvestUniformMembers(
             ProgramSet programSet, ProgramFallbackResolver resolver,
@@ -766,6 +772,7 @@ public final class CeltiumPackCompiler {
                 patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add));
 
         Map<String, Std140UniformPacker.ExtraUniform> harvested = new LinkedHashMap<>();
+        Map<String, float[]> declaredDefaults = new LinkedHashMap<>();
         for (PatchedSources patched : patchedPrograms) {
             ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(
                     patched.vertex(), patched.fragment());
@@ -775,10 +782,22 @@ public final class CeltiumPackCompiler {
             for (ModGlslTranslator.UniformMember member : lowered.uniforms()) {
                 int[] geometry = ModGlslTranslator.std140(member.type(), member.arrayLength());
                 harvested.putIfAbsent(member.name(), new Std140UniformPacker.ExtraUniform(
-                        member.name(), uniformTypeOf(member.type()), geometry[0], geometry[1]));
+                        member.name(), uniformTypeOf(member.type()), geometry[0], geometry[1],
+                        member.arrayLength(), null));
+                float[] declared = lowered.uniformDefaults().get(member.name());
+                if (declared != null) {
+                    declaredDefaults.putIfAbsent(member.name(), declared);
+                }
             }
         }
-        return List.copyOf(harvested.values());
+        List<Std140UniformPacker.ExtraUniform> extras = new ArrayList<>(harvested.size());
+        for (Std140UniformPacker.ExtraUniform extra : harvested.values()) {
+            float[] declared = declaredDefaults.get(extra.name());
+            extras.add(declared == null ? extra : new Std140UniformPacker.ExtraUniform(
+                    extra.name(), extra.type(), extra.alignmentBytes(), extra.sizeBytes(),
+                    extra.arrayLength(), declared));
+        }
+        return List.copyOf(extras);
     }
 
     /** The plan field type carrying a lowered GLSL uniform type of the same std140 size. */

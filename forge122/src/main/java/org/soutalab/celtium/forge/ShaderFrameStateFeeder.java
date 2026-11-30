@@ -16,6 +16,8 @@ import org.soutalab.celtium.core.frame.ActiveRenderTargets;
 import org.soutalab.celtium.core.frame.CameraPose;
 import org.soutalab.celtium.core.frame.FrustumPlanes;
 import org.soutalab.celtium.shader.uniforms.ShaderFrameState;
+import org.soutalab.celtium.vulkan.LightmapIdSource;
+import org.soutalab.celtium.vulkan.VulkanTextureRegistry;
 import org.soutalab.celtium.vulkan.pack.PackFrameEnvironment;
 import org.soutalab.celtium.vulkan.pack.PackWeatherFeed;
 
@@ -28,7 +30,9 @@ import java.util.Optional;
  * may read (time, weather, eye state, held items, sky/fog colours, camera), the gbuffer and
  * shadow matrices, and the culling frustums derived from them. Textures that live outside
  * the plan (block atlas, lightmap) are not resolved here - they belong to the backend that
- * owns them; the executor falls back cleanly until that seat is wired.
+ * owns them; the executor falls back cleanly until that seat is wired. The one atlas fact
+ * that is filled here is its extent (atlasSize): a plain integer pair read off the atlas's
+ * recorded allocation, not the texture itself.
  */
 public final class ShaderFrameStateFeeder {
 
@@ -159,6 +163,26 @@ public final class ShaderFrameStateFeeder {
         state.shadowProjection.set(shadowProjection);
         state.shadowProjectionInverse.set(shadowProjection).invert();
         state.farPlane = mc.gameSettings.renderDistanceChunks * 16.0f;
+
+        // The block atlas's extent, for the packs' atlasSize. The atlas is the
+        // game's block TextureMap; its GL name comes from the installed id
+        // source - the name is asked every frame because a resource reload
+        // re-stitches the atlas under a new name, possibly at a new size - and
+        // the extent is that allocation's recorded level-0 size, read from the
+        // capture store without a GL call. That is the same answer the terrain
+        // backend sizes the atlas's Vulkan mirror from, so the value a pack
+        // reads is the extent of the atlas the same frame's terrain samples.
+        // Until an allocation is recorded the store answers 0: no atlas yet.
+        int atlasId = LightmapIdSource.atlasTextureId();
+        if (atlasId > 0) {
+            state.atlasWidth = VulkanTextureRegistry.captureStore()
+                    .textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_WIDTH);
+            state.atlasHeight = VulkanTextureRegistry.captureStore()
+                    .textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_HEIGHT);
+        } else {
+            state.atlasWidth = 0;
+            state.atlasHeight = 0;
+        }
     }
 
     private static void readGlMatrix(int pname, Matrix4f out) {
