@@ -658,11 +658,28 @@ public final class FacetPackCompiler {
             EnablementFilter enablement) {
         List<OrderedPass> passes = new ArrayList<>();
 
+        // Setup compute passes head the plan: they initialise the state the
+        // frame's passes consume. The executor dispatches them on its first
+        // frame for the plan and on extent changes only (ComputeStage.SETUP),
+        // which is the load-time execution the pack format specifies.
+        addComputePasses(passes, new ComputeSource[][]{programSet.getSetup()},
+                PackExecutionPlan.OrderedPass.ComputeStage.SETUP, directives,
+                namedBindings, computeModules, computeIndirectPointers,
+                renderTargetNames, uniformLayout, enablement);
+
         // Begin compute passes
         addComputePasses(passes, programSet.getBeginCompute(),
                 PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives,
                 namedBindings, computeModules, computeIndirectPointers,
                 renderTargetNames, uniformLayout, enablement);
+
+        // The prepare block runs ahead of the shadow stage when the pack sets
+        // prepareBeforeShadow, and in its canonical place after it otherwise.
+        if (directives.isPrepareBeforeShadow()) {
+            addPreparePasses(passes, programSet, directives, caps, namedBindings,
+                    computeModules, computeIndirectPointers, renderTargetNames,
+                    uniformLayout, enablement);
+        }
 
         // Shadow stage
         if (hasShadowPass) {
@@ -709,30 +726,10 @@ public final class FacetPackCompiler {
                     renderTargetNames, uniformLayout, enablement);
         }
 
-        // Prepare passes, each followed by its own compute companions.
-        ProgramSource[] prepareSources = programSet.getPrepare();
-        ComputeSource[][] prepareCompute = programSet.getPrepareCompute();
-        for (int i = 0; i < prepareSources.length; i++) {
-            ProgramSource src = prepareSources[i];
-            compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.PREPARE, enablement)
-                    .ifPresent(compiled -> {
-                namedBindings.put(src.getName(), compiled.namedBindings());
-                List<String> outputs = drawBufferNames(src.getDirectives());
-                passes.add(new OrderedPass.PreparePass(
-                        src.getName(),
-                        compiled.spirv(),
-                        unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
-                        outputs,
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
-                        fullscreenFlips(src, outputs, renderTargetNames),
-                        viewportOf(src)));
-            });
-            if (i < prepareCompute.length) {
-                addComputePasses(passes, new ComputeSource[][]{prepareCompute[i]},
-                        PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives,
-                        namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
-            }
+        if (!directives.isPrepareBeforeShadow()) {
+            addPreparePasses(passes, programSet, directives, caps, namedBindings,
+                    computeModules, computeIndirectPointers, renderTargetNames,
+                    uniformLayout, enablement);
         }
 
         // GBuffer stage
@@ -866,6 +863,44 @@ public final class FacetPackCompiler {
         return passes;
     }
 
+    /** The prepare passes, each followed by its own compute companions. */
+    private void addPreparePasses(
+            List<OrderedPass> passes,
+            ProgramSet programSet,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            Map<String, List<NamedDescriptorBinding>> namedBindings,
+            Map<String, int[]> computeModules,
+            Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
+            Set<String> renderTargetNames,
+            PackUniformLayout uniformLayout,
+            EnablementFilter enablement) {
+        ProgramSource[] prepareSources = programSet.getPrepare();
+        ComputeSource[][] prepareCompute = programSet.getPrepareCompute();
+        for (int i = 0; i < prepareSources.length; i++) {
+            ProgramSource src = prepareSources[i];
+            compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.PREPARE, enablement)
+                    .ifPresent(compiled -> {
+                namedBindings.put(src.getName(), compiled.namedBindings());
+                List<String> outputs = drawBufferNames(src.getDirectives());
+                passes.add(new OrderedPass.PreparePass(
+                        src.getName(),
+                        compiled.spirv(),
+                        unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
+                        outputs,
+                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        fullscreenFlips(src, outputs, renderTargetNames),
+                        viewportOf(src)));
+            });
+            if (i < prepareCompute.length) {
+                addComputePasses(passes, new ComputeSource[][]{prepareCompute[i]},
+                        PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives,
+                        namedBindings, computeModules, computeIndirectPointers,
+                        renderTargetNames, uniformLayout, enablement);
+            }
+        }
+    }
+
     /** One fullscreen program's viewport inside its targets (its {@code scale.*} directive). */
     private static PackExecutionPlan.PassViewport viewportOf(ProgramSource src) {
         org.soutalab.facet.shader.model.ViewportData data = src.getDirectives().getViewportScale();
@@ -978,10 +1013,31 @@ public final class FacetPackCompiler {
                         inputs,
                         outputs,
                         stage == PackExecutionPlan.OrderedPass.ComputeStage.BEGIN
+                                || stage == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
                                 ? BarrierSpec.NONE : BARRIER_GRAPHICS_TO_COMPUTE,
-                        stage));
+                        stage,
+                        dispatchShapeOf(cs)));
             }
         }
+    }
+
+    /**
+     * One compute program's dispatch shape, resolved from its const directives.
+     * The absolute {@code workGroups} counts win over the relative
+     * {@code workGroupsRender} fractions when a program declares both: the
+     * absolute form already fixes every axis, so the relative form could only
+     * restate it less precisely. Neither directive leaves the cover default.
+     */
+    private static OrderedPass.ComputeDispatch dispatchShapeOf(ComputeSource cs) {
+        org.joml.Vector3i absolute = cs.getWorkGroups();
+        if (absolute != null) {
+            return new OrderedPass.ComputeDispatch.Absolute(absolute.x, absolute.y, absolute.z);
+        }
+        org.joml.Vector2f relative = cs.getWorkGroupRelative();
+        if (relative != null && relative.x > 0.0f && relative.y > 0.0f) {
+            return new OrderedPass.ComputeDispatch.Relative(relative.x, relative.y);
+        }
+        return new OrderedPass.ComputeDispatch.Cover();
     }
 
     /**
@@ -1345,9 +1401,14 @@ public final class FacetPackCompiler {
         return List.copyOf(extras);
     }
 
-    /** Every compute group of the program set, in frame order (setup excluded: it runs at load time). */
+    /**
+     * Every compute group of the program set, in plan order. Setup heads the
+     * list like it heads the plan: its programs' loose uniforms are pack
+     * uniforms the layout must carry, exactly like any other compute group's.
+     */
     private static List<ComputeSource[][]> computeGroupsOf(ProgramSet programSet) {
         return List.of(
+                new ComputeSource[][]{programSet.getSetup()},
                 programSet.getBeginCompute(),
                 new ComputeSource[][]{programSet.getShadowCompute()},
                 programSet.getShadowCompCompute(),
