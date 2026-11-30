@@ -29,13 +29,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PackGeometryImagesContractTest {
 
+    // The vertex-side and fragment-side names differ on purpose: one shader
+    // may not declare a loose input and a loose output under the same name
+    // (glslang: redefinition, on the desktop dialect as much as on Vulkan),
+    // so a passthrough geometry stage reads v-prefixed inputs and writes the
+    // fragment stage's names.
     private static final String PASSTHROUGH_VSH = """
             #version 120
-            varying vec2 texcoord;
-            varying vec3 tint;
+            varying vec2 vTexcoord;
+            varying vec3 vTint;
             void main() {
-                texcoord = gl_MultiTexCoord0.xy;
-                tint = gl_Color.rgb;
+                vTexcoord = gl_MultiTexCoord0.xy;
+                vTint = gl_Color.rgb;
                 gl_Position = ftransform();
             }
             """;
@@ -45,14 +50,14 @@ class PackGeometryImagesContractTest {
             layout(triangles) in;
             layout(triangle_strip, max_vertices = 3) out;
             uniform float gain;
-            in vec2 texcoord[];
-            in vec3 tint[];
+            in vec2 vTexcoord[];
+            in vec3 vTint[];
             out vec2 texcoord;
             out vec3 tint;
             void main() {
                 for (int i = 0; i < 3; i++) {
-                    texcoord = texcoord[i];
-                    tint = tint[i] * gain;
+                    texcoord = vTexcoord[i];
+                    tint = vTint[i] * gain;
                     gl_Position = gl_in[i].gl_Position;
                     EmitVertex();
                 }
@@ -108,15 +113,16 @@ class PackGeometryImagesContractTest {
         assertTrue(lowered.uniforms().stream().anyMatch(m -> m.name().equals("gain")),
                 "the geometry stage's uniform is not a member of the shared block");
 
-        // Inputs and outputs sit at the locations the varying assignment fixed
-        // for the vertex outputs / fragment inputs of the same names.
-        assertTrue(lowered.geometry().contains("layout(location = 0) in vec2 texcoord[];"),
+        // Inputs sit at the vertex outputs' locations, outputs at the
+        // fragment inputs' locations (the fragment names are synthesized
+        // vertex outputs after the two real ones, so they continue the run).
+        assertTrue(lowered.geometry().contains("layout(location = 0) in vec2 vTexcoord[];"),
                 lowered.geometry());
-        assertTrue(lowered.geometry().contains("layout(location = 1) in vec3 tint[];"),
+        assertTrue(lowered.geometry().contains("layout(location = 1) in vec3 vTint[];"),
                 lowered.geometry());
-        assertTrue(lowered.geometry().contains("layout(location = 0) out vec2 texcoord;"),
+        assertTrue(lowered.geometry().contains("layout(location = 2) out vec2 texcoord;"),
                 lowered.geometry());
-        assertTrue(lowered.geometry().contains("layout(location = 1) out vec3 tint;"),
+        assertTrue(lowered.geometry().contains("layout(location = 3) out vec3 tint;"),
                 lowered.geometry());
 
         // The depth remap moved to the emit seat: the vertex wrapper no longer
@@ -204,7 +210,7 @@ class PackGeometryImagesContractTest {
     @Test
     void geometryRefusalsAreNamed() {
         // An input no vertex output feeds.
-        String orphanInput = PASSTHROUGH_GSH.replace("in vec3 tint[];", "in vec3 missing[];");
+        String orphanInput = PASSTHROUGH_GSH.replace("in vec3 vTint[];", "in vec3 missing[];");
         ModGlslTranslator.Result orphan = ModGlslTranslator.translatePack(
                 PASSTHROUGH_VSH, PASSTHROUGH_FSH, orphanInput);
         assertFalse(orphan.ok());
@@ -213,7 +219,7 @@ class PackGeometryImagesContractTest {
         // A fragment varying the geometry stage does not write: the direct
         // vertex-to-fragment path no longer exists, so this is a refusal.
         String droppedOutput = PASSTHROUGH_GSH.replace("out vec3 tint;\n", "")
-                .replace("tint = tint[i] * gain;", "");
+                .replace("tint = vTint[i] * gain;", "");
         ModGlslTranslator.Result dropped = ModGlslTranslator.translatePack(
                 PASSTHROUGH_VSH, PASSTHROUGH_FSH, droppedOutput);
         assertFalse(dropped.ok());
@@ -221,11 +227,11 @@ class PackGeometryImagesContractTest {
                 && dropped.failure().contains("not written by the geometry stage"), dropped.failure());
 
         // An input not spelled as a per-vertex array.
-        String scalarInput = PASSTHROUGH_GSH.replace("in vec2 texcoord[];", "in vec2 texcoord;");
+        String scalarInput = PASSTHROUGH_GSH.replace("in vec2 vTexcoord[];", "in vec2 vTexcoord;");
         ModGlslTranslator.Result scalar = ModGlslTranslator.translatePack(
                 PASSTHROUGH_VSH, PASSTHROUGH_FSH, scalarInput);
         assertFalse(scalar.ok());
-        assertTrue(scalar.failure().contains("texcoord"), scalar.failure());
+        assertTrue(scalar.failure().contains("vTexcoord"), scalar.failure());
     }
 
     @Test
