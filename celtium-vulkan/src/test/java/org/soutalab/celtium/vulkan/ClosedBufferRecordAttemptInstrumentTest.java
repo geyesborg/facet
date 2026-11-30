@@ -20,7 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * behind them: a non-recording begin issues no {@code vkCmdWriteTimestamp}, consumes
  * no slot and returns -1; a non-recording close discards the pair unregistered. The
  * pack pair carries the same form under the recording-state precondition the window
- * ruled for the timestamp writers (Q5-3, filed as R-120). The state every
+ * ruled for the timestamp writers (Q5-3, filed as R-120). R-101 brings the frame
+ * timestamp writers themselves (gpuMark and the frame-end pair in the coordinator)
+ * under the contract: their writes sit behind the GPU pass report's collection
+ * gate, so only a report-collecting leg ever exercised the gap. The state every
  * guard reads is {@code commandState.recording()}, the canonical tracker (Q12-3), and
  * the finish path's flag ordering is pinned so the tracker and the coordinator's
  * acceptance flag move together on a live frame. The seats are device-bound methods,
@@ -112,6 +115,32 @@ class ClosedBufferRecordAttemptInstrumentTest {
     }
 
     @Test
+    @DisplayName("R-101: the frame timestamp writers guard on the recording state ahead of their writes")
+    void timestampWritersCountClosedAttempts() throws IOException {
+        String coordinator = read(COORDINATOR);
+
+        String mark = methodBody(coordinator, "void gpuMark(String label)");
+        int markCheck = mark.indexOf("if (!this.commandState.recording())");
+        int markCount = mark.indexOf("this.funnel.timestampClosedAttempts++;");
+        int markNote = mark.indexOf("celtium$noteClosedRecordAttempt(\"gpuMark\")");
+        int markWrite = mark.indexOf("vkCmdWriteTimestamp(");
+        assertTrue(markCheck >= 0, "gpuMark reads the canonical recording state");
+        assertTrue(markCount > markCheck && markNote > markCheck && markWrite > markCount,
+                "gpuMark counts and files the attempt inside the guard, ahead of its write");
+
+        String end = methodBody(coordinator, "void recordFrameEndTimestamp()");
+        int endCheck = end.indexOf("if (!this.commandState.recording())");
+        int endCount = end.indexOf("this.funnel.timestampClosedAttempts++;");
+        int endNote = end.indexOf("celtium$noteClosedRecordAttempt(\"frameEnd\")");
+        int endFlag = end.indexOf("this.frameEndTimestampWritten = true;");
+        int endWrite = end.indexOf("vkCmdWriteTimestamp(");
+        assertTrue(endCheck >= 0, "the frame-end writer reads the canonical recording state");
+        assertTrue(endCount > endCheck && endNote > endCheck && endFlag > endCount && endWrite > endCount,
+                "the frame-end writer counts and files the attempt inside the guard, ahead of the"
+                        + " one-write flag and the direct write");
+    }
+
+    @Test
     @DisplayName("R-111: the counters are package-private on the funnel and every key prints on CELTIUM_VERIFY")
     void countersDeclaredAndPrinted() throws IOException {
         String recorder = read(RECORDER);
@@ -123,6 +152,8 @@ class ClosedBufferRecordAttemptInstrumentTest {
                 "the cull entry counter is package-private for the summary");
         assertTrue(recorder.contains("    long hizClosedAttempts;"),
                 "the HiZ entry counter is package-private for the summary");
+        assertTrue(recorder.contains("    long timestampClosedAttempts;"),
+                "the timestamp entry counter is package-private for the summary");
         String diagnostics = read(DIAGNOSTICS);
         assertTrue(diagnostics.contains("\" tsClosedAttempts=\""),
                 "VERIFY prints the span-writer attempt total");
@@ -134,6 +165,8 @@ class ClosedBufferRecordAttemptInstrumentTest {
                 "VERIFY prints cullClosedAttempts");
         assertTrue(diagnostics.contains("\" hizClosedAttempts=\""),
                 "VERIFY prints hizClosedAttempts");
+        assertTrue(diagnostics.contains("\" timestampClosedAttempts=\""),
+                "VERIFY prints timestampClosedAttempts");
         assertTrue(diagnostics.contains("\" tsClosedLast=\""),
                 "VERIFY prints the last attempt's tuple");
         assertTrue(diagnostics.contains("\" tsClosedLastCmdRecording=\""),

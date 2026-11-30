@@ -125,7 +125,11 @@ public final class RenderTargetRegistry {
 
         /** {@return the slot a non-main identity is routed to}: identity 0 is the default pair, everything else the
          * chain pair. This is the rule the backend applies today, stated once so a per-identity target (BH-14) has one
-         * place to change. */
+         * place to change. Reserving 0 is safe because real framebuffer identities are
+         * {@code System.identityHashCode} values (FramebufferMixin), and those are never 0 on HotSpot-family
+         * JVMs: 0 in the mark word encodes "hash not yet computed", so the JVM never hands it out as an
+         * object's hash. The same premise is what lets {@code identityForFramebufferName} treat the
+         * primitive map's 0 as absent. {@code RenderTargetRegistrySentinelTest} pins the rule and the premise. */
         public static ImageSlot forNonMainIdentity(long identity) {
             return identity == 0L ? DEFAULT_PAIR : CHAIN_PAIR;
         }

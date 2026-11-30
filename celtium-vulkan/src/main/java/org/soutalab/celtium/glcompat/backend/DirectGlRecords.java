@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.soutalab.celtium.vulkan.NativeGeometryBuffer;
 
 /**
  * The object records the direct-GL executor keeps for every GL name it hands out. GL names are
@@ -39,6 +40,14 @@ final class DirectGlRecords {
         boolean sinkCreated;
         boolean immutable;
         int usage;
+        /**
+         * The native buffer this record's shadow was adopted from (see
+         * {@code DirectGlResourceStore.materializeNativeShadow}), or null when the store
+         * owns the bytes itself.
+         */
+        NativeGeometryBuffer nativeSource;
+        /** The native source replaced its bytes after the adoption; the shadow is a stale copy. */
+        boolean nativeStale;
     }
 
     static final class Sampler {
@@ -83,6 +92,8 @@ final class DirectGlRecords {
         long sinkHandle;
         DirectGlShaderCompiler.CompiledProgram compiled;
         final Map<String, Integer> uniformLocations = new HashMap<>();
+        /** GL-less name hash -> canonical location, built beside {@code uniformLocations} at link. */
+        final Map<Integer, Integer> gllessHashLocations = new HashMap<>();
         final Map<String, Integer> attribLocations = new HashMap<>();
         /** Packed uniform values, laid out at the compiled block's member offsets. */
         ByteBuffer uniformBlock;

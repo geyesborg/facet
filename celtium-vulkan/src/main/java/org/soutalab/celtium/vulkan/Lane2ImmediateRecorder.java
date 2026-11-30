@@ -427,9 +427,15 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
-     * {@return the dedicated snapshot chain-pair identity for a shadow draw identity}: a bijective mix,
-     * so distinct draw identities keep distinct snapshots and the snapshot never names a real target
-     * (the one fixed point of the mix is folded away explicitly).
+     * {@return the dedicated snapshot chain-pair identity for a shadow draw identity}: a bijective mix
+     * (xor with a constant, then multiply by an odd constant), so distinct draw identities keep distinct
+     * snapshots, and the one fixed point of the mix is folded away so a snapshot never equals its OWN
+     * draw identity. It does NOT keep snapshots disjoint from other draws' real identities: the mix's
+     * image is the whole long space, so some draw's snapshot can equal another target's real identity.
+     * Nothing calls this yet - the cache shape below is unwired - and wiring it requires forcing the
+     * snapshot identity into a range real identities cannot occupy (or namespacing it in the registry)
+     * first; the fold alone is not that guarantee. {@code PackShadowSnapshotIdentityTest} pins all three
+     * properties, including the alias the fold cannot prevent.
      */
     static long celtium$packShadowSnapshotIdentity(long drawIdentity) {
         long snapshot = (drawIdentity ^ 0x5A17CA5E57A70001L) * 0x9E3779B97F4A7C15L;
@@ -3116,6 +3122,9 @@ public final class Lane2ImmediateRecorder {
     long cullClosedAttempts;
 
     long hizClosedAttempts;
+
+    /** The frame timestamp writers' closed attempts (R-101): gpuMark and the frame-end pair. */
+    long timestampClosedAttempts;
 
     /** The most recent closed attempt's tuple, overwritten per attempt (no ring). */
     long tsClosedLastFrame;
