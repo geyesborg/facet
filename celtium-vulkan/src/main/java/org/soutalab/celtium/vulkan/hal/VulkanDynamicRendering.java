@@ -11,6 +11,7 @@ import org.lwjgl.vulkan.VkRenderingInfo;
 
 import org.soutalab.celtium.core.frame.ActiveRenderTargets;
 import org.soutalab.celtium.core.shader.PackExecutionPlan;
+import org.soutalab.celtium.vulkan.BackendCallCounters;
 
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -108,6 +109,7 @@ public final class VulkanDynamicRendering {
                 .dstAccessMask(spec.dstAccessMask());
         VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default()
                 .pMemoryBarriers(barriers);
+        BackendCallCounters.noteBarrier();
         VK13.vkCmdPipelineBarrier2(cmd, dependency);
     }
 
