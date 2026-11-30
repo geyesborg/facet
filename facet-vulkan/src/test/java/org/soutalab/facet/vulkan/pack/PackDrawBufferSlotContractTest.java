@@ -321,8 +321,11 @@ class PackDrawBufferSlotContractTest {
 
             BlendStateSpec weatherBlend = weather.blendSpec();
             assertEquals(7, weatherBlend.attachmentCount());
-            assertEquals(AttachmentBlendSpec.opaque(), weatherBlend.forAttachment(1));
-            assertEquals(AttachmentBlendSpec.opaque(), weatherBlend.forAttachment(2));
+            // Weather is a translucent stage: since O-5 its undeclared
+            // default is alpha blending (this pin read opaque() before the
+            // O-5 disposition), scattered onto its declared slots 1 and 2.
+            assertEquals(AttachmentBlendSpec.alphaBlend(), weatherBlend.forAttachment(1));
+            assertEquals(AttachmentBlendSpec.alphaBlend(), weatherBlend.forAttachment(2));
             assertEquals(AttachmentBlendSpec.noWrite(), weatherBlend.forAttachment(0));
         }
     }
