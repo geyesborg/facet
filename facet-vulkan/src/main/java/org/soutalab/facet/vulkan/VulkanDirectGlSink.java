@@ -284,17 +284,43 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
                     @Override
                     public void onPackSuccess() {
-                        emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                        try {
+                            emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
+                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                        } finally {
+                            releaseHeldBuffer(heldVertexBuffer);
+                            if (heldIndexBuffer != null) {
+                                releaseHeldBuffer(heldIndexBuffer);
+                            }
+                        }
                     }
 
                     @Override
                     public void onPackFailure() {
-                        emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                        try {
+                            emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
+                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                        } finally {
+                            releaseHeldBuffer(heldVertexBuffer);
+                            if (heldIndexBuffer != null) {
+                                releaseHeldBuffer(heldIndexBuffer);
+                            }
+                        }
                     }
                 });
                 if (held) {
+                    // Pin both buffers for the hold's life: a destroy that lands
+                    // before the settle (the assembler's stream replacement, or the
+                    // guest deleting its own buffer) defers to the settle's release
+                    // instead of zeroing the handle the emit is about to bind. The
+                    // held entry's callbacks are the coordinator's exactly-once
+                    // settle contract, so the pins always come back. One pin per
+                    // reference: a buffer serving as both vertex and index source
+                    // is pinned and released twice.
+                    heldVertexBuffer.hold.pin();
+                    if (heldIndexBuffer != null) {
+                        heldIndexBuffer.hold.pin();
+                    }
                     BackendCallCounters.noteLane3Draw();
                     return;
                 }
@@ -361,6 +387,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * records, counted as a Lane 3 overlay pass. A bridge that is no longer
      * recording drops the draw silently - the settle runs inside the frame's own
      * recording, so this is a guard, not an expected path.
+     *
+     * <p>The hold pin (see {@link HoldPin}) keeps the draw's buffers alive to this
+     * point; the dead-handle check below is the safety net behind it. Binding a
+     * zero handle is never a recoverable draw - on Intel it is a validation burst,
+     * on RADV it loses the device - so a buffer found dead here drops the draw as
+     * a counted, provenance-logged loss instead. The live path needs no such net:
+     * it resolves and binds in one call stack, and a deleted buffer is already
+     * absent from the map there, refused at lookup.
      */
     private void emitHeldMainDraw(long pipeline, UniformDraw uniforms, ProgramSetDraw programSet,
                                   long layout, long samplerSet,
@@ -370,6 +404,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         ActiveRenderTargets main = DirectGlFrameBridge.mainTargets();
         if (cmd == null || main == null) {
+            return;
+        }
+        long vertexHandle = vertexBuffer.buffer.buffer();
+        boolean vertexDead = vertexHandle == VK_NULL_HANDLE;
+        boolean indexDead = draw.indexed() && indexBuffer.buffer.buffer() == VK_NULL_HANDLE;
+        if (vertexDead || indexDead) {
+            BackendCallCounters.noteLane3DroppedDraw();
+            DirectGlRefusalCensus.noteHeldDeadBufferDrop("dead="
+                    + (vertexDead ? indexDead ? "vertex+index" : "vertex" : "index")
+                    + " vertexSink=" + vertices.bufferHandle() + " (" + originOf(vertexBuffer) + ")"
+                    + (draw.indexed()
+                            ? " indexSink=" + indices.bufferHandle() + " (" + originOf(indexBuffer) + ")"
+                            : ""));
             return;
         }
         FrameCoordinator.notePackLane3OverlayAny();
@@ -389,7 +436,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                             SAMPLER_SET, stack.longs(samplerSet), null);
                 }
-                VK10.vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertexBuffer.buffer.buffer()),
+                VK10.vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertexHandle),
                         stack.longs(vertices.offsetBytes()));
                 if (draw.indexed()) {
                     VK10.vkCmdBindIndexBuffer(cmd, indexBuffer.buffer.buffer(), indices.offsetBytes(),
@@ -1281,15 +1328,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final BufferOps bufferOps = new BufferOps() {
         @Override
         public long createBuffer(long sizeBytes, int usageFlags) {
-            BackendCallCounters.noteLane3SinkCall();
-            BufferRec rec = new BufferRec();
-            rec.size = Math.max(16L, sizeBytes);
-            rec.buffer = new VulkanHostBuffer(VulkanDirectGlSink.this.context, rec.size,
-                    usageFlags | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-                            | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-            long id = VulkanDirectGlSink.this.nextBufferId++;
-            VulkanDirectGlSink.this.buffers.put(id, rec);
-            return id;
+            return createSinkBuffer(sizeBytes, usageFlags, false);
+        }
+
+        @Override
+        public long createStreamBuffer(long sizeBytes, int usageFlags) {
+            return createSinkBuffer(sizeBytes, usageFlags, true);
         }
 
         @Override
@@ -1312,14 +1356,48 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         public void destroyBuffer(long bufferId) {
             BackendCallCounters.noteLane3SinkCall();
             BufferRec rec = VulkanDirectGlSink.this.buffers.remove(bufferId);
-            if (rec != null) {
+            if (rec != null && rec.hold.destroyRequested()) {
                 // VulkanHostBuffer.delete() never frees memory immediately: with a recording
                 // open the handle joins the context's retired list, and the slab range itself
                 // is released against the timeline completion value (audit #16 F-1).
                 rec.buffer.delete();
             }
+            // A capture-held rec (hold pins outstanding) keeps its buffer instead: the
+            // pin recorded the destroy, and the settle's emit release runs it - a held
+            // draw must never settle onto a handle delete() already zeroed (the
+            // DrawIndexed null-bind family, PACK-DRAWINDEXED-FAMILY-DIAGNOSIS).
         }
     };
+
+    /** Creates one sink buffer record, guest or stream provenance (see BufferOps). */
+    private long createSinkBuffer(long sizeBytes, int usageFlags, boolean stream) {
+        BackendCallCounters.noteLane3SinkCall();
+        BufferRec rec = new BufferRec();
+        rec.size = Math.max(16L, sizeBytes);
+        rec.stream = stream;
+        rec.buffer = new VulkanHostBuffer(this.context, rec.size,
+                usageFlags | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                        | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        long id = this.nextBufferId++;
+        this.buffers.put(id, rec);
+        return id;
+    }
+
+    /**
+     * Releases one capture-hold pin on a resolved buffer, running the destroy the
+     * hold deferred when this was the last pin. Called from the held entry's settle
+     * callbacks, which the coordinator runs exactly once per held entry.
+     */
+    private static void releaseHeldBuffer(BufferRec rec) {
+        if (rec != null && rec.hold.release()) {
+            rec.buffer.delete();
+        }
+    }
+
+    /** The provenance word the dead-buffer census line names: {@code stream} or {@code guest}. */
+    private static String originOf(BufferRec rec) {
+        return rec.stream ? "stream" : "guest";
+    }
 
     @Override
     public BufferOps bufferOps() {
@@ -1956,6 +2034,69 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         /** Slab-backed, persistently mapped; owns no device memory of its own. */
         VulkanHostBuffer buffer;
         long size;
+        /** True for converter stream buffers, false for guest buffers (provenance only). */
+        boolean stream;
+        /** Capture-hold pins: a destroy while pinned is deferred to the last release. */
+        final HoldPin hold = new HoldPin();
+    }
+
+    /**
+     * The capture-hold lifetime pin on one buffer: while any pin is outstanding, a
+     * destroy request is recorded instead of run, and the release that drops the
+     * count to zero discharges it - exactly once. This is what guarantees a draw the
+     * pack window held still names a live buffer when the settle emits it: both
+     * killers of a held buffer (the assembler's stream replacement and the guest's
+     * own delete) funnel through the one destroy seat that consults this pin.
+     * Extracted as a value with no Vulkan state so the sequence is CPU-testable,
+     * mirroring {@link VulkanHostBuffer.SupersededBuffers}.
+     */
+    static final class HoldPin {
+        private int pins;
+        private boolean destroyDeferred;
+
+        /** Takes one pin: the buffer must outlive the caller's pending use. */
+        void pin() {
+            this.pins++;
+        }
+
+        /**
+         * A destroy arrived.
+         *
+         * @return true when the destroy may run now; false when pins are
+         *         outstanding and it is deferred to the last {@link #release()}
+         */
+        boolean destroyRequested() {
+            if (this.pins > 0) {
+                this.destroyDeferred = true;
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * Gives one pin back.
+         *
+         * @return true when this release discharges a deferred destroy, which the
+         *         caller must run now (exactly once per deferred destroy)
+         */
+        boolean release() {
+            if (this.pins > 0) {
+                this.pins--;
+            }
+            if (this.pins == 0 && this.destroyDeferred) {
+                this.destroyDeferred = false;
+                return true;
+            }
+            return false;
+        }
+
+        int pins() {
+            return this.pins;
+        }
+
+        boolean destroyDeferred() {
+            return this.destroyDeferred;
+        }
     }
 
     private static final class TextureRec {

@@ -21,6 +21,7 @@ public final class DirectGlRefusalCensus {
     private static final Reason[] REASONS = Reason.values();
     private static final long[] COUNTS = new long[REASONS.length];
     private static long mainTargetRemaps;
+    private static long heldDeadBufferDrops;
 
     private DirectGlRefusalCensus() {}
 
@@ -60,6 +61,37 @@ public final class DirectGlRefusalCensus {
         }
     }
 
+    /**
+     * Notes one capture-held draw the settle dropped because a buffer it names was
+     * already dead (handle zero) when the settle tried to emit it: the sink's safety
+     * net turning a would-be null bind - a validation burst on Intel, a device loss
+     * on RADV - into a counted, attributable loss. The detail line names the dead
+     * side and each span's sink id and provenance (stream vs guest), which is what
+     * separates the two killers that can produce this shape: the assembler's stream
+     * replacement retiring a held stream buffer, and a guest deleting its own buffer
+     * mid-hold. With the sink's hold pin in place this count is expected to stay
+     * zero; a nonzero count is the regression signal, read from the same summary.
+     *
+     * @return the running total, so the caller can bound its own logging
+     */
+    public static long noteHeldDeadBufferDrop(String detail) {
+        org.soutalab.facet.glcompat.capture.ModProfileCensus.noteBreach("held draw's buffer dead at settle");
+        long count;
+        synchronized (COUNTS) {
+            count = ++heldDeadBufferDrops;
+        }
+        if (count <= 16) {
+            GlCompatLog.LOGGER.warn("Direct GL held draw dropped, buffer dead at settle: {}", detail);
+        }
+        return count;
+    }
+
+    public static long heldDeadBufferDrops() {
+        synchronized (COUNTS) {
+            return heldDeadBufferDrops;
+        }
+    }
+
     public static String refusalSummary() {
         synchronized (COUNTS) {
             long total = 0;
@@ -71,7 +103,8 @@ public final class DirectGlRefusalCensus {
                 reasons.append(reason.key()).append('=').append(count);
             }
             return "modRefusals=" + total + " modRefusalsByReason[" + reasons + ']'
-                    + " mainTargetRemapped=" + mainTargetRemaps;
+                    + " mainTargetRemapped=" + mainTargetRemaps
+                    + " heldDeadBufferDrops=" + heldDeadBufferDrops;
         }
     }
 }

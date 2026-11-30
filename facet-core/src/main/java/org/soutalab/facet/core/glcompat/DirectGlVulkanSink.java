@@ -65,6 +65,19 @@ public interface DirectGlVulkanSink {
         /** Creates a buffer of the given size and usage flags (VkBufferUsageFlags, carried opaquely). */
         long createBuffer(long sizeBytes, int usageFlags);
 
+        /**
+         * Creates a buffer for one streamed upload: converter-owned bytes (a re-packed
+         * vertex range, a rebased index list) that the next streamed upload retires by
+         * destroying the previous stream buffer. The distinction from
+         * {@link #createBuffer} - a guest buffer, destroyed by the guest's own delete -
+         * is provenance only: a sink may account the two lifetimes separately (the
+         * capture-hold lifetime pin reads it when a held draw's buffer is found dead),
+         * and the default keeps the two seats one.
+         */
+        default long createStreamBuffer(long sizeBytes, int usageFlags) {
+            return createBuffer(sizeBytes, usageFlags);
+        }
+
         void writeBuffer(long bufferId, long offsetBytes, MemorySegment data);
 
         void destroyBuffer(long bufferId);
