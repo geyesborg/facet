@@ -194,6 +194,65 @@ class PackUniformLayoutContractTest {
         }
     }
 
+    // The reads are scaled by a non-zero factor for the same liveness reason
+    // as the fullscreen sources above.
+    private static final String INITIALIZED_TERRAIN_FSH = """
+            #version 120
+            uniform sampler2D gtexture;
+            uniform float cloudHeight = 192.0;
+            uniform bool nightFlag = true;
+            uniform float plainLevel;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(gtexture, texcoord)
+                        + vec4((cloudHeight + plainLevel) * 0.0000001)
+                        + vec4((nightFlag ? 1.0 : 0.0) * 0.0000001);
+            }
+            """;
+
+    /**
+     * The initializer contract end to end (PACK-UBO-FOLLOWUP-2026-11-30): a
+     * member a pack program declares WITH a constant initializer reads that
+     * value in the compiled pack's frame block - the harvest carries the
+     * lowering's evaluated default into the layout's constant writer - while
+     * a member declared without one keeps the GL default zero.
+     */
+    @Test
+    void declaredInitializersReachTheCompiledPack(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), INITIALIZED_TERRAIN_FSH,
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.fsh"), DEFERRED_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), DEFERRED_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), FINAL_FSH, StandardCharsets.UTF_8);
+
+        CeltiumPackCompiler compiler = new CeltiumPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackUniformLayout layout = compiled.executionPlan().uniformLayout();
+            assertEquals(PackUniformLayout.UniformType.FLOAT,
+                    layout.fieldNamed("cloudHeight").orElseThrow().type());
+            assertEquals(PackUniformLayout.UniformType.INT,
+                    layout.fieldNamed("nightFlag").orElseThrow().type(),
+                    "a GLSL bool member lowers onto an INT plan field");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+                compiled.terrainPrograms().updateFrameUniforms(ubo, new FrameContext(5L, 120, 0.5f));
+                assertEquals(192.0f, floatAt(ubo, layout, "cloudHeight"),
+                        "the declared initializer is the member's value");
+                assertEquals(1, intAt(ubo, layout, "nightFlag"),
+                        "a bool initializer of true reads as the integer 1");
+                assertEquals(0.0f, floatAt(ubo, layout, "plainLevel"),
+                        "no initializer: the GL default zero stands");
+            }
+        }
+    }
+
     private static void assertFieldBytesEqual(MemorySegment ubo, PackUniformLayout layout,
                                               String fieldName, String sourceName) {
         PackUniformLayout.UniformField field = layout.fieldNamed(fieldName).orElseThrow();
@@ -271,7 +330,7 @@ class PackUniformLayoutContractTest {
     // are excluded by kind: they bind through the attachment path, not
     // this block (BSL: 31 samplers, 3 images; Complementary: 37 samplers,
     // 7 images). Every VALUE uniform a yardstick pack declares sits in
-    // exactly one of three classes:
+    // exactly one of four classes:
     //   WRITER_BACKED  - a field of the standard layout with a real writer;
     //   CUSTOM_DEFINED - defined by the pack itself in shaders.properties
     //     and supplied through the stareval/customs channel, so it must
@@ -280,27 +339,43 @@ class PackUniformLayoutContractTest {
     //     harvest's zero is the defined value and the reason is recorded
     //     per name. A refusal name must stay OUT of the standard layout
     //     until a real writer lands, at which point it moves classes here.
+    //   INITIALIZER_DEFINED - the pack itself declares the member with a
+    //     constant initializer (uniform float cloudHeight = 192.0;), and
+    //     the harvest carries that value into the layout as the member's
+    //     constant writer (PACK-UBO-FOLLOWUP-2026-11-30). Not a standard
+    //     layout field: it arrives with the harvest's extras, like the
+    //     customs channel but through the declaration itself. The class
+    //     pins the declared value the written bytes must carry.
     // ------------------------------------------------------------------
+
+    /** One INITIALIZER_DEFINED census member: its GLSL spelling and declared value. */
+    private record InitializerDecl(String glslType, float[] values) {
+    }
 
     @Test
     void yardstickCensusIsFullyClassified() {
         PackUniformLayout layout = Std140UniformPacker.buildStandard(null, new ShaderFrameState()).layout();
         assertCensusClassified(layout, "BSL",
-                BSL_CENSUS, BSL_WRITER_BACKED, BSL_CUSTOM_DEFINED, BSL_NAMED_REFUSALS);
+                BSL_CENSUS, BSL_WRITER_BACKED, BSL_CUSTOM_DEFINED, BSL_NAMED_REFUSALS,
+                BSL_INITIALIZER_DEFINED);
         assertCensusClassified(layout, "Complementary",
-                COMP_CENSUS, COMP_WRITER_BACKED, COMP_CUSTOM_DEFINED, COMP_NAMED_REFUSALS);
+                COMP_CENSUS, COMP_WRITER_BACKED, COMP_CUSTOM_DEFINED, COMP_NAMED_REFUSALS,
+                COMP_INITIALIZER_DEFINED);
     }
 
     private static void assertCensusClassified(PackUniformLayout layout, String pack,
                                                Set<String> census, Map<String, Integer> writerBacked,
                                                Set<String> customDefined,
-                                               Map<String, String> namedRefusals) {
+                                               Map<String, String> namedRefusals,
+                                               Map<String, InitializerDecl> initializerDefined) {
         Set<String> classified = new HashSet<>();
         writerBacked.keySet().forEach(n -> assertTrue(classified.add(n),
                 () -> pack + ": " + n + " is classified twice"));
         customDefined.forEach(n -> assertTrue(classified.add(n),
                 () -> pack + ": " + n + " is classified twice"));
         namedRefusals.keySet().forEach(n -> assertTrue(classified.add(n),
+                () -> pack + ": " + n + " is classified twice"));
+        initializerDefined.keySet().forEach(n -> assertTrue(classified.add(n),
                 () -> pack + ": " + n + " is classified twice"));
         assertEquals(census, classified,
                 () -> pack + ": the classification does not cover the declared set exactly");
@@ -321,6 +396,60 @@ class PackUniformLayoutContractTest {
                     () -> pack + ": refused " + name + " entered the standard layout ("
                             + reason + ")");
         });
+        for (String name : initializerDefined.keySet()) {
+            assertTrue(layout.fieldNamed(name).isEmpty(),
+                    () -> pack + ": initializer-defined " + name
+                            + " must arrive via the harvest's extras, not the builtins");
+        }
+        assertInitializerValues(pack, initializerDefined);
+    }
+
+    /**
+     * The harvest's half of the initializer contract: extras built exactly as
+     * the harvest builds them (the lowering's std140 geometry, the plan type
+     * of the GLSL spelling, the evaluated declared value) must land in the
+     * block carrying the declared value, not zeros.
+     */
+    private static void assertInitializerValues(String pack,
+                                                Map<String, InitializerDecl> initializerDefined) {
+        if (initializerDefined.isEmpty()) {
+            return;
+        }
+        List<Std140UniformPacker.ExtraUniform> extras = initializerDefined.entrySet().stream()
+                .map(e -> {
+                    int[] geometry = ModGlslTranslator.std140(e.getValue().glslType(), 0);
+                    PackUniformLayout.UniformType type = switch (e.getValue().glslType()) {
+                        case "float" -> PackUniformLayout.UniformType.FLOAT;
+                        // The harvest's type mapping sends a GLSL bool to INT.
+                        case "bool" -> PackUniformLayout.UniformType.INT;
+                        default -> throw new IllegalArgumentException(
+                                "census initializer spelling not mapped: " + e.getValue().glslType());
+                    };
+                    return new Std140UniformPacker.ExtraUniform(
+                            e.getKey(), type, geometry[0], geometry[1], 0, e.getValue().values());
+                })
+                .toList();
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state, extras);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            initializerDefined.forEach((name, decl) -> {
+                PackUniformLayout.UniformField field = layout.fieldNamed(name).orElseThrow(
+                        () -> new AssertionError(
+                                pack + ": initializer-defined " + name + " is not a layout field"));
+                assertEquals(ModGlslTranslator.std140(decl.glslType(), 0)[1], field.sizeBytes(),
+                        () -> pack + ": " + name + " size");
+                if (field.type() == PackUniformLayout.UniformType.FLOAT) {
+                    assertEquals(decl.values()[0], floatAt(ubo, layout, name),
+                            () -> pack + ": " + name + " must read its declared initializer");
+                } else {
+                    assertEquals((int) decl.values()[0], intAt(ubo, layout, name),
+                            () -> pack + ": " + name + " must read its declared initializer");
+                }
+            });
+        }
     }
 
     @Test
@@ -339,6 +468,8 @@ class PackUniformLayoutContractTest {
         state.previousCameraPosition.set(-0.5, 63.25, 100.0);
         state.darknessLightFactor = 0.375f;
         state.isInvisible = true;
+        state.atlasWidth = 1024;
+        state.atlasHeight = 512;
         state.eyeBrightnessSmoothBlock = 37.0f;
         state.eyeBrightnessSmoothSky = 240.0f;
         Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
@@ -352,6 +483,7 @@ class PackUniformLayoutContractTest {
             assertVec3(ubo, layout, "previousCameraPositionFract", 0.5f, 0.25f, 0.0f);
             assertIVec3(ubo, layout, "previousCameraPositionInt", -1, 63, 100);
             assertEquals(1, intAt(ubo, layout, "is_invisible"));
+            assertIVec2(ubo, layout, "atlasSize", 1024, 512);
             // The smooth pair is read back as INTEGERS: as floats, 37.0f's
             // bit pattern would be 1108738048, not 37.
             int smooth = layout.fieldNamed("eyeBrightnessSmooth").orElseThrow().offsetBytes();
@@ -386,7 +518,72 @@ class PackUniformLayoutContractTest {
         assertEquals(z, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, off + 8), name + ".z");
     }
 
-    // bsl: census=78 writer=42 custom=17 refusal=19
+    private static void assertIVec2(MemorySegment ubo, PackUniformLayout layout, String name,
+                                    int x, int y) {
+        int off = layout.fieldNamed(name).orElseThrow().offsetBytes();
+        assertEquals(x, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, off), name + ".x");
+        assertEquals(y, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, off + 4), name + ".y");
+    }
+
+    /**
+     * The constant writer's shapes (PACK-UBO-FOLLOWUP-2026-11-30): a declared
+     * initializer lands as the member's value for every family the lowering
+     * can evaluate - float as-is, integer families by conversion (a bool's
+     * true arrives as 1.0 and must read back as the integer 1), vectors
+     * contiguous, matrix columns at the 16-byte std140 stride with the
+     * padding defined as zero, array elements at the array stride. A member
+     * without an initializer keeps the zero writer.
+     */
+    @Test
+    void constantExtrasWriteTheirDeclaredValues() {
+        List<Std140UniformPacker.ExtraUniform> extras = List.of(
+                new Std140UniformPacker.ExtraUniform("cloudHeight",
+                        PackUniformLayout.UniformType.FLOAT, 4, 4, 0, new float[]{192.0f}),
+                new Std140UniformPacker.ExtraUniform("nightGain",
+                        PackUniformLayout.UniformType.INT, 4, 4, 0, new float[]{7.0f}),
+                new Std140UniformPacker.ExtraUniform("nightFlag",
+                        PackUniformLayout.UniformType.INT, 4, 4, 0, new float[]{1.0f}),
+                new Std140UniformPacker.ExtraUniform("tint",
+                        PackUniformLayout.UniformType.VEC3, 16, 12, 0,
+                        new float[]{0.25f, 0.5f, 0.75f}),
+                new Std140UniformPacker.ExtraUniform("pair",
+                        PackUniformLayout.UniformType.FLOAT, 16, 32, 2, new float[]{3.0f, 4.0f}),
+                new Std140UniformPacker.ExtraUniform("basis",
+                        PackUniformLayout.UniformType.MAT3, 16, 48, 0,
+                        new float[]{1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f}),
+                new Std140UniformPacker.ExtraUniform("plainLevel",
+                        PackUniformLayout.UniformType.FLOAT, 4, 4));
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state, extras);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            // Pre-fill with garbage: a writer that leaves bytes undefined
+            // (the matrix column padding above all) must not pass on the
+            // arena's zero fill.
+            for (long i = 0; i < layout.blockSizeBytes(); i++) {
+                ubo.set(ValueLayout.JAVA_BYTE, i, (byte) 0x7F);
+            }
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(192.0f, floatAt(ubo, layout, "cloudHeight"));
+            assertEquals(7, intAt(ubo, layout, "nightGain"));
+            assertEquals(1, intAt(ubo, layout, "nightFlag"));
+            assertVec3(ubo, layout, "tint", 0.25f, 0.5f, 0.75f);
+            int pair = layout.fieldNamed("pair").orElseThrow().offsetBytes();
+            assertEquals(3.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, pair), "pair[0]");
+            assertEquals(4.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, pair + 16), "pair[1]");
+            int basis = layout.fieldNamed("basis").orElseThrow().offsetBytes();
+            assertEquals(1.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, basis), "basis[0][0]");
+            assertEquals(4.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, basis + 16), "basis[1][0]");
+            assertEquals(9.0f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, basis + 40), "basis[2][2]");
+            assertEquals(0, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, basis + 12),
+                    "basis column padding must be defined zero");
+            assertEquals(0.0f, floatAt(ubo, layout, "plainLevel"),
+                    "a member without an initializer keeps the zero writer");
+        }
+    }
+
+    // bsl: census=78 writer=43 custom=17 refusal=18 initializer=0
     private static final Set<String> BSL_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -469,6 +666,7 @@ class PackUniformLayoutContractTest {
     );
     private static final Map<String, Integer> BSL_WRITER_BACKED = Map.ofEntries(
             Map.entry("aspectRatio", 4),
+            Map.entry("atlasSize", 8),
             Map.entry("blockEntityId", 4),
             Map.entry("cameraPosition", 12),
             Map.entry("cameraPositionFract", 12),
@@ -531,12 +729,10 @@ class PackUniformLayoutContractTest {
             "timeBrightness"
     );
     private static final Map<String, String> BSL_NAMED_REFUSALS = Map.ofEntries(
-            Map.entry("atlasSize",
-                    "the frame state carries no atlas extent; the value lives in the terrain atlas object and plumbing it is a separate slice"),
             Map.entry("bedrockLevel",
                     "no source in the frame state; a member of the pack's Voxy uniform set"),
             Map.entry("cloudHeight",
-                    "the frame state carries no cloud height; the pack-declared initializer some packs give it is not honored by the harvest either - initializer honoring is a separate translator question"),
+                    "BSL declares it without an initializer and no frame-state source carries a cloud height, so the harvest's zero writer defines it at 0.0; Complementary declares the same name with = 192.0 and reads that value there (initializer-defined class)"),
             Map.entry("dhFarPlane",
                     "Distant Horizons supply; DH is not integrated, so no writer exists"),
             Map.entry("dhNearPlane",
@@ -570,8 +766,11 @@ class PackUniformLayoutContractTest {
             Map.entry("vxRenderDistance",
                     "Voxy supply; Voxy is not integrated, so no writer exists")
     );
+    // BSL declares no value uniform with an initializer anywhere in the pack
+    // (deterministic scan of the extracted pack, PACK-UBO-FOLLOWUP-2026-11-30).
+    private static final Map<String, InitializerDecl> BSL_INITIALIZER_DEFINED = Map.of();
 
-    // comp: census=95 writer=51 custom=22 refusal=22
+    // comp: census=95 writer=52 custom=22 refusal=18 initializer=3
     private static final Set<String> COMP_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -671,6 +870,7 @@ class PackUniformLayoutContractTest {
     );
     private static final Map<String, Integer> COMP_WRITER_BACKED = Map.ofEntries(
             Map.entry("aspectRatio", 4),
+            Map.entry("atlasSize", 8),
             Map.entry("blindness", 4),
             Map.entry("blockEntityId", 4),
             Map.entry("cameraPosition", 12),
@@ -747,10 +947,6 @@ class PackUniformLayoutContractTest {
             "starter"
     );
     private static final Map<String, String> COMP_NAMED_REFUSALS = Map.ofEntries(
-            Map.entry("atlasSize",
-                    "the frame state carries no atlas extent; the value lives in the terrain atlas object and plumbing it is a separate slice"),
-            Map.entry("cloudHeight",
-                    "the frame state carries no cloud height; the pack-declared initializer some packs give it is not honored by the harvest either - initializer honoring is a separate translator question"),
             Map.entry("dhPreviousProjection",
                     "Distant Horizons supply; DH is not integrated, so no writer exists"),
             Map.entry("dhProjection",
@@ -763,10 +959,6 @@ class PackUniformLayoutContractTest {
                     "the host tracks no End-flash state to supply"),
             Map.entry("eyePosition",
                     "declared in the pack's central uniform file but never read by any program; the frame state carries no separate eye position"),
-            Map.entry("heavyFog",
-                    "the frame state carries no heavy-fog flag; the pack-declared initializer (false) is not honored by the harvest either - initializer honoring is a separate translator question"),
-            Map.entry("isElytraFlying",
-                    "the frame state carries no elytra-flight flag; the pack-declared initializer (false) is not honored by the harvest either - initializer honoring is a separate translator question"),
             Map.entry("lightningBoltPosition",
                     "declared but never read by any program; the host tracks no lightning bolt"),
             Map.entry("playerLookVector",
@@ -792,4 +984,11 @@ class PackUniformLayoutContractTest {
             Map.entry("vxRenderDistance",
                     "Voxy supply; Voxy is not integrated, so no writer exists")
     );
+    // Every initializer Complementary declares, from the same deterministic
+    // scan (all three live in its central lib/uniforms.glsl; BSL declares
+    // none). A bool's value is the evaluated 1.0 / 0.0 the lowering reports.
+    private static final Map<String, InitializerDecl> COMP_INITIALIZER_DEFINED = Map.of(
+            "cloudHeight", new InitializerDecl("float", new float[]{192.0f}),
+            "heavyFog", new InitializerDecl("bool", new float[]{0.0f}),
+            "isElytraFlying", new InitializerDecl("bool", new float[]{0.0f}));
 }

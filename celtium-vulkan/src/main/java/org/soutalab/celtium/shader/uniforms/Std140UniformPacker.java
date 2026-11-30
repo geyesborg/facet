@@ -103,14 +103,62 @@ public final class Std140UniformPacker {
      * {@code alignmentBytes} / {@code sizeBytes} are the member's std140 geometry as
      * the lowering computes it (arrays included), which the field type alone cannot
      * express.
+     * <p>
+     * A member whose declaration carries a constant initializer
+     * ({@code uniform float cloudHeight = 192.0;}) is the one exception: GL presents
+     * the initializer's value until a host write replaces it, and the host never
+     * writes these members, so the initializer IS the member's defined value. Such a
+     * member carries it in {@code defaultValue} - the lowering's evaluated components
+     * (see {@code ModGlslTranslator}'s uniform defaults), in component order,
+     * matrices column by column, one element after another for arrays - and its
+     * writer is the constant writer instead of the zero writer. {@code defaultValue}
+     * is null when no program of the pack declares an initializer for the name; when
+     * several do, the harvest keeps the first, like it keeps the first member.
      */
-    public record ExtraUniform(String name, UniformType type, int alignmentBytes, int sizeBytes) {
+    public record ExtraUniform(String name, UniformType type, int alignmentBytes, int sizeBytes,
+                               int arrayLength, float[] defaultValue) {
         public ExtraUniform {
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(type, "type");
             if (alignmentBytes <= 0 || sizeBytes <= 0) {
                 throw new IllegalArgumentException("extra uniform extent must be positive");
             }
+            if (arrayLength < 0) {
+                throw new IllegalArgumentException("extra uniform array length must not be negative");
+            }
+            if (defaultValue != null) {
+                int expected = componentsOf(type) * Math.max(arrayLength, 1);
+                if (defaultValue.length != expected) {
+                    throw new IllegalArgumentException("extra uniform " + name + " carries "
+                            + defaultValue.length + " default components for " + type
+                            + (arrayLength > 0 ? "[" + arrayLength + "]" : "")
+                            + ", which takes " + expected);
+                }
+                defaultValue = defaultValue.clone();
+            }
+        }
+
+        /** A member with no declared initializer: the zero writer defines its bytes. */
+        public ExtraUniform(String name, UniformType type, int alignmentBytes, int sizeBytes) {
+            this(name, type, alignmentBytes, sizeBytes, 0, null);
+        }
+
+        @Override
+        public float[] defaultValue() {
+            return defaultValue == null ? null : defaultValue.clone();
+        }
+
+        /** The scalar components one element of {@code type} carries (matrices: all of them). */
+        static int componentsOf(UniformType type) {
+            return switch (type) {
+                case FLOAT, INT, UINT -> 1;
+                case VEC2, IVEC2 -> 2;
+                case VEC3, IVEC3 -> 3;
+                case VEC4, IVEC4 -> 4;
+                case MAT2 -> 4;
+                case MAT3 -> 9;
+                case MAT4 -> 16;
+            };
         }
     }
 
@@ -137,7 +185,14 @@ public final class Std140UniformPacker {
         }
         if (extraUniforms != null) {
             for (ExtraUniform extra : extraUniforms) {
-                b.addZeroSized(extra.name(), extra.type(), extra.alignmentBytes(), extra.sizeBytes());
+                float[] declared = extra.defaultValue();
+                if (declared != null) {
+                    b.addConstantSized(extra.name(), extra.type(), extra.alignmentBytes(),
+                            extra.sizeBytes(), extra.arrayLength(), declared);
+                } else {
+                    b.addZeroSized(extra.name(), extra.type(), extra.alignmentBytes(),
+                            extra.sizeBytes());
+                }
             }
         }
         return b.build(compiledCustom);
@@ -351,6 +406,9 @@ public final class Std140UniformPacker {
         // Declared as a GLSL bool by the packs; bool members lower onto INT
         // plan fields (the harvest's type mapping sends bool -> INT, 4 bytes).
         b.addInt("is_invisible", (c, s) -> s.isInvisible ? 1 : 0);
+        // The block atlas's extent, fed per frame from the atlas's own
+        // recorded allocation (see ShaderFrameState.atlasWidth).
+        b.addIVec2("atlasSize", (c, s) -> s.atlasWidth, (c, s) -> s.atlasHeight);
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */
@@ -527,6 +585,58 @@ public final class Std140UniformPacker {
             registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s) -> {
                 for (int i = 0; i < sizeBytes; i++) {
                     seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
+                }
+            });
+            return this;
+        }
+
+        /**
+         * Registers a field whose defined value is a pack-declared constant
+         * initializer (see {@link ExtraUniform#defaultValue()}): every byte of the
+         * field is defined - the components at their std140 seats, the padding
+         * (matrix column tails, array stride tails) zero. The evaluated values
+         * arrive as floats whatever the member's family: float-family members
+         * take them as-is, integer-family members take the {@code (int)} of each
+         * (a bool's initializer arrives as 1.0 / 0.0, an int literal is exact in
+         * float at any magnitude a declaration spells). A name already
+         * registered keeps its registered writer.
+         */
+        public Builder addConstantSized(String name, UniformType type, int alignmentBytes,
+                                        int sizeBytes, int arrayLength, float[] values) {
+            Objects.requireNonNull(values, "values");
+            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s) -> {
+                for (int i = 0; i < sizeBytes; i++) {
+                    seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
+                }
+                int components = ExtraUniform.componentsOf(type);
+                int elements = Math.max(arrayLength, 1);
+                int elementStride = arrayLength > 0 ? sizeBytes / arrayLength : sizeBytes;
+                boolean integerFamily = switch (type) {
+                    case INT, UINT, IVEC2, IVEC3, IVEC4 -> true;
+                    case FLOAT, VEC2, VEC3, VEC4, MAT2, MAT3, MAT4 -> false;
+                };
+                int matrixRows = switch (type) {
+                    case MAT2 -> 2;
+                    case MAT3 -> 3;
+                    case MAT4 -> 4;
+                    default -> 0;
+                };
+                for (int element = 0; element < elements; element++) {
+                    int base = off + element * elementStride;
+                    for (int k = 0; k < components; k++) {
+                        // A matrix's components fill column by column, each
+                        // column at the std140 16-byte column stride; a vector's
+                        // or scalar's are contiguous.
+                        int at = matrixRows > 0
+                                ? base + (k / matrixRows) * 16 + (k % matrixRows) * 4
+                                : base + k * 4;
+                        float value = values[element * components + k];
+                        if (integerFamily) {
+                            seg.set(ValueLayout.JAVA_INT_UNALIGNED, at, (int) value);
+                        } else {
+                            seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, at, value);
+                        }
+                    }
                 }
             });
             return this;

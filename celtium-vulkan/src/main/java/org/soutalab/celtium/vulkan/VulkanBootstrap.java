@@ -73,6 +73,19 @@ public final class VulkanBootstrap {
             report.reasons.add("OpenGL device identity unavailable: " + describe(error));
             return finish(report);
         }
+        // The contract below is stated in opaque-FD terms, which are Linux handle concepts: on macOS the
+        // question has no FD form, so the honest report is "not applicable", not a device that failed a
+        // contract it was never under. The instance this bootstrap builds carries no portability
+        // enumeration either, so inspecting anyway would only manufacture a misleading "no device"
+        // reason on a platform whose devices it cannot even enumerate.
+        if (VulkanContext.isMacintosh(System.getProperty("os.name", ""))) {
+            report.interopContractApplicable = false;
+            report.reasons.add("The device bootstrap's interop contract is not applicable on macOS: "
+                    + "it is stated in opaque-FD terms (VK_KHR_external_memory_fd / "
+                    + "VK_KHR_external_semaphore_fd), which have no macOS form. Whether the renderer "
+                    + "draws on this platform is a separate, unverified question.");
+            return finish(report);
+        }
         // There is no OpenGL context at all: the window is GLFW_NO_API and every GL query is answered by the stub, so
         // the UUID and fd-extension questions have no true answer. Asking them once refused the whole device - measured
         // 2026-10-15 (leg gv-cohort-rl9): status=UNSUPPORTED_OR_UNAVAILABLE, logicalDeviceCreated=false, reasons=["The
@@ -365,7 +378,9 @@ public final class VulkanBootstrap {
                 && report.matched.depthImportable
                 && report.matched.dynamicRendering
                 && report.matched.synchronization2;
-        if (contractSatisfied) {
+        if (!report.interopContractApplicable) {
+            report.status = "NOT_APPLICABLE";
+        } else if (contractSatisfied) {
             report.status = "DEVICE_READY";
         } else if (report.matched != null) {
             report.status = "CONTRACT_UNSATISFIED";
