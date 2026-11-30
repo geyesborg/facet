@@ -10,6 +10,7 @@ import org.soutalab.celtium.core.frame.FrameContext;
 import org.soutalab.celtium.core.shader.DescriptorBindingPlan;
 import org.soutalab.celtium.core.shader.NonTerrainPackTarget;
 import org.soutalab.celtium.core.shader.PackExecutionPlan;
+import org.soutalab.celtium.core.shader.PackStageSlice;
 import org.soutalab.celtium.core.shader.PackTerrainDriver;
 import org.soutalab.celtium.core.shader.TerrainPassKind;
 import org.soutalab.celtium.core.shader.TerrainStageProgram;
@@ -350,9 +351,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         pipelines.noteFrame(ctx.frameId());
 
         // P0: pack uniforms for this frame (built-ins + custom), then the weather feed.
-        java.lang.foreign.MemorySegment uboSegment = uniforms.slotSegment(slot);
-        pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx);
-        PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment, env.weather());
+        // One write per stage slice: the matrix aliases are stage-relative (diagnosis
+        // T0-4b), so the shadow and fullscreen stages bind their own slices, written here
+        // before any pass records.
+        for (PackStageSlice slice : PackStageSlice.values()) {
+            java.lang.foreign.MemorySegment uboSegment = uniforms.stageSegment(slot, slice);
+            pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx, slice);
+            PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment,
+                    env.weather());
+        }
 
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
         boolean hasShadow = pack.terrainPrograms().hasShadowPass();
@@ -382,10 +389,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
             if (pass instanceof PackExecutionPlan.OrderedPass.BeginComputePass begin) {
-                runComputePass(cmd, begin.name(), begin.barrier(), begin.outputTargets(), slot, env);
+                runComputePass(cmd, begin.name(), begin.barrier(), begin.outputTargets(),
+                        slot, env, PackStageSlice.FULLSCREEN);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowComputePass shadowCompute) {
                 runComputePass(cmd, shadowCompute.name(), shadowCompute.barrier(),
-                        shadowCompute.outputTargets(), slot, env);
+                        shadowCompute.outputTargets(), slot, env, PackStageSlice.SHADOW);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
@@ -533,7 +541,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
-        Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env, seatFrameId, seatFrameSlot);
+        Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
+                seatFrameId, seatFrameSlot, PackStageSlice.SHADOW);
         boolean first = true;
         boolean windowDone = false;
         for (TerrainPassKind kind : pass.terrainKinds()) {
@@ -601,7 +610,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true, alternateOutputs);
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
-        Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env, seatFrameId, seatFrameSlot);
+        Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
+                seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER);
         boolean first = true;
         boolean entitiesDone = false;
         if (env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
@@ -693,8 +703,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             handles.put(programName, nonTerrainPipeline(programName, targets));
         }
+        // The stage's own uniform slice: the shadow window's programs read the shadow
+        // matrices through the aliases, the gbuffer windows' the world camera's (T0-4b).
+        PackStageSlice slice = "shadow".equals(stageName)
+                ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
         return pack.nonTerrainPrograms().bindStageTarget(
-                stageName, targets, uniforms.slotSegment(slot), handles);
+                stageName, targets, uniforms.stageSegment(slot, slice), handles);
     }
 
     private long nonTerrainPipeline(String programName, ActiveRenderTargets targets) {
@@ -730,7 +744,8 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private Lane1CommandStream newLane1Stream(VkCommandBuffer cmd, List<String> outputs,
                                               int slot, PackFrameEnvironment env,
-                                              long seatFrameId, int seatFrameSlot) {
+                                              long seatFrameId, int seatFrameSlot,
+                                              PackStageSlice slice) {
         float[][] clearColors = new float[outputs.size()][];
         float clearDepth = 1.0f;
         int colorIndex = 0;
@@ -746,13 +761,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         Consumer<TerrainStageProgram> binder =
-                program -> bindTerrainProgram(cmd, program, slot, env);
+                program -> bindTerrainProgram(cmd, program, slot, env, slice);
         return new Lane1CommandStream(context, cmd.address(), binder, clearColors, clearDepth, 0,
                 seatFrameId, seatFrameSlot);
     }
 
     private void bindTerrainProgram(VkCommandBuffer cmd, TerrainStageProgram program,
-                                    int slot, PackFrameEnvironment env) {
+                                    int slot, PackFrameEnvironment env, PackStageSlice slice) {
         // The binder runs inside recordTerrainPass, after beginRendering: the attachment set
         // is the one the driver was handed for this kind, recovered from the program's stage.
         String key = terrainKey(program.passKind());
@@ -774,7 +789,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
         long pipeline = pipelines.graphicsPipeline(request);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env);
+        bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
     }
 
     // ------------------------------------------------------------------ fullscreen + compute
@@ -840,7 +855,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
                 vkCmdBindVertexBuffers(cmd, 0,
                         stack.longs(pipelines.quadBuffer()), stack.longs(0L));
-                bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env);
+                bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
+                        PackStageSlice.FULLSCREEN);
                 vkCmdDraw(cmd, 4, 1, 0, 0);
             } finally {
                 endRendering(cmd);
@@ -863,7 +879,8 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private void runComputePass(VkCommandBuffer cmd, String passName,
                                 PackExecutionPlan.BarrierSpec barrier,
-                                List<String> outputs, int slot, PackFrameEnvironment env) {
+                                List<String> outputs, int slot, PackFrameEnvironment env,
+                                PackStageSlice slice) {
         applyBarrier(cmd, barrier);
         int[] words = pack.computeModules().get(passName);
         if (words == null) {
@@ -873,7 +890,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         String key = computeKey(passName);
         long pipeline = pipelines.computePipeline(key, words, descriptors.pipelineLayout(key));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-        bindSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, key, slot, env);
+        bindSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, key, slot, env, slice);
 
         IndirectPointer pointer = pack.computeIndirectPointers().get(passName);
         if (pointer != null) {
@@ -922,11 +939,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     // ------------------------------------------------------------------ descriptors
 
     private void bindSet(VkCommandBuffer cmd, int bindPoint, String programKey,
-                         int slot, PackFrameEnvironment env) {
-        String writeKey = programKey + "@" + slot;
+                         int slot, PackFrameEnvironment env, PackStageSlice slice) {
+        String writeKey = programKey + "@" + slot + "/" + slice;
         long set = descriptors.set(programKey, slot);
         if (writtenSets.add(writeKey)) {
-            descriptors.writeSet(set, resolveWrites(programKey, slot, env, cmd, null));
+            descriptors.writeSet(set, resolveWrites(programKey, slot, env, cmd, null, slice));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
@@ -941,7 +958,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env, VkCommandBuffer cmd,
-            WindowDrawOverrides overrides) {
+            WindowDrawOverrides overrides, PackStageSlice slice) {
         ProgramInfo info = programs.get(programKey);
         List<PackDescriptorManager.Write> writes = new ArrayList<>();
         if (info == null) {
@@ -958,7 +975,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 overrides.uboOffset(), uniforms.blockSizeBytes())
                         : PackDescriptorManager.Write.uniformBuffer(
                                 binding.binding(), uniforms.bufferHandle(),
-                                uniforms.slotOffset(slot), uniforms.blockSizeBytes()));
+                                uniforms.stageOffset(slot, slice), uniforms.blockSizeBytes()));
                 case STORAGE_BUFFER -> {
                     if (!ssboIndices.isEmpty()) {
                         int index = ssboIndices.get(Math.min(ssboOrder, ssboIndices.size() - 1));
@@ -1188,8 +1205,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (set == 0L) {
             return 0L;
         }
+        // Window draws always resolve through the overrides, whose uniform binding
+        // redirects to the draw's own UBO slice; the stage slice is unused on that path.
         descriptors.writeSet(set, resolveWrites(programName, slot, env, cmd,
-                new WindowDrawOverrides(ubo.buffer(), ubo.offset(), drawTexture)));
+                new WindowDrawOverrides(ubo.buffer(), ubo.offset(), drawTexture),
+                PackStageSlice.GBUFFER));
         return set;
     }
 

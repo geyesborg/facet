@@ -4,6 +4,7 @@
 package org.soutalab.celtium.shader.compiler;
 
 import org.soutalab.celtium.core.frame.FrameContext;
+import org.soutalab.celtium.core.shader.PackStageSlice;
 import org.soutalab.celtium.core.shader.TerrainPackProgramSet;
 import org.soutalab.celtium.core.shader.TerrainPassKind;
 import org.soutalab.celtium.core.shader.TerrainStageProgram;
@@ -68,6 +69,15 @@ public final class CompiledTerrainProgramSet implements TerrainPackProgramSet {
             throw new IllegalStateException("TerrainPackProgramSet has been closed");
         }
         uniformPacker.writeFrame(packUniformUbo, ctx, frameState);
+    }
+
+    @Override
+    public void updateFrameUniforms(MemorySegment packUniformUbo, FrameContext ctx,
+                                    PackStageSlice slice) {
+        if (closed) {
+            throw new IllegalStateException("TerrainPackProgramSet has been closed");
+        }
+        uniformPacker.writeFrame(packUniformUbo, ctx, frameState, slice);
     }
 
     @Override
