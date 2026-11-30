@@ -9,7 +9,9 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import org.joml.Matrix4f;
+import org.joml.Vector3dc;
 import org.joml.Vector3f;
+import org.joml.Vector3fc;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.soutalab.celtium.core.frame.ActiveRenderTargets;
@@ -123,20 +125,11 @@ public final class ShaderFrameStateFeeder {
         GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
         state.fogColor.set(COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2));
 
-        // Celestial positions in view space (the Iris convention): the sun travels a circle
-        // in the XY plane as the celestial angle advances.
-        double angle = celestial * Math.PI * 2.0;
-        float sunX = (float) Math.cos(angle) * 100.0f;
-        float sunY = (float) Math.sin(angle) * 100.0f;
-        state.sunPosition.set(sunX, sunY, 0.0f);
-        state.moonPosition.set(-sunX, -sunY, 0.0f);
-        state.shadowLightPosition.set(sunY >= 0.0f ? state.sunPosition : state.moonPosition);
-        state.upPosition.set(0.0f, 100.0f, 0.0f);
-
         // Matrices: the gbuffer pair is the live GL state of the world pass; the previous
-        // pair is last frame's; the shadow pair is built from the sun direction and the
-        // pack-independent default distance (the executor's environment refines the frustum
-        // with the pack's own shadow distance).
+        // pair is last frame's. The celestial positions and the shadow pair are filled
+        // right after the read (fillCelestialAndShadow): the positions are view-space
+        // vectors carried by the gbuffer model view just read, and the shadow camera is
+        // built from the same sun direction and the pack's own shadow distance.
         if (havePrevious) {
             state.gbufferPreviousModelView.set(PREVIOUS_MODEL_VIEW);
             state.gbufferPreviousProjection.set(PREVIOUS_PROJECTION);
@@ -149,19 +142,7 @@ public final class ShaderFrameStateFeeder {
         PREVIOUS_PROJECTION.set(state.gbufferProjection);
         havePrevious = true;
 
-        float shadowDistance = 160.0f;
-        Vector3f sunDirWorld = new Vector3f((float) Math.cos(angle), (float) Math.sin(angle), 0.0f);
-        Matrix4f shadowView = new Matrix4f().lookAt(
-                sunDirWorld.x * shadowDistance, sunDirWorld.y * shadowDistance, sunDirWorld.z * shadowDistance,
-                0.0f, 0.0f, 0.0f,
-                0.0f, 1.0f, 0.0f);
-        state.shadowModelView.set(shadowView);
-        state.shadowModelViewInverse.set(shadowView).invert();
-        Matrix4f shadowProjection = new Matrix4f().ortho(
-                -shadowDistance, shadowDistance, -shadowDistance, shadowDistance,
-                0.05f, shadowDistance * 2.0f);
-        state.shadowProjection.set(shadowProjection);
-        state.shadowProjectionInverse.set(shadowProjection).invert();
+        fillCelestialAndShadow(state, celestial);
         state.farPlane = mc.gameSettings.renderDistanceChunks * 16.0f;
 
         // The block atlas's extent, for the packs' atlasSize. The atlas is the
@@ -183,6 +164,107 @@ public final class ShaderFrameStateFeeder {
             state.atlasWidth = 0;
             state.atlasHeight = 0;
         }
+    }
+
+    // ------------------------------------------------------- celestial + shadow math
+    // Pure functions of the frame's angles and the pack constants on the state: no GL
+    // or Minecraft state, so the celestial and shadow seats are unit-testable
+    // (diagnosis T0-4c/4d).
+
+    /**
+     * The world-space unit direction toward the sun, in the Iris convention
+     * (CelestialUniforms): the base vector (0, 1, 0) carried by RotX(celestial *
+     * 360°) - the sun's daily circle - tilted by the pack's sun path rotation about
+     * the Z axis, then swung by RotY(-90°) into the world's frame. Celestial 0 is
+     * noon, the sun at the zenith; 0.25 sets it in the west, 0.75 raises it in the
+     * east.
+     */
+    static Vector3f sunDirectionWorld(float celestialAngle, float sunPathRotationDegrees) {
+        Matrix4f rotation = new Matrix4f()
+                .rotateY((float) Math.toRadians(-90.0))
+                .rotateZ((float) Math.toRadians(sunPathRotationDegrees))
+                .rotateX(celestialAngle * (float) (Math.PI * 2.0));
+        return rotation.transformDirection(new Vector3f(0.0f, 1.0f, 0.0f));
+    }
+
+    /** The world-space direction toward the shadow-casting body: the sun by day, the moon by night. */
+    static Vector3f shadowLightDirectionWorld(float celestialAngle, float sunPathRotationDegrees) {
+        Vector3f sun = sunDirectionWorld(celestialAngle, sunPathRotationDegrees);
+        return sun.y >= 0.0f ? sun : sun.negate();
+    }
+
+    /**
+     * A lookAt up vector that never degenerates against the light direction: world
+     * up, unless the light runs near-parallel to it (the sun near the zenith, where
+     * the plain (0, 1, 0) up made the shadow view NaN), in which case the X axis
+     * takes over.
+     */
+    static Vector3f shadowUp(Vector3fc lightDir) {
+        return Math.abs(lightDir.y()) >= 0.999f
+                ? new Vector3f(1.0f, 0.0f, 0.0f)
+                : new Vector3f(0.0f, 1.0f, 0.0f);
+    }
+
+    /**
+     * The rotation part of the shadow view: the same lookAt as the full view with
+     * eye and target collapsed onto the light axis through the origin. Frustum
+     * planes built from projection * this rotation are relative to the shadow pose,
+     * the convention the culling stage pairs them under.
+     */
+    static Matrix4f shadowViewRotation(Vector3fc lightDir) {
+        Vector3f up = shadowUp(lightDir);
+        return new Matrix4f().lookAt(
+                lightDir.x(), lightDir.y(), lightDir.z(),
+                0.0f, 0.0f, 0.0f,
+                up.x, up.y, up.z);
+    }
+
+    /** The shadow camera's pose: the frame camera displaced along the light direction. */
+    static CameraPose shadowCameraPose(Vector3dc cameraPosition, Vector3fc lightDir,
+                                       float distance) {
+        return new CameraPose(
+                cameraPosition.x() + lightDir.x() * distance,
+                cameraPosition.y() + lightDir.y() * distance,
+                cameraPosition.z() + lightDir.z() * distance,
+                (float) Math.toDegrees(Math.atan2(-lightDir.x(), lightDir.z())),
+                (float) Math.toDegrees(Math.asin(
+                        Math.max(-1.0f, Math.min(1.0f, -lightDir.y())))));
+    }
+
+    /**
+     * Fills the celestial positions (view space) and the shadow matrix pair from the
+     * frame's gbuffer model view, its celestial angle and the pack constants on the
+     * state ({@code sunPathRotation}, {@code shadowDistance}).
+     */
+    static void fillCelestialAndShadow(ShaderFrameState state, float celestialAngle) {
+        Vector3f sunDir = sunDirectionWorld(celestialAngle, state.sunPathRotation);
+        // View space (the Iris convention): the frame's own model view carries the
+        // world directions; the positions sit at the Iris radius of 100.
+        state.sunPosition.set(state.gbufferModelView.transformDirection(
+                new Vector3f(sunDir)).mul(100.0f));
+        state.moonPosition.set(state.gbufferModelView.transformDirection(
+                new Vector3f(sunDir).negate()).mul(100.0f));
+        state.shadowLightPosition.set(sunDir.y >= 0.0f
+                ? state.sunPosition : state.moonPosition);
+        state.upPosition.set(state.gbufferModelView.transformDirection(
+                new Vector3f(0.0f, 1.0f, 0.0f)).mul(100.0f));
+
+        float distance = state.shadowDistance;
+        Vector3f lightDir = sunDir.y >= 0.0f ? sunDir : new Vector3f(sunDir).negate();
+        Vector3f up = shadowUp(lightDir);
+        // The view is centred on the world origin with positions relative to the
+        // main camera (the Iris shadow form); only its up needed the NaN guard.
+        Matrix4f shadowView = new Matrix4f().lookAt(
+                lightDir.x * distance, lightDir.y * distance, lightDir.z * distance,
+                0.0f, 0.0f, 0.0f,
+                up.x, up.y, up.z);
+        state.shadowModelView.set(shadowView);
+        state.shadowModelViewInverse.set(shadowView).invert();
+        Matrix4f shadowProjection = new Matrix4f().ortho(
+                -distance, distance, -distance, distance,
+                0.05f, distance * 2.0f);
+        state.shadowProjection.set(shadowProjection);
+        state.shadowProjectionInverse.set(shadowProjection).invert();
     }
 
     private static void readGlMatrix(int pname, Matrix4f out) {
@@ -216,17 +298,17 @@ public final class ShaderFrameStateFeeder {
         Matrix4f combined = new Matrix4f(state.gbufferProjection).mul(state.gbufferModelView);
         FrustumPlanes mainFrustum = frustumFromMatrix(combined);
 
-        float shadowDistance = 160.0f;
-        double angle = state.sunAngle * Math.PI * 2.0;
-        Vector3f sunDirWorld = new Vector3f(
-                (float) Math.cos(angle), (float) Math.sin(angle), 0.0f);
-        CameraPose shadowCamera = new CameraPose(
-                state.cameraPosition.x + sunDirWorld.x * shadowDistance,
-                state.cameraPosition.y + sunDirWorld.y * shadowDistance,
-                state.cameraPosition.z + sunDirWorld.z * shadowDistance,
-                (float) Math.toDegrees(Math.atan2(-sunDirWorld.x, sunDirWorld.z)),
-                (float) Math.toDegrees(Math.asin(Math.max(-1.0f, Math.min(1.0f, -sunDirWorld.y)))));
-        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection).mul(state.shadowModelView);
+        float shadowDistance = state.shadowDistance;
+        Vector3f lightDir = shadowLightDirectionWorld(state.sunAngle, state.sunPathRotation);
+        CameraPose shadowCamera = shadowCameraPose(state.cameraPosition, lightDir, shadowDistance);
+        // The frustum is built from the projection and the view ROTATION only: its
+        // planes are relative to the shadow pose above, the convention the culling
+        // stage pairs them under (it shifts section AABBs by -pose). Folding the
+        // view's translation into the planes as well - as projection * the full
+        // model view did - displaced the frustum by the light offset a second time
+        // (diagnosis T0-4c).
+        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
+                .mul(shadowViewRotation(lightDir));
         FrustumPlanes shadowFrustum = frustumFromMatrix(shadowCombined);
 
         PackWeatherFeed.WeatherState weather = new PackWeatherFeed.WeatherState(
