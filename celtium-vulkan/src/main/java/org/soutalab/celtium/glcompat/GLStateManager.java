@@ -124,6 +124,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -797,7 +798,10 @@ public class GLStateManager {
         DEFAULT_DRAW_BUFFER = EXECUTOR.getInteger(GL11.GL_DRAW_BUFFER);
 
         final String glVendor = EXECUTOR.getString(GL11.GL_VENDOR);
-        VENDOR = Vendor.getVendor(glVendor.toLowerCase());
+        // Locale.ROOT: the vendor names are ASCII, and a locale-sensitive
+        // lowercase misses them (tr-TR turns "Intel" into "ıntel"), filing
+        // every vendor as UNKNOWN (MO-3).
+        VENDOR = Vendor.getVendor(glVendor.toLowerCase(Locale.ROOT));
 
         // Keep the driver aligned with the cached all-ones defaults. The driver clamps these masks to the
         // stencil width of whichever framebuffer is current when a draw occurs.
