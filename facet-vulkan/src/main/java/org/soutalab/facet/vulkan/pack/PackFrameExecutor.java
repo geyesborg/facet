@@ -194,7 +194,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // Fullscreen passes and compute passes: the plan carries no binding plan for them, so
         // the layout is reflected from the modules and named from the compiler's table.
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
-            if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass
+            if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass
+                    || pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass
+                    || pass instanceof PackExecutionPlan.OrderedPass.PreparePass
                     || pass instanceof PackExecutionPlan.OrderedPass.DeferredPass
                     || pass instanceof PackExecutionPlan.OrderedPass.CompositePass
                     || pass instanceof PackExecutionPlan.OrderedPass.FinalPass) {
@@ -459,6 +461,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 ? PackStageSlice.SHADOW : PackStageSlice.FULLSCREEN);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
+                runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
+                        begin.inputTargets(), begin.outputTargets(), begin.barrier(),
+                        slot, env, null, begin.flipTargets(), begin.viewport());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
+                runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
+                        shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
+                        slot, env, null, shadowcomp.flipTargets(), shadowcomp.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                 runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
@@ -604,6 +614,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
             return "shadow";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass) {
+            return "begin";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass) {
+            return "shadowcomp";
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass) {
             return "gbuffers";

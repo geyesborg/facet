@@ -239,7 +239,7 @@ public record PackExecutionPlan(
 
     /**
      * One pass of the plan, fully resolved: its program (absent for pure copy/clear passes), the
-     * target names it reads and writes, and the barrier that must precede it. The nine record
+     * target names it reads and writes, and the barrier that must precede it. The ten record
      * kinds are the closed pass vocabulary of the design's D+ executor template (P0..P5).
      */
     public sealed interface OrderedPass {
@@ -309,6 +309,79 @@ public record PackExecutionPlan(
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.empty();
+            }
+        }
+
+        /**
+         * A fullscreen begin pass at the head of the frame, ahead of its own compute
+         * companions and of the shadow stage: the pack's {@code begin} programs prime
+         * the colour targets the rest of the frame consumes.
+         */
+        record BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                         List<String> outputTargets, BarrierSpec barrier,
+                         List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+            public BeginPass {
+                name = requireName(name);
+                inputTargets = List.copyOf(inputTargets);
+                outputTargets = List.copyOf(outputTargets);
+                flipTargets = List.copyOf(flipTargets);
+                Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             List<String> outputTargets, BarrierSpec barrier,
+                             List<String> flipTargets) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        PassViewport.FULL);
+            }
+
+            public BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             List<String> outputTargets, BarrierSpec barrier) {
+                this(name, spirv, inputTargets, outputTargets, barrier, outputTargets);
+            }
+
+            @Override
+            public Optional<SpirvModuleBundle> program() {
+                return Optional.ofNullable(spirv);
+            }
+        }
+
+        /**
+         * A fullscreen shadow-composite pass: one of the pack's {@code shadowcomp}
+         * graphics programs, running after the shadow rendering stage (when the pack
+         * has one) and ahead of its own compute companions. Its draw targets live in
+         * the shadow colour namespace ({@code shadowcolor<i>}). The program group is
+         * independent of the shadow graphics program: a pack may ship shadowcomp
+         * programs without a shadow pass.
+         */
+        record ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                   List<String> outputTargets, BarrierSpec barrier,
+                                   List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+            public ShadowCompositePass {
+                name = requireName(name);
+                inputTargets = List.copyOf(inputTargets);
+                outputTargets = List.copyOf(outputTargets);
+                flipTargets = List.copyOf(flipTargets);
+                Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                       List<String> outputTargets, BarrierSpec barrier,
+                                       List<String> flipTargets) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        PassViewport.FULL);
+            }
+
+            public ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                       List<String> outputTargets, BarrierSpec barrier) {
+                this(name, spirv, inputTargets, outputTargets, barrier, outputTargets);
+            }
+
+            @Override
+            public Optional<SpirvModuleBundle> program() {
+                return Optional.ofNullable(spirv);
             }
         }
 
