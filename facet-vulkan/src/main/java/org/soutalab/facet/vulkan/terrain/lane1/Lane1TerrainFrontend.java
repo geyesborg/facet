@@ -372,6 +372,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.drawStage = new TerrainDrawStage(world, cullStage, this::sinkDraw);
         this.drawStage.setIndirectDrawSink(this);
         this.drawStage.setFetchBuffersProvider(this::terrainFetchBuffers);
+        this.drawStage.setDescriptorSupply(this::supplyFrameDescriptors);
     }
 
     /**
@@ -679,19 +680,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         double camX = origin.x();
         double camY = origin.y();
         double camZ = origin.z();
-        // The descriptor block only changes when residency does; rewriting its ~140 KB
-        // every frame was pure overhead in a steady view (Gate G1 profile).
-        if (descStore != store || descGeneration != store.generation()) {
-            MemorySegment descSegment = MemorySegment.ofAddress(descBuffer.mappedAddress())
-                    .reinterpret(DESC_BYTES);
-            descCount = store.writeDescriptors(descSegment, 0L);
-            if (rangesBuffer != null) {
-                store.writeLayerRanges(mapped(rangesBuffer, RANGES_BYTES));
-            }
-            descVersion++;
-            descStore = store;
-            descGeneration = store.generation();
-        }
+        stageDescriptors();
         MemorySegment lightSegment = MemorySegment.ofAddress(lightBuffer.mappedAddress())
                 .reinterpret(LightGridBuilder.UBO_BYTES);
         MemorySegment maskSegment = MemorySegment.ofAddress(maskBuffer.mappedAddress())
@@ -981,6 +970,45 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private static MemorySegment mapped(VulkanHostBuffer buffer, long bytes) {
         return MemorySegment.ofAddress(buffer.mappedAddress()).reinterpret(bytes);
+    }
+
+    /**
+     * Stages the resident store's descriptor block into {@code descBuffer} when residency
+     * has moved since the last staging. The block only changes when residency does;
+     * rewriting its ~140 KB every frame was pure overhead in a steady view (Gate G1
+     * profile), so the generation gate makes repeat calls free.
+     */
+    private void stageDescriptors() {
+        if (descStore != store || descGeneration != store.generation()) {
+            MemorySegment descSegment = MemorySegment.ofAddress(descBuffer.mappedAddress())
+                    .reinterpret(DESC_BYTES);
+            descCount = store.writeDescriptors(descSegment, 0L);
+            if (rangesBuffer != null) {
+                store.writeLayerRanges(mapped(rangesBuffer, RANGES_BYTES));
+            }
+            descVersion++;
+            descStore = store;
+            descGeneration = store.generation();
+        }
+    }
+
+    /**
+     * Supplies one seat slot's descriptor snapshot with the current residency: stages the
+     * store if it moved, then uploads the staged block into the slot's snapshot. Both
+     * steps are host writes behind version gates, so calling this every frame is free
+     * unless residency changed, and calling it alongside the normal path's own supply
+     * (prepareFrame's staging, recordPass's upload) is idempotent.
+     * <p>
+     * The pack path needs this seat because its frames never reach prepareFrame or
+     * recordPass: the adapter entrance that leads to both early-returns while a pack
+     * window is open or a capture is active, so without a supply call from the pack
+     * executor itself the snapshot the vertex pull reads stays unpopulated and every
+     * section decodes at the world origin (Wave 4 seat A diagnosis).
+     */
+    public synchronized void supplyFrameDescriptors(int seatSlot) {
+        int slot = Math.floorMod(seatSlot, FRAME_SLOTS);
+        stageDescriptors();
+        uploadFrameDescriptors(slot);
     }
 
     private void uploadFrameDescriptors(int slot) {
