@@ -563,8 +563,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             if (name != null) {
                 return packSettings.packMcEntityShort(
                         new org.soutalab.celtium.core.shader.NamespacedId(
-                                name.getNamespace(), name.getPath()),
-                        Block.getMetaFromState(state), liquid);
+                                name.getResourceDomain(), name.getResourcePath()),
+                        block.getMetaFromState(state), liquid);
             }
         }
         return (short) Block.getIdFromBlock(block);

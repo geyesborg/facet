@@ -47,6 +47,26 @@ public class CeltiumTerrainParameters extends Parameters {
         return stream;
     }
 
+    // The transform cache keys on the parameters (Parameters' own warning: new
+    // fields must join equals/hashCode) - without the stream, the axis and general
+    // transforms of one source would collide and the second would silently reuse
+    // the first's output.
+    @Override
+    public int hashCode() {
+        return 31 * super.hashCode() + stream.hashCode();
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (!super.equals(obj) || !(obj instanceof CeltiumTerrainParameters other)) {
+            return false;
+        }
+        return stream == other.stream;
+    }
+
     @Override
     public TextureStage getTextureStage() {
         return TextureStage.GBUFFERS_AND_SHADOW;
