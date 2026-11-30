@@ -38,6 +38,7 @@ import org.soutalab.facet.shader.shaderpack.PackDirectives;
 import org.soutalab.facet.shader.shaderpack.PackRenderTargetDirectives;
 import org.soutalab.facet.shader.shaderpack.PackShadowDirectives;
 import org.soutalab.facet.shader.shaderpack.ProgramDirectives;
+import org.soutalab.facet.shader.shaderpack.ProgramEnablement;
 import org.soutalab.facet.shader.shaderpack.ProgramFallbackResolver;
 import org.soutalab.facet.shader.shaderpack.ProgramSet;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
@@ -958,16 +959,18 @@ public final class FacetPackCompiler {
     /**
      * The pack's evaluated program enablement for one dimension folder: the
      * disabled set ShaderPack resolved from profiles and
-     * {@code program.*.enabled} expressions, keyed by folder-qualified program
-     * name. A program in the set never enters the plan, whichever route would
-     * have compiled it.
+     * {@code program.*.enabled} expressions. Entries keep the spelling the
+     * pack wrote — folder-qualified or bare — and
+     * {@link ProgramEnablement#isDisabled} matches both against the
+     * folder-qualified name formed here. A program in the set never enters
+     * the plan, whichever route would have compiled it.
      */
     private record EnablementFilter(Set<String> disabledPrograms, String folderName) {
         boolean disabled(String programName) {
-            if (programName == null || disabledPrograms.isEmpty()) {
+            if (programName == null) {
                 return false;
             }
-            return disabledPrograms.contains(
+            return ProgramEnablement.isDisabled(disabledPrograms,
                     folderName.isEmpty() ? programName : folderName + "/" + programName);
         }
     }

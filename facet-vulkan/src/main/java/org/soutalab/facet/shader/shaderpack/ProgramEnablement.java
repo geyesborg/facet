@@ -2,6 +2,7 @@ package org.soutalab.facet.shader.shaderpack;
 
 import org.soutalab.facet.shader.shaderpack.option.values.OptionValues;
 
+import java.util.Collection;
 import java.util.Optional;
 
 /**
@@ -10,7 +11,10 @@ import java.util.Optional;
  * boolean option name ({@code MOTION_BLUR}), the literals {@code true} / {@code
  * false}, negation and boolean composition ({@code FXAA && !RETRO_FILTER}), and
  * numeric comparisons over string options ({@code COLORED_LIGHTING == 0},
- * {@code SHADOW_QUALITY == -1}). An identifier the option set does not define
+ * {@code SHADOW_QUALITY == -1}) with an option or a literal on either side of
+ * the operator ({@code OPT_A == OPT_B}, {@code 0 < OPT}). Option values resolve
+ * through the declared defaults: an option the user never changed reads as the
+ * value the pack declared for it. An identifier the option set does not define
  * evaluates to false: a gate can only be opened by an option the pack itself
  * declares, so an unresolved gate keeps its program off instead of running it
  * unconditionally.
@@ -34,6 +38,26 @@ public final class ProgramEnablement {
 		Parser parser = new Parser(trimmed, values);
 		boolean result = parser.parseOr();
 		return result && parser.atEnd();
+	}
+
+	/**
+	 * Whether {@code qualifiedProgramName} is in the pack's disabled set.
+	 * Entries keep the spelling the pack wrote them in — folder-qualified
+	 * ({@code world0/composite}) or bare ({@code composite}) — while a
+	 * consumer asks about one concrete program, so both spellings match: a
+	 * bare entry disables the program in every dimension folder, and a
+	 * qualified entry disables only its own folder's program, which the
+	 * caller names by passing that folder's qualified name.
+	 */
+	public static boolean isDisabled(Collection<String> disabledPrograms, String qualifiedProgramName) {
+		if (qualifiedProgramName == null || disabledPrograms.isEmpty()) {
+			return false;
+		}
+		if (disabledPrograms.contains(qualifiedProgramName)) {
+			return true;
+		}
+		int slash = qualifiedProgramName.lastIndexOf('/');
+		return slash >= 0 && disabledPrograms.contains(qualifiedProgramName.substring(slash + 1));
 	}
 
 	private static final class Parser {
@@ -98,35 +122,72 @@ public final class ProgramEnablement {
 				}
 				return inner;
 			}
-			String identifier = parseIdentifier();
-			if (identifier == null) {
-				// A bare numeric literal: nonzero is true.
-				Double literal = parseNumber();
-				return literal != null && literal != 0.0;
+			Operand lhs = parseOperand();
+			if (lhs == null) {
+				return false;
 			}
 			skipWhitespace();
 			String operator = parseOperator();
 			if (operator == null) {
-				return booleanValue(identifier);
+				// A bare operand is the whole gate: nonzero / true is on.
+				return lhs.truthy();
 			}
-			Double rhs = parseNumber();
+			Operand rhs = parseOperand();
 			if (rhs == null) {
 				return false;
 			}
-			Double lhs = numericValue(identifier);
-			if (lhs == null) {
-				// An undefined option has no numeric value: only != holds.
-				return "!=".equals(operator);
+			return lhs.compare(operator, rhs);
+		}
+
+		/**
+		 * One side of a comparison, or the whole gate when no operator
+		 * follows: a numeric literal, the literals {@code true} / {@code
+		 * false}, or an option name. An option contributes its numeric value
+		 * (null when the option is undefined or its value is not numeric)
+		 * and its boolean reading for the bare form.
+		 */
+		private record Operand(Double numeric, boolean truthy) {
+			boolean compare(String operator, Operand other) {
+				if (numeric == null || other.numeric == null) {
+					// An operand with no numeric value equals nothing: only != holds.
+					return "!=".equals(operator);
+				}
+				double lhs = numeric;
+				double rhs = other.numeric;
+				return switch (operator) {
+					case "==" -> lhs == rhs;
+					case "!=" -> lhs != rhs;
+					case "<" -> lhs < rhs;
+					case "<=" -> lhs <= rhs;
+					case ">" -> lhs > rhs;
+					case ">=" -> lhs >= rhs;
+					default -> false;
+				};
 			}
-			return switch (operator) {
-				case "==" -> lhs.doubleValue() == rhs.doubleValue();
-				case "!=" -> lhs.doubleValue() != rhs.doubleValue();
-				case "<" -> lhs < rhs;
-				case "<=" -> lhs <= rhs;
-				case ">" -> lhs > rhs;
-				case ">=" -> lhs >= rhs;
-				default -> false;
-			};
+		}
+
+		private Operand parseOperand() {
+			skipWhitespace();
+			if (pos >= input.length()) {
+				return null;
+			}
+			char first = input.charAt(pos);
+			if (Character.isDigit(first) || ((first == '-' || first == '+')
+					&& pos + 1 < input.length() && Character.isDigit(input.charAt(pos + 1)))) {
+				Double literal = parseNumber();
+				return literal == null ? null : new Operand(literal, literal != 0.0);
+			}
+			String identifier = parseIdentifier();
+			if (identifier == null) {
+				return null;
+			}
+			if ("true".equals(identifier)) {
+				return new Operand(1.0, true);
+			}
+			if ("false".equals(identifier)) {
+				return new Operand(0.0, false);
+			}
+			return new Operand(numericValue(identifier), booleanValue(identifier));
 		}
 
 		private boolean booleanValue(String name) {
@@ -152,6 +213,13 @@ public final class ProgramEnablement {
 
 		private Double numericValue(String name) {
 			Optional<String> string = values.getStringValue(name);
+			if (string.isEmpty()
+					&& values.getOptionSet().getStringOptions().containsKey(name)) {
+				// The changed-value maps hold only deviations: an option at
+				// its declared default is absent from them by construction,
+				// so the declared default is the value to read.
+				string = Optional.of(values.getStringValueOrDefault(name));
+			}
 			if (string.isPresent()) {
 				try {
 					return Double.parseDouble(string.get().trim());
@@ -165,6 +233,9 @@ public final class ProgramEnablement {
 			}
 			if (bool == OptionalBoolean.FALSE) {
 				return 0.0;
+			}
+			if (values.getOptionSet().getBooleanOptions().containsKey(name)) {
+				return values.getBooleanValueOrDefault(name) ? 1.0 : 0.0;
 			}
 			return null;
 		}
