@@ -317,6 +317,13 @@ final class DirectGlProgramStore {
             for (int i = 0; i < rec.samplerUnits.length; i++) {
                 rec.uniformLocations.put(compiled.samplers().get(i).name(), compiled.uniforms().size() + i);
             }
+            rec.gllessHashLocations.clear();
+            for (Map.Entry<String, Integer> entry : rec.uniformLocations.entrySet()) {
+                // Two names can share a hash; the hash query side cannot tell them apart either,
+                // so the first name in the canonical table keeps the hash.
+                rec.gllessHashLocations.putIfAbsent(
+                        org.soutalab.celtium.glcompat.GllessLocationHash.hash(entry.getKey()), entry.getValue());
+            }
             for (org.soutalab.celtium.vulkan.shader.ModGlslTranslator.Attribute attribute
                     : compiled.attributes()) {
                 Integer override = rec.preLinkAttribLocations.get(attribute.name());
@@ -716,13 +723,39 @@ final class DirectGlProgramStore {
 
     // -- uniform setters: values land in the program's packed block at member offsets ----------------
 
+    /**
+     * {@return the canonical location a write speaks}: a location inside the program's canonical
+     * range (uniforms, then samplers - the link-time numbering {@link #getUniformLocation}
+     * answers) speaks for itself. Anything else is tried as the GL-less name hash: on that path
+     * {@code glGetUniformLocation} answers the hash for every program, while the writes a routed
+     * mod program issues carry that answer back here, so without this resolution they missed
+     * every member and were silently dropped (or, when the hash happened to fall inside the
+     * canonical range, landed on the wrong uniform - the two readings of a small value cannot
+     * be told apart, and the canonical reading wins because name-based callers depend on it).
+     * -1 when neither reading names a member.
+     */
+    private int resolveLocation(DirectGlRecords.Program rec, int location) {
+        if (location < 0) {
+            return -1;
+        }
+        int canonicalCount = rec.compiled.uniforms().size() + rec.compiled.samplers().size();
+        if (location < canonicalCount) {
+            return location;
+        }
+        Integer resolved = rec.gllessHashLocations.get(location);
+        return resolved == null ? -1 : resolved;
+    }
+
     private org.soutalab.celtium.vulkan.shader.ModGlslTranslator.UniformMember memberOf(int location) {
         DirectGlRecords.Program rec = this.programs.get(this.currentProgram);
-        if (rec == null || rec.compiled == null || location < 0
-                || location >= rec.compiled.uniforms().size()) {
+        if (rec == null || rec.compiled == null) {
             return null;
         }
-        return rec.compiled.uniforms().get(location);
+        int resolved = resolveLocation(rec, location);
+        if (resolved < 0 || resolved >= rec.compiled.uniforms().size()) {
+            return null;
+        }
+        return rec.compiled.uniforms().get(resolved);
     }
 
     private ByteBuffer blockOf(int location) {
@@ -774,7 +807,7 @@ final class DirectGlProgramStore {
     public void uniform1i(int location, int v0) {
         DirectGlRecords.Program program = this.programs.get(this.currentProgram);
         if (program != null && program.compiled != null) {
-            int sampler = location - program.compiled.uniforms().size();
+            int sampler = resolveLocation(program, location) - program.compiled.uniforms().size();
             if (sampler >= 0 && sampler < program.samplerUnits.length) {
                 program.samplerUnits[sampler] = v0;
                 return;
