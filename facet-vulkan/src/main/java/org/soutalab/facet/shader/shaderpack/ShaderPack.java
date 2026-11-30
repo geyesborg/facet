@@ -819,7 +819,7 @@ public class ShaderPack {
 			if (!foldersWithShaderFiles.contains(folderName)) return true;
 		}
 		// A dimension that is named nowhere and has no world<id> folder of its own
-		return resolveDimensionFolder(dimensionMap, foldersWithShaderFiles, legacyDefaultFolder, "\0", Integer.MIN_VALUE) == null;
+		return resolveDimensionFolder(dimensionMap, foldersWithShaderFiles, legacyDefaultFolder, "\0", UNKNOWN_DIMENSION_ID) == null;
 	}
 
 	/**
@@ -927,19 +927,34 @@ public class ShaderPack {
 		return activeFeatures.contains(feature);
 	}
 
-    private static int inferDimensionId(String dimensionName) {
-        if (dimensionName == null) {
-            return 0;
-        }
-        String lower = dimensionName.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("nether")) {
-            return -1;
-        }
-        if (lower.contains("end")) {
-            return 1;
-        }
-        return 0;
-    }
+	/**
+	 * Numeric dimension ID for a name whose numeric ID is not known. The legacy folder built
+	 * from it ("world" + ID) can never name a real folder, so an unknown dimension falls
+	 * through to the legacy default / base shaders instead of claiming a vanilla folder.
+	 * {@link #canFallBackToBase} probes with the same value.
+	 */
+	private static final int UNKNOWN_DIMENSION_ID = Integer.MIN_VALUE;
+
+	/**
+	 * The numeric ID a dimension name carries into the legacy {@code world<id>} folder fallback.
+	 *
+	 * <p>The ID is a pure function of the name's canonical key: only a name that canonicalizes
+	 * to a vanilla dimension (whole-name exact match, see {@link DimensionId#fromName}) gets
+	 * that dimension's numeric ID, so the numeric channel can never disagree with the
+	 * dimension.properties lookup, which keys on the same canonical form. Any other name is a
+	 * custom dimension whose numeric ID cannot be derived from its name, so it gets
+	 * {@link #UNKNOWN_DIMENSION_ID}. (Substring matching here previously let names merely
+	 * containing "end" or "nether" — e.g. "legend" — resolve to the End's or the Nether's
+	 * legacy folder.)
+	 */
+	private static int inferDimensionId(String dimensionName) {
+		if (dimensionName == null || dimensionName.isBlank()) {
+			return 0;
+		}
+		return DimensionId.fromName(dimensionName)
+			.map(DimensionId::getNumericId)
+			.orElse(UNKNOWN_DIMENSION_ID);
+	}
 
     private static <T> List<T> invokeAllTasks(List<Supplier<T>> tasks) {
         List<CompletableFuture<T>> futures = new ArrayList<>(tasks.size());
