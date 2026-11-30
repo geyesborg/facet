@@ -32,6 +32,16 @@ public interface DirectGlVulkanSink {
     void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ);
 
     /**
+     * Records one guest memory barrier - GL's {@code glMemoryBarrier} bitmask, in GL's bit
+     * numbering - into the frame's current command buffer, so the accesses the named bits
+     * cover are ordered and visible across the converter's dispatches and draws exactly as
+     * the guest's barrier orders them in GL. The default records nothing: a sink with no
+     * command stream of its own has nothing to order.
+     */
+    default void memoryBarrier(int barrierBits) {
+    }
+
+    /**
      * Pushes the converter's current extended fixed state (called when any field changes): the
      * fixed-function parameters finer than the {@code RenderStateKey} - blend factors, depth and
      * stencil functions, viewport and scissor rectangles. The sink folds them into its pipeline
