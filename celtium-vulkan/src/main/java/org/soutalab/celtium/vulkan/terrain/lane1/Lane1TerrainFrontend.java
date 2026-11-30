@@ -37,6 +37,7 @@ import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.core.frame.ActiveRenderTargets;
+import org.soutalab.celtium.vulkan.SelectionMatrixDump;
 import org.soutalab.celtium.core.frame.CameraPose;
 import org.soutalab.celtium.core.frame.FrustumPlanes;
 import org.soutalab.celtium.core.frame.VulkanCommandStream;
@@ -92,13 +93,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final long AXIS_SLAB_BYTES = 96L * 1024L * 1024L;
     private static final long GENERAL_SLAB_BYTES = 192L * 1024L * 1024L;
     // The auxiliary slab carries the pack mc_Entity columns (2 B per axis quad) and, since
-    // R-107, the unconditional per-corner light columns (8 B per quad over both quad kinds).
+    // R-107, the unconditional per-corner light columns (8 B per quad over both quad kinds),
+    // and the requirement-driven columns that share this slab: mc_Entity (2 B per axis quad)
+    // and mc_midTexCoord (8 B per logical quad over both kinds, Q8 / ledger D-137).
     // Worst-case sizing against the geometry slabs' quad ceilings: ~6M axis quads and ~2.4M
-    // general quads of light (48 MB + 19 MB) plus ~12 MB of mc_Entity columns stays under
-    // 96 MB with headroom.
-    private static final long AUX_SLAB_BYTES = 96L * 1024L * 1024L;
+    // general quads of light (48 MB + 19 MB), the same again of mid-texcoord (48 MB + 19 MB),
+    // plus ~12 MB of mc_Entity columns - ~146 MB at the simultaneous maximum, so the slab is
+    // sized with headroom above it. Anything past the ceiling is refused per section by the
+    // store's allocation accounting (the section stays unarmed, never garbage).
+    private static final long AUX_SLAB_BYTES = 160L * 1024L * 1024L;
     private static final int MAX_SECTIONS = 32768;
-    private static final long DESC_BYTES = (long) MAX_SECTIONS * 48L;
+    private static final long DESC_BYTES = (long) MAX_SECTIONS
+            * org.soutalab.celtium.core.geometry.SectionDesc.BYTE_SIZE;
+    /** Layer-range block: three 16-byte ranges per section, independent of the descriptor size. */
+    private static final long RANGES_BYTES = (long) MAX_SECTIONS * 48L;
     /**
      * The rasterizer front face for every Lane 1 pipeline. The axis stream winds
      * counter-clockwise seen from a quad's outward side in OpenGL terms (the vertex
@@ -300,7 +308,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.store = new TerrainSectionStore(axisSpace, generalSpace, auxSpace);
         this.world = new TerrainWorld(store);
         this.descBuffer = new VulkanHostBuffer(context, DESC_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        this.rangesBuffer = canCull() ? new VulkanHostBuffer(context, DESC_BYTES,
+        this.rangesBuffer = canCull() ? new VulkanHostBuffer(context, RANGES_BYTES,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) : null;
         this.textureCellBuffer = new VulkanHostBuffer(context, TEXTURE_CELL_BYTES,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -309,7 +317,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             frameDescs[slot] = new VulkanHostBuffer(context, DESC_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             if (rangesBuffer != null) {
-                frameRanges[slot] = new VulkanHostBuffer(context, DESC_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                frameRanges[slot] = new VulkanHostBuffer(context, RANGES_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             }
             this.indirectBuffers[slot] = new VulkanHostBuffer(context, INDIRECT_BYTES,
                     VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
@@ -614,7 +622,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .reinterpret(DESC_BYTES);
             descCount = store.writeDescriptors(descSegment, 0L);
             if (rangesBuffer != null) {
-                store.writeLayerRanges(mapped(rangesBuffer, DESC_BYTES));
+                store.writeLayerRanges(mapped(rangesBuffer, RANGES_BYTES));
             }
             descVersion++;
             descStore = store;
@@ -916,10 +924,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         // prepareFrame stages the latest residency. Each slot keeps its own snapshot until
         // the scheduler has waited for that slot, including when another frame changes the store.
-        long bytes = descCount * 48L;
-        mapped(frameDescs[slot], bytes).copyFrom(mapped(descBuffer, bytes));
+        long descBytes = descCount
+                * org.soutalab.celtium.core.geometry.SectionDesc.BYTE_SIZE;
+        mapped(frameDescs[slot], descBytes).copyFrom(mapped(descBuffer, descBytes));
         if (rangesBuffer != null) {
-            mapped(frameRanges[slot], bytes).copyFrom(mapped(rangesBuffer, bytes));
+            long rangeBytes = descCount * 48L;
+            mapped(frameRanges[slot], rangeBytes).copyFrom(mapped(rangesBuffer, rangeBytes));
         }
         uploadedDescVersions[slot] = descVersion;
     }
@@ -974,7 +984,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 writes.put(2, bufferWrite(stack, set, 2, counters, COUNTER_BYTES));
                 imageWrite(stack, writes.get(3), set, 3, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                         source.fullView, hiZSampler);
-                writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), DESC_BYTES));
+                writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), RANGES_BYTES));
                 VK10.vkUpdateDescriptorSets(context.device(), writes, null);
                 source.retain();
                 if (cullImages[slot] != null) {
@@ -1504,6 +1514,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         VK10.VK_SHADER_STAGE_VERTEX_BIT, 0, push);
             }
         }
+    }
+
+    /** Snapshot the values supplied to the native terrain vertex shader. */
+    public synchronized SelectionMatrixDump.Terrain selectionMatrixSnapshot(SelectionMatrixDump.Viewport viewport) {
+        return new SelectionMatrixDump.Terrain(viewProj, cameraSection.x(), cameraSection.y(), cameraSection.z(),
+                cameraSection.fracX(), cameraSection.fracY(), cameraSection.fracZ(), viewport);
     }
 
     private void writePushConstants(ByteBuffer push) {

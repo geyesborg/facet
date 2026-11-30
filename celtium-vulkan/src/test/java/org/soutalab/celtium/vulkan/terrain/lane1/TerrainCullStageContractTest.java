@@ -302,7 +302,8 @@ class TerrainCullStageContractTest {
     }
 
     private static SectionDesc section(int x, int y, int z) {
-        return new SectionDesc(x, y, z, 0, 0, 0, 0, 0, 0, SectionDesc.NO_AUXILIARY);
+        return new SectionDesc(x, y, z, 0, 0, 0, 0, 0, 0, SectionDesc.NO_AUXILIARY,
+                SectionDesc.NO_MID_TEXCOORD);
     }
 
     // Oracle: transform all corners, then reject only if every corner fails the same

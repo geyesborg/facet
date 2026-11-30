@@ -5,7 +5,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * The 48-byte descriptor of one resident terrain section (design V040-FINAL-PLAN section 2.1): where
+ * The 56-byte descriptor of one resident terrain section (design V040-FINAL-PLAN section 2.1): where
  * the section sits in the world, where its quads live in the terrain slab, and how many there are.
  * The main pass and the shadow pass read the same descriptors against the same resident slab - there
  * is no second, shadow-only copy of the geometry.
@@ -15,6 +15,13 @@ import java.lang.foreign.ValueLayout;
  * it is {@link #NO_AUXILIARY} while packs are off, which is also the state every descriptor is born
  * in - the auxiliary column is generated only when a pack's {@code TerrainVertexRequirements} ask
  * for it (design section 2.3, gap G-5).
+ * <p>
+ * {@code midTexCoordBase} is the offset of the section's {@code mc_midTexCoord} column (one
+ * {@code vec2} per logical quad, axis quads first then general quads, in layer order - the
+ * corner-light column's numbering), expressed in 8-byte entries. It is {@link #NO_MID_TEXCOORD}
+ * while no pack terrain program reads {@code mc_midTexCoord}; the column is a dedicated field
+ * because the Q8 ruling (ledger D-137) forbids riding an existing base: the mesher computes each
+ * value from the original quad's UVs, never from the packed quads' rectified coordinates.
  */
 public record SectionDesc(
         int sectionX,
@@ -26,12 +33,16 @@ public record SectionDesc(
         int axisQuadCount,
         int generalQuadCount,
         int lightDataBase,
-        int mcEntityBase) {
+        int mcEntityBase,
+        int midTexCoordBase) {
 
-    public static final long BYTE_SIZE = 48L;
+    public static final long BYTE_SIZE = 56L;
 
     /** {@link #mcEntityBase()} value while no auxiliary column exists for the section. */
     public static final int NO_AUXILIARY = -1;
+
+    /** {@link #midTexCoordBase()} value while no mid-texcoord column exists for the section. */
+    public static final int NO_MID_TEXCOORD = -1;
 
     public static final MemoryLayout LAYOUT = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("sectionX"),
@@ -43,7 +54,9 @@ public record SectionDesc(
             ValueLayout.JAVA_INT.withName("axisQuadCount"),
             ValueLayout.JAVA_INT.withName("generalQuadCount"),
             ValueLayout.JAVA_INT.withName("lightDataBase"),
-            ValueLayout.JAVA_INT.withName("mcEntityBase"));
+            ValueLayout.JAVA_INT.withName("mcEntityBase"),
+            ValueLayout.JAVA_INT.withName("midTexCoordBase"),
+            MemoryLayout.paddingLayout(4));
 
     static {
         if (LAYOUT.byteSize() != BYTE_SIZE) {
@@ -65,6 +78,10 @@ public record SectionDesc(
         return mcEntityBase != NO_AUXILIARY;
     }
 
+    public boolean hasMidTexCoordColumn() {
+        return midTexCoordBase != NO_MID_TEXCOORD;
+    }
+
     public int totalQuadCount() {
         return axisQuadCount + generalQuadCount;
     }
@@ -80,6 +97,7 @@ public record SectionDesc(
         segment.set(ValueLayout.JAVA_INT, offset + 36L, generalQuadCount);
         segment.set(ValueLayout.JAVA_INT, offset + 40L, lightDataBase);
         segment.set(ValueLayout.JAVA_INT, offset + 44L, mcEntityBase);
+        segment.set(ValueLayout.JAVA_INT, offset + 48L, midTexCoordBase);
     }
 
     public static SectionDesc readFrom(MemorySegment segment, long offset) {
@@ -93,6 +111,7 @@ public record SectionDesc(
                 segment.get(ValueLayout.JAVA_INT, offset + 32L),
                 segment.get(ValueLayout.JAVA_INT, offset + 36L),
                 segment.get(ValueLayout.JAVA_INT, offset + 40L),
-                segment.get(ValueLayout.JAVA_INT, offset + 44L));
+                segment.get(ValueLayout.JAVA_INT, offset + 44L),
+                segment.get(ValueLayout.JAVA_INT, offset + 48L));
     }
 }

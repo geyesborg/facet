@@ -3,13 +3,20 @@ package org.soutalab.celtium.forge.ui;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.util.text.TextComponentString;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.soutalab.celtium.core.frame.FrameContext;
 import org.soutalab.celtium.forge.ShaderFrameStateFeeder;
 import org.soutalab.celtium.vulkan.pack.PackActivationMachine;
 import org.soutalab.celtium.vulkan.pack.PackFrameEnvironment;
 import org.soutalab.celtium.vulkan.pack.ShaderPackRuntime;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The forge side's single seat for the shader pack runtime: owns the runtime instance (rooted
@@ -27,9 +34,22 @@ import java.nio.file.Path;
  */
 public final class ShaderPackAccess {
 
+    private static final Logger LOGGER = LogManager.getLogger("Celtium");
+
     private static ShaderPackRuntime runtime;
     private static CeltiumConfig config;
     private static String syncedSelection;
+    /**
+     * The on-disk fingerprint of the selection whose compile failed (T1-5g): while
+     * the fingerprint is unchanged the synced marker keeps its meaning and no retry
+     * happens; when the pack's files change on disk the marker is invalidated for
+     * exactly one recompile attempt. Null when no compile failure is cached.
+     */
+    private static String failedSelectionFingerprint;
+    /** The last time the failed selection's fingerprint was recomputed (throttle). */
+    private static long failedFingerprintLastCheckNanos;
+    /** Swallowed world-pass-end failures (T1-5a): counted and logged, never silent. */
+    private static final AtomicLong worldPassEndFailures = new AtomicLong();
 
     private ShaderPackAccess() {
     }
@@ -112,17 +132,115 @@ public final class ShaderPackAccess {
         CeltiumConfig cfg = config();
         String wanted = cfg.shaders.shaderPack == null ? "" : cfg.shaders.shaderPack;
         if (wanted.equals(syncedSelection)) {
-            return runtime().packActive() == !wanted.isEmpty();
+            // T1-5g: the synced marker used to cache a COMPILE_FAILED selection
+            // forever - the user could fix or replace the pack's files and nothing
+            // ever retried it short of re-selecting it by hand. The marker now
+            // falls for exactly one recompile attempt when the failed pack's files
+            // change on disk. This is not a per-frame retry: an unchanged pack is
+            // never recompiled, and a retry that fails again records the new
+            // fingerprint, so the Q-A doctrine (terminal states are released by an
+            // explicit act, not by polling) still holds - the environment changing
+            // is the act.
+            if (wanted.isEmpty()
+                    || runtime().activationMachine().state() != PackActivationMachine.State.COMPILE_FAILED
+                    || !failedPackChangedOnDisk(wanted)) {
+                return runtime().packActive() == !wanted.isEmpty();
+            }
+            syncedSelection = null;
         }
         syncedSelection = wanted;
         ShaderPackRuntime rt = runtime();
         if (wanted.isEmpty()) {
             rt.deactivate();
+            failedSelectionFingerprint = null;
             return true;
         }
         rt.pendingOptionValues().clear();
         rt.pendingOptionValues().putAll(cfg.shaders.shaderPackOptionOverrides);
-        return rt.activate(wanted);
+        boolean activated = rt.activate(wanted);
+        failedSelectionFingerprint = !activated
+                && rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
+                ? packFingerprint(wanted) : null;
+        return activated;
+    }
+
+    /**
+     * Whether the compile-failed pack's files changed since the failure was
+     * cached. Recomputed at most once a second - the sync runs on the frame path,
+     * and a directory listing per frame buys nothing.
+     */
+    private static boolean failedPackChangedOnDisk(String packName) {
+        if (failedSelectionFingerprint == null) {
+            return false;
+        }
+        long now = System.nanoTime();
+        if (now - failedFingerprintLastCheckNanos < 1_000_000_000L) {
+            return false;
+        }
+        failedFingerprintLastCheckNanos = now;
+        String current = packFingerprint(packName);
+        return current != null && !current.equals(failedSelectionFingerprint);
+    }
+
+    /**
+     * A cheap on-disk fingerprint of a pack: the pack entry itself (a folder or a
+     * zip file) plus the direct children of its {@code shaders/} directory, each
+     * as name:size:mtime. Null when the fingerprint cannot be read - an unreadable
+     * pack never triggers a retry.
+     */
+    private static String packFingerprint(String packName) {
+        try {
+            Path root = runtime().shaderpacksRoot();
+            if (root == null) {
+                return null;
+            }
+            Path pack = root.resolve(packName);
+            StringBuilder out = new StringBuilder();
+            appendFingerprint(out, pack);
+            Path shaders = pack.resolve("shaders");
+            if (Files.isDirectory(shaders)) {
+                List<Path> entries = new ArrayList<>();
+                try (java.util.stream.Stream<Path> stream = Files.list(shaders)) {
+                    stream.forEach(entries::add);
+                }
+                entries.sort(java.util.Comparator.comparing(p -> p.getFileName().toString()));
+                for (Path entry : entries) {
+                    appendFingerprint(out, entry);
+                }
+            }
+            return out.toString();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void appendFingerprint(StringBuilder out, Path path) throws IOException {
+        out.append(path.getFileName()).append(':')
+                .append(Files.size(path)).append(':')
+                .append(Files.getLastModifiedTime(path).toMillis()).append(';');
+    }
+
+    /**
+     * The T1-5a failure notification seat: the world-pass-end mixin must never
+     * break the frame, so it swallows what {@link #onWorldPassEnd()} throws - but
+     * no longer silently. The first swallowed failure is logged with its stack
+     * trace, every 600th with a running count, and the count stays readable here;
+     * a failure that also spends the pack's budget still reaches the user through
+     * the Q-A chat notification on the terminal FAILED transition.
+     */
+    public static void noteWorldPassEndFailure(Throwable failure) {
+        long count = worldPassEndFailures.incrementAndGet();
+        if (count == 1L) {
+            LOGGER.error("Shader pack world-pass end failed; the frame continues"
+                    + " without this frame's pack recording", failure);
+        } else if (count % 600L == 0L) {
+            LOGGER.warn("Shader pack world-pass end has failed {} times", count, failure);
+        }
+    }
+
+    /** How many world-pass-end failures the mixin seat has swallowed (T1-5a). */
+    public static long worldPassEndFailures() {
+        return worldPassEndFailures.get();
     }
 
     /** The partial ticks of the pass whose head ran last (the return takes none). */

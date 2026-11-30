@@ -23,7 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class G1VisibilityContractTest {
 
     private static SectionDesc desc(int x, int y, int z) {
-        return new SectionDesc(x, y, z, 0, 0L, 0L, 0, 0, 0, SectionDesc.NO_AUXILIARY);
+        return new SectionDesc(x, y, z, 0, 0L, 0L, 0, 0, 0, SectionDesc.NO_AUXILIARY,
+                SectionDesc.NO_MID_TEXCOORD);
     }
 
     /**

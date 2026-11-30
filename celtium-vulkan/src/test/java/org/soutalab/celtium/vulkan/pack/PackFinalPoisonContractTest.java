@@ -151,8 +151,8 @@ class PackFinalPoisonContractTest {
         String body = executor.substring(start, executor.indexOf("\n    }", start));
         assertTrue(body.contains("ActiveRenderTargets.LoadOp.CLEAR"),
                 "the colour views are re-declared CLEAR - the clear is the application");
-        assertTrue(body.contains("beginRendering(cmd, stack, targets, clearColors)"),
-                "the scope goes through the tracked begin helper");
+        assertTrue(body.contains("beginRendering(cmd, stack, targets, clearColors, FRAME_TARGET_COLOR_LAYOUT)"),
+                "the scope goes through the tracked begin helper, declaring the frame target's colour layout");
         assertTrue(body.contains("endRendering(cmd)"),
                 "the scope closes through the tracked end helper");
         assertTrue(body.contains("PackFinalPoison.noteApplied()"),

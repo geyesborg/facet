@@ -158,6 +158,20 @@ class SectionMesherTest {
             return 0;
         }
 
+        /** Sprite rectangles by texture index, for the mesher's mid-texcoord computation. */
+        final java.util.Map<Integer, float[]> spriteRects = new java.util.HashMap<>();
+
+        Stub withSpriteRect(int texture, float minU, float minV, float sizeU, float sizeV) {
+            spriteRects.put(texture, new float[]{minU, minV, sizeU, sizeV});
+            return this;
+        }
+
+        @Override
+        public void spriteRect(int textureIndex, float[] out) {
+            float[] rect = spriteRects.getOrDefault(textureIndex, new float[]{0.0f, 0.0f, 1.0f, 1.0f});
+            System.arraycopy(rect, 0, out, 0, 4);
+        }
+
         @Override
         public int faceTintIndex(int state, int dir) {
             return dir == TerrainDirs.UP ? rows[state].topTintIndex : -1;
@@ -498,6 +512,44 @@ class SectionMesherTest {
         }
         MeshBuffers without = mesh(snap, stub, MesherOptions.PACK_OFF);
         assertFalse(without.auxEnabled());
+    }
+
+    @Test
+    void midColumnFollowsRequirementsAndCarriesOriginalCentres() {
+        // Q8 (ledger D-137): the mesher computes each logical quad's UV centre from the
+        // original face data - for an axis face (a canonical full-sprite face) the centre
+        // of its sprite's atlas rectangle; for a general quad the average of its four
+        // corners' atlas UVs.
+        Stub stub = new Stub();
+        stub.withSpriteRect(10, 0.25f, 0.5f, 0.125f, 0.25f);
+        stub.withSpriteRect(60, 0.5f, 0.25f, 0.25f, 0.5f);
+        int[] uvs = {GeneralQuad.packUv(0.25f, 0.25f), GeneralQuad.packUv(0.25f, 0.5f),
+                GeneralQuad.packUv(0.5f, 0.5f), GeneralQuad.packUv(0.5f, 0.25f)};
+        stub.rows[MODEL].quadUvs = uvs;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 3, 4, 5, MODEL);
+        MesherOptions midOptions = new MesherOptions(
+                NativeLeafCulling.Mode.SOLID, true,
+                new TerrainVertexRequirements(false, false, false, true));
+        MeshBuffers out = mesh(snap, stub, midOptions);
+        assertTrue(out.midEnabled());
+        assertEquals(6, out.axisTotal());
+        assertEquals(1, out.generalTotal());
+        float[] column = out.midTexCoordColumn();
+        assertEquals((6 + 1) * 2, column.length, "axis quads first, then general quads");
+        for (int i = 0; i < 6; i++) {
+            assertEquals(0.3125f, column[i * 2], 1e-6f, "axis mid U = sprite rect centre");
+            assertEquals(0.625f, column[i * 2 + 1], 1e-6f, "axis mid V = sprite rect centre");
+        }
+        // Local corner average (0.375, 0.375) composed with the sprite rect.
+        assertEquals(0.59375f, column[12], 1e-6f, "general mid U = corner atlas average");
+        assertEquals(0.4375f, column[13], 1e-6f, "general mid V = corner atlas average");
+
+        MeshBuffers without = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertFalse(without.midEnabled());
+        assertEquals(0, without.midTexCoordColumn().length,
+                "requirement off: no column is produced");
     }
 
     @Test
