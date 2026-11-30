@@ -185,6 +185,12 @@ public final class GLSMBuffers {
     public static void glGetBufferSubData(int target, long offset, short[] data) {
         final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 1);
         GLSMBuffers.glGetBufferSubData(target, offset, copy);
+        // The readback's position contract is the executor's, not this layer's: rewind
+        // before the typed get, so the array form reads from the first written byte
+        // whatever the executor left the position at. Without it, an executor that
+        // advances the position (the store's old put form) left an empty view here
+        // and every array readback threw BufferUnderflowException (R1-2, first layer).
+        copy.rewind();
         copy.asShortBuffer().get(data);
         MemoryUtilities.memFree(copy);
     }
@@ -192,6 +198,7 @@ public final class GLSMBuffers {
     public static void glGetBufferSubData(int target, long offset, int[] data) {
         final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 2);
         GLSMBuffers.glGetBufferSubData(target, offset, copy);
+        copy.rewind();
         copy.asIntBuffer().get(data);
         MemoryUtilities.memFree(copy);
     }
@@ -199,6 +206,7 @@ public final class GLSMBuffers {
     public static void glGetBufferSubData(int target, long offset, long[] data) {
         final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 3);
         GLSMBuffers.glGetBufferSubData(target, offset, copy);
+        copy.rewind();
         copy.asLongBuffer().get(data);
         MemoryUtilities.memFree(copy);
     }
@@ -206,6 +214,7 @@ public final class GLSMBuffers {
     public static void glGetBufferSubData(int target, long offset, float[] data) {
         final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 2);
         GLSMBuffers.glGetBufferSubData(target, offset, copy);
+        copy.rewind();
         copy.asFloatBuffer().get(data);
         MemoryUtilities.memFree(copy);
     }
@@ -213,6 +222,7 @@ public final class GLSMBuffers {
     public static void glGetBufferSubData(int target, long offset, double[] data) {
         final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 3);
         GLSMBuffers.glGetBufferSubData(target, offset, copy);
+        copy.rewind();
         copy.asDoubleBuffer().get(data);
         MemoryUtilities.memFree(copy);
     }

@@ -9,7 +9,6 @@ import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
-import org.lwjgl.vulkan.VkMemoryAllocateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.lwjgl.vulkan.VkSamplerCreateInfo;
 import org.soutalab.facet.shader.model.TextureType;
@@ -18,6 +17,7 @@ import org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData;
 import org.soutalab.facet.shader.texture.mipmap.CustomMipmapGenerator;
 import org.soutalab.facet.shader.texture.mipmap.PixelImage;
 import org.soutalab.facet.vulkan.VulkanContext;
+import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -40,6 +40,10 @@ import static org.lwjgl.vulkan.VK13.*;
  * {@link CustomMipmapGenerator} contract when a generator applies, never from a GL call.
  * Also owns the samplers the descriptor manager binds and the 1x1 fallback texture used for
  * names the frame environment cannot resolve (atlas, lightmap, noise).
+ * <p>
+ * Every image created here is a sub-allocation of this class's own
+ * {@link TransientAttachmentSlab} (the {@link PackAttachments} housing): no
+ * texture carries a dedicated device-memory allocation of its own.
  */
 final class PackTextures implements AutoCloseable {
 
@@ -50,11 +54,12 @@ final class PackTextures implements AutoCloseable {
     private static final class OwnedImage {
         long image;
         long view;
-        long memory;
+        TransientAttachmentSlab.Allocation allocation;
     }
 
     private final VulkanContext context;
     private final PackSubmitter submitter;
+    private final TransientAttachmentSlab slab;
     private final List<OwnedImage> ownedImages = new ArrayList<>();
     private final Map<String, Long> samplers = new LinkedHashMap<>();
     private final Map<String, TextureImage> customTextures = new LinkedHashMap<>();
@@ -153,6 +158,9 @@ final class PackTextures implements AutoCloseable {
     PackTextures(VulkanContext context, PackSubmitter submitter) {
         this.context = context;
         this.submitter = submitter;
+        int memoryType = context.memoryTypeIndex(0xFFFFFFFF,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "shader pack textures");
+        this.slab = new TransientAttachmentSlab(context.device(), memoryType);
     }
 
     /** The 1x1 opaque-white texture bound for unresolved texture names. */
@@ -290,6 +298,19 @@ final class PackTextures implements AutoCloseable {
         return storagePlaceholder;
     }
 
+    /**
+     * Claims one image's range in this class's slab and binds the image to it.
+     * Acquisitions live until {@link #close()}: these are activation-scoped
+     * resident images, so a live range is never aliased by another image. The
+     * slab's first backing allocation (32 MiB) covers a pack's texture set;
+     * growth beyond it follows the slab's own between-creations discipline,
+     * the same shape the direct-GL sink's framebuffer attachments accept.
+     */
+    private void bindToSlab(VkDevice device, OwnedImage owned, VkMemoryRequirements requirements) {
+        owned.allocation = slab.acquire(requirements.size(), requirements.alignment());
+        vkBindImageMemory(device, owned.image, slab.memoryHandle(), owned.allocation.offset());
+    }
+
     private TextureImage createStoragePlaceholder() {
         VkDevice device = context.device();
         OwnedImage owned = new OwnedImage();
@@ -315,17 +336,7 @@ final class PackTextures implements AutoCloseable {
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);
-            int memoryType = context.memoryTypeIndex(requirements.memoryTypeBits(),
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "storage placeholder texture");
-            VkMemoryAllocateInfo allocInfo = VkMemoryAllocateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
-                    .allocationSize(requirements.size())
-                    .memoryTypeIndex(memoryType);
-            if (vkAllocateMemory(device, allocInfo, null, handle) != VK_SUCCESS) {
-                throw new IllegalStateException("vkAllocateMemory for storage placeholder failed");
-            }
-            owned.memory = handle.get(0);
-            vkBindImageMemory(device, owned.image, owned.memory, 0L);
+            bindToSlab(device, owned, requirements);
 
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
@@ -398,17 +409,7 @@ final class PackTextures implements AutoCloseable {
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);
-            int memoryType = context.memoryTypeIndex(requirements.memoryTypeBits(),
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "centerDepthSmooth texture");
-            VkMemoryAllocateInfo allocInfo = VkMemoryAllocateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
-                    .allocationSize(requirements.size())
-                    .memoryTypeIndex(memoryType);
-            if (vkAllocateMemory(device, allocInfo, null, handle) != VK_SUCCESS) {
-                throw new IllegalStateException("vkAllocateMemory for centerDepthSmooth failed");
-            }
-            owned.memory = handle.get(0);
-            vkBindImageMemory(device, owned.image, owned.memory, 0L);
+            bindToSlab(device, owned, requirements);
 
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
@@ -609,17 +610,7 @@ final class PackTextures implements AutoCloseable {
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);
-            int memoryType = context.memoryTypeIndex(requirements.memoryTypeBits(),
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "pack custom texture");
-            VkMemoryAllocateInfo allocInfo = VkMemoryAllocateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
-                    .allocationSize(requirements.size())
-                    .memoryTypeIndex(memoryType);
-            if (vkAllocateMemory(device, allocInfo, null, handle) != VK_SUCCESS) {
-                throw new IllegalStateException("vkAllocateMemory for pack texture failed");
-            }
-            owned.memory = handle.get(0);
-            vkBindImageMemory(device, owned.image, owned.memory, 0L);
+            bindToSlab(device, owned, requirements);
 
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
@@ -760,10 +751,12 @@ final class PackTextures implements AutoCloseable {
             if (owned.image != 0L) {
                 vkDestroyImage(device, owned.image, null);
             }
-            if (owned.memory != 0L) {
-                vkFreeMemory(device, owned.memory, null);
+            if (owned.allocation != null) {
+                slab.release(owned.allocation);
+                owned.allocation = null;
             }
         }
         ownedImages.clear();
+        slab.close();
     }
 }
