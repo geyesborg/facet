@@ -18,6 +18,7 @@ import org.joml.Vector3fc;
 import org.joml.Vector4fc;
 import org.soutalab.celtium.core.frame.FrameContext;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout;
+import org.soutalab.celtium.core.shader.PackStageSlice;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout.UniformField;
 import org.soutalab.celtium.core.shader.PackExecutionPlan.PackUniformLayout.UniformType;
 import org.soutalab.celtium.shader.model.UniformHolder;
@@ -37,7 +38,8 @@ public final class Std140UniformPacker {
 
     @FunctionalInterface
     private interface FieldWriter {
-        void write(MemorySegment segment, int offset, FrameContext ctx, ShaderFrameState state);
+        void write(MemorySegment segment, int offset, FrameContext ctx, ShaderFrameState state,
+                   PackStageSlice slice);
     }
 
     private record BoundField(UniformField field, FieldWriter writer) {
@@ -64,12 +66,24 @@ public final class Std140UniformPacker {
 
     /**
      * Evaluates all stareval custom uniforms and writes every built-in and custom uniform into
-     * {@code packUniformUbo} in a single sequential pass.
+     * {@code packUniformUbo} in a single sequential pass, as the gbuffer stage reads them.
      */
     public void writeFrame(MemorySegment packUniformUbo, FrameContext ctx, ShaderFrameState state) {
+        writeFrame(packUniformUbo, ctx, state, PackStageSlice.GBUFFER);
+    }
+
+    /**
+     * As {@link #writeFrame(MemorySegment, FrameContext, ShaderFrameState)}, writing the
+     * block as the given stage reads it: the fixed-function matrix aliases
+     * ({@code iris_ModelViewMatrix} and family) take the stage's own matrices, while every
+     * explicitly named field keeps the same value in every slice (see {@link PackStageSlice}).
+     */
+    public void writeFrame(MemorySegment packUniformUbo, FrameContext ctx, ShaderFrameState state,
+                           PackStageSlice slice) {
         Objects.requireNonNull(packUniformUbo, "packUniformUbo");
         Objects.requireNonNull(ctx, "ctx");
         Objects.requireNonNull(state, "state");
+        Objects.requireNonNull(slice, "slice");
         if (packUniformUbo.byteSize() < layout.blockSizeBytes()) {
             throw new IllegalArgumentException("packUniformUbo size " + packUniformUbo.byteSize()
                     + " is smaller than layout blockSizeBytes " + layout.blockSizeBytes());
@@ -78,7 +92,7 @@ public final class Std140UniformPacker {
             customUniforms.updateAll();
         }
         for (BoundField bf : boundFields) {
-            bf.writer.write(packUniformUbo, bf.field.offsetBytes(), ctx, state);
+            bf.writer.write(packUniformUbo, bf.field.offsetBytes(), ctx, state, slice);
         }
     }
 
@@ -364,27 +378,31 @@ public final class Std140UniformPacker {
         // translator's declaration supply can add the bare spellings). They are
         // members of pack programs' blocks, so the plan must carry writers for
         // them - until it did, they read unrelated fields' bytes at
-        // declaration-order offsets (G3-FIDELITY-SEAT-HUNT-2026-11-30). The values
-        // are the frame's gbuffer pair: terrain programs read the pair through
-        // the transformer's ftransform expansion (gl_ModelViewProjectionMatrix
-        // becomes iris_ProjectionMatrix * iris_ModelViewMatrix) and the
-        // vec4(worldpos, 0.0) idiom, where the gbuffer values are the Iris-true
-        // ones. Fullscreen passes do NOT take their vertex transform from these
-        // values: the composite patch's iris_ftransform is the identity, because
-        // the executor's quad is already in NDC - the Iris fullscreen supply form.
-        // The texture matrices are identity: pack execution tracks no host
-        // texture-matrix state, and identity is the state the vanilla passes a
-        // pack replaces run under.
-        b.addMat4("iris_ModelViewMatrix", (c, s) -> s.gbufferModelView());
-        b.addMat4("iris_ModelViewMatrixInverse", (c, s) -> s.gbufferModelViewInverse());
-        b.addMat4("iris_ProjectionMatrix", (c, s) -> s.gbufferProjection());
-        b.addMat4("iris_ProjectionMatrixInverse", (c, s) -> s.gbufferProjectionInverse());
-        b.addMat3("iris_NormalMatrix", (c, s) -> normalMatrixOf(s));
+        // declaration-order offsets (G3-FIDELITY-SEAT-HUNT-2026-11-30). The
+        // values are stage-relative (diagnosis T0-4b): the names lower from the
+        // host's current GL matrices, so a shadow program's pair is the shadow
+        // camera's, a gbuffer program's pair is the world camera's, and a
+        // fullscreen program's pair is the identity / ortho(0,1,0,1) the host
+        // draws its quad under (which is also why the composite patch's
+        // iris_ftransform is the identity: the executor's quad is already in
+        // NDC). Terrain programs read the pair through the transformer's
+        // ftransform expansion (gl_ModelViewProjectionMatrix becomes
+        // iris_ProjectionMatrix * iris_ModelViewMatrix) and the
+        // vec4(worldpos, 0.0) idiom. The texture matrices are identity in every
+        // slice: pack execution tracks no host texture-matrix state, and
+        // identity is the state the vanilla passes a pack replaces run under.
+        b.addMat4Sliced("iris_ModelViewMatrix", (c, s, slice) -> stageModelView(s, slice));
+        b.addMat4Sliced("iris_ModelViewMatrixInverse",
+                (c, s, slice) -> stageModelViewInverse(s, slice));
+        b.addMat4Sliced("iris_ProjectionMatrix", (c, s, slice) -> stageProjection(s, slice));
+        b.addMat4Sliced("iris_ProjectionMatrixInverse",
+                (c, s, slice) -> stageProjectionInverse(s, slice));
+        b.addMat3Sliced("iris_NormalMatrix", (c, s, slice) -> normalMatrixOf(s, slice));
         b.addMat4("iris_LightmapTextureMatrix", (c, s) -> IDENTITY_MATRIX);
         b.addMat4("iris_TextureMatrix", (c, s) -> IDENTITY_MATRIX);
         b.addMat4("textureMatrix", (c, s) -> IDENTITY_MATRIX);
-        b.addMat3("normalMatrix", (c, s) -> normalMatrixOf(s));
-        b.addVec3("cameraUp", (c, s) -> cameraUpOf(s));
+        b.addMat3Sliced("normalMatrix", (c, s, slice) -> normalMatrixOf(s, slice));
+        b.addVec3Sliced("cameraUp", (c, s, slice) -> cameraUpOf(s, slice));
 
         // Members the yardstick packs declare that the standard set above did
         // not carry until the full census (SOL2-PACK-UBO-2026-11-30): each has
@@ -421,14 +439,60 @@ public final class Std140UniformPacker {
 
     private static final Matrix4f IDENTITY_MATRIX = new Matrix4f();
 
-    /** The GL normal matrix of the frame's model view: the inverse-transpose of its upper 3x3. */
-    private static Matrix3f normalMatrixOf(ShaderFrameState s) {
-        return new Matrix3f(s.gbufferModelViewInverse()).transpose();
+    /**
+     * The fullscreen slice's projection: the host draws its quad with the
+     * {@code [0,1]} square under {@code ortho(0, 1, 0, 1)} (diagnosis T0-4b's
+     * fullscreen supply form), depth centred so the quad's z = 0 stays at NDC 0.
+     */
+    private static final Matrix4f FULLSCREEN_PROJECTION =
+            new Matrix4f().ortho(0.0f, 1.0f, 0.0f, 1.0f, -1.0f, 1.0f);
+    private static final Matrix4f FULLSCREEN_PROJECTION_INVERSE =
+            new Matrix4f(FULLSCREEN_PROJECTION).invert();
+
+    /** The model view of the stage a slice is written for. */
+    private static Matrix4fc stageModelView(ShaderFrameState s, PackStageSlice slice) {
+        return switch (slice) {
+            case GBUFFER -> s.gbufferModelView();
+            case SHADOW -> s.shadowModelView();
+            case FULLSCREEN -> IDENTITY_MATRIX;
+        };
     }
 
-    /** The camera's world-space up axis: the view-space up carried back through the inverse view. */
-    private static Vector3f cameraUpOf(ShaderFrameState s) {
-        return new Matrix3f(s.gbufferModelViewInverse()).getColumn(1, new Vector3f());
+    /** The inverse model view of the stage a slice is written for. */
+    private static Matrix4fc stageModelViewInverse(ShaderFrameState s, PackStageSlice slice) {
+        return switch (slice) {
+            case GBUFFER -> s.gbufferModelViewInverse();
+            case SHADOW -> s.shadowModelViewInverse();
+            case FULLSCREEN -> IDENTITY_MATRIX;
+        };
+    }
+
+    /** The projection of the stage a slice is written for. */
+    private static Matrix4fc stageProjection(ShaderFrameState s, PackStageSlice slice) {
+        return switch (slice) {
+            case GBUFFER -> s.gbufferProjection();
+            case SHADOW -> s.shadowProjection();
+            case FULLSCREEN -> FULLSCREEN_PROJECTION;
+        };
+    }
+
+    /** The inverse projection of the stage a slice is written for. */
+    private static Matrix4fc stageProjectionInverse(ShaderFrameState s, PackStageSlice slice) {
+        return switch (slice) {
+            case GBUFFER -> s.gbufferProjectionInverse();
+            case SHADOW -> s.shadowProjectionInverse();
+            case FULLSCREEN -> FULLSCREEN_PROJECTION_INVERSE;
+        };
+    }
+
+    /** The GL normal matrix of a stage's model view: the inverse-transpose of its upper 3x3. */
+    private static Matrix3f normalMatrixOf(ShaderFrameState s, PackStageSlice slice) {
+        return new Matrix3f(stageModelViewInverse(s, slice)).transpose();
+    }
+
+    /** A stage camera's world-space up axis: view-space up carried back through its inverse view. */
+    private static Vector3f cameraUpOf(ShaderFrameState s, PackStageSlice slice) {
+        return new Matrix3f(stageModelViewInverse(s, slice)).getColumn(1, new Vector3f());
     }
 
     public static int std140Alignment(UniformType type) {
@@ -468,6 +532,18 @@ public final class Std140UniformPacker {
     private interface FrameMat4Fn { Matrix4fc apply(FrameContext c, ShaderFrameState s); }
     @FunctionalInterface
     private interface FrameMat3Fn { Matrix3fc apply(FrameContext c, ShaderFrameState s); }
+    @FunctionalInterface
+    private interface FrameVec3SliceFn {
+        Vector3fc apply(FrameContext c, ShaderFrameState s, PackStageSlice slice);
+    }
+    @FunctionalInterface
+    private interface FrameMat4SliceFn {
+        Matrix4fc apply(FrameContext c, ShaderFrameState s, PackStageSlice slice);
+    }
+    @FunctionalInterface
+    private interface FrameMat3SliceFn {
+        Matrix3fc apply(FrameContext c, ShaderFrameState s, PackStageSlice slice);
+    }
 
     public static final class Builder {
         private final Map<String, BoundField> fields = new LinkedHashMap<>();
@@ -489,19 +565,19 @@ public final class Std140UniformPacker {
         }
 
         public Builder addFloat(String name, FrameFloatFn fn) {
-            register(name, UniformType.FLOAT, (seg, off, c, s) ->
+            register(name, UniformType.FLOAT, (seg, off, c, s, slice) ->
                     seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, fn.apply(c, s)));
             return this;
         }
 
         public Builder addInt(String name, FrameIntFn fn) {
-            register(name, UniformType.INT, (seg, off, c, s) ->
+            register(name, UniformType.INT, (seg, off, c, s, slice) ->
                     seg.set(ValueLayout.JAVA_INT_UNALIGNED, off, fn.apply(c, s)));
             return this;
         }
 
         public Builder addVec2(String name, FrameFloatFn xFn, FrameFloatFn yFn) {
-            register(name, UniformType.VEC2, (seg, off, c, s) -> {
+            register(name, UniformType.VEC2, (seg, off, c, s, slice) -> {
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, xFn.apply(c, s));
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, yFn.apply(c, s));
             });
@@ -509,7 +585,7 @@ public final class Std140UniformPacker {
         }
 
         public Builder addIVec2(String name, FrameIntFn xFn, FrameIntFn yFn) {
-            register(name, UniformType.IVEC2, (seg, off, c, s) -> {
+            register(name, UniformType.IVEC2, (seg, off, c, s, slice) -> {
                 seg.set(ValueLayout.JAVA_INT_UNALIGNED, off, xFn.apply(c, s));
                 seg.set(ValueLayout.JAVA_INT_UNALIGNED, off + 4, yFn.apply(c, s));
             });
@@ -517,7 +593,7 @@ public final class Std140UniformPacker {
         }
 
         public Builder addIVec3(String name, FrameIntFn xFn, FrameIntFn yFn, FrameIntFn zFn) {
-            register(name, UniformType.IVEC3, (seg, off, c, s) -> {
+            register(name, UniformType.IVEC3, (seg, off, c, s, slice) -> {
                 seg.set(ValueLayout.JAVA_INT_UNALIGNED, off, xFn.apply(c, s));
                 seg.set(ValueLayout.JAVA_INT_UNALIGNED, off + 4, yFn.apply(c, s));
                 seg.set(ValueLayout.JAVA_INT_UNALIGNED, off + 8, zFn.apply(c, s));
@@ -526,7 +602,7 @@ public final class Std140UniformPacker {
         }
 
         public Builder addVec3(String name, FrameVec3Fn fn) {
-            register(name, UniformType.VEC3, (seg, off, c, s) -> {
+            register(name, UniformType.VEC3, (seg, off, c, s, slice) -> {
                 Vector3fc v = fn.apply(c, s);
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, v.x());
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, v.y());
@@ -536,7 +612,7 @@ public final class Std140UniformPacker {
         }
 
         public Builder addVec4(String name, FrameVec4Fn fn) {
-            register(name, UniformType.VEC4, (seg, off, c, s) -> {
+            register(name, UniformType.VEC4, (seg, off, c, s, slice) -> {
                 Vector4fc v = fn.apply(c, s);
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, v.x());
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, v.y());
@@ -547,7 +623,7 @@ public final class Std140UniformPacker {
         }
 
         public Builder addMat4(String name, FrameMat4Fn fn) {
-            register(name, UniformType.MAT4, (seg, off, c, s) -> {
+            register(name, UniformType.MAT4, (seg, off, c, s, slice) -> {
                 float[] tmp = new float[16];
                 fn.apply(c, s).get(tmp);
                 for (int i = 0; i < 16; i++) {
@@ -557,8 +633,50 @@ public final class Std140UniformPacker {
             return this;
         }
 
+        /** A mat4 whose value depends on the stage slice being written (see {@link PackStageSlice}). */
+        public Builder addMat4Sliced(String name, FrameMat4SliceFn fn) {
+            register(name, UniformType.MAT4, (seg, off, c, s, slice) -> {
+                float[] tmp = new float[16];
+                fn.apply(c, s, slice).get(tmp);
+                for (int i = 0; i < 16; i++) {
+                    seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + i * 4, tmp[i]);
+                }
+            });
+            return this;
+        }
+
+        /** A mat3 whose value depends on the stage slice being written (see {@link PackStageSlice}). */
+        public Builder addMat3Sliced(String name, FrameMat3SliceFn fn) {
+            register(name, UniformType.MAT3, (seg, off, c, s, slice) -> {
+                Matrix3fc m = fn.apply(c, s, slice);
+                // std140 mat3: three vec3 columns, each in a 16-byte column stride.
+                float[][] columns = {
+                        {m.m00(), m.m01(), m.m02()},
+                        {m.m10(), m.m11(), m.m12()},
+                        {m.m20(), m.m21(), m.m22()}};
+                for (int col = 0; col < 3; col++) {
+                    for (int row = 0; row < 3; row++) {
+                        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                                off + col * 16L + row * 4L, columns[col][row]);
+                    }
+                }
+            });
+            return this;
+        }
+
+        /** A vec3 whose value depends on the stage slice being written (see {@link PackStageSlice}). */
+        public Builder addVec3Sliced(String name, FrameVec3SliceFn fn) {
+            register(name, UniformType.VEC3, (seg, off, c, s, slice) -> {
+                Vector3fc v = fn.apply(c, s, slice);
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, v.x());
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, v.y());
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8, v.z());
+            });
+            return this;
+        }
+
         public Builder addMat3(String name, FrameMat3Fn fn) {
-            register(name, UniformType.MAT3, (seg, off, c, s) -> {
+            register(name, UniformType.MAT3, (seg, off, c, s, slice) -> {
                 Matrix3fc m = fn.apply(c, s);
                 // std140 mat3: three vec3 columns, each in a 16-byte column stride.
                 float[][] columns = {
@@ -582,7 +700,7 @@ public final class Std140UniformPacker {
          * registered writer.
          */
         public Builder addZeroSized(String name, UniformType type, int alignmentBytes, int sizeBytes) {
-            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s) -> {
+            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s, slice) -> {
                 for (int i = 0; i < sizeBytes; i++) {
                     seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
                 }
@@ -604,7 +722,7 @@ public final class Std140UniformPacker {
         public Builder addConstantSized(String name, UniformType type, int alignmentBytes,
                                         int sizeBytes, int arrayLength, float[] values) {
             Objects.requireNonNull(values, "values");
-            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s) -> {
+            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s, slice) -> {
                 for (int i = 0; i < sizeBytes; i++) {
                     seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
                 }
@@ -643,7 +761,7 @@ public final class Std140UniformPacker {
         }
 
         public Builder addCustom(CachedUniform uniform) {
-            register(uniform.getName(), uniform.coreUniformType(), (seg, off, c, s) ->
+            register(uniform.getName(), uniform.coreUniformType(), (seg, off, c, s, slice) ->
                     uniform.writeStd140(seg, off));
             return this;
         }
