@@ -642,7 +642,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 : targets.colorAttachments().get(0).format();
         int depthFormat = targets.depthAttachment() == null
                 ? VK10.VK_FORMAT_UNDEFINED : targets.depthAttachment().format();
-        long layoutHash = program.vertexLayoutHash ^ (vertices == null ? 0L : vertices.strideBytes());
+        // The pipeline's vertex input follows the layout the span carries - the layout the
+        // producer actually arranged - so that layout, not the program's declared one, is
+        // what the cache key must separate on. Spans without a layout fall back to the
+        // program's registered (declared) hash.
+        long layoutHash = vertices != null && vertices.attribs() != null && vertices.attribs().length > 0
+                ? layoutHashOf(vertices.attribs()) ^ vertices.strideBytes()
+                : program.vertexLayoutHash ^ (vertices == null ? 0L : vertices.strideBytes());
         FboRec fbo = this.framebuffers.get((long) state.renderTargetId());
         DirectGlFrameBridge.MainImages main = DirectGlFrameBridge.mainImages();
         boolean stencil = fbo == null ? main != null && main.stencilAttached() : hasStencil(fbo.depth);
@@ -675,14 +681,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
             VkVertexInputBindingDescription.Buffer bindings = null;
             VkVertexInputAttributeDescription.Buffer attributes = null;
-            if (vertices != null && program.attribs.length > 0) {
+            // The vertex input describes the data's layout: the span's own attribute list
+            // when the producer supplied one (the assembler's real GL formats, packed in
+            // ascending location order, so cumulative real byte sizes are the offsets),
+            // and the program's registered declared list only for spans that carry none.
+            AttribDesc[] layout = vertices != null && vertices.attribs() != null
+                    && vertices.attribs().length > 0 ? vertices.attribs() : program.attribs;
+            if (vertices != null && layout.length > 0) {
                 bindings = VkVertexInputBindingDescription.calloc(1, stack);
                 bindings.get(0).binding(0).stride(vertices.strideBytes())
                         .inputRate(VK10.VK_VERTEX_INPUT_RATE_VERTEX);
-                attributes = VkVertexInputAttributeDescription.calloc(program.attribs.length, stack);
+                attributes = VkVertexInputAttributeDescription.calloc(layout.length, stack);
                 int offset = 0;
-                for (int i = 0; i < program.attribs.length; i++) {
-                    AttribDesc attrib = program.attribs[i];
+                for (int i = 0; i < layout.length; i++) {
+                    AttribDesc attrib = layout[i];
                     attributes.get(i).location(attrib.location()).binding(0)
                             .format(attrib.vkFormat()).offset(offset);
                     offset += attribByteSize(attrib.vkFormat());
@@ -699,8 +711,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .calloc(stack).sType$Default()
                     .polygonMode(polygonOf(key.polygonMode()))
                     .cullMode(cullOf(key.cullMode()))
-                    .frontFace(ext.frontFaceCcw() ? VK10.VK_FRONT_FACE_COUNTER_CLOCKWISE
-                            : VK10.VK_FRONT_FACE_CLOCKWISE)
+                    .frontFace(frontFaceOf(ext.frontFaceCcw()))
                     .lineWidth(1.0f)
                     .depthBiasEnable(ext.polygonOffsetFactor() != 0.0f || ext.polygonOffsetUnits() != 0.0f)
                     .depthBiasConstantFactor(ext.polygonOffsetUnits())
@@ -893,25 +904,64 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     /** The byte size of one attribute, from its Vulkan format's component shape. */
+    /**
+     * GL's front-face winding, translated into the framebuffer's winding: Facet keeps GL's
+     * row-major Y-up matrices while presenting into a Vulkan framebuffer whose Y axis runs
+     * the other way, so a GL counter-clockwise front reads as CLOCKWISE here - the same
+     * convention every other pipeline in the renderer follows (VulkanCullState,
+     * VulkanTerrainPipeline, Lane1TerrainFrontend, PackPipelineFactory). Lane 3 alone had
+     * the pair swapped, which culled every front-facing converted draw under CULL_BACK
+     * (glprobe seat 2).
+     */
+    static int frontFaceOf(boolean frontFaceCcw) {
+        return frontFaceCcw ? VK10.VK_FRONT_FACE_CLOCKWISE : VK10.VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    }
+
+    /** The mix the pipeline cache separates vertex layouts by, over (location, format) pairs. */
+    private static long layoutHashOf(AttribDesc[] attribs) {
+        long hash = 0x9E3779B97F4A7C15L;
+        for (AttribDesc attrib : attribs) {
+            hash = (hash ^ attrib.location()) * 0xBF58476D1CE4E5B9L;
+            hash = (hash ^ attrib.vkFormat()) * 0x94D049BB133111EBL;
+        }
+        return hash;
+    }
+
     private static int attribByteSize(int vkFormat) {
         return switch (vkFormat) {
-            case VK10.VK_FORMAT_R32_SFLOAT -> 4;
-            case VK10.VK_FORMAT_R32G32_SFLOAT -> 8;
-            case VK10.VK_FORMAT_R32G32B32_SFLOAT -> 12;
-            case VK10.VK_FORMAT_R32G32B32A32_SFLOAT -> 16;
+            case VK10.VK_FORMAT_R8_UNORM, VK10.VK_FORMAT_R8_SNORM,
+                 VK10.VK_FORMAT_R8_UINT, VK10.VK_FORMAT_R8_SINT -> 1;
+            case VK10.VK_FORMAT_R8G8_UNORM, VK10.VK_FORMAT_R8G8_SNORM,
+                 VK10.VK_FORMAT_R8G8_UINT, VK10.VK_FORMAT_R8G8_SINT,
+                 VK10.VK_FORMAT_R16_UNORM, VK10.VK_FORMAT_R16_SNORM,
+                 VK10.VK_FORMAT_R16_UINT, VK10.VK_FORMAT_R16_SINT,
+                 VK10.VK_FORMAT_R16_SFLOAT -> 2;
+            case VK10.VK_FORMAT_R8G8B8_UNORM, VK10.VK_FORMAT_R8G8B8_SNORM,
+                 VK10.VK_FORMAT_R8G8B8_UINT, VK10.VK_FORMAT_R8G8B8_SINT -> 3;
             case VK10.VK_FORMAT_R8G8B8A8_UNORM,
                  VK10.VK_FORMAT_R8G8B8A8_SNORM,
                  VK10.VK_FORMAT_R8G8B8A8_UINT,
-                 VK10.VK_FORMAT_R8G8B8A8_SINT -> 4;
-            case VK10.VK_FORMAT_R16G16_SFLOAT -> 4;
-            case VK10.VK_FORMAT_R16G16B16A16_SFLOAT -> 8;
-            case VK10.VK_FORMAT_R32_UINT, VK10.VK_FORMAT_R32_SINT -> 4;
-            case VK10.VK_FORMAT_R32G32_UINT,
-                 VK10.VK_FORMAT_R32G32_SINT -> 8;
-            case VK10.VK_FORMAT_R32G32B32_UINT,
-                 VK10.VK_FORMAT_R32G32B32_SINT -> 12;
-            case VK10.VK_FORMAT_R32G32B32A32_UINT,
-                 VK10.VK_FORMAT_R32G32B32A32_SINT -> 16;
+                 VK10.VK_FORMAT_R8G8B8A8_SINT,
+                 VK10.VK_FORMAT_R16G16_UNORM, VK10.VK_FORMAT_R16G16_SNORM,
+                 VK10.VK_FORMAT_R16G16_UINT, VK10.VK_FORMAT_R16G16_SINT,
+                 VK10.VK_FORMAT_R16G16_SFLOAT,
+                 VK10.VK_FORMAT_R32_SFLOAT, VK10.VK_FORMAT_R32_UINT, VK10.VK_FORMAT_R32_SINT -> 4;
+            case VK10.VK_FORMAT_R16G16B16_UNORM, VK10.VK_FORMAT_R16G16B16_SNORM,
+                 VK10.VK_FORMAT_R16G16B16_UINT, VK10.VK_FORMAT_R16G16B16_SINT,
+                 VK10.VK_FORMAT_R16G16B16_SFLOAT -> 6;
+            case VK10.VK_FORMAT_R16G16B16A16_UNORM, VK10.VK_FORMAT_R16G16B16A16_SNORM,
+                 VK10.VK_FORMAT_R16G16B16A16_UINT, VK10.VK_FORMAT_R16G16B16A16_SINT,
+                 VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+                 VK10.VK_FORMAT_R32G32_SFLOAT,
+                 VK10.VK_FORMAT_R32G32_UINT, VK10.VK_FORMAT_R32G32_SINT,
+                 VK10.VK_FORMAT_R64_SFLOAT -> 8;
+            case VK10.VK_FORMAT_R32G32B32_SFLOAT,
+                 VK10.VK_FORMAT_R32G32B32_UINT, VK10.VK_FORMAT_R32G32B32_SINT -> 12;
+            case VK10.VK_FORMAT_R32G32B32A32_SFLOAT,
+                 VK10.VK_FORMAT_R32G32B32A32_UINT, VK10.VK_FORMAT_R32G32B32A32_SINT,
+                 VK10.VK_FORMAT_R64G64_SFLOAT -> 16;
+            case VK10.VK_FORMAT_R64G64B64_SFLOAT -> 24;
+            case VK10.VK_FORMAT_R64G64B64A64_SFLOAT -> 32;
             default -> 16;
         };
     }
@@ -1711,12 +1761,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             ProgramRec rec = VulkanDirectGlSink.this.programs.get(programHandle);
             if (rec != null) {
                 rec.attribs = attribs == null ? new AttribDesc[0] : attribs.clone();
-                long hash = 0x9E3779B97F4A7C15L;
-                for (AttribDesc attrib : rec.attribs) {
-                    hash = (hash ^ attrib.location()) * 0xBF58476D1CE4E5B9L;
-                    hash = (hash ^ attrib.vkFormat()) * 0x94D049BB133111EBL;
-                }
-                rec.vertexLayoutHash = hash;
+                rec.vertexLayoutHash = layoutHashOf(rec.attribs);
             }
         }
 
