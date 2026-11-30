@@ -666,21 +666,24 @@ public class ShaderProperties {
 				samplerName = null;
 			}
 
-			final Optional<PixelFormat> pixelFormatOpt = PixelFormat.fromString(parts[1].toUpperCase());
+			// Locale.ROOT on all three parses (MO-4): the format names are ASCII,
+			// and a locale-sensitive uppercase breaks them (tr-TR turns the 'i'
+			// of "unsigned_int" into 'İ' and the parse fails).
+			final Optional<PixelFormat> pixelFormatOpt = PixelFormat.fromString(parts[1].toUpperCase(Locale.ROOT));
 			if (!pixelFormatOpt.isPresent()) {
 				ShaderLogger.LOGGER.error("Invalid pixel format for custom image {}: {}", imageName, parts[1]);
 				return;
 			}
 			final PixelFormat pixelFormat = pixelFormatOpt.get();
 
-			final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(parts[2].toUpperCase());
+			final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(parts[2].toUpperCase(Locale.ROOT));
 			if (!internalFormatOpt.isPresent()) {
 				ShaderLogger.LOGGER.error("Invalid internal format for custom image {}: {}", imageName, parts[2]);
 				return;
 			}
 			final InternalTextureFormat internalFormat = internalFormatOpt.get();
 
-			final Optional<PixelType> pixelTypeOpt = PixelType.fromString(parts[3].toUpperCase());
+			final Optional<PixelType> pixelTypeOpt = PixelType.fromString(parts[3].toUpperCase(Locale.ROOT));
 			if (!pixelTypeOpt.isPresent()) {
 				ShaderLogger.LOGGER.error("Invalid pixel type for custom image {}: {}", imageName, parts[3]);
 				return;
