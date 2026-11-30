@@ -38,7 +38,8 @@ class PackShadowGenerationContractTest {
         return new PackPipelineFactory.GraphicsRequest(
                 cacheKey, new int[0], new int[0], null, 0L,
                 colorFormats, depthFormat, blendSpec,
-                depthFormat != 0, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                depthFormat != 0, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
     }
 
     @Test

@@ -13,6 +13,7 @@ import org.lwjgl.vulkan.VK13;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.AttachmentFormatKey;
 import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
@@ -338,7 +339,7 @@ public final class FacetPackCompiler {
                     withFetchNames(compiledGeneral.namedBindings(), true));
 
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), kind).scattered(remap, union.size());
+                    effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaThreshold(src.getDirectives(), kind);
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
             boolean faceCull = !isShadowKind;
@@ -363,7 +364,8 @@ public final class FacetPackCompiler {
                     faceCull,
                     withFetchBindings(src.getName(), compiled.bindings(), false),
                     false,
-                    generalProgram));
+                    generalProgram,
+                    DepthCompareOp.DEFAULT));
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
@@ -386,9 +388,19 @@ public final class FacetPackCompiler {
                     caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
+            // The program id's built-in defaults are the last word before the
+            // kind default: a pack that declares no blend (and no alpha test)
+            // for a program inherits the vanilla state the id carries - the
+            // armor glint's separate-function blend, the spider eyes' additive
+            // blend and alpha floor. In the GL engines that state flows
+            // through from the game's own renderer; here nothing flows, so the
+            // declared defaults are the only seat it can land in. A pack
+            // declaration always wins over the built-in.
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), null).scattered(remap, union.size());
+                    effectiveDrawBuffers(src.getDirectives()), null,
+                    id.getBlendModeOverride()).scattered(remap, union.size());
             float alphaThreshold = src.getDirectives().getAlphaTestOverride()
+                    .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride()))
                     .map(AlphaTestOverride::getReference)
                     .orElse(0.0f);
             // The raster state the terrain programs already carry (diagnosis
@@ -401,9 +413,10 @@ public final class FacetPackCompiler {
             // no depth and culled nothing.
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, id);
             boolean faceCull = !patch.shadow();
+            DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
             nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
                     id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
-                    compiled.bindings(), depthWrite, faceCull));
+                    compiled.bindings(), depthWrite, faceCull, depthCompareOp));
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
@@ -1722,12 +1735,16 @@ public final class FacetPackCompiler {
      * stage union before it reaches a pipeline.
      */
     private static BlendStateSpec buildBlendSpec(
-            ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind) {
+            ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind,
+            @Nullable BlendModeOverride builtInDefault) {
         int count = Math.max(1, drawBuffers.length);
         AttachmentBlendSpec defaultSpec = (kind == TerrainPassKind.MAIN_TRANSLUCENT || kind == TerrainPassKind.SHADOW_TRANSLUCENT)
                 ? AttachmentBlendSpec.alphaBlend()
                 : AttachmentBlendSpec.opaque();
 
+        if (builtInDefault != null) {
+            defaultSpec = builtInDefault.toAttachmentBlendSpec();
+        }
         BlendModeOverride globalOverride = directives.getBlendModeOverride().orElse(null);
         if (globalOverride != null) {
             defaultSpec = globalOverride.toAttachmentBlendSpec();
@@ -1780,14 +1797,37 @@ public final class FacetPackCompiler {
      * variants, clouds and weather (the engine's own stage taxonomy, the one
      * {@code Lane2CaptureLedger} windows by). Shadow-stage programs are never
      * translucent here: the shadow water program writes the shadow map's depth
-     * like every other caster. The sky programs are the one unconditional
-     * exception, ahead of the translucent derivation: see {@link #isSkyStage}.
+     * like every other caster. Two unconditional exceptions stand ahead of the
+     * translucent derivation: the sky programs (see {@link #isSkyStage}) and
+     * the armor glint, each grounded in its vanilla renderer's masked depth
+     * writes.
      */
     private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, ProgramId id) {
         if (isSkyStage(id)) {
             return false;
         }
+        if (id == ProgramId.ArmorGlint) {
+            // The glint is drawn over the armor at the armor's own depth with
+            // the depth test at EQUAL and writes masked off (vanilla
+            // LayerArmorBase.renderGlint: depthFunc(514), depthMask(false)):
+            // it decorates the surface the armor pass already stamped, and a
+            // depth-writing glint would stamp its shimmer into the depth the
+            // deferred passes read. Unconditional, like the sky rule - it is
+            // not a translucent-stage question.
+            return false;
+        }
         return isTranslucentStage(id) ? writeStainedGlassDepth : true;
+    }
+
+    /**
+     * The depth comparison a non-terrain program's pipeline is built with: the
+     * program id's built-in default where one is declared (the armor glint's
+     * EQUAL), {@link DepthCompareOp#DEFAULT} everywhere else - the value every
+     * pipeline carried while the factory hardcoded it.
+     */
+    private static DepthCompareOp resolveDepthCompareOp(ProgramId id) {
+        DepthCompareOp declared = id.getDefaultDepthCompareOp();
+        return declared != null ? declared : DepthCompareOp.DEFAULT;
     }
 
     /**
