@@ -4105,6 +4105,8 @@ public final class VulkanContext {
     private boolean shaderClipDistanceSupported;
     /** Whether shaderCullDistance was reported by the device and therefore enabled at creation. */
     private boolean shaderCullDistanceSupported;
+    /** Whether independentBlend was reported by the device and therefore enabled at creation. */
+    private boolean independentBlendSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
     private boolean storageImageReadWithoutFormatSupported;
@@ -4173,6 +4175,11 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code shaderCullDistance} enabled}. */
     public boolean shaderCullDistanceEnabled() {
         return this.shaderCullDistanceSupported;
+    }
+
+    /** {@return whether the device was created with {@code independentBlend} enabled}. */
+    public boolean independentBlendEnabled() {
+        return this.independentBlendSupported;
     }
 
     /** {@return whether the device was created with {@code timelineSemaphore} enabled (Stage 2)}. */
@@ -4724,6 +4731,16 @@ public final class VulkanContext {
             // limits read below before anything reaches the driver.
             this.shaderClipDistanceSupported = supportedFeatures.shaderClipDistance();
             this.shaderCullDistanceSupported = supportedFeatures.shaderCullDistance();
+            // Pack programs declare blend state per colour attachment (the pack
+            // format's blend.<program>.colortexN directives: Complementary blends
+            // gbuffers_water as a program and turns blending off for its colortex4
+            // and colortex8 buffers), and a pipeline whose attachments differ is
+            // illegal on a device created without independentBlend
+            // (VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605,
+            // measured in PACK-CONFIRM7). The pack pipeline factory serves the
+            // declared states as-is where this is enabled and flattens to
+            // attachment 0 where it is not.
+            this.independentBlendSupported = supportedFeatures.independentBlend();
             this.drawIndirectFirstInstanceSupported = supportedFeatures.drawIndirectFirstInstance();
             this.storageImageReadWithoutFormatSupported = supportedFeatures.shaderStorageImageReadWithoutFormat();
             this.storageImageWriteWithoutFormatSupported = supportedFeatures.shaderStorageImageWriteWithoutFormat();
@@ -4732,6 +4749,7 @@ public final class VulkanContext {
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
             enabledFeatures.shaderCullDistance(this.shaderCullDistanceSupported);
+            enabledFeatures.independentBlend(this.independentBlendSupported);
             enabledFeatures.drawIndirectFirstInstance(this.drawIndirectFirstInstanceSupported);
             enabledFeatures.shaderStorageImageReadWithoutFormat(this.storageImageReadWithoutFormatSupported);
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
