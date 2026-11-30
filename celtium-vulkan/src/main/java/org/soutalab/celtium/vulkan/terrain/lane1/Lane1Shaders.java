@@ -9,7 +9,7 @@ package org.soutalab.celtium.vulkan.terrain.lane1;
  * <p>
  * These are the lane's built-in (pack-OFF) programs and the cull machinery the pack form reuses;
  * a pack's own programs replace the draw pair through the S5 translation, never the cull pair.
- * Buffer layouts are the core contracts verbatim: {@code SectionDesc} at 56 B std430,
+ * Buffer layouts are the core contracts verbatim: {@code SectionDesc} at 64 B std430,
  * {@code PackedAxisQuad} as one {@code uvec4}, the light UBO at 2 KiB and the cluster masks at
  * 16 KiB as {@link LightGridBuilder} lays them out.
  */
