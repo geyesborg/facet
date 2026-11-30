@@ -60,6 +60,8 @@ public final class PackActivationMachine {
 
     private State state = State.OFF;
     private String selectedName;
+    /** The reason token of the most recent transition (null before the first). */
+    private String lastTransitionReason;
 
     // Per-activation budget.
     private int consecutiveFailures;
@@ -88,6 +90,16 @@ public final class PackActivationMachine {
     /** The selected pack's name, retained through BACKOFF / FAILED / COMPILE_FAILED. */
     public String selectedName() {
         return selectedName;
+    }
+
+    /**
+     * The reason token of the most recent transition (the same token the transition
+     * listener received), or null before the first transition. This is what the
+     * shader pack screen shows next to a FAILED / COMPILE_FAILED state (ruling
+     * Q-A section 7: the state and its reason are user-visible, not log-only).
+     */
+    public String lastTransitionReason() {
+        return lastTransitionReason;
     }
 
     public long activations() {
@@ -165,6 +177,7 @@ public final class PackActivationMachine {
         state = State.OFF;
         if (from != State.OFF) {
             // The log line reports the activation that just ended, not the reset budget.
+            lastTransitionReason = "selection_cleared";
             listener.onTransition(was, from, State.OFF, "selection_cleared", endedFailures, frame);
         }
     }
@@ -256,6 +269,7 @@ public final class PackActivationMachine {
         if (from == to) {
             return;
         }
+        lastTransitionReason = reason;
         listener.onTransition(packName, from, to, reason, cumulativeFailures, frame);
     }
 }
