@@ -14,10 +14,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link AnimatedTextureActivityTest} and {@link MeshBuffersTextureUseTest}): the
  * residency ledger must be fed at the seats where residency itself is decided - an
  * accepted upload registers, a residency removal unregisters, a world change and an
- * atlas renumbering clear - and the per-tick upkeep must run inside the driver's tick
- * block, behind the same option that gates the animation pass. A ledger fed from any
- * other seat drifts from the store it describes, which is how the original freeze
- * happened (the set was a side effect of building, not of residency).
+ * atlas renumbering clear - and the per-tick upkeep must run on the animation pass's
+ * own consumption side, behind the same option that gates the pass. A ledger fed from
+ * any other seat drifts from the store it describes, which is how the original freeze
+ * happened (the set was a side effect of building, not of residency). The upkeep's
+ * seat moved from the driver's render-frame-rate-limited tick block to the mixin's
+ * pass by NEON-PORTAL-B2-RULING-2026-11-30 section 4.1: the tick block ran once per
+ * render frame while the pass consumes once per client tick, so catch-up ticks
+ * dropped whole sprites (seat 3A).
  */
 class PortalAnimationWiringTest {
 
@@ -25,6 +29,8 @@ class PortalAnimationWiringTest {
             "forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java";
     private static final String BUFFERS =
             "forge122/src/main/java/org/soutalab/facet/forge/terrain/MeshBuffers.java";
+    private static final String MIXIN =
+            "forge122/src/main/java/org/soutalab/facet/forge/mixin/features/textures/TextureAtlasMixin.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative));
@@ -83,13 +89,15 @@ class PortalAnimationWiringTest {
     }
 
     @Test
-    void tickBlockRemarksAndTheMarkingHonoursTheGateOption() throws IOException {
+    void upkeepRunsOnTheConsumptionSideNotTheFrameLimitedTickBlock() throws IOException {
         String driver = read(DRIVER);
         int sweep = driver.indexOf("sweepLightFingerprints();");
         int mark = driver.indexOf("markAnimatedTexturesActive();", sweep);
-        assertTrue(sweep >= 0 && mark > sweep,
-                "the upkeep runs in the per-tick block, alongside the other tick upkeep");
-        String helper = region(driver, "private void markAnimatedTexturesActive()",
+        assertTrue(sweep >= 0 && mark < 0,
+                "the frame-limited tick block no longer re-marks: at m>=2 catch-up ticks in "
+                        + "one frame the consume-once flags were spent by the first pass and "
+                        + "the rest dropped (ruling section 3A)");
+        String helper = region(driver, "public void markAnimatedTexturesActive()",
                 "private static Throwable buildError");
         assertTrue(helper.contains("FacetMod.options().performance.animateOnlyVisibleTextures"),
                 "with the option off nothing is marked - the vanilla pass needs no feed");
@@ -97,12 +105,28 @@ class PortalAnimationWiringTest {
                 "the upkeep feeds the same activity flag the gate's pass consumes");
         assertTrue(helper.contains("spriteIndex.spriteAt(index)"),
                 "ledger indices resolve through the atlas index that numbered them");
+        String mixin = read(MIXIN);
+        String pass = region(mixin, "private void facet$animateOnlyVisible(",
+                "private void facet$countAnimationTicks(");
+        int feed = pass.indexOf("facet$feedResidentTerrainSprites();");
+        int loop = pass.indexOf("for (TextureAtlasSprite sprite : this.listAnimatedSprites)");
+        assertTrue(feed >= 0 && loop > feed,
+                "the pass feeds the resident set immediately before the loop that consumes it, "
+                        + "so every catch-up pass re-marks what it is about to spend");
+        String feedBody = region(mixin, "private void facet$feedResidentTerrainSprites()",
+                "private void facet$animateOnlyVisible(");
+        assertTrue(feedBody.contains("getTextureMapBlocks()"),
+                "only the block atlas is fed - item and entity atlases keep vanilla behaviour");
+        assertTrue(feedBody.contains("RenderGlobalDriverHolder"),
+                "the feed needs the terrain driver; without one there is no resident set");
+        assertTrue(feedBody.contains("driver.markAnimatedTexturesActive();"),
+                "the feed is the driver's upkeep entry, owned by the consumption side");
     }
 
     @Test
     void registrationFiltersToAnimatedSprites() throws IOException {
         String note = region(read(DRIVER), "private void noteSectionAnimatedTextures(",
-                "private void markAnimatedTexturesActive()");
+                "public void markAnimatedTexturesActive()");
         assertTrue(note.contains("buffers.distinctTextureCount()"),
                 "the section's set comes from the build's own distinct record");
         assertTrue(note.contains("sprite.hasAnimationMetadata()"),

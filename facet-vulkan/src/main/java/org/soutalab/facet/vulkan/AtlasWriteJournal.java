@@ -179,6 +179,35 @@ final class AtlasWriteJournal {
     }
 
     /**
+     * Opt-in for the poison's periodic re-fire: {@code -Dfacet.debug.atlasPoisonRepeat=true}
+     * restores the pre-ruling behaviour of firing on every atlas refresh. The default is
+     * the ruling's form (NEON-PORTAL-B2-RULING-2026-11-30 section 4.3): one fire per image
+     * instance, at its establishment.
+     */
+    static final String POISON_REPEAT_PROPERTY = "facet.debug.atlasPoisonRepeat";
+
+    /** Instance serials that already received their establishment poison fire. */
+    private static final java.util.Set<Long> poisonFiredSerials = new java.util.HashSet<>();
+
+    /**
+     * Whether {@code instanceSerial} may still receive its establishment poison fire:
+     * once per instance by default - the atlas refresh re-enters its establishment block
+     * every 401 frames for the same live instance, and re-firing there overwrote the
+     * portal cell with pure green for the few frames until the next animation tick,
+     * a transient window a single-frame capture could land in and read as a split image
+     * (seat 3B of the ruling; the repeat-5 world capture is that window's exhibit). The
+     * repeat opt-in lifts the gate for legs that deliberately want the periodic form.
+     */
+    static synchronized boolean poisonFireAvailable(long instanceSerial) {
+        return Boolean.getBoolean(POISON_REPEAT_PROPERTY) || !poisonFiredSerials.contains(instanceSerial);
+    }
+
+    /** Records that {@code instanceSerial} received its establishment poison fire. */
+    static synchronized void notePoisonFired(long instanceSerial) {
+        poisonFiredSerials.add(instanceSerial);
+    }
+
+    /**
      * The poison door: when the poison property is armed and the journal watches this
      * image, writes each poison cell's unique colour into the established mirror through
      * the ordinary patch seat ({@link VulkanGlTexture#uploadPatchedLevels}), so the
@@ -186,8 +215,12 @@ final class AtlasWriteJournal {
      * cells' own rectangles - the control is part of the record, not a side channel.
      * Called from the atlas refresh immediately after {@link #markEstablished()}. A
      * failure is reported on its own line and never disturbs the establishment.
+     * <p>
+     * Fires once per image instance (see {@link #poisonFireAvailable(long)}); the fire
+     * line and the ring's POISON line both carry the instance serial and the frame id, so
+     * a presented capture can be laid against the fire that could have painted it.
      */
-    static void firePoisonIfArmed(VulkanGlTexture image, int glTextureId) {
+    static void firePoisonIfArmed(VulkanGlTexture image, int glTextureId, long frameId) {
         int[][] cells = parsePoisonCells(System.getProperty(POISON_PROPERTY));
         if (cells == null || image == null || !armedFor(glTextureId)) {
             return;
@@ -196,6 +229,10 @@ final class AtlasWriteJournal {
             if (image != watched) {
                 return;
             }
+        }
+        long serial = image.instanceSerial();
+        if (!poisonFireAvailable(serial)) {
+            return;
         }
         try {
             StringBuilder fired = new StringBuilder();
@@ -220,9 +257,12 @@ final class AtlasWriteJournal {
                 }
             }
             if (fired.length() > 0) {
+                notePoisonFired(serial);
                 System.out.println("[Facet] FACET_ATLAS_POISON fired " + fired
+                        + " serial=" + serial + " frame=" + frameId
                         + " through the patch seat after establishment"
                         + " (the journal carries the writes as post-establishment patch entries)");
+                PortalRingTrace.poison(frameId, glTextureId, serial, fired.toString());
             }
         } catch (RuntimeException | LinkageError error) {
             System.out.println("[Facet] FACET_ATLAS_POISON failed: " + error);
@@ -337,6 +377,7 @@ final class AtlasWriteJournal {
         afterEstablishedCount = 0L;
         totals.clear();
         head.clear();
+        poisonFiredSerials.clear();
     }
 
     static synchronized void facet$watchTokenForTest(Object token, int glTextureId) {

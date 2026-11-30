@@ -45,7 +45,8 @@ final class DirectGlDrawAssembler {
     int boundVertexArray;
     final float[][] genericAttribs = new float[16][4];
     // The most recent streamed upload's sink buffer, retired by the next streamed upload
-    // (see freshStreamBuffer); 0 before the first.
+    // (see freshStreamBuffer); 0 before the first, and forgotten when the sink is
+    // replaced (see forgetStreamBuffers).
     private long streamVertexSinkId;
     private long streamIndexSinkId;
     int droppedDraws;
@@ -92,6 +93,18 @@ final class DirectGlDrawAssembler {
                 this.shell.programStore.currentProgram, attribIndex, attribBuffer,
                 repackOffset, repackStride, repackShadowCapacity,
                 repackRangeStart, repackRangeCount);
+    }
+
+    /**
+     * Counts a draw the executor's own entry refused outright - an entry this backend
+     * does not serve at all (instanced arrays draws, indirect-count draws). The refusal
+     * lands in the same total and reason census as every assembler drop, with this
+     * assembler's context, instead of escaping to the mod caller as an
+     * {@code UnsupportedOperationException}: a refused draw is a missing batch, and the
+     * census is where missing batches are read (R-165).
+     */
+    void noteRefusedDraw(DirectGlDropCensus.Reason reason) {
+        noteDrop(reason);
     }
 
     DirectGlDrawAssembler(DirectGlRuntime shell) {
@@ -835,6 +848,13 @@ final class DirectGlDrawAssembler {
             return sb.toString();
         }
         ByteBuffer shadow = record.shadow.duplicate();
+        // duplicate() resets the byte order to BIG_ENDIAN on current JDKs (the same
+        // quirk readIndices below and DirectGlResourceStore.mapBuffer guard against);
+        // the float reads below must run in the shadow's own order or every UV reads
+        // byte-swapped - a submitted 1.0 reports as 4.6006E-41, the glprobe checker
+        // fingerprint this readout exists to discriminate (2026-11-30 acceptance leg:
+        // all 73 checker lines showed u/v ranges collapsed to [0.0, 4.6006E-41]).
+        shadow.order(record.shadow.order());
         float uMin = Float.POSITIVE_INFINITY, uMax = Float.NEGATIVE_INFINITY;
         float vMin = Float.POSITIVE_INFINITY, vMax = Float.NEGATIVE_INFINITY;
         for (int v = 0; v < rangeCount; v++) {
@@ -934,6 +954,18 @@ final class DirectGlDrawAssembler {
      * it executes (glprobe seat 3). Retiring the previous buffer here is safe mid-frame -
      * the sink defers the freed range past the frame's timeline completion.
      */
+    /**
+     * Forgets the streamed uploads' sink buffers when the runtime's sink is replaced:
+     * the ids are handles issued by the sink they were created against, so retiring
+     * one against the incoming sink could destroy one of its own buffers under the
+     * same number. Production connects one sink for the process lifetime, so this
+     * only ever fires across test sink swaps.
+     */
+    void forgetStreamBuffers() {
+        this.streamVertexSinkId = 0L;
+        this.streamIndexSinkId = 0L;
+    }
+
     private long freshStreamBuffer(long previous, long needed) {
         long fresh = this.shell.sink().bufferOps().createBuffer(Math.max(needed, 1L << 16), 0);
         if (previous != 0L) {

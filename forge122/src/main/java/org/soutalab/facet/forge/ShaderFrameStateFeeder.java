@@ -30,11 +30,11 @@ import java.util.Optional;
  * Fills a compiled pack's {@link ShaderFrameState} from the live Minecraft world each frame
  * and builds the {@link PackFrameEnvironment} the executor consumes: the world facts a pack
  * may read (time, weather, eye state, held items, sky/fog colours, camera), the gbuffer and
- * shadow matrices, and the culling frustums derived from them. Textures that live outside
- * the plan (block atlas, lightmap) are not resolved here - they belong to the backend that
- * owns them; the executor falls back cleanly until that seat is wired. The one atlas fact
- * that is filled here is its extent (atlasSize): a plain integer pair read off the atlas's
- * recorded allocation, not the texture itself.
+ * shadow matrices, and the culling frustums derived from them. The environment's texture
+ * seat resolves the two textures that live outside the plan - the block atlas and the
+ * lightmap - from the backend's mirrors, captured per frame in {@link #buildEnvironment}
+ * (diagnosis T0-5a); the atlas extent (atlasSize) is filled here as well, as a plain
+ * integer pair read off the atlas's recorded allocation.
  */
 public final class ShaderFrameStateFeeder {
 
@@ -319,6 +319,21 @@ public final class ShaderFrameStateFeeder {
                 state.worldTime % 1024L, state.worldTime % 1024L,
                 state.rainStrength, state.weatherParams2.w, 0.0f);
 
+        // The outside-plan textures (diagnosis T0-5a): the backend's atlas and
+        // lightmap mirrors for this frame. Captured here, per environment, because
+        // the mirrors are recreated on resource reloads; either stays null until
+        // the backend has established it, and the executor then falls back for
+        // that name only.
+        PackFrameEnvironment.ResolvedTexture atlasTexture = null;
+        PackFrameEnvironment.ResolvedTexture lightmapTexture = null;
+        if (org.soutalab.facet.vulkan.FacetBackends.current()
+                instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter backend) {
+            atlasTexture = backend.facet$packAtlasTexture();
+            lightmapTexture = backend.facet$packLightmapTexture();
+        }
+        final PackFrameEnvironment.ResolvedTexture atlas = atlasTexture;
+        final PackFrameEnvironment.ResolvedTexture lightmap = lightmapTexture;
+
         return new PackFrameEnvironment() {
             @Override
             public CameraPose mainCamera() {
@@ -362,7 +377,7 @@ public final class ShaderFrameStateFeeder {
 
             @Override
             public Optional<ResolvedTexture> texture(String name) {
-                return Optional.empty();
+                return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap);
             }
         };
     }

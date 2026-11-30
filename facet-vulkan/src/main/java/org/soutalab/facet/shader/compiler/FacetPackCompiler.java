@@ -550,7 +550,8 @@ public final class FacetPackCompiler {
 
         // Prepare passes
         for (ProgramSource src : programSet.getPrepare()) {
-            compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
+            compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.PREPARE)
+                    .ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
                 passes.add(new OrderedPass.PreparePass(
@@ -588,16 +589,32 @@ public final class FacetPackCompiler {
         List<String> gbufferOutputs = new ArrayList<>(
                 gbufferColorUnion(terrainDrawTargets, nonTerrainDrawTargets));
         gbufferOutputs.add("depthtex0");
+        // The Iris/OptiFine canonical stage order (T0-7): the G-buffer stage splits
+        // around the deferred passes. The opaque half (solid/cutout terrain, sky,
+        // entities) renders first; depthtex0 is then snapshotted into depthtex1, so
+        // the deferred passes - and everything after them - read the depth of the
+        // opaque scene only; the deferred passes light that scene; and only then does
+        // the translucent half (water terrain, hand/weather/particle tail) draw over
+        // it, followed by the depthtex2 snapshot the composite passes sample. Both
+        // halves declare the same input/output lists: the stage's attachment scope
+        // is one contract, split in time, not in scope.
+        List<TerrainPassKind> opaqueKinds = List.of(
+                TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT);
+        List<TerrainPassKind> translucentKinds = List.of(TerrainPassKind.MAIN_TRANSLUCENT);
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
-                mainKinds,
+                opaqueKinds,
                 List.copyOf(gbufferInputs),
                 List.copyOf(gbufferOutputs),
-                hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE));
+                hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE,
+                false));
+        passes.add(new OrderedPass.DepthCopyPass(
+                "depthtex1-copy", "depthtex0", "depthtex1", BarrierSpec.NONE));
 
         // Deferred passes
         for (ProgramSource src : programSet.getDeferred()) {
-            compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
+            compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.DEFERRED)
+                    .ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
                 passes.add(new OrderedPass.DeferredPass(
@@ -611,9 +628,20 @@ public final class FacetPackCompiler {
             });
         }
 
+        passes.add(new OrderedPass.GBufferPass(
+                "gbuffers_translucent",
+                translucentKinds,
+                List.copyOf(gbufferInputs),
+                List.copyOf(gbufferOutputs),
+                BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                true));
+        passes.add(new OrderedPass.DepthCopyPass(
+                "depthtex2-copy", "depthtex0", "depthtex2", BarrierSpec.NONE));
+
         // Composite passes
         for (ProgramSource src : programSet.getComposite()) {
-            compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
+            compileFullscreenPass(src, directives, caps, uniformLayout,
+                    TextureStage.COMPOSITE_AND_FINAL).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
                 passes.add(new OrderedPass.CompositePass(
@@ -629,7 +657,8 @@ public final class FacetPackCompiler {
 
         // Final pass -> Swapchain directly (P5)
         programSet.getCompositeFinal().ifPresent(src ->
-                compileFullscreenPass(src, directives, caps, uniformLayout).ifPresent(compiled -> {
+                compileFullscreenPass(src, directives, caps, uniformLayout,
+                        TextureStage.COMPOSITE_AND_FINAL).ifPresent(compiled -> {
                     namedBindings.put(src.getName(), compiled.namedBindings());
                     passes.add(new OrderedPass.FinalPass(
                             src.getName(),
@@ -825,7 +854,8 @@ public final class FacetPackCompiler {
     }
 
     private Optional<PatchedSources> patchFullscreenSource(
-            ProgramSource src, PackDirectives directives, PackCompilerCapabilities caps) {
+            ProgramSource src, PackDirectives directives, PackCompilerCapabilities caps,
+            TextureStage stage) {
         if (src == null || !src.isValid()) {
             return Optional.empty();
         }
@@ -835,8 +865,12 @@ public final class FacetPackCompiler {
         if (vsh == null || fsh == null) {
             return Optional.empty();
         }
+        // The texture stage is the pass group's own (prepare / deferred / composite):
+        // patching every fullscreen program as COMPOSITE_AND_FINAL made stage-scoped
+        // custom texture directives for the other groups (texture.deferred.*,
+        // texture.prepare.*) structurally unreachable (diagnosis T0-5e).
         Map<PatchShaderType, String> transformed = TransformPatcher.patchComposite(
-                vsh, gsh, fsh, TextureStage.COMPOSITE_AND_FINAL, directives.getTextureMap());
+                vsh, gsh, fsh, stage, directives.getTextureMap());
         if (transformed == null) {
             return Optional.empty();
         }
@@ -878,16 +912,20 @@ public final class FacetPackCompiler {
             patchCatalogSource(resolver, id, caps).ifPresent(patchedPrograms::add);
         }
         for (ProgramSource src : programSet.getPrepare()) {
-            patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add);
+            patchFullscreenSource(src, directives, caps, TextureStage.PREPARE)
+                    .ifPresent(patchedPrograms::add);
         }
         for (ProgramSource src : programSet.getDeferred()) {
-            patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add);
+            patchFullscreenSource(src, directives, caps, TextureStage.DEFERRED)
+                    .ifPresent(patchedPrograms::add);
         }
         for (ProgramSource src : programSet.getComposite()) {
-            patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add);
+            patchFullscreenSource(src, directives, caps, TextureStage.COMPOSITE_AND_FINAL)
+                    .ifPresent(patchedPrograms::add);
         }
         programSet.getCompositeFinal().ifPresent(src ->
-                patchFullscreenSource(src, directives, caps).ifPresent(patchedPrograms::add));
+                patchFullscreenSource(src, directives, caps, TextureStage.COMPOSITE_AND_FINAL)
+                        .ifPresent(patchedPrograms::add));
 
         Map<String, Std140UniformPacker.ExtraUniform> harvested = new LinkedHashMap<>();
         Map<String, float[]> declaredDefaults = new LinkedHashMap<>();
@@ -942,8 +980,9 @@ public final class FacetPackCompiler {
             ProgramSource src,
             PackDirectives directives,
             PackCompilerCapabilities caps,
-            PackUniformLayout uniformLayout) {
-        return patchFullscreenSource(src, directives, caps).map(patched -> trimToLimits(src.getName(),
+            PackUniformLayout uniformLayout,
+            TextureStage stage) {
+        return patchFullscreenSource(src, directives, caps, stage).map(patched -> trimToLimits(src.getName(),
                 spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
                         patched.geometry(), uniformLayout),
                 caps));

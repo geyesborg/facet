@@ -131,17 +131,30 @@ public final class Lane2ImmediateState {
     public static final int MATRIX_MODE_PROJECTION = 1;
     public static final int MATRIX_MODE_TEXTURE = 2;
 
-    /** Blend factor identifiers, matching the {@code GlStateManager.SourceFactor}/{@code DestFactor} ordinals. */
+    /**
+     * Blend factor identifiers, in GL's own encoding.
+     * <p>
+     * The raw GL setters ({@code glBlendFunc} and friends) store their arguments unchanged in
+     * {@link NativeRasterState}, {@code GL_BLEND_SRC_RGB} and its siblings must answer the same
+     * enums, and both blend translators (the recorder's {@code glBlendFactorToVk} and the
+     * converter tracker's {@code blendFactor}) switch on GL's values - so this owner keeps one
+     * encoding rather than translating at each end. These constants used to be an internal
+     * ordinal numbering (SRC_ALPHA as 2, ONE_MINUS_SRC_ALPHA as 3) that only the
+     * {@code NativeRasterState} initialisers ever wrote: until a caller set a blend function,
+     * the state read back as enums no translator knows - the tracker's switch fell to its
+     * default factor and the recorder's to -1 (the cull constants below carry the same history,
+     * and the seam census C-13 family is this shape).
+     */
     public static final int BLEND_ZERO = 0;
     public static final int BLEND_ONE = 1;
-    public static final int BLEND_SRC_ALPHA = 2;
-    public static final int BLEND_ONE_MINUS_SRC_ALPHA = 3;
-    public static final int BLEND_DST_COLOR = 4;
-    public static final int BLEND_ONE_MINUS_DST_COLOR = 5;
-    public static final int BLEND_SRC_COLOR = 6;
-    public static final int BLEND_ONE_MINUS_SRC_COLOR = 7;
-    public static final int BLEND_DST_ALPHA = 8;
-    public static final int BLEND_ONE_MINUS_DST_ALPHA = 9;
+    public static final int BLEND_SRC_COLOR = 0x0300;
+    public static final int BLEND_ONE_MINUS_SRC_COLOR = 0x0301;
+    public static final int BLEND_SRC_ALPHA = 0x0302;
+    public static final int BLEND_ONE_MINUS_SRC_ALPHA = 0x0303;
+    public static final int BLEND_DST_ALPHA = 0x0304;
+    public static final int BLEND_ONE_MINUS_DST_ALPHA = 0x0305;
+    public static final int BLEND_DST_COLOR = 0x0306;
+    public static final int BLEND_ONE_MINUS_DST_COLOR = 0x0307;
 
     /**
      * GL's blend equations, as the constants GL itself defines them (these are not ordinals: the backend maps each

@@ -30,6 +30,42 @@ public interface PackFrameEnvironment {
     }
 
     /**
+     * The spellings of the block atlas across the transform pipeline (diagnosis
+     * T0-5a/5b): packs declare it {@code texture}, {@code gtexture} or {@code tex};
+     * the pre-parse rename produces {@code iris_texture_var}; the alias deduplicator
+     * folds every spelling to {@code tex} in the final program, but the environment
+     * answers all of them so no pipeline stage's spelling falls to the fallback.
+     */
+    static boolean isAtlasTextureName(String name) {
+        return "tex".equals(name) || "texture".equals(name)
+                || "gtexture".equals(name) || "iris_texture_var".equals(name);
+    }
+
+    /** The lightmap's only spelling. */
+    static boolean isLightmapTextureName(String name) {
+        return "lightmap".equals(name);
+    }
+
+    /**
+     * Resolves one outside-plan texture name against the frame's atlas and lightmap
+     * (either may be {@code null} when the backend has no mirror yet): the seat the
+     * frame feeder's {@link #texture(String)} delegates to.
+     */
+    static Optional<ResolvedTexture> resolveOutsidePlan(
+            String name, ResolvedTexture atlas, ResolvedTexture lightmap) {
+        if (name == null) {
+            return Optional.empty();
+        }
+        if (isAtlasTextureName(name)) {
+            return Optional.ofNullable(atlas);
+        }
+        if (isLightmapTextureName(name)) {
+            return Optional.ofNullable(lightmap);
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The non-terrain lane's draw windows inside a pack stage. The executor brackets each
      * window in its own dynamic-rendering scope over the stage's targets with LOAD semantics;
      * implementations record their draws into {@code cmd} against {@code target}.
