@@ -835,6 +835,13 @@ final class DirectGlDrawAssembler {
             return sb.toString();
         }
         ByteBuffer shadow = record.shadow.duplicate();
+        // duplicate() resets the byte order to BIG_ENDIAN on current JDKs (the same
+        // quirk readIndices below and DirectGlResourceStore.mapBuffer guard against);
+        // the float reads below must run in the shadow's own order or every UV reads
+        // byte-swapped - a submitted 1.0 reports as 4.6006E-41, the glprobe checker
+        // fingerprint this readout exists to discriminate (2026-11-30 acceptance leg:
+        // all 73 checker lines showed u/v ranges collapsed to [0.0, 4.6006E-41]).
+        shadow.order(record.shadow.order());
         float uMin = Float.POSITIVE_INFINITY, uMax = Float.NEGATIVE_INFINITY;
         float vMin = Float.POSITIVE_INFINITY, vMax = Float.NEGATIVE_INFINITY;
         for (int v = 0; v < rangeCount; v++) {
