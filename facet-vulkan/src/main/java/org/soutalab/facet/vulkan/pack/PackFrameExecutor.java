@@ -146,7 +146,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.descriptors = new PackDescriptorManager(context, this.framesInFlight);
         this.pipelines = new PackPipelineFactory(context);
         this.ssboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
-        this.textures = new PackTextures(context, submitter);
+        this.textures = new PackTextures(context, submitter, this.framesInFlight);
         this.customImages = new PackCustomImages(context, plan.customImages());
         this.centerDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
         for (Map<String, org.soutalab.facet.shader.shaderpack.texture.CustomTextureData> byStage
@@ -396,8 +396,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         centerDepthSampler.pollSample(slot, pack.frameState());
         // The centre-depth supply (diagnosis T0-5d): the frame state's smoothed
         // value into the executor's 1x1 float texture before any pass binds it.
-        // A no-op while the value is unchanged.
+        // A no-op while the value is unchanged. The transfer is recorded into
+        // this frame's own command buffer (ledger R-214): the frame path
+        // carries no synchronous submission.
         textures.setCenterDepthSmooth(pack.frameState().centerDepthSmooth);
+        textures.recordCenterDepthUpload(cmd, slot);
         if (env.lane2() instanceof PackLane2Windows windows) {
             // The Lane 2 windows draw through this executor for this frame: the
             // per-slot window rings reset here, under the frames-in-flight discipline.
