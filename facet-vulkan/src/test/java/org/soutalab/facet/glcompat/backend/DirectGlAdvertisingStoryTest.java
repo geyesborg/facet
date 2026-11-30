@@ -17,7 +17,9 @@ class DirectGlAdvertisingStoryTest {
 
     @AfterEach
     void reset() {
-        GlContextTerms.resetForTest();
+        // The terms need no reset here (their reset is package-private to the capture tests):
+        // the floor and the core terms tell the same 3.3 story, so these assertions hold
+        // whether or not another test latched the terms first.
         ClipControlState.current().resetForTest();
     }
 
