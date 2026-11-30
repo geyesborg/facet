@@ -30,8 +30,16 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The {@link BlockFaceData} table built from the game's own registries: one row per block state
- * (index = {@code Block.BLOCK_STATE_IDS} id, air at 0), computed once from block properties and
- * baked models. Every per-state query that needs a world runs against a stub access that answers
+ * (index = the dense per-state id of {@link #denseStates()}, air at 0), computed once from block
+ * properties and baked models. The id space is deliberately not {@code Block.BLOCK_STATE_IDS}:
+ * that space is {@code (block id << 4) | meta}, so states that differ only in properties the
+ * metadata does not carry - a pane's four connections, a stair's shape, grass's snowy flag -
+ * collide onto one id and one row, and every colliding state but one loses its geometry
+ * (R-184). Here every valid state owns its row; the scanner resolves the neighbour-dependent
+ * states (see {@link #resolvesActualState(Block)}) to their actual state before looking the
+ * row up, which is what makes the extra rows reachable.
+ * <p>
+ * Every per-state query that needs a world runs against a stub access that answers
  * air everywhere - the answers used here (face shape, side solidity, bounding box) are
  * state-derived for the blocks that have them, and any state whose block throws against the
  * stub falls back to the conservative row (occludes nothing, general geometry only).
@@ -85,6 +93,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     };
 
     private final AtlasSpriteIndex sprites;
+    private final List<IBlockState> states;
+    private final Map<IBlockState, Integer> stateIds;
+    private final boolean[] resolvesActual;
     private final int stateCount;
     private final boolean[] air;
     private final boolean[] fullCube;
@@ -120,6 +131,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables) {
         this.sprites = sprites;
+        this.states = tables.statesList;
+        this.stateIds = tables.stateIds;
+        this.resolvesActual = tables.resolvesActual;
         this.stateCount = tables.size;
         this.air = tables.air;
         this.fullCube = tables.fullCube;
@@ -153,19 +167,82 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadCullFaces = tables.quadCullFaces;
     }
 
-    /** Every registered block state by {@code Block.BLOCK_STATE_IDS} id (nulls in id gaps). */
-    private static List<IBlockState> statesById() {
+    /**
+     * Every registered block state in dense id order: air's default state at 0, then every
+     * block's valid states in registry order, each exactly once, no gaps. Package-private
+     * so the contract test pins the enumeration itself.
+     */
+    static List<IBlockState> denseStates() {
         List<IBlockState> states = new ArrayList<>();
+        IdentityHashMap<IBlockState, Boolean> seen = new IdentityHashMap<>();
+        IBlockState air = net.minecraft.init.Blocks.AIR.getDefaultState();
+        states.add(air);
+        seen.put(air, Boolean.TRUE);
         for (Block block : Block.REGISTRY) {
             for (IBlockState state : block.getBlockState().getValidStates()) {
-                int id = Block.BLOCK_STATE_IDS.get(state);
-                while (states.size() <= id) {
-                    states.add(null);
+                if (seen.put(state, Boolean.TRUE) == null) {
+                    states.add(state);
                 }
-                states.set(id, state);
             }
         }
         return states;
+    }
+
+    /** The dense id of each state of {@link #denseStates()}, by identity. */
+    static Map<IBlockState, Integer> denseStateIds(List<IBlockState> states) {
+        Map<IBlockState, Integer> ids = new IdentityHashMap<>();
+        for (int id = 0; id < states.size(); id++) {
+            ids.put(states.get(id), id);
+        }
+        return ids;
+    }
+
+    /**
+     * Whether this block's stored state is only a metadata projection of the state that
+     * must be meshed - i.e. the block overrides {@code Block.getActualState} to fold
+     * neighbour- or position-dependent properties into the state (pane and fence
+     * connections, stair shape, wire connections, snowy grass, vine sides, ...). The
+     * test is the override itself, found by reflection once per block at table build:
+     * the declaring class of the most specific {@code getActualState} differs from
+     * {@code Block}'s own. Both names are tried - the MCP name in development, the SRG
+     * name ({@code func_176221_a}) in the obfuscated runtime - because a name lookup is
+     * the one part of reflection the reobfuscation renames. A block whose hierarchy
+     * cannot be inspected answers false: it keeps the stored-state behaviour rather
+     * than failing the build.
+     */
+    static boolean resolvesActualState(Block block) {
+        for (String name : new String[]{"getActualState", "func_176221_a"}) {
+            try {
+                java.lang.reflect.Method method = block.getClass().getMethod(name,
+                        IBlockState.class, IBlockAccess.class, BlockPos.class);
+                return method.getDeclaringClass() != Block.class;
+            } catch (NoSuchMethodException ignored) {
+                // The other name may still resolve.
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The dense table id of a registered block state, or -1 when the state is not one
+     * of the table's rows - a state assembled outside the registry's valid-state lists
+     * (a mod's actual state carrying unlisted properties, say). Callers degrade to the
+     * stored state's row for those, never to air.
+     */
+    public int idOfState(IBlockState state) {
+        Integer id = stateIds.get(state);
+        return id == null ? -1 : id;
+    }
+
+    /**
+     * Whether cells of this state must pass through {@code getActualState} at scan time
+     * (see {@link #resolvesActualState(Block)}). Only those states pay the per-cell
+     * resolution; every other state's stored form is already its mesh form.
+     */
+    boolean stateResolvesActualState(int state) {
+        return state >= 0 && state < stateCount && resolvesActual[state];
     }
 
     /** Builds the table from the live registries and the client's baked models. */
@@ -183,9 +260,23 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             @org.jetbrains.annotations.Nullable
             org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings) {
         Tables tables = new Tables();
-        List<IBlockState> states = statesById();
+        List<IBlockState> states = denseStates();
         tables.size = states.size();
         tables.allocate();
+        tables.statesList = states;
+        tables.stateIds = denseStateIds(states);
+        // The per-state dynamic flag (R-184): one reflection probe per block, shared by
+        // its states - the scanner's cell loop reads only this flat array.
+        Map<Block, Boolean> dynamicByBlock = new IdentityHashMap<>();
+        for (int id = 0; id < tables.size; id++) {
+            Block block = states.get(id).getBlock();
+            Boolean dynamic = dynamicByBlock.get(block);
+            if (dynamic == null) {
+                dynamic = resolvesActualState(block);
+                dynamicByBlock.put(block, dynamic);
+            }
+            tables.resolvesActual[id] = dynamic;
+        }
         List<Float> positions = new ArrayList<>();
         List<Integer> meta = new ArrayList<>();
         List<Integer> uvs = new ArrayList<>();
@@ -277,7 +368,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 net.minecraft.init.Blocks.STONE, net.minecraft.init.Blocks.STONE_SLAB};
         StringBuilder line = new StringBuilder("[Facet] FACET_OCCLUDES_CENSUS");
         for (Block probe : probes) {
-            int id = Block.BLOCK_STATE_IDS.get(probe.getDefaultState());
+            Integer boxed = tables.stateIds.get(probe.getDefaultState());
+            int id = boxed == null ? -1 : boxed;
             line.append(' ').append(Block.REGISTRY.getNameForObject(probe).getPath()).append('=');
             if (id < 0 || id >= tables.size) {
                 line.append("absent");
@@ -1482,7 +1574,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (size == blockColorMapSize && registration == blockColorRegistration) {
             return;
         }
-        boolean[] fresh = computeColumnTintCacheable(statesById(), handlers);
+        boolean[] fresh = computeColumnTintCacheable(states, handlers);
         System.arraycopy(fresh, 0, columnTintCacheable, 0,
                 Math.min(fresh.length, columnTintCacheable.length));
         blockColorMapSize = size;
@@ -1505,6 +1597,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     private static final class Tables {
         int size;
+        List<IBlockState> statesList;
+        Map<IBlockState, Integer> stateIds;
+        boolean[] resolvesActual;
         boolean[] air;
         boolean[] fullCube;
         boolean[] occludes;
@@ -1541,6 +1636,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         byte[] quadCullFaces;
 
         void allocate() {
+            resolvesActual = new boolean[size];
             air = new boolean[size];
             fullCube = new boolean[size];
             occludes = new boolean[size * 6];
