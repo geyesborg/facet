@@ -6,6 +6,7 @@ import net.minecraft.util.text.TextComponentString;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.shader.WorldPassEndFailures;
 import org.soutalab.facet.forge.ShaderFrameStateFeeder;
 import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
 import org.soutalab.facet.vulkan.pack.PackActivationMachine;
@@ -54,9 +55,6 @@ public final class ShaderPackAccess {
     private static String failedSelectionFingerprint;
     /** The last time the failed selection's fingerprint was recomputed (throttle). */
     private static long failedFingerprintLastCheckNanos;
-    /** Swallowed world-pass-end failures (T1-5a): counted and logged, never silent. */
-    private static final AtomicLong worldPassEndFailures = new AtomicLong();
-
     private ShaderPackAccess() {
     }
 
@@ -243,10 +241,13 @@ public final class ShaderPackAccess {
      * no longer silently. The first swallowed failure is logged with its stack
      * trace, every 600th with a running count, and the count stays readable here;
      * a failure that also spends the pack's budget still reaches the user through
-     * the Q-A chat notification on the terminal FAILED transition.
+     * the Q-A chat notification on the terminal FAILED transition. The count
+     * itself lives in the core registry {@link WorldPassEndFailures}: the
+     * Vulkan backend's verify summary reads it there, and this module's classes
+     * are not visible to it.
      */
     public static void noteWorldPassEndFailure(Throwable failure) {
-        long count = worldPassEndFailures.incrementAndGet();
+        long count = WorldPassEndFailures.note();
         if (count == 1L) {
             LOGGER.error("Shader pack world-pass end failed; the frame continues"
                     + " without this frame's pack recording", failure);
@@ -257,7 +258,7 @@ public final class ShaderPackAccess {
 
     /** How many world-pass-end failures the mixin seat has swallowed (T1-5a). */
     public static long worldPassEndFailures() {
-        return worldPassEndFailures.get();
+        return WorldPassEndFailures.count();
     }
 
     /** Swallowed camera-feed failures: counted and logged like the pass-end seat's. */
