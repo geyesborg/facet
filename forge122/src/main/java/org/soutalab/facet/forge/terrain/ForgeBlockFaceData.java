@@ -460,6 +460,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static int rescueCensusFallbackRejected;
     private static int rescueCensusRescued;
     private static final List<String> rescueCensusSamples = new ArrayList<>();
+    /** The most recent fallback consultations, ring of four: late-registry states
+     * (the conveyor among them) never reach the head samples in a full build. */
+    private static final List<String> rescueCensusTailSamples = new ArrayList<>();
     /** Why the last production candidate lookup returned null; "none" before any lookup. */
     private static String lastAtlasCandidateFailure = "none";
 
@@ -471,6 +474,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         rescueCensusFallbackRejected = 0;
         rescueCensusRescued = 0;
         rescueCensusSamples.clear();
+        rescueCensusTailSamples.clear();
         lastAtlasCandidateFailure = "none";
     }
 
@@ -481,8 +485,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     private static void rescueCensusSample(String sample) {
-        if (rescueCensusSamples.size() < 8) {
+        if (rescueCensusSamples.size() < 4) {
             rescueCensusSamples.add(sample);
+        }
+        rescueCensusTailSamples.add(sample);
+        if (rescueCensusTailSamples.size() > 4) {
+            rescueCensusTailSamples.remove(0);
         }
     }
 
@@ -493,7 +501,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 + " fallbackUnavailable=" + rescueCensusFallbackUnavailable
                 + " fallbackRejected=" + rescueCensusFallbackRejected
                 + " rescued=" + rescueCensusRescued
-                + " samples=" + rescueCensusSamples);
+                + " samples=" + rescueCensusSamples
+                + " tailSamples=" + rescueCensusTailSamples);
     }
 
     /**
