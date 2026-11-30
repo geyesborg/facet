@@ -44,7 +44,7 @@ import java.util.List;
  */
 public final class CeltiumTerrainFetch {
 
-    /** Set-0 binding of the section-descriptor array (56 B std430 records). */
+    /** Set-0 binding of the section-descriptor array (64 B std430 records). */
     public static final int DESCS_BINDING = 48;
     /** Set-0 binding of the variant's quad stream (axis {@code uvec4}s / general words). */
     public static final int QUADS_BINDING = 49;
@@ -113,10 +113,12 @@ public final class CeltiumTerrainFetch {
      * names declared here, never the other way round.
      * <p>
      * The 64-bit slab offsets of {@code SectionDesc} are declared as {@code uvec2} pairs:
-     * the std430 layout is identical (two 8 B fields at offsets 16 and 24 of the 56 B
-     * record) and the fetch only ever needs the low word - slab capacities are far below
-     * 4 GiB - which keeps the header free of the int64 extension the built-in shaders must
-     * declare for their own form.
+     * the std430 layout is identical (two 8 B fields at offsets 16 and 24; the record's
+     * fields end at byte 52 and the array stride is 64 - the std430 struct-array rounding
+     * measured on the built-in form, matched by SectionDesc.BYTE_SIZE = 64) and the fetch
+     * only ever needs the low word - slab capacities are far below 4 GiB - which keeps
+     * the header free of the int64 extension the built-in shaders must declare for their
+     * own form.
      */
     public static String headerGlsl(boolean generalStream) {
         return (generalStream ? GENERAL_HEADER : AXIS_HEADER);
