@@ -3851,6 +3851,19 @@ public final class VulkanContext {
 
     /** Select supported instance extensions for the desktop platforms handled by VulkanSwapchain. */
     static List<String> presentationInstanceExtensions(java.util.Set<String> available) {
+        return presentationInstanceExtensions(available, false);
+    }
+
+    /**
+     * As {@link #presentationInstanceExtensions(java.util.Set)}, with the macOS additions when
+     * {@code macintosh} holds. macOS presentation runs through a Metal surface, and a portability
+     * implementation (MoltenVK) keeps its devices out of {@code vkEnumeratePhysicalDevices} until the
+     * portability enumeration extension is enabled together with its instance-create flag (see
+     * {@link #instanceCreateFlags(List)}). Both extensions are requested only on macOS and only when the
+     * loader advertises them: anywhere else the request list is exactly what it was before macOS had a
+     * path, even if a loader there happens to advertise the names.
+     */
+    static List<String> presentationInstanceExtensions(java.util.Set<String> available, boolean macintosh) {
         List<String> selected = new ArrayList<String>();
         for (String candidate : new String[] {
                 "VK_KHR_surface", "VK_KHR_xlib_surface", "VK_KHR_wayland_surface", "VK_KHR_win32_surface"}) {
@@ -3858,7 +3871,48 @@ public final class VulkanContext {
                 selected.add(candidate);
             }
         }
+        if (macintosh) {
+            for (String candidate : new String[] {
+                    org.lwjgl.vulkan.EXTMetalSurface.VK_EXT_METAL_SURFACE_EXTENSION_NAME,
+                    org.lwjgl.vulkan.KHRPortabilityEnumeration
+                            .VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME}) {
+                if (available.contains(candidate)) {
+                    selected.add(candidate);
+                }
+            }
+        }
         return selected;
+    }
+
+    /**
+     * The instance-create flags the enabled extension list requires. The portability enumeration
+     * extension and {@code VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR} are a pair: the extension
+     * without the flag still enumerates no portability devices, and the flag without the extension is
+     * refused by current loaders with {@code VK_ERROR_INCOMPATIBLE_DRIVER}. Deriving the flag from the
+     * enabled list itself keeps the two from ever drifting apart.
+     */
+    static int instanceCreateFlags(List<String> enabledInstanceExtensions) {
+        return enabledInstanceExtensions.contains(
+                org.lwjgl.vulkan.KHRPortabilityEnumeration.VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)
+                ? org.lwjgl.vulkan.KHRPortabilityEnumeration
+                        .VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
+                : 0;
+    }
+
+    /**
+     * Whether creating a device against a device advertising these extensions must enable
+     * {@code VK_KHR_portability_subset}. The extension's own specification makes enabling it mandatory
+     * exactly when a portability implementation advertises it (MoltenVK is the one that exists); a device
+     * that does not advertise it is created with the extension list it had before.
+     */
+    static boolean portabilitySubsetRequired(java.util.Set<String> advertisedDeviceExtensions) {
+        return advertisedDeviceExtensions.contains(
+                org.lwjgl.vulkan.KHRPortabilitySubset.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+    }
+
+    /** macOS detection on the JVM's os.name vocabulary ("Mac OS X"); String-in so it stays testable. */
+    static boolean isMacintosh(String osName) {
+        return osName != null && osName.toLowerCase(java.util.Locale.ROOT).contains("mac");
     }
 
     private void createInstance(String applicationName) {
@@ -3879,7 +3933,8 @@ public final class VulkanContext {
             // the bounded escalation crashed the run. The selection itself stays capability-checked:
             // presentationInstanceExtensions only returns extensions the instance advertises.
             java.util.Set<String> available = instanceExtensionNames(stack);
-            enabledInstanceExtensions.addAll(presentationInstanceExtensions(available));
+            enabledInstanceExtensions.addAll(presentationInstanceExtensions(available,
+                    isMacintosh(System.getProperty("os.name", ""))));
             Object messengerInfo = null;
             if (validation) {
                 // Validation is a diagnostic, not a requirement: a machine without the layer or the debug-utils
@@ -3914,6 +3969,9 @@ public final class VulkanContext {
                 names.flip();
                 createInfo.ppEnabledExtensionNames(names);
             }
+            // Derived from the enabled list itself, so the portability enumeration extension and its
+            // enumeration flag are always set as the pair the loader requires (see instanceCreateFlags).
+            createInfo.flags(instanceCreateFlags(enabledInstanceExtensions));
             PointerBuffer handle = stack.mallocPointer(1);
             check(vkCreateInstance(createInfo, null, handle), "vkCreateInstance");
             this.instance = new VkInstance(handle.get(0), createInfo);
@@ -4679,6 +4737,15 @@ public final class VulkanContext {
             Set<String> advertised = deviceExtensionNames(stack, this.physicalDevice);
             if (advertised.contains(org.lwjgl.vulkan.KHRDynamicRendering.VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
                 deviceExtensions.add(org.lwjgl.vulkan.KHRDynamicRendering.VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+            }
+            // Portability subset: a device advertising it is a portability implementation, and the
+            // extension's specification makes enabling it mandatory in exactly that case - creating the
+            // device without it is outside the contract the driver promises (see
+            // portabilitySubsetRequired). It is advertised nowhere else, so every other device keeps
+            // the extension list it had.
+            if (portabilitySubsetRequired(advertised)) {
+                deviceExtensions.add(
+                        org.lwjgl.vulkan.KHRPortabilitySubset.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
             }
             // Mesh shading (item 652, stage 0): an optional capability in the same shape as dynamic
             // rendering above - the extension is enabled only when the device advertises it AND

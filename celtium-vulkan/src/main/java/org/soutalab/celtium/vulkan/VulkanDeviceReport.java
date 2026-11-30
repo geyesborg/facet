@@ -23,6 +23,15 @@ public final class VulkanDeviceReport {
     /** Where {@link #effectiveTerrainBackend} came from, so a default is never read as an observation. */
     public String terrainBackendSource = "not observed by the device bootstrap";
     public String status = "UNSUPPORTED_OR_UNAVAILABLE";
+    /**
+     * Whether the interop contract this bootstrap verifies applies to the platform at all. The contract
+     * is stated in opaque-FD terms (VK_KHR_external_memory_fd / VK_KHR_external_semaphore_fd), which are
+     * Linux handle concepts; on macOS there is no FD form of the question, so the bootstrap reports the
+     * contract as not applicable (status {@code NOT_APPLICABLE}) instead of failing every device against
+     * a contract that cannot be asked there. Whether the renderer draws on such a platform is a separate,
+     * unverified question - this field says nothing about it.
+     */
+    public boolean interopContractApplicable = true;
     public String lwjglVersion;
     public String loaderVersion;
     public OpenGl openGl;

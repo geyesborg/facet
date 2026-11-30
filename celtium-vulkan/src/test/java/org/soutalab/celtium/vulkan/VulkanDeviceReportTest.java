@@ -35,6 +35,15 @@ class VulkanDeviceReportTest {
     }
 
     @Test
+    void interopContractApplicabilityDefaultsToApplicableAndSerializes() {
+        VulkanDeviceReport report = new VulkanDeviceReport();
+        assertTrue(report.interopContractApplicable);
+        report.interopContractApplicable = false;
+        JsonObject json = JsonParser.parseString(VulkanBootstrap.toJson(report)).getAsJsonObject();
+        assertFalse(json.get("interopContractApplicable").getAsBoolean());
+    }
+
+    @Test
     void jsonFieldNamesMatchWhatTheModAndFixtureRead() {
         VulkanDeviceReport report = new VulkanDeviceReport();
         report.status = "DEVICE_READY";
