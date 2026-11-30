@@ -49,6 +49,9 @@ final class DirectGlDrawAssembler {
     private long streamVertexSinkId;
     private long streamIndexSinkId;
     int droppedDraws;
+    // The armed GlProbeDrawUvLog line for the draw being assembled, built beside the
+    // span and consumed by submit() so the line only prints for a draw that submits.
+    private String pendingDrawUvLine;
     // The attribute the most recent repack() failed on, for the drop census context;
     // -1 when that failure was not an attribute bounds failure.
     private int lastRepackAttribIndex = -1;
@@ -542,6 +545,7 @@ final class DirectGlDrawAssembler {
     private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
                               long indexOffset, ByteBuffer clientIndices, int instanceCount,
                               int baseVertex, int firstInstance) {
+        this.pendingDrawUvLine = null;
         DirectGlRecords.Program program = this.shell.programStore.programs.get(this.shell.programStore.currentProgram);
         // The head gate, one check per drop reason: this is the seat a draw reaches when
         // program resolution upstream named a program that cannot draw (a foreign or zero
@@ -667,6 +671,9 @@ final class DirectGlDrawAssembler {
             drawFirstVertex = 0;
             drawVertexOffset = baseVertex - rangeStart;
         }
+        if (GlProbeDrawUvLog.enabled()) {
+            this.pendingDrawUvLine = describeDrawUv(attribs, rangeStart, rangeCount);
+        }
 
         IndexSpan indexSpan = null;
         DrawCommand command;
@@ -783,6 +790,70 @@ final class DirectGlDrawAssembler {
         DirectGlDrawState state = new DirectGlDrawState(this.shell.stateTracker.stateKey(), program.sinkHandle, topology,
                 renderTargetId);
         this.shell.sink().submitDraw(state, span, indexSpan, command);
+        if (this.pendingDrawUvLine != null) {
+            GlProbeDrawUvLog.drawLine(this.pendingDrawUvLine);
+            this.pendingDrawUvLine = null;
+        }
+    }
+
+    /**
+     * The GlProbeDrawUvLog field string for the draw being assembled: the unit-0
+     * texture bind (the GL name, -1 when unbound) and the location-2 attribute's
+     * UV range read from the source shadow the span is built from, so the line
+     * states what the draw will actually sample with. A span with no location 2
+     * reports {@code uv=absent} - the constant-path form, where the fixed-function
+     * shader's {@code u_CurrentTexCoord} is the only UV source.
+     */
+    private String describeDrawUv(java.util.List<ResolvedAttrib> attribs, int rangeStart, int rangeCount) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("vao=").append(this.boundVertexArray);
+        sb.append(" prog=").append(this.shell.programStore.currentProgram);
+        Integer bind0 = this.shell.resourceStore.boundTextures.get(
+                DirectGlStateTracker.textureKey(0, GL_TEXTURE_2D));
+        sb.append(" bind0=").append(bind0 == null ? -1 : bind0.intValue());
+        ResolvedAttrib uv = null;
+        for (ResolvedAttrib attrib : attribs) {
+            if (attrib.index() == 2) {
+                uv = attrib;
+                break;
+            }
+        }
+        if (uv == null) {
+            sb.append(" uv=absent");
+            return sb.toString();
+        }
+        sb.append(" uvBuf=").append(uv.buffer())
+                .append(" uvOff=").append(uv.offset())
+                .append(" uvStride=").append(uv.effectiveStride());
+        if (uv.type() != GL_FLOAT || uv.size() < 2) {
+            sb.append(" uv=nonfloat");
+            return sb.toString();
+        }
+        DirectGlRecords.Buffer record = this.shell.resourceStore.buffers.get(uv.buffer());
+        if (record == null || record.shadow == null) {
+            sb.append(" uv=noshadow");
+            return sb.toString();
+        }
+        ByteBuffer shadow = record.shadow.duplicate();
+        float uMin = Float.POSITIVE_INFINITY, uMax = Float.NEGATIVE_INFINITY;
+        float vMin = Float.POSITIVE_INFINITY, vMax = Float.NEGATIVE_INFINITY;
+        for (int v = 0; v < rangeCount; v++) {
+            long src = uv.offset() + (long) (rangeStart + v) * uv.effectiveStride();
+            if (src < 0 || src + 8 > shadow.capacity()) {
+                sb.append(" uv=outofrange");
+                return sb.toString();
+            }
+            float u = shadow.getFloat((int) src);
+            float w = shadow.getFloat((int) src + 4);
+            uMin = Math.min(uMin, u);
+            uMax = Math.max(uMax, u);
+            vMin = Math.min(vMin, w);
+            vMax = Math.max(vMax, w);
+        }
+        sb.append(" u=[").append(uMin).append(',').append(uMax).append(']')
+                .append(" v=[").append(vMin).append(',').append(vMax).append(']')
+                .append(" verts=").append(rangeCount);
+        return sb.toString();
     }
 
     private boolean isCanonical(java.util.List<ResolvedAttrib> attribs, int canonicalStride) {
