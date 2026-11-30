@@ -62,12 +62,23 @@ class PackCompositionOrderContractTest {
         Path shaders = tempDir.resolve("shaders");
         Files.createDirectories(shaders);
         // The opaque terrain program samples colortex0 (feedback into a target
-        // it also draws); the water program samples colortex1 only.
+        // it also draws); the water program samples colortex1 only. The pack
+        // also declares an explicit translucent block program sampling
+        // colortex1: the split classifies catalog programs by their seat (the
+        // window that draws them), so a seat left to its fallback - block
+        // translucent falling back to the opaque terrain program - would
+        // legitimately carry the fallback program's sampled targets into the
+        // translucent half, because that program then draws in the
+        // translucent window and needs the same feedback isolation.
         Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), samplingFsh("colortex0"),
                 StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_water.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_water.fsh"), samplingFsh("colortex1"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_block_translucent.vsh"), SIMPLE_VSH,
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_block_translucent.fsh"), samplingFsh("colortex1"),
                 StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.fsh"), samplingFsh("colortex0"), StandardCharsets.UTF_8);
