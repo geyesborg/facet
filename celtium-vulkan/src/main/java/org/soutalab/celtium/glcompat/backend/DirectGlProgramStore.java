@@ -321,7 +321,8 @@ final class DirectGlProgramStore {
             for (Map.Entry<String, Integer> entry : rec.uniformLocations.entrySet()) {
                 // Two names can share a hash; the hash query side cannot tell them apart either,
                 // so the first name in the canonical table keeps the hash.
-                rec.gllessHashLocations.putIfAbsent(gllessLocationHash(entry.getKey()), entry.getValue());
+                rec.gllessHashLocations.putIfAbsent(
+                        org.soutalab.celtium.glcompat.GllessLocationHash.hash(entry.getKey()), entry.getValue());
             }
             for (org.soutalab.celtium.vulkan.shader.ModGlslTranslator.Attribute attribute
                     : compiled.attributes()) {
@@ -721,23 +722,6 @@ final class DirectGlProgramStore {
     }
 
     // -- uniform setters: values land in the program's packed block at member offsets ----------------
-
-    /**
-     * {@return the GL-less uniform-location hash of a name}: the exact function the GL-less path
-     * answers {@code glGetUniformLocation} with ({@code CeltiumGllessHint.glUniformLocation}
-     * delegates here) - 31*h + b over the name's UTF-8 bytes, masked to 30 bits, so it is never -1
-     * for a non-empty name. One definition serves both sides: the hint hashes the caller's name,
-     * and the store hashes each declared name into the program's {@code gllessHashLocations}
-     * table at link, so a location answered on the GL-less path resolves to the same member a
-     * name-based write would. {@code DirectGlGllessHashLocationTest} pins the values.
-     */
-    public static int gllessLocationHash(String name) {
-        int hash = 0;
-        for (byte b : name.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
-            hash = 31 * hash + b;
-        }
-        return hash & 0x3FFFFFFF;
-    }
 
     /**
      * {@return the canonical location a write speaks}: a location inside the program's canonical

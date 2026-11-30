@@ -4,11 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.celtium.glcompat.GllessLocationHash;
 
 /**
  * The GL-less location contract: on the GL-less path {@code glGetUniformLocation} answers a
  * name hash for every program ({@code CeltiumGllessHint.glUniformLocation}, which delegates to
- * {@link DirectGlProgramStore#gllessLocationHash}), while this store numbers members densely
+ * {@link GllessLocationHash#hash}), while this store numbers members densely
  * at link. A routed mod program that queries a location and writes through it therefore hands
  * the hash back to the write side; the store resolves it through the per-program hash table
  * built at link. Before that resolution existed the write missed every member and was silently
@@ -76,10 +77,10 @@ class DirectGlGllessHashLocationTest {
         // The values CeltiumGllessHint.glUniformLocation returns for the same names; the hint
         // delegates to this one function, and these constants pin the algorithm (31*h + b over
         // UTF-8 bytes, masked to 30 bits) against drift on either side.
-        assertEquals(109407362, DirectGlProgramStore.gllessLocationHash("shift"));
-        assertEquals(109250890, DirectGlProgramStore.gllessLocationHash("scale"));
-        assertEquals(114727, DirectGlProgramStore.gllessLocationHash("tex"));
-        assertEquals(575424134, DirectGlProgramStore.gllessLocationHash("BlurDir"));
+        assertEquals(109407362, GllessLocationHash.hash("shift"));
+        assertEquals(109250890, GllessLocationHash.hash("scale"));
+        assertEquals(114727, GllessLocationHash.hash("tex"));
+        assertEquals(575424134, GllessLocationHash.hash("BlurDir"));
     }
 
     @Test
@@ -90,11 +91,11 @@ class DirectGlGllessHashLocationTest {
         DirectGlRecords.Program rec = store.programs.get(program);
         // The test only exercises the fallback if the hashes sit outside the canonical range.
         int canonicalCount = rec.compiled.uniforms().size() + rec.compiled.samplers().size();
-        assertTrue(DirectGlProgramStore.gllessLocationHash("shift") >= canonicalCount);
-        assertTrue(DirectGlProgramStore.gllessLocationHash("scale") >= canonicalCount);
+        assertTrue(GllessLocationHash.hash("shift") >= canonicalCount);
+        assertTrue(GllessLocationHash.hash("scale") >= canonicalCount);
 
-        store.uniform1f(DirectGlProgramStore.gllessLocationHash("shift"), 2.5f);
-        store.uniform4f(DirectGlProgramStore.gllessLocationHash("scale"), 5f, 6f, 7f, 8f);
+        store.uniform1f(GllessLocationHash.hash("shift"), 2.5f);
+        store.uniform4f(GllessLocationHash.hash("scale"), 5f, 6f, 7f, 8f);
 
         assertEquals(2.5f, rec.uniformBlock.getFloat(offsetOf(rec, "shift")));
         assertEquals(5f, rec.uniformBlock.getFloat(offsetOf(rec, "scale")));
@@ -108,7 +109,7 @@ class DirectGlGllessHashLocationTest {
         DirectGlProgramStore store = runtime.programStore;
         DirectGlRecords.Program rec = store.programs.get(program);
 
-        store.uniform1i(DirectGlProgramStore.gllessLocationHash("tex"), 3);
+        store.uniform1i(GllessLocationHash.hash("tex"), 3);
 
         assertEquals(3, rec.samplerUnits[samplerIndexOf(rec, "tex")]);
     }
@@ -120,7 +121,7 @@ class DirectGlGllessHashLocationTest {
         DirectGlProgramStore store = runtime.programStore;
         DirectGlRecords.Program rec = store.programs.get(program);
 
-        store.uniform1f(DirectGlProgramStore.gllessLocationHash("shift"), 2.5f);
+        store.uniform1f(GllessLocationHash.hash("shift"), 2.5f);
         store.uniform1f(store.getUniformLocation(program, "shift"), 1.25f);
 
         assertEquals(1.25f, rec.uniformBlock.getFloat(offsetOf(rec, "shift")),
@@ -133,7 +134,7 @@ class DirectGlGllessHashLocationTest {
         int program = link(runtime);
         DirectGlProgramStore store = runtime.programStore;
         DirectGlRecords.Program rec = store.programs.get(program);
-        int unknown = DirectGlProgramStore.gllessLocationHash("missing_uniform");
+        int unknown = GllessLocationHash.hash("missing_uniform");
 
         store.uniform1f(unknown, 9f);
         store.uniform1i(unknown, 1);
