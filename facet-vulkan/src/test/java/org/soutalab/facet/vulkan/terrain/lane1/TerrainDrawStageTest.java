@@ -268,7 +268,7 @@ class TerrainDrawStageTest {
     }
 
     @Test
-    void packedEmissionPreservesOpaqueGroupingAndTranslucentSectionOrder() {
+    void packedEmissionPreservesOpaqueGroupingAndSortsTranslucentBackToFront() {
         PackedAxisQuad axis = PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 0, 0, 0,
                 15, 15, 255, 0, 0, 0, 0);
         GeneralQuad general = new GeneralQuad(new float[12], 1, 0, 0, 0);
@@ -295,11 +295,14 @@ class TerrainDrawStageTest {
 
         stage.prepareMainView(new CameraPose(1, 0, 0, 0, 0), allInside(), 2L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets);
+        // Back-to-front (issue #429 section 3): from (1, 0, 0), section (1, 0, 0)'s centre
+        // is the farther one, so slot 1 emits before slot 0; within each section the axis
+        // run still precedes the general run, in slab order.
         assertArrayEquals(new int[]{
-                6, 7, 0, 0,
-                6, 5, 0, 1,
                 6, 3, 1, 0,
-                6, 2, 1, 1
+                6, 2, 1, 1,
+                6, 7, 0, 0,
+                6, 5, 0, 1
         }, drawn.copy);
         assertSame(buffer, drawn.packed, "a view change reuses the command buffer");
     }
