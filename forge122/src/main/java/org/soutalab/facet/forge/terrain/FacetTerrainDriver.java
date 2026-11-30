@@ -12,6 +12,9 @@ import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
+import org.soutalab.facet.vulkan.LightmapIdSource;
+import org.soutalab.facet.vulkan.VulkanTextureRegistry;
+import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.vulkan.terrain.lane1.SectionGeometryRaw;
 import org.soutalab.facet.FacetMod;
 import org.soutalab.facet.forge.mixin.core.terrain.ActiveRenderInfoAccessor;
@@ -640,7 +643,9 @@ public final class FacetTerrainDriver {
         frameSnapshots = 0;
         frameUploads = 0;
         frameRefusals = 0;
-        ensureBuildSide();
+        if (!ensureBuildSide()) {
+            return;
+        }
         // Per-tick bookkeeping: the loaded-set diff, the light promotion and the fingerprint
         // sweep only have new information when a client tick lands, so they run on tick
         // boundaries instead of re-scanning the whole resident set every render frame.
@@ -685,7 +690,7 @@ public final class FacetTerrainDriver {
         }
     }
 
-    private void ensureBuildSide() {
+    private boolean ensureBuildSide() {
         if (scheduler == null) {
             int configured = configuredMeshThreads;
             scheduler = configured > 0
@@ -728,9 +733,17 @@ public final class FacetTerrainDriver {
             }
         }
         if (faceData == null) {
+            int atlasId = LightmapIdSource.atlasTextureId();
+            var textures = VulkanTextureRegistry.captureStore();
+            int width = textures.textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_WIDTH);
+            int height = textures.textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_HEIGHT);
+            // Wait for the level-0 allocation before baking permanent cell origins.
+            if (width <= 0 || height <= 0) {
+                return false;
+            }
             spriteIndex = new AtlasSpriteIndex();
-            int atlasPx = atlasWidthPx();
-            spriteIndex.setAtlasSize(atlasPx, atlasPx);
+            spriteIndex.setAtlasSize(width, height);
+            pushedTextureCellCount = -1;
             faceData = ForgeBlockFaceData.build(spriteIndex, configuredPackBlockSettings);
             faceDataPackSettings = configuredPackBlockSettings;
             faceDataGeneration++;
@@ -738,9 +751,10 @@ public final class FacetTerrainDriver {
             // indices of the previous numbering and are dropped, to be re-registered as
             // the resident sections' rebuilds are accepted.
             animatedTextures.clear();
-            noteFaceTableCensus(atlasPx);
+            noteFaceTableCensus(width, height);
         }
         pushTextureCellTableIfGrown();
+        return true;
     }
 
     /**
@@ -750,7 +764,7 @@ public final class FacetTerrainDriver {
      * counts. The readings are taken from the built table and the index as they stand, so
      * the verification summary can be compared against the slab census of the same run.
      */
-    private void noteFaceTableCensus(int atlasPx) {
+    private void noteFaceTableCensus(int width, int height) {
         var watched = new ArrayList<org.soutalab.facet.vulkan.FaceTableCensus.WatchedFace>();
         var watchedStateIds = new java.util.ArrayList<Integer>();
         for (String spec : org.soutalab.facet.vulkan.FaceTableCensus.watchSpecs()) {
@@ -786,7 +800,7 @@ public final class FacetTerrainDriver {
                 Minecraft.getMinecraft().getTextureMapBlocks().getMissingSprite();
         net.minecraft.client.renderer.texture.TextureAtlasSprite atCell00 = spriteIndex.spriteAtCell(0);
         org.soutalab.facet.vulkan.FaceTableCensus.noteBuild(
-                faceDataGeneration, atlasPx, atlasPx, spriteIndex.size(), watched,
+                faceDataGeneration, width, height, spriteIndex.size(), watched,
                 missingSprite == null ? null : missingSprite.getIconName(),
                 spriteIndex.indexOf(missingSprite), spriteIndex.cellFor(missingSprite),
                 atCell00 == null ? null : atCell00.getIconName(),
@@ -816,21 +830,6 @@ public final class FacetTerrainDriver {
         // with the same growth event as the tables they index.
         org.soutalab.facet.vulkan.AtlasRectHashCensus.noteSpriteNames(spriteIndex.spriteNames());
         pushedTextureCellCount = spriteIndex.size();
-    }
-
-    /** The block atlas' pixel width, derived from one known sprite's UV span. */
-    private int atlasWidthPx() {
-        try {
-            var sprite = Minecraft.getMinecraft().getTextureMapBlocks()
-                    .getAtlasSprite("minecraft:blocks/stone");
-            float span = sprite.getMaxU() - sprite.getMinU();
-            if (span > 0.0001f) {
-                return Math.round(sprite.getIconWidth() / span);
-            }
-        } catch (RuntimeException ignored) {
-            // No atlas yet (menu-time driver): the default below is corrected on the next reload.
-        }
-        return 1024;
     }
 
     private final LongOpenHashSet populatedChunks = new LongOpenHashSet();
