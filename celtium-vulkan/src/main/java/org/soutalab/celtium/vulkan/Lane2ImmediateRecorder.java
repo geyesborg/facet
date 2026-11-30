@@ -10257,7 +10257,17 @@ public final class Lane2ImmediateRecorder {
             // A mod's own program is Lane 3's work (the direct-GL converter), never this path's: a batch
             // offered with a program bound is refused here so the GL capture draws it with the program
             // that is actually bound (ruling section 1.4 - the ModPrograms native prepare is retired).
-            if (boundProgram != 0) {
+            // The refusal is scoped by provenance (audit #37 A中-1, ruling #19233). A retained
+            // VertexBuffer batch is fixed-function by construction - its semantics never were the
+            // bound program's - so for the game's own buffers (sky, stars, horizon, Forge clouds)
+            // the bound guest program is ambient state, and refusing would either hand a vanilla
+            // draw to the converter (forbidden by v0.4.0 condition 2) or drop it for a guest
+            // program's sake. Only a mod's own retained buffer (DrawProvenance.MOD) is the program
+            // owner's work and stays refused, on its way to DP-02's exit or the Q5 counted skip.
+            // An immediate batch (retained == null) is geometry the bound program's owner just
+            // built, and stays refused unconditionally; a retained batch of unknown provenance
+            // takes the vanilla-safe side and is served here.
+            if (boundProgram != 0 && (retained == null || retained.provenance() == DrawProvenance.MOD)) {
                 celtium$offerStage(9);
                 celtium$recordCustomProgramRefusal(boundProgram, formatId, boundTexture);
                 org.soutalab.celtium.vulkan.FramePassTimings.end("offPrepare");

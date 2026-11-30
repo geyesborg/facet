@@ -80,14 +80,20 @@ class MainColorSampleBorrowBypassContractTest {
         assertTrue(noted > condition, "the bypass is noted under the main-sampled reason");
     }
 
-    /** A batch with a program bound is refused at the offer site, on the closed frame too. */
+    /**
+     * A batch with a program bound is refused at the offer site, on the closed frame too -
+     * scoped by provenance (audit #37 A中-1, ruling #19233): immediate batches and a mod's own
+     * retained buffers are refused; the game's own retained buffers are served natively, so the
+     * gate is no longer every program-bound batch.
+     */
     @Test
-    void theOfferSiteRefusesEveryProgramBoundBatch() throws IOException {
+    void theOfferSiteRefusesProgramBoundBatchesScopedByProvenance() throws IOException {
         String source = backendSource();
         assertTrue(source.contains("celtium$recordCustomProgramRefusal(boundProgram, formatId, boundTexture)"),
                 "the refusal is recorded at the offer site");
-        assertTrue(source.contains("if (boundProgram != 0) {"),
-                "the refusal gates on a bound program outside the untextured fallback");
+        assertTrue(source.contains(
+                "if (boundProgram != 0 && (retained == null || retained.provenance() == DrawProvenance.MOD)) {"),
+                "the refusal gates on a bound program, scoped to Lane 3's own batches by provenance");
         assertFalse(source.contains("celtium$modPrepared"),
                 "the retired ModPrograms prepare no longer sits in the draw path");
         assertFalse(source.contains("this.modPrograms"),
