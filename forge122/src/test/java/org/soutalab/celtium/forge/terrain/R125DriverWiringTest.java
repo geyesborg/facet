@@ -42,7 +42,8 @@ class R125DriverWiringTest {
     @Test
     void faceTableCensusIsNotedAtTheBuildWithTheGeneration() throws IOException {
         String driver = read(DRIVER);
-        int build = driver.indexOf("faceData = ForgeBlockFaceData.build(spriteIndex);");
+        int build = driver.indexOf(
+                "faceData = ForgeBlockFaceData.build(spriteIndex, configuredPackBlockSettings);");
         int generation = driver.indexOf("faceDataGeneration++;", build);
         int note = driver.indexOf("noteFaceTableCensus(atlasPx);", build);
         assertTrue(build >= 0 && generation > build && note > generation,
