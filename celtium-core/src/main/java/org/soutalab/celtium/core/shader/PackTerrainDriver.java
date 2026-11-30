@@ -31,6 +31,19 @@ public interface PackTerrainDriver {
                            TerrainStageProgram program, ActiveRenderTargets targets);
 
     /**
+     * The terrain lane's fetch buffers for one frame slot, for the pack executor to write
+     * into the terrain programs' descriptor sets (Method A, diagnosis T0-2): pack terrain
+     * vertex shaders pull their vertices from the same resident slabs the lane's own
+     * programs read, so the executor needs the lane's buffer handles per frame. The slot
+     * is the frame owner's seat slot (the same slot the command stream presents). Drivers
+     * that cannot supply the buffers return {@code null}; the executor then leaves the
+     * fetch bindings unwritten and the terrain programs cannot draw.
+     */
+    default TerrainFetchBuffers terrainFetchBuffers(int frameSlot) {
+        return null;
+    }
+
+    /**
      * Hands every block entity inside the shadow frustum to the sink, for the non-terrain lane to
      * draw into the shadow pass (gap G-7: this collection is explicit because the predecessor
      * design dropped these entities silently). Uses the origin installed by {@link #prepareShadowView}.

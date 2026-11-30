@@ -1449,9 +1449,28 @@ public final class ModGlslTranslator {
         if (!m.find()) {
             return source;
         }
+        // A block head spells its storage and memory words in keyword position
+        // (layout(...) readonly buffer Name {): those words are the declaration's
+        // grammar, not names the source chose, and renaming one unmakes the block
+        // the binding assignment keys on - a source-declared SSBO in a graphics
+        // stage (the terrain fetch blocks are the measured case) died in shaderc
+        // as a syntax error at the renamed head. Reserved words inside a block
+        // head's span are left exactly as spelled.
+        List<int[]> headSpans = new ArrayList<>();
+        Matcher heads = BLOCK_HEAD.matcher(source);
+        while (heads.find()) {
+            headSpans.add(new int[]{heads.start(), heads.end()});
+        }
         StringBuilder sb = new StringBuilder(source.length() + 32);
         do {
-            m.appendReplacement(sb, RENAMED + m.group());
+            boolean inHead = false;
+            for (int[] span : headSpans) {
+                if (m.start() >= span[0] && m.start() < span[1]) {
+                    inHead = true;
+                    break;
+                }
+            }
+            m.appendReplacement(sb, inHead ? m.group() : RENAMED + m.group());
         } while (m.find());
         m.appendTail(sb);
         return sb.toString();

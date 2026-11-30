@@ -63,9 +63,87 @@ class CeltiumTerrainTransformerTest {
 
         assertTrue(patchedVsh.contains("celtium_Position"), "should inject Celtium native position input");
         assertTrue(patchedVsh.contains("celtium_Color"), "should remap gl_Color to celtium_Color");
-        assertTrue(patchedVsh.contains("in uint mc_Entity"), "should unpack mc_Entity from uint auxiliary column");
+        // Method A (diagnosis T0-2): the vertex values are pulled from the lane's
+        // storage buffers by the fetch header - no vertex inputs survive, and
+        // mc_Entity is decoded from the fetch at its use site, not read from a
+        // location-6 attribute.
+        assertTrue(patchedVsh.contains("vec3 celtium_Position;"),
+                "position should be a plain global the fetch assigns");
+        assertFalse(patchedVsh.contains("in vec3 celtium_Position"),
+                "no vertex input may survive the fetch unification");
+        assertTrue(patchedVsh.contains("celtium_fetchEntityRaw"),
+                "mc_Entity should decode through the fetch's entity read");
+        assertTrue(patchedVsh.contains("iris_Entity()"),
+                "mc_Entity uses should lower to the lazy entity function");
+        assertFalse(patchedVsh.contains("layout(location = 6"),
+                "the location-6 mc_Entity attribute is gone");
+        assertFalse(patchedVsh.contains("u_RegionOffset"),
+                "the region offset is computed by the fetch, never a uniform");
         assertFalse(patchedVsh.contains("_celeritas_"), "must contain zero Celeritas symbols");
         assertTrue(patchedFsh.contains("texture("), "texture2D should be rewritten to core texture()");
+    }
+
+    @Test
+    void terrainFetchHeadersDifferPerStream() {
+        String vsh = """
+                #version 120
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    gl_Position = ftransform();
+                }
+                """;
+        String fsh = """
+                #version 120
+                uniform sampler2D texture;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(texture, texcoord);
+                }
+                """;
+
+        String axis = TransformPatcher.patchCeltiumTerrain(vsh, null, fsh, null,
+                        org.soutalab.celtium.shader.transform.parameter.CeltiumTerrainParameters.Stream.AXIS)
+                .get(PatchShaderType.VERTEX);
+        String general = TransformPatcher.patchCeltiumTerrain(vsh, null, fsh, null,
+                        org.soutalab.celtium.shader.transform.parameter.CeltiumTerrainParameters.Stream.GENERAL)
+                .get(PatchShaderType.VERTEX);
+
+        assertTrue(axis.contains("CeltiumTerrainDescs"), "axis fetch reads the section descriptors");
+        assertTrue(axis.contains("uvec4 celtium_quads[]"), "axis fetch reads packed axis quads");
+        assertFalse(axis.contains("CeltiumTerrainRects"), "axis fetch has no texture-rect table");
+        assertTrue(general.contains("CeltiumTerrainRects"), "general fetch composes atlas UVs from rects");
+        assertTrue(general.contains("float celtium_generalWords[]"), "general fetch reads raw quad words");
+        assertTrue(axis.contains("celtium_RegionOffset"), "the region offset is a fetch global");
+        assertTrue(general.contains("celtium_RegionOffset"), "the region offset is a fetch global");
+    }
+
+    @Test
+    void chunkOffsetLowersToTheFetchRegionOffset() {
+        String vsh = """
+                #version 120
+                uniform vec3 chunkOffset;
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    gl_Position = ftransform() + vec4(chunkOffset, 0.0);
+                }
+                """;
+        String fsh = """
+                #version 120
+                uniform sampler2D texture;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(texture, texcoord);
+                }
+                """;
+
+        String patched = TransformPatcher.patchCeltiumTerrain(vsh, null, fsh)
+                .get(PatchShaderType.VERTEX);
+        assertTrue(patched.contains("celtium_RegionOffset"),
+                "chunkOffset uses should read the fetch-computed region offset");
+        assertFalse(patched.contains("uniform vec3 chunkOffset"),
+                "the chunkOffset uniform declaration is removed, not zero-written");
     }
 
     @Test
