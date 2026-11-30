@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.vulkan.VK10;
+import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink;
 import org.soutalab.celtium.core.glcompat.VertexBindingSpan;
 import org.soutalab.celtium.glcompat.GLSMBuffers;
 import org.soutalab.celtium.glcompat.GLSMVertexInput;
