@@ -271,6 +271,7 @@ public final class ShaderPackAccess {
 
     /** Swallowed camera-feed failures: counted and logged like the pass-end seat's. */
     private static final AtomicLong cameraFeedFailures = new AtomicLong();
+    private static final AtomicLong fogFeedFailures = new AtomicLong();
 
     /**
      * The camera-feed seat's failure notification (the T1-5a pattern): the feed
@@ -370,6 +371,46 @@ public final class ShaderPackAccess {
         }
         // Feed the pack's frame state from the live world, seat or no seat.
         ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
+    }
+
+    /**
+     * The fog setup's return (hunt H1-09): the camera-setup feed above ran
+     * before the host set this frame's fog (in the world pass, the fog colour
+     * update and the fog setup follow the camera transform), so the fog facts
+     * it sampled were the previous frame's. This seat re-samples just the fog
+     * now that the setup has run; the pass renders nothing before it, so the
+     * state the executor consumes later in the same pass carries this frame's
+     * fog. A frame with no active pack does nothing.
+     */
+    public static void onFogSetupComplete() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.world == null || mc.getRenderViewEntity() == null) {
+            return;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+            if (!rt.packActive()) {
+                return;
+            }
+        }
+        ShaderFrameStateFeeder.fillFog(rt.compiledPack().frameState());
+    }
+
+    /** Records a fog re-sample failure the mixin seat swallowed (cf. the camera feed). */
+    public static void noteFogFeedFailure(Throwable failure) {
+        long count = fogFeedFailures.incrementAndGet();
+        if (count == 1L) {
+            LOGGER.error("Shader pack fog re-sample failed; the frame continues"
+                    + " with the camera-setup fog reading", failure);
+        } else if (count % 600L == 0L) {
+            LOGGER.warn("Shader pack fog re-sample has failed {} times", count, failure);
+        }
+    }
+
+    /** How many fog re-sample failures the mixin seat has swallowed. */
+    public static long fogFeedFailures() {
+        return fogFeedFailures.get();
     }
 
     /**

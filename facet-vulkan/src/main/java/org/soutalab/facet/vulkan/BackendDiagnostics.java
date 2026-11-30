@@ -68,8 +68,16 @@ final class BackendDiagnostics {
      * inputs) kept beside them so a leg reads capture and drawing as separate units.
      */
     private static String lane2CaptureSummary(FrameCoordinator frame) {
-        org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters counters =
-                frame.lastCaptureCounters();
+        return lane2CaptureSummary(frame.lastCaptureCounters());
+    }
+
+    /** The last successfully settled capture's summary (hunt Q-4), same bracketed form. */
+    private static String lane2SucceededCaptureSummary(FrameCoordinator frame) {
+        return lane2CaptureSummary(frame.lastSucceededCaptureCounters());
+    }
+
+    private static String lane2CaptureSummary(
+            org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters counters) {
         if (counters == null) {
             return "none";
         }
@@ -682,6 +690,13 @@ final class BackendDiagnostics {
                 // drawn, beside the capture ledger it was settled with.
                 + " shadowBeGathered=" + frame.lastCaptureShadowBeGathered()
                 + " shadowBeDrawn=" + frame.lastCaptureShadowBeDrawn()
+                // The last successfully settled session's pair of readings (hunt
+                // Q-4): a failed final frame overwrites the last-settled capture
+                // above, so the last good frame's breakdown is printed separately
+                // instead of being lost with it.
+                + " lane2LastSucceededCapture=" + lane2SucceededCaptureSummary(frame)
+                + " shadowBeSucceededGathered=" + frame.lastSucceededCaptureShadowBeGathered()
+                + " shadowBeSucceededDrawn=" + frame.lastSucceededCaptureShadowBeDrawn()
                 + " lane2ReplayMisses=" + funnel.lane2ReplayMisses()
                 + " lane2ModelDrawRefusals=" + funnel.lane2ModelDrawRefusals()
                 + " offTargetRefusals=" + (funnel.offTargetRefusalsByReason.isEmpty()

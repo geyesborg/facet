@@ -177,8 +177,13 @@ public final class ShaderPackRuntime {
             return false;
         }
         try {
+            // The real device's capabilities, published at device creation
+            // (hunt H4-03): this seat has no device handle of its own, and the
+            // specification floor it used to pass unconditionally miscompiles
+            // for any device whose clip/cull limits or geometry support differ
+            // from the defaults. Before a device exists the floor still applies.
             CompiledShaderPack compiled = compiler.compile(shadersRoot,
-                    Map.copyOf(pendingOptionValues), PackCompilerCapabilities.DEFAULT_VULKAN_13);
+                    Map.copyOf(pendingOptionValues), PackCompilerCapabilities.deviceOrDefault());
             this.compiledPack = compiled;
             this.activePackName = packName;
             this.activePackShadersRoot = shadersRoot;

@@ -176,17 +176,11 @@ public final class ShaderFrameStateFeeder {
 
         Vec3d sky = world.getSkyColor(view, partialTicks);
         state.skyColor.set((float) sky.x, (float) sky.y, (float) sky.z);
-        COLOR_BUFFER.clear();
-        GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
-        state.fogColor.set(COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2));
-        state.fogColorAlpha = COLOR_BUFFER.get(3);
-        // The host's fog span beside its colour (diagnosis T1-2): the state
-        // carried its plausible defaults (144 / 192 / 0) forever because
-        // nothing read the GL fog state, so the packs' fog uniforms described
-        // a fog that was never in effect.
-        state.fogDensity = glGetFloat(GL11.GL_FOG_DENSITY);
-        state.fogStart = glGetFloat(GL11.GL_FOG_START);
-        state.fogEnd = glGetFloat(GL11.GL_FOG_END);
+        // The frame's fog facts off the live GL fog state (fillFog): sampled
+        // here for the feed's other consumers and re-sampled at the fog
+        // setup's return, because at this seat the host has not yet run this
+        // frame's fog setup (hunt H1-09 - see fillFog).
+        fillFog(state);
 
         // Matrices: the gbuffer pair is the live GL state of the world pass; the previous
         // pair is last frame's. The celestial positions and the shadow pair are filled
@@ -236,6 +230,29 @@ public final class ShaderFrameStateFeeder {
             state.atlasWidth = 0;
             state.atlasHeight = 0;
         }
+    }
+
+    /**
+     * The frame's fog facts off the live GL fog state: colour, density, span and
+     * mode (diagnosis T1-2 read the span here first; the mode joins it under
+     * hunt H1-09). Split out of {@link #fill} because the two seats sample at
+     * different moments: {@code fill} runs at the camera setup's return, where
+     * the host has not yet run this frame's fog setup - in the world pass,
+     * {@code updateFogColor} and {@code setupFog} follow the camera transform -
+     * so the fog read there is the previous frame's end state. The fog setup's
+     * return re-runs this sampler ({@code ShaderPackAccess.onFogSetupComplete})
+     * before anything in the pass renders, so what the pack executor consumes
+     * later in the same pass is this frame's fog.
+     */
+    public static void fillFog(ShaderFrameState state) {
+        COLOR_BUFFER.clear();
+        GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
+        state.fogColor.set(COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2));
+        state.fogColorAlpha = COLOR_BUFFER.get(3);
+        state.fogDensity = glGetFloat(GL11.GL_FOG_DENSITY);
+        state.fogStart = glGetFloat(GL11.GL_FOG_START);
+        state.fogEnd = glGetFloat(GL11.GL_FOG_END);
+        state.fogMode = GL11.glGetInteger(GL11.GL_FOG_MODE);
     }
 
     // ------------------------------------------------------- celestial + shadow math

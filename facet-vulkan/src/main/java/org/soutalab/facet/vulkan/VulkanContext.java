@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import org.lwjgl.PointerBuffer;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.harness.HarnessConfig;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.vulkan.batch.SharedQuadIndexBuffer;
 import org.soutalab.facet.vulkan.bindless.BindlessTextureBinding;
 import org.soutalab.facet.vulkan.hal.PresentEngine;
@@ -4866,6 +4867,16 @@ public final class VulkanContext {
             this.maxClipDistances = deviceProperties.limits().maxClipDistances();
             this.maxCullDistances = deviceProperties.limits().maxCullDistances();
             this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
+            // The pack compiler's copy of these device facts, published once for
+            // the compile seats that hold no device handle (hunt H4-03, the
+            // GlComputeLimits pattern below): the runtime's activation used to
+            // compile against the specification floor unconditionally, so the
+            // clip/cull trim and the geometry-source gate ran on defaults that
+            // need not be this device's.
+            PackCompilerCapabilities.publishDevice(PackCompilerCapabilities.forDevice(
+                    supportedFeatures.geometryShader(),
+                    this.maxClipDistances, this.maxCullDistances,
+                    this.maxCombinedClipAndCullDistances));
             // The compute capability answers GL queries give (GlComputeLimits): the same limits
             // read, published once for the query routers, which have no device handle of their own.
             GlComputeLimits.publish(

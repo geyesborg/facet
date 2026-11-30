@@ -245,6 +245,7 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "fogDensity", () -> s.fogDensity);
         h.uniform1f(perFrame, "fogStart", () -> s.fogStart);
         h.uniform1f(perFrame, "fogEnd", () -> s.fogEnd);
+        h.uniform1i(perFrame, "fogMode", () -> s.fogMode);
         h.uniform1i(perFrame, "heldItemId", () -> s.heldItemId);
         h.uniform1i(perFrame, "heldBlockLightValue", () -> s.heldBlockLightValue);
         h.uniform1i(perFrame, "heldItemId2", () -> s.heldItemId2);
@@ -512,6 +513,12 @@ public final class Std140UniformPacker {
         // writer wins over the harvest's extra, as a host write wins over
         // a declaration's initializer in GL.
         b.addFloat("cloudHeight", (c, s) -> s.cloudHeight);
+        // The host's GL fog mode as an int member (hunt H1-09): the packs
+        // declare fogMode beside the fog span above, and until it was
+        // registered the member fell to the harvest's zero writer - a mode no
+        // GL state ever holds. Appended with the census group above so every
+        // pre-existing member keeps its offset.
+        b.addInt("fogMode", (c, s) -> s.fogMode);
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */
