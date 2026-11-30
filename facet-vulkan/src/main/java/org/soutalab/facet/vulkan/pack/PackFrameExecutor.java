@@ -1425,6 +1425,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (dummyStorageBuffer == null) {
             dummyStorageBuffer = new PackGpuBuffer(context.physicalDevice(), context.device(),
                     256L, PackGpuBuffer.USAGE_STORAGE);
+            // Zero-filled at construction, like every other SSBO seat: the
+            // dummy's contents are the deterministic zero a pack reads for an
+            // undeclared binding, and vkAllocateMemory alone leaves them undefined.
+            dummyStorageBuffer.mapped().fill((byte) 0);
         }
         return dummyStorageBuffer.bufferHandle();
     }
