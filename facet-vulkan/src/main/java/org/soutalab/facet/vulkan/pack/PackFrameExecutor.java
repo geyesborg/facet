@@ -468,6 +468,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
                 applyBarrier(cmd, copy.barrier());
                 attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.HandPass hand) {
+                runHandStage(cmd, hand, slot, env);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
@@ -610,6 +612,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass) {
             return "depthcopy";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.HandPass) {
+            return "hand";
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass
                 || pass instanceof PackExecutionPlan.OrderedPass.DeferredPass) {
@@ -766,8 +771,50 @@ public final class PackFrameExecutor implements AutoCloseable {
         alternateOutputs.forEach(attachments::flip);
 
         // The depth snapshots (depthtex1 ahead of the deferred passes, depthtex2
-        // ahead of the composite passes) are plan records now (DepthCopyPass, T0-7):
+        // ahead of the hand pass) are plan records now (DepthCopyPass, T0-7):
         // the executor runs them at their plan positions, not as this stage's tail.
+    }
+
+    /**
+     * The hand stage (EXE-04): the hand window alone, over the G-buffer stage's
+     * attachment scope, seated by the plan between the depthtex2 snapshot and the
+     * composite passes - Iris defines depthtex2 as the depth before the hand is
+     * drawn, so the hand must not ride inside the translucent half the snapshot
+     * follows. The stage never clears: the hand accumulates over the translucent
+     * half's result. Feedback isolation mirrors the G-buffer stage's rule but is
+     * computed from the hand pass's own input list (the hand program's sampled
+     * targets): a target the hand both samples and writes goes to its alternate
+     * image and flips afterwards, every other output is written on its read
+     * image, where the scene it draws over lives.
+     */
+    private void runHandStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.HandPass pass,
+                              int slot, PackFrameEnvironment env) {
+        applyBarrier(cmd, pass.barrier());
+        for (String input : pass.inputTargets()) {
+            attachments.transitionReadToSampled(cmd, input);
+        }
+        List<String> alternateOutputs = pass.outputTargets().stream()
+                .filter(attachments::pingPong)
+                .filter(pass.inputTargets()::contains)
+                .toList();
+        for (String output : pass.outputTargets()) {
+            attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
+        }
+        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
+        runHandWindow(cmd, load, slot, env);
+        alternateOutputs.forEach(attachments::flip);
+    }
+
+    private void runHandWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
+                               int slot, PackFrameEnvironment env) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginRendering(cmd, stack, targets, null);
+            try {
+                env.lane2().drawMainHand(cmd, stageTarget("gbuffers", targets, slot));
+            } finally {
+                endRendering(cmd);
+            }
+        }
     }
 
     private void clearTargets(VkCommandBuffer cmd, ActiveRenderTargets targets, List<String> outputs) {

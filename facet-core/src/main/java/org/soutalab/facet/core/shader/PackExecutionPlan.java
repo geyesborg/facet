@@ -239,7 +239,7 @@ public record PackExecutionPlan(
 
     /**
      * One pass of the plan, fully resolved: its program (absent for pure copy/clear passes), the
-     * target names it reads and writes, and the barrier that must precede it. The nine record
+     * target names it reads and writes, and the barrier that must precede it. The ten record
      * kinds are the closed pass vocabulary of the design's D+ executor template (P0..P5).
      */
     public sealed interface OrderedPass {
@@ -349,9 +349,12 @@ public record PackExecutionPlan(
          * solid/cutout terrain kinds, the sky and the entity windows) runs first, then the
          * {@code depthtex0 -> depthtex1} copy and the deferred passes, then the translucent
          * half ({@code translucent == true}, the translucent terrain kind and the
-         * hand/weather/particle tail window) draws over the lit opaque scene. Both halves
+         * weather/particle tail window) draws over the lit opaque scene. Both halves
          * declare the same input/output target lists - the stage's attachment scope is one
-         * contract; only the terrain kinds and the window set differ per half.
+         * contract; only the terrain kinds and the window set differ per half. The hand is
+         * not part of either half: it draws in its own {@link HandPass} after the
+         * {@code depthtex0 -> depthtex2} snapshot, so the snapshot carries the
+         * hand-free depth the Iris semantics define for {@code depthtex2}.
          */
         record GBufferPass(String name, List<TerrainPassKind> terrainKinds, List<String> inputTargets,
                            List<String> outputTargets, BarrierSpec barrier,
@@ -371,9 +374,36 @@ public record PackExecutionPlan(
         }
 
         /**
+         * The hand window, seated after the {@code depthtex0 -> depthtex2} snapshot and
+         * ahead of the composite passes. Iris defines {@code depthtex2} as the scene depth
+         * before the hand is drawn, so the hand cannot ride inside the translucent
+         * G-buffer half (whose draws the snapshot must include); it accumulates over the
+         * same attachment scope instead, in its own pass. The input list is the hand
+         * program's own sampled targets (not the G-buffer stage's union), so the
+         * executor's feedback isolation engages exactly for the targets the hand itself
+         * samples; every other output is written on its read image, over the translucent
+         * half's result. Carries no program of its own - the draws are the Lane 2
+         * window's, under the {@code gbuffers_hand} catalog program.
+         */
+        record HandPass(String name, List<String> inputTargets, List<String> outputTargets,
+                        BarrierSpec barrier) implements OrderedPass {
+            public HandPass {
+                name = requireName(name);
+                inputTargets = List.copyOf(inputTargets);
+                outputTargets = List.copyOf(outputTargets);
+                Objects.requireNonNull(barrier, "barrier");
+            }
+
+            @Override
+            public Optional<SpirvModuleBundle> program() {
+                return Optional.empty();
+            }
+        }
+
+        /**
          * A whole-image copy of one target into another (the {@code depthtex0 -> depthtex1}
          * snapshot ahead of the deferred passes and the {@code depthtex0 -> depthtex2}
-         * snapshot ahead of the composite passes). Carries no program; the executor performs
+         * snapshot ahead of the hand pass). Carries no program; the executor performs
          * the copy through the attachment tracker's own transitions, so the barrier is
          * ordinarily {@link BarrierSpec#NONE}.
          */

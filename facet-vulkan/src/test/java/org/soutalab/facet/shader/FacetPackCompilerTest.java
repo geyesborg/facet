@@ -102,6 +102,17 @@ class FacetPackCompilerTest {
             }
             """;
 
+    private static final String HAND_FSH = """
+            #version 120
+            uniform sampler2D gtexture;
+            uniform sampler2D depthtex1;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(gtexture, texcoord)
+                        + texture2D(depthtex1, texcoord) * 0.0;
+            }
+            """;
+
     @Test
     void compilesMiniPackEndToEndIntoNativeContractsWithRealShaderc(@TempDir Path tempDir) throws IOException {
         Path shaders = tempDir.resolve("shaders");
@@ -765,6 +776,70 @@ class FacetPackCompilerTest {
                             && deferred.inputTargets().contains("depthtex0"),
                     "the hardcoded floor stays: " + deferred.inputTargets());
         }
+    }
+
+    /**
+     * The depthtex2 order contract (EXE-04): Iris defines {@code depthtex2} as the
+     * scene depth before the hand is drawn, so the plan seats the hand in its own
+     * pass between the {@code depthtex2} snapshot and the post chain - not inside
+     * the translucent G-buffer half, whose draws (translucent terrain, particles,
+     * weather) the snapshot must include. The hand pass carries the G-buffer
+     * stage's attachment scope (its pipelines are the stage's) and the hand
+     * program's own sampled targets as its input list, so the executor transitions
+     * and feedback-isolates exactly what the hand reads.
+     */
+    @Test
+    void handPassSitsBetweenDepthtex2SnapshotAndThePostChain(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_hand.vsh"), ENTITY_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_hand.fsh"), HAND_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            int translucent = indexOfPass(passes,
+                    p -> p instanceof OrderedPass.GBufferPass g && g.translucent());
+            int snapshot = indexOfPass(passes,
+                    p -> p instanceof OrderedPass.DepthCopyPass d
+                            && d.destinationTarget().equals("depthtex2"));
+            int hand = indexOfPass(passes, p -> p instanceof OrderedPass.HandPass);
+            int post = indexOfPass(passes,
+                    p -> p instanceof OrderedPass.CompositePass || p instanceof OrderedPass.FinalPass);
+            assertTrue(translucent >= 0, "the translucent G-buffer half exists: " + passes);
+            assertTrue(snapshot > translucent,
+                    "the depthtex2 snapshot follows the translucent half: " + passes);
+            assertTrue(hand > snapshot,
+                    "the hand pass is seated after the depthtex2 snapshot: " + passes);
+            assertTrue(post > hand,
+                    "the hand pass is seated ahead of the post chain: " + passes);
+            OrderedPass.HandPass handPass = (OrderedPass.HandPass) passes.get(hand);
+            OrderedPass.GBufferPass translucentPass = (OrderedPass.GBufferPass) passes.get(translucent);
+            assertEquals(translucentPass.outputTargets(), handPass.outputTargets(),
+                    "the hand pass carries the G-buffer stage's attachment scope");
+            assertTrue(handPass.inputTargets().contains("depthtex1"),
+                    "the hand pass transitions the targets the hand program samples: "
+                            + handPass.inputTargets());
+            assertFalse(handPass.inputTargets().contains("depthtex2"),
+                    "the hand does not sample the snapshot it is seated after: "
+                            + handPass.inputTargets());
+        }
+    }
+
+    private static int indexOfPass(List<OrderedPass> passes,
+                                   java.util.function.Predicate<OrderedPass> predicate) {
+        for (int i = 0; i < passes.size(); i++) {
+            if (predicate.test(passes.get(i))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**
