@@ -157,19 +157,16 @@ class AtlasWriteJournalTest {
     @Test
     void poisonFiresOncePerInstanceSerial() {
         VulkanGlTexture tex = VulkanGlTexture.uncreatedForTest();
-        VulkanTextureImage image = tex.getImage();
-        image.begin();
-        assertTrue(AtlasWriteJournal.poisonFireAvailable(image));
-        AtlasWriteJournal.notePoisonFired(image);
+        long serial = tex.instanceSerial();
+        assertTrue(AtlasWriteJournal.poisonFireAvailable(serial));
+        AtlasWriteJournal.notePoisonFired(serial);
         // Same instance, next periodic window: the gate is spent. The per-frame
         // re-poisoning of the live atlas was the instrument's own artifact seat
         // (ruling 2026-11-30 section 3B): every 401 frames a fresh green window opened.
-        assertFalse(AtlasWriteJournal.poisonFireAvailable(image));
+        assertFalse(AtlasWriteJournal.poisonFireAvailable(serial));
         // A new instance (new serial) is a fresh seat: the probe may fire once there.
         VulkanGlTexture other = VulkanGlTexture.uncreatedForTest();
-        VulkanTextureImage otherImage = other.getImage();
-        otherImage.begin();
-        assertTrue(AtlasWriteJournal.poisonFireAvailable(otherImage));
+        assertTrue(AtlasWriteJournal.poisonFireAvailable(other.instanceSerial()));
     }
 
     @Test
@@ -177,10 +174,8 @@ class AtlasWriteJournalTest {
         System.setProperty("facet.debug.atlasPoisonRepeat", "true");
         try {
             VulkanGlTexture tex = VulkanGlTexture.uncreatedForTest();
-            VulkanTextureImage image = tex.getImage();
-            image.begin();
-            AtlasWriteJournal.notePoisonFired(image);
-            assertTrue(AtlasWriteJournal.poisonFireAvailable(image),
+            AtlasWriteJournal.notePoisonFired(tex.instanceSerial());
+            assertTrue(AtlasWriteJournal.poisonFireAvailable(tex.instanceSerial()),
                     "the explicit repeat opt-in re-arms the same instance");
         } finally {
             System.clearProperty("facet.debug.atlasPoisonRepeat");
