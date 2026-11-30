@@ -488,7 +488,11 @@ public final class SectionMesher {
                     keyA |= (long) (data.mcEntityId(state) & 0xFFFF) << 45;
                 }
                 gridKeyA[g] = keyA;
-                gridKeyB[g] = tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL);
+                // The baked alpha rides in keyB above the tint RGB: faces that merge
+                // must agree on it exactly as they agree on the tint (WATER-02) - it
+                // counts whether or not the face is tinted.
+                gridKeyB[g] = (tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL))
+                        | ((long) data.faceAlpha(state, dir) << 24);
             }
         }
     }
