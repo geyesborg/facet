@@ -90,6 +90,25 @@ class HeldDrawBufferLifetimeTest {
     }
 
     @Test
+    void theHoldAlsoPinsTheProgramSetsBlockBuffers() throws IOException {
+        // R1-5: the vertex/index pins above leave a held draw's third buffer family
+        // unguarded - the guest UBO/SSBO its program set's descriptors name. An
+        // orphaning bufferData or a delete during the hold retired those buffers
+        // immediately (their pins were always zero), and the settle emitted through
+        // a descriptor set pointing at the retired handle, a path the emit's
+        // vertex/index dead-handle net cannot see.
+        String sink = read(SINK);
+        assertTrue(sink.contains("List<BufferRec> blockBuffers"),
+                "the program set draw carries the guest records its descriptors name");
+        assertTrue(sink.contains("referenced.add(guest)"),
+                "program set allocation collects each guest record a descriptor actually names");
+        assertTrue(sink.contains("blockBuffer.hold.pin()"),
+                "the hold pins every named block buffer, one per descriptor reference");
+        assertEquals(2, sink.split("releaseHeldBlockBuffers\\(heldProgramSet\\)", -1).length - 1,
+                "both settle callbacks release the block buffer pins");
+    }
+
+    @Test
     void theEmitHasTheDeadHandleSafetyNet() throws IOException {
         String sink = read(SINK);
         assertTrue(sink.contains("DirectGlRefusalCensus.noteHeldDeadBufferDrop("),

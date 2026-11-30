@@ -168,11 +168,23 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private long uniformSetLayout;
     private long pipelineLayout;
     private long samplerSetLayout;
-    private long samplerPool;
+    /**
+     * Every sampler pool created for per-draw sampler sets, oldest first, with the number of
+     * sets each has handed out and not yet taken back. Pools are only ever appended, never
+     * destroyed or replaced while the sink lives - the same discipline as the uniform
+     * {@link #descriptorPools}: a set stays valid for its pool's whole life, so growing past
+     * one pool's {@link #SAMPLER_SETS} capacity appends a fresh pool instead of refusing the
+     * draw (R4-16: the single fixed pool answered exhaustion with DESCRIPTOR_EXHAUSTED).
+     * New allocations always come from the newest pool; a set's retire free returns its slot
+     * to the pool it came from.
+     */
+    private final List<Long> samplerPools = new ArrayList<>();
+    private final List<Integer> samplerPoolUsed = new ArrayList<>();
     /** Pipeline layouts of programs with guest blocks, by block-plan signature. */
     private final Map<String, BlockLayout> blockLayouts = new HashMap<>();
-    /** The pool per-draw program sets are allocated from; created on first need. */
-    private long programSetPool;
+    /** The pools per-draw program sets are allocated from; appended on growth, like {@link #samplerPools}. */
+    private final List<Long> programSetPools = new ArrayList<>();
+    private final List<Integer> programSetPoolUsed = new ArrayList<>();
     /** The zero stand-in an unbound guest block reads through; created on first need. */
     private VulkanHostBuffer dummyBuffer;
     /**
@@ -292,6 +304,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             if (heldIndexBuffer != null) {
                                 releaseHeldBuffer(heldIndexBuffer);
                             }
+                            releaseHeldBlockBuffers(heldProgramSet);
                         }
                     }
 
@@ -305,6 +318,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             if (heldIndexBuffer != null) {
                                 releaseHeldBuffer(heldIndexBuffer);
                             }
+                            releaseHeldBlockBuffers(heldProgramSet);
                         }
                     }
                 });
@@ -316,10 +330,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     // held entry's callbacks are the coordinator's exactly-once
                     // settle contract, so the pins always come back. One pin per
                     // reference: a buffer serving as both vertex and index source
-                    // is pinned and released twice.
+                    // is pinned and released twice. The program set's block buffers
+                    // take the same pins, one per descriptor reference: their
+                    // destroy path is the guest's own orphaning or delete, and the
+                    // emit's dead-handle net only inspects the vertex/index pair.
                     heldVertexBuffer.hold.pin();
                     if (heldIndexBuffer != null) {
                         heldIndexBuffer.hold.pin();
+                    }
+                    if (heldProgramSet != null) {
+                        for (BufferRec blockBuffer : heldProgramSet.blockBuffers()) {
+                            blockBuffer.hold.pin();
+                        }
                     }
                     BackendCallCounters.noteLane3Draw();
                     return;
@@ -496,25 +518,42 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return resolved;
     }
 
+    /**
+     * Makes sure the newest sampler pool still has a free set, appending a fresh pool when it
+     * does not. The previous pool is left fully alive - sets already allocated from it stay
+     * valid - so crossing a pool boundary can never refuse a draw or dangle an in-flight set.
+     */
+    private void ensureSamplerPool(MemoryStack stack, LongBuffer handle) {
+        if (!this.samplerPools.isEmpty()
+                && this.samplerPoolUsed.get(this.samplerPoolUsed.size() - 1) < SAMPLER_SETS) {
+            return;
+        }
+        var sizes = VkDescriptorPoolSize.calloc(1, stack);
+        sizes.get(0).type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                .descriptorCount(SAMPLER_SETS * MAX_SAMPLERS);
+        var poolInfo = VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
+                .flags(VK10.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT).maxSets(SAMPLER_SETS).pPoolSizes(sizes);
+        check(VK10.vkCreateDescriptorPool(this.device, poolInfo, null, handle), "create converter sampler pool");
+        this.samplerPools.add(handle.get(0));
+        this.samplerPoolUsed.add(0);
+    }
+
     private long allocateSamplerSet(MemoryStack stack, VulkanGlTexture[] textures) {
         LongBuffer handle = stack.mallocLong(1);
-        if (this.samplerPool == VK_NULL_HANDLE) {
-            var sizes = VkDescriptorPoolSize.calloc(1, stack);
-            sizes.get(0).type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(SAMPLER_SETS * MAX_SAMPLERS);
-            var poolInfo = VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
-                    .flags(VK10.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT).maxSets(SAMPLER_SETS).pPoolSizes(sizes);
-            check(VK10.vkCreateDescriptorPool(this.device, poolInfo, null, handle), "create converter sampler pool");
-            this.samplerPool = handle.get(0);
-        }
-
-        long pool = this.samplerPool;
+        ensureSamplerPool(stack, handle);
+        int poolIndex = this.samplerPools.size() - 1;
+        long pool = this.samplerPools.get(poolIndex);
         var allocate = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
                 .descriptorPool(pool).pSetLayouts(stack.longs(this.samplerSetLayout));
         check(VK10.vkAllocateDescriptorSets(this.device, allocate, handle), "allocate converter sampler set");
         long set = handle.get(0);
+        this.samplerPoolUsed.set(poolIndex, this.samplerPoolUsed.get(poolIndex) + 1);
         this.context.facet$retireCleanup("Lane 3 sampler set", () -> {
-            if (samplerPool == pool) VK10.vkFreeDescriptorSets(device, pool, set);
+            int idx = samplerPools.indexOf(pool);
+            if (idx >= 0) {
+                VK10.vkFreeDescriptorSets(device, pool, set);
+                samplerPoolUsed.set(idx, samplerPoolUsed.get(idx) - 1);
+            }
         });
 
         var infos = VkDescriptorImageInfo.calloc(textures.length, stack);
@@ -1045,8 +1084,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /** A block program's own layout pair: its widened set-0 layout and its pipeline layout. */
     private record BlockLayout(long setLayout, long pipelineLayout) {}
 
-    /** A per-draw program set and the dynamic offset its packed block binds with. */
-    private record ProgramSetDraw(long set, int dynamicOffset) {}
+    /**
+     * A per-draw program set, the dynamic offset its packed block binds with, and the
+     * guest buffers its block descriptors name, one entry per descriptor reference.
+     * The descriptors point straight at the guests' Vulkan buffers, so a capture hold
+     * must pin those records the way it pins the vertex and index buffers: an
+     * orphaning bufferData or a delete from the guest during the hold would otherwise
+     * retire a buffer the settle's emit is about to draw through - the descriptor
+     * side of the DrawIndexed family, which the emit's vertex/index dead-handle net
+     * cannot see (R1-5).
+     */
+    private record ProgramSetDraw(long set, int dynamicOffset, List<BufferRec> blockBuffers) {}
 
     /**
      * Whether a packed uniform block of {@code bytes} exceeds the device's uniform range. The range is the
@@ -1177,37 +1225,53 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * draw - or the stand-in where the guest bound nothing usable, so the descriptor is
      * always valid. The set is freed through the retire cleanup, like the sampler set:
      * the next draw allocates its own, which is what makes a guest rebind between draws
-     * take effect.
+     * take effect. The returned draw also carries every guest record a descriptor
+     * actually named, so the capture hold can pin them (see {@link ProgramSetDraw}).
      */
+    /** The program-set counterpart of {@link #ensureSamplerPool}: append on growth, never replace. */
+    private void ensureProgramSetPool(MemoryStack stack, LongBuffer handle) {
+        if (!this.programSetPools.isEmpty()
+                && this.programSetPoolUsed.get(this.programSetPoolUsed.size() - 1) < PROGRAM_SETS) {
+            return;
+        }
+        var sizes = VkDescriptorPoolSize.calloc(3, stack);
+        sizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(PROGRAM_SETS);
+        sizes.get(1).type(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                .descriptorCount(PROGRAM_SETS * DirectGlBlockPlan.MAX_BLOCKS);
+        sizes.get(2).type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                .descriptorCount(PROGRAM_SETS * DirectGlBlockPlan.MAX_BLOCKS);
+        var poolInfo = VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
+                .flags(VK10.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
+                .maxSets(PROGRAM_SETS).pPoolSizes(sizes);
+        check(VK10.vkCreateDescriptorPool(this.device, poolInfo, null, handle),
+                "create converter program set pool");
+        this.programSetPools.add(handle.get(0));
+        this.programSetPoolUsed.add(0);
+    }
+
     private ProgramSetDraw allocateProgramSet(MemoryStack stack, ProgramRec program, int slot) {
         LongBuffer handle = stack.mallocLong(1);
-        if (this.programSetPool == VK_NULL_HANDLE) {
-            var sizes = VkDescriptorPoolSize.calloc(3, stack);
-            sizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(PROGRAM_SETS);
-            sizes.get(1).type(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                    .descriptorCount(PROGRAM_SETS * DirectGlBlockPlan.MAX_BLOCKS);
-            sizes.get(2).type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-                    .descriptorCount(PROGRAM_SETS * DirectGlBlockPlan.MAX_BLOCKS);
-            var poolInfo = VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
-                    .flags(VK10.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
-                    .maxSets(PROGRAM_SETS).pPoolSizes(sizes);
-            check(VK10.vkCreateDescriptorPool(this.device, poolInfo, null, handle),
-                    "create converter program set pool");
-            this.programSetPool = handle.get(0);
-        }
-        long pool = this.programSetPool;
+        ensureProgramSetPool(stack, handle);
+        int poolIndex = this.programSetPools.size() - 1;
+        long pool = this.programSetPools.get(poolIndex);
         programLayoutFor(program);
         BlockLayout layout = this.blockLayouts.get(program.blockPlan.signature());
         var allocate = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
                 .descriptorPool(pool).pSetLayouts(stack.longs(layout.setLayout()));
         check(VK10.vkAllocateDescriptorSets(this.device, allocate, handle), "allocate converter program set");
         long set = handle.get(0);
+        this.programSetPoolUsed.set(poolIndex, this.programSetPoolUsed.get(poolIndex) + 1);
         this.context.facet$retireCleanup("Lane 3 program set", () -> {
-            if (programSetPool == pool) VK10.vkFreeDescriptorSets(device, pool, set);
+            int idx = programSetPools.indexOf(pool);
+            if (idx >= 0) {
+                VK10.vkFreeDescriptorSets(device, pool, set);
+                programSetPoolUsed.set(idx, programSetPoolUsed.get(idx) - 1);
+            }
         });
 
         UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
         List<DirectGlBlockPlan.Binding> planBindings = program.blockPlan.bindings();
+        List<BufferRec> referenced = new ArrayList<>(planBindings.size());
         var infos = VkDescriptorBufferInfo.calloc(1 + planBindings.size(), stack);
         var writes = VkWriteDescriptorSet.calloc(1 + planBindings.size(), stack);
         if (snapshot != null) {
@@ -1235,6 +1299,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 offset = resolved.offsetBytes();
                 long available = guest.size - offset;
                 range = resolved.sizeBytes() > 0 ? Math.min(resolved.sizeBytes(), available) : available;
+                referenced.add(guest);
             }
             infos.get(i + 1).buffer(buffer).offset(offset).range(range);
             writes.get(i + 1).sType$Default().dstSet(set).dstBinding(binding.binding()).descriptorCount(1)
@@ -1243,7 +1308,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(i + 1).address(), 1));
         }
         VK10.vkUpdateDescriptorSets(this.device, writes, null);
-        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset());
+        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset(), List.copyOf(referenced));
     }
 
     /** The executor's resolved buffer for the block at one set-0 binding, or null when unbound. */
@@ -1391,6 +1456,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static void releaseHeldBuffer(BufferRec rec) {
         if (rec != null && rec.hold.release()) {
             rec.buffer.delete();
+        }
+    }
+
+    /**
+     * Releases the hold pins on every guest buffer a held draw's program set named,
+     * one per descriptor reference, mirroring the pins the hold took.
+     */
+    private static void releaseHeldBlockBuffers(ProgramSetDraw programSet) {
+        if (programSet == null) {
+            return;
+        }
+        for (BufferRec blockBuffer : programSet.blockBuffers()) {
+            releaseHeldBuffer(blockBuffer);
         }
     }
 
@@ -1954,14 +2032,33 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             if (rec == null) {
                 return;
             }
-            if (rec.vertexModule != VK_NULL_HANDLE) {
-                VK10.vkDestroyShaderModule(VulkanDirectGlSink.this.device, rec.vertexModule, null);
-            }
-            if (rec.fragmentModule != VK_NULL_HANDLE) {
-                VK10.vkDestroyShaderModule(VulkanDirectGlSink.this.device, rec.fragmentModule, null);
-            }
-            if (rec.computePipeline != VK_NULL_HANDLE) {
-                VK10.vkDestroyPipeline(VulkanDirectGlSink.this.device, rec.computePipeline, null);
+            // Nothing here is destroyed on the spot (R4-15): a submission recorded earlier in
+            // this frame can still name the modules and pipelines, and destroying them under it
+            // is VUID-vkDestroyPipeline-pipeline-00765. The retire cleanup runs the destroys
+            // only once the submission sequence that could name them has completed - the same
+            // contract the descriptor-set frees already use.
+            long vertexModule = rec.vertexModule;
+            long fragmentModule = rec.fragmentModule;
+            long computePipeline = rec.computePipeline;
+            VulkanDirectGlSink.this.context.facet$retireCleanup("Lane 3 program destroy", () -> {
+                VkDevice device = VulkanDirectGlSink.this.device;
+                if (vertexModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, vertexModule, null);
+                if (fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, fragmentModule, null);
+                if (computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(device, computePipeline, null);
+            });
+            // The graphics pipelines this program baked stay in the cache keyed by its handle
+            // (PipelineKey.state.programHandle): evict them here and retire them with the same
+            // deferral, or they leak until the whole sink is torn down.
+            var cacheIt = VulkanDirectGlSink.this.pipelineCache.entrySet().iterator();
+            while (cacheIt.hasNext()) {
+                var entry = cacheIt.next();
+                if (entry.getKey().state().programHandle() != programHandle) {
+                    continue;
+                }
+                cacheIt.remove();
+                long pipeline = entry.getValue();
+                VulkanDirectGlSink.this.context.facet$retireCleanup("Lane 3 program pipeline destroy",
+                        () -> VK10.vkDestroyPipeline(VulkanDirectGlSink.this.device, pipeline, null));
             }
         }
     };
@@ -1980,10 +2077,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             if (program.fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.fragmentModule, null);
         }
         this.programs.clear();
-        if (this.samplerPool != VK_NULL_HANDLE) VK10.vkDestroyDescriptorPool(this.device, this.samplerPool, null);
-        this.samplerPool = VK_NULL_HANDLE;
-        if (this.programSetPool != VK_NULL_HANDLE) VK10.vkDestroyDescriptorPool(this.device, this.programSetPool, null);
-        this.programSetPool = VK_NULL_HANDLE;
+        for (long pool : this.samplerPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
+        this.samplerPools.clear();
+        this.samplerPoolUsed.clear();
+        for (long pool : this.programSetPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
+        this.programSetPools.clear();
+        this.programSetPoolUsed.clear();
         for (long pool : this.descriptorPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
         this.descriptorPools.clear();
         for (BlockLayout layout : this.blockLayouts.values()) {

@@ -16,6 +16,7 @@ import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
+import org.soutalab.facet.shader.shaderpack.StringPair;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 
 import java.io.IOException;
@@ -424,6 +425,42 @@ class FacetPackCompilerTest {
                 .stream().anyMatch(p -> p.getKey().equals("MC_RENDER_STAGE_SUN") && p.getValue().equals("4")));
         assertTrue(FacetPackCompiler.defaultEnvironmentDefines(PackCompilerCapabilities.DEFAULT_VULKAN_13)
                 .stream().anyMatch(p -> p.getKey().equals("MC_RENDER_STAGE_MOON") && p.getValue().equals("5")));
+    }
+
+    @Test
+    void environmentDefinesNameTheActualOsAndPublishNoUnsuppliedMacros() {
+        // Complementary audit INT-18: the OS macro follows the host OS instead
+        // of a fixed MC_OS_LINUX, and macros with no supply seat behind them
+        // (MC_NORMAL_MAP / MC_SPECULAR_MAP / IRIS_TAG_SUPPORT) stay undefined
+        // rather than publishing a capability Facet does not have.
+        String original = System.getProperty("os.name");
+        try {
+            assertOsMacro("Windows 11", "MC_OS_WINDOWS");
+            assertOsMacro("Mac OS X", "MC_OS_MAC");
+            assertOsMacro("Linux", "MC_OS_LINUX");
+        } finally {
+            if (original == null) {
+                System.clearProperty("os.name");
+            } else {
+                System.setProperty("os.name", original);
+            }
+        }
+    }
+
+    private static void assertOsMacro(String osName, String expectedMacro) {
+        System.setProperty("os.name", osName);
+        List<StringPair> defines = FacetPackCompiler.defaultEnvironmentDefines(
+                PackCompilerCapabilities.DEFAULT_VULKAN_13);
+        assertTrue(defines.stream().anyMatch(p -> p.getKey().equals(expectedMacro)),
+                osName + " -> " + expectedMacro);
+        for (String other : List.of("MC_OS_WINDOWS", "MC_OS_MAC", "MC_OS_LINUX")) {
+            if (!other.equals(expectedMacro)) {
+                assertFalse(defines.stream().anyMatch(p -> p.getKey().equals(other)), other);
+            }
+        }
+        for (String unsupplied : List.of("MC_NORMAL_MAP", "MC_SPECULAR_MAP", "IRIS_TAG_SUPPORT")) {
+            assertFalse(defines.stream().anyMatch(p -> p.getKey().equals(unsupplied)), unsupplied);
+        }
     }
 
     /**
