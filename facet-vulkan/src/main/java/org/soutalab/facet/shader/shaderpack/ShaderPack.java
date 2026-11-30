@@ -303,7 +303,7 @@ public class ShaderPack {
 			// extension in order to represent the path as its program name
 			String programString = pathString.substring(pathString.indexOf("/") == 0 ? 1 : 0, pathString.lastIndexOf("."));
 
-			if (disabledPrograms.contains(programString)) {
+			if (ProgramEnablement.isDisabled(disabledPrograms, programString)) {
 				return null;
 			}
 
