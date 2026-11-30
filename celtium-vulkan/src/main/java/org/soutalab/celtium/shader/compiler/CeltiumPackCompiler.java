@@ -45,6 +45,7 @@ import org.soutalab.celtium.shader.shaderpack.ShaderPack;
 import org.soutalab.celtium.shader.shaderpack.StringPair;
 import org.soutalab.celtium.shader.shaderpack.loading.ProgramId;
 import org.soutalab.celtium.shader.shaderpack.texture.TextureStage;
+import org.soutalab.celtium.shader.transform.CeltiumTerrainFetch;
 import org.soutalab.celtium.shader.transform.CeltiumTerrainTransformer;
 import org.soutalab.celtium.shader.transform.PatchShaderType;
 import org.soutalab.celtium.shader.transform.TransformPatcher;
@@ -252,7 +253,22 @@ public final class CeltiumPackCompiler {
                     spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
                             patched.geometry(), uniformPacker.layout()),
                     caps);
-            namedBindings.put("terrain:" + kind.name(), compiled.namedBindings());
+            // Method A (diagnosis T0-2): the general-stream variant of the same kind.
+            // Its vertex stage is transformed against the general fetch; the fragment
+            // and geometry stages do not depend on the stream and are shared with the
+            // axis variant. The draw stage binds the variant matching each run's stream.
+            PatchedSources patchedGeneral = patchTerrainSource(
+                    resolver, programSet, kind, directives, caps,
+                    org.soutalab.celtium.shader.transform.parameter.CeltiumTerrainParameters.Stream.GENERAL)
+                    .orElse(patched);
+            PackSpirvCompiler.CompiledProgram compiledGeneral = trimToLimits(src.getName(),
+                    spirvCompiler.compileGraphics(src.getName(), patchedGeneral.vertex(),
+                            patched.fragment(), patched.geometry(), uniformPacker.layout()),
+                    caps);
+            namedBindings.put("terrain:" + kind.name(),
+                    withFetchNames(compiled.namedBindings(), false));
+            namedBindings.put("terrain:" + kind.name() + ":general",
+                    withFetchNames(compiledGeneral.namedBindings(), true));
 
             boolean isShadowKind = isShadowPass(kind);
             terrainDrawTargets.put(kind, drawTargetNames(src.getDirectives(), isShadowKind));
@@ -262,6 +278,16 @@ public final class CeltiumPackCompiler {
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
             boolean faceCull = !isShadowKind;
 
+            TerrainStageProgram generalProgram = new TerrainStageProgram(
+                    kind,
+                    compiledGeneral.spirv(),
+                    formats,
+                    blendSpec,
+                    alphaThreshold,
+                    depthWrite,
+                    faceCull,
+                    withFetchBindings(src.getName(), compiledGeneral.bindings(), true),
+                    true);
             terrainPrograms.put(kind, new TerrainStageProgram(
                     kind,
                     compiled.spirv(),
@@ -270,7 +296,9 @@ public final class CeltiumPackCompiler {
                     alphaThreshold,
                     depthWrite,
                     faceCull,
-                    compiled.bindings()));
+                    withFetchBindings(src.getName(), compiled.bindings(), false),
+                    false,
+                    generalProgram));
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
@@ -651,9 +679,51 @@ public final class CeltiumPackCompiler {
                                   @Nullable String geometry) {
     }
 
+    /**
+     * Adds the Method A fetch bindings (diagnosis T0-2) to a terrain program's descriptor
+     * plan. A pack program whose own plan already occupies a fetch binding is refused
+     * loudly: the lowering keeps the fetch blocks' spelled bindings, so an overlap would
+     * silently re-point one of the two at the other's descriptor.
+     */
+    private static org.soutalab.celtium.core.shader.DescriptorBindingPlan withFetchBindings(
+            String programName,
+            org.soutalab.celtium.core.shader.DescriptorBindingPlan plan,
+            boolean generalStream) {
+        List<org.soutalab.celtium.core.shader.DescriptorBindingPlan.Binding> bindings =
+                new ArrayList<>(plan.bindings());
+        for (org.soutalab.celtium.core.shader.DescriptorBindingPlan.Binding fetch
+                : CeltiumTerrainFetch.planBindings(generalStream)) {
+            for (org.soutalab.celtium.core.shader.DescriptorBindingPlan.Binding existing : bindings) {
+                if (existing.binding() == fetch.binding()) {
+                    throw new IllegalStateException("terrain program '" + programName
+                            + "' already occupies terrain fetch binding " + fetch.binding()
+                            + " (" + existing.kind() + "); the Method A fetch ABI cannot share it");
+                }
+            }
+            bindings.add(fetch);
+        }
+        return new org.soutalab.celtium.core.shader.DescriptorBindingPlan(bindings);
+    }
+
+    /** Adds the fetch bindings' names to a terrain program's named bindings. */
+    private static List<NamedDescriptorBinding> withFetchNames(
+            List<NamedDescriptorBinding> named, boolean generalStream) {
+        List<NamedDescriptorBinding> all = new ArrayList<>(named);
+        all.addAll(CeltiumTerrainFetch.namedBindings(generalStream));
+        return List.copyOf(all);
+    }
+
     private Optional<PatchedSources> patchTerrainSource(
             ProgramFallbackResolver resolver, ProgramSet programSet, TerrainPassKind kind,
             PackDirectives directives, PackCompilerCapabilities caps) {
+        return patchTerrainSource(resolver, programSet, kind, directives, caps,
+                org.soutalab.celtium.shader.transform.parameter.CeltiumTerrainParameters.Stream.AXIS);
+    }
+
+    private Optional<PatchedSources> patchTerrainSource(
+            ProgramFallbackResolver resolver, ProgramSet programSet, TerrainPassKind kind,
+            PackDirectives directives, PackCompilerCapabilities caps,
+            org.soutalab.celtium.shader.transform.parameter.CeltiumTerrainParameters.Stream stream) {
         Optional<ProgramSource> resolved = resolveTerrainSource(resolver, programSet, kind);
         if (resolved.isEmpty() || !resolved.get().isValid()) {
             return Optional.empty();
@@ -666,7 +736,7 @@ public final class CeltiumPackCompiler {
             return Optional.empty();
         }
         Map<PatchShaderType, String> transformed = TransformPatcher.patchCeltiumTerrain(
-                vsh, gsh, fsh, directives.getTextureMap());
+                vsh, gsh, fsh, directives.getTextureMap(), stream);
         if (transformed == null) {
             return Optional.empty();
         }

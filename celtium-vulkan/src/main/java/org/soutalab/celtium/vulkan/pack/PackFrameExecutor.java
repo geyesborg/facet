@@ -154,18 +154,15 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private void registerPrograms() {
         // Terrain programs: binding plans come from the stage programs themselves.
+        // Method A (diagnosis T0-2): each kind is a pair of programs - the axis-stream
+        // program under the kind's key and its general-stream variant under the
+        // ":general" key - each with its own descriptor set, because the two sets'
+        // quad-stream binding names different slab buffers.
         for (TerrainPassKind kind : TerrainPassKind.values()) {
             pack.terrainPrograms().programFor(kind).ifPresent(program -> {
-                String key = terrainKey(kind);
-                ProgramInfo info = new ProgramInfo();
-                Map<Integer, String> names = namesByBinding(pack.namedBindingsFor(key));
-                for (DescriptorBindingPlan.Binding binding : program.bindings().bindings()) {
-                    info.add(binding.binding(), binding.kind(),
-                            PackDescriptorManager.stageMask(binding.stages()),
-                            binding.descriptorCount(), names.get(binding.binding()));
-                }
-                programs.put(key, info);
-                descriptors.registerProgram(key, info.layoutBindings);
+                registerTerrainProgram(terrainKey(kind), program);
+                pack.terrainPrograms().generalProgramFor(kind).ifPresent(general ->
+                        registerTerrainProgram(terrainGeneralKey(kind), general));
             });
         }
         // Non-terrain programs (Lane 2's catalog).
@@ -251,8 +248,25 @@ public final class PackFrameExecutor implements AutoCloseable {
         };
     }
 
+    /** Registers one terrain program's binding plan under one program key. */
+    private void registerTerrainProgram(String key, TerrainStageProgram program) {
+        ProgramInfo info = new ProgramInfo();
+        Map<Integer, String> names = namesByBinding(pack.namedBindingsFor(key));
+        for (DescriptorBindingPlan.Binding binding : program.bindings().bindings()) {
+            info.add(binding.binding(), binding.kind(),
+                    PackDescriptorManager.stageMask(binding.stages()),
+                    binding.descriptorCount(), names.get(binding.binding()));
+        }
+        programs.put(key, info);
+        descriptors.registerProgram(key, info.layoutBindings);
+    }
+
     static String terrainKey(TerrainPassKind kind) {
         return "terrain:" + kind.name();
+    }
+
+    static String terrainGeneralKey(TerrainPassKind kind) {
+        return terrainKey(kind) + ":general";
     }
 
     static String passKey(String passName) {
@@ -542,7 +556,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
-                seatFrameId, seatFrameSlot, PackStageSlice.SHADOW);
+                seatFrameId, seatFrameSlot, PackStageSlice.SHADOW, clear.width(), clear.height());
         boolean first = true;
         boolean windowDone = false;
         for (TerrainPassKind kind : pass.terrainKinds()) {
@@ -611,7 +625,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true, alternateOutputs);
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
-                seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER);
+                seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER, clear.width(), clear.height());
         boolean first = true;
         boolean entitiesDone = false;
         if (env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
@@ -745,7 +759,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private Lane1CommandStream newLane1Stream(VkCommandBuffer cmd, List<String> outputs,
                                               int slot, PackFrameEnvironment env,
                                               long seatFrameId, int seatFrameSlot,
-                                              PackStageSlice slice) {
+                                              PackStageSlice slice,
+                                              int targetWidth, int targetHeight) {
         float[][] clearColors = new float[outputs.size()][];
         float clearDepth = 1.0f;
         int colorIndex = 0;
@@ -761,16 +776,24 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         Consumer<TerrainStageProgram> binder =
-                program -> bindTerrainProgram(cmd, program, slot, env, slice);
+                program -> bindTerrainProgram(cmd, program, slot, env, slice,
+                        targetWidth, targetHeight);
         return new Lane1CommandStream(context, cmd.address(), binder, clearColors, clearDepth, 0,
                 seatFrameId, seatFrameSlot);
     }
 
     private void bindTerrainProgram(VkCommandBuffer cmd, TerrainStageProgram program,
-                                    int slot, PackFrameEnvironment env, PackStageSlice slice) {
+                                    int slot, PackFrameEnvironment env, PackStageSlice slice,
+                                    int targetWidth, int targetHeight) {
         // The binder runs inside recordTerrainPass, after beginRendering: the attachment set
         // is the one the driver was handed for this kind, recovered from the program's stage.
-        String key = terrainKey(program.passKind());
+        // Method A (diagnosis T0-2): the program's own key selects the variant's pipeline
+        // and descriptor set (the two variants' quad-stream bindings name different slab
+        // buffers), and the stage's extent is written as the dynamic viewport/scissor -
+        // the terrain pipelines declare both dynamic and no other pack-terrain code sets
+        // them, which was half of the original disconnect (VUID 07831/07832).
+        String key = program.generalStream()
+                ? terrainGeneralKey(program.passKind()) : terrainKey(program.passKind());
         List<Integer> colorFormats = new ArrayList<>();
         for (int format : program.targetFormats().colorFormats()) {
             colorFormats.add(format);
@@ -790,6 +813,18 @@ public final class PackFrameExecutor implements AutoCloseable {
         long pipeline = pipelines.graphicsPipeline(request);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkViewport.Buffer viewport =
+                    org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+            viewport.get(0).x(0f).y(0f).width(targetWidth).height(targetHeight)
+                    .minDepth(0f).maxDepth(1f);
+            vkCmdSetViewport(cmd, 0, viewport);
+            org.lwjgl.vulkan.VkRect2D.Buffer scissor =
+                    org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
+            scissor.get(0).offset().set(0, 0);
+            scissor.get(0).extent().set(targetWidth, targetHeight);
+            vkCmdSetScissor(cmd, 0, scissor);
+        }
     }
 
     // ------------------------------------------------------------------ fullscreen + compute
@@ -966,8 +1001,31 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         List<Integer> ssboIndices = ssboArena.declaredIndices();
         int ssboOrder = 0;
+        org.soutalab.celtium.core.shader.TerrainFetchBuffers fetchBuffers = null;
+        boolean fetchBuffersResolved = false;
         for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
             String name = info.nameByBinding.get(binding.binding());
+            if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER
+                    && org.soutalab.celtium.shader.transform.CeltiumTerrainFetch.isFetchBinding(name)) {
+                // Method A (diagnosis T0-2): a terrain fetch binding is written from the
+                // terrain lane's own buffers for this frame slot, never from the pack's
+                // SSBO arena - the arena holds the pack's declared buffer objects, and
+                // writing one of those here would point the vertex pull at unrelated
+                // bytes without any signal. When the driver cannot supply the buffers
+                // the binding is left unwritten instead (a visible validation fault at
+                // the draw, not a silent wrong read).
+                if (!fetchBuffersResolved) {
+                    fetchBuffers = terrainDriver.terrainFetchBuffers(slot);
+                    fetchBuffersResolved = true;
+                }
+                if (fetchBuffers != null) {
+                    org.soutalab.celtium.core.shader.TerrainFetchBuffers.BufferRange range =
+                            fetchRange(fetchBuffers, name, programKey.endsWith(":general"));
+                    writes.add(PackDescriptorManager.Write.storageBuffer(
+                            binding.binding(), range.buffer(), 0L, range.range()));
+                }
+                continue;
+            }
             switch (binding.kind()) {
                 case UNIFORM_BUFFER -> writes.add(overrides != null
                         ? PackDescriptorManager.Write.uniformBuffer(
@@ -995,6 +1053,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         return writes;
+    }
+
+    /** The fetch buffer range one fetch binding name reads, per stream variant. */
+    private static org.soutalab.celtium.core.shader.TerrainFetchBuffers.BufferRange fetchRange(
+            org.soutalab.celtium.core.shader.TerrainFetchBuffers buffers,
+            String name, boolean generalStream) {
+        if (org.soutalab.celtium.shader.transform.CeltiumTerrainFetch.DESCS_NAME.equals(name)) {
+            return buffers.descs();
+        }
+        if (org.soutalab.celtium.shader.transform.CeltiumTerrainFetch.QUADS_NAME.equals(name)) {
+            return generalStream ? buffers.generalQuads() : buffers.axisQuads();
+        }
+        if (org.soutalab.celtium.shader.transform.CeltiumTerrainFetch.AUX_NAME.equals(name)) {
+            return buffers.auxColumn();
+        }
+        return buffers.textureRects();
     }
 
     private PackDescriptorManager.Write imageWrite(

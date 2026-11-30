@@ -19,7 +19,9 @@ public record TerrainStageProgram(
         float alphaDiscardThreshold,
         boolean depthWrite,
         boolean faceCullEnabled,
-        DescriptorBindingPlan bindings) {
+        DescriptorBindingPlan bindings,
+        boolean generalStream,
+        TerrainStageProgram generalStreamVariant) {
 
     public TerrainStageProgram {
         Objects.requireNonNull(passKind, "passKind");
@@ -32,5 +34,44 @@ public record TerrainStageProgram(
                     + " attachments but the target formats declare "
                     + targetFormats.colorAttachmentCount());
         }
+        if (generalStreamVariant != null) {
+            if (generalStream) {
+                throw new IllegalArgumentException(
+                        "a general-stream program cannot itself carry a general-stream variant");
+            }
+            if (generalStreamVariant.passKind != passKind || !generalStreamVariant.generalStream) {
+                throw new IllegalArgumentException(
+                        "the general-stream variant must be the general-stream program of the same kind");
+            }
+        }
+    }
+
+    /** The pre-Method-A shape: one program serving both quad streams, no variant link. */
+    public TerrainStageProgram(
+            TerrainPassKind passKind,
+            SpirvModuleBundle spirv,
+            AttachmentFormatKey targetFormats,
+            BlendStateSpec blendSpec,
+            float alphaDiscardThreshold,
+            boolean depthWrite,
+            boolean faceCullEnabled,
+            DescriptorBindingPlan bindings) {
+        this(passKind, spirv, targetFormats, blendSpec, alphaDiscardThreshold, depthWrite,
+                faceCullEnabled, bindings, false, null);
+    }
+
+    /** A stream-specific program with no further variant (the general-stream half of a pair). */
+    public TerrainStageProgram(
+            TerrainPassKind passKind,
+            SpirvModuleBundle spirv,
+            AttachmentFormatKey targetFormats,
+            BlendStateSpec blendSpec,
+            float alphaDiscardThreshold,
+            boolean depthWrite,
+            boolean faceCullEnabled,
+            DescriptorBindingPlan bindings,
+            boolean generalStream) {
+        this(passKind, spirv, targetFormats, blendSpec, alphaDiscardThreshold, depthWrite,
+                faceCullEnabled, bindings, generalStream, null);
     }
 }

@@ -255,7 +255,8 @@ public class ShaderTransformer {
 
             int versionInt = Integer.parseInt(versionString);
             String scanSource = (patchType == Patch.CELTIUM_TERRAIN && type == PatchShaderType.VERTEX)
-                    ? input + CeltiumTerrainTransformer.terrainVertexHeader()
+                    ? input + CeltiumTerrainTransformer.terrainVertexHeader(
+                            CeltiumTerrainTransformer.generalStream(parameters))
                     : input;
             int requiredVersion = getRequiredVersion(scanSource, versionInt);
             if (requiredVersion > versionInt) {
@@ -306,7 +307,8 @@ public class ShaderTransformer {
             String header = prepatched.get(shaderType);
 
             if (patchType == Patch.CELTIUM_TERRAIN && shaderType == PatchShaderType.VERTEX) {
-                header += "\n" + CeltiumTerrainTransformer.terrainVertexHeader();
+                header += "\n" + CeltiumTerrainTransformer.terrainVertexHeader(
+                        CeltiumTerrainTransformer.generalStream(parameters));
             }
 
             String finalHeader = header;
@@ -378,28 +380,34 @@ public class ShaderTransformer {
         if (type != 0) {
             transformer.removeVariable("mc_midTexCoord");
         }
-        transformer.replaceExpression("mc_midTexCoord", "iris_MidTex");
+        // Method A (diagnosis T0-2): the value is pulled from the mid-texcoord column of
+        // the auxiliary slab by the fetch header's celtium_fetchMidRaw(), evaluated at
+        // each use - there is no location-5 vertex attribute to read it from, because no
+        // Lane 1 draw binds a vertex buffer.
+        transformer.replaceExpression("mc_midTexCoord", "iris_MidTex()");
         switch (type) {
             case 0, GLSLLexer.BOOL -> {
                 return;
             }
             case GLSLLexer.FLOAT -> transformer.injectFunction(
-                    "float iris_MidTex = (mc_midTexCoord.x * " + textureScale + ").x;");
+                    "float iris_MidTex() { return celtium_fetchMidRaw().x * " + textureScale + "; }");
             case GLSLLexer.VEC2 -> transformer.injectFunction(
-                    "vec2 iris_MidTex = (mc_midTexCoord.xy * " + textureScale + ").xy;");
+                    "vec2 iris_MidTex() { return (celtium_fetchMidRaw().xy * " + textureScale + ").xy; }");
             case GLSLLexer.VEC3 -> transformer.injectFunction(
-                    "vec3 iris_MidTex = vec3(mc_midTexCoord.xy * " + textureScale + ", 0.0);");
+                    "vec3 iris_MidTex() { return vec3(celtium_fetchMidRaw().xy * " + textureScale + ", 0.0); }");
             case GLSLLexer.VEC4 -> transformer.injectFunction(
-                    "vec4 iris_MidTex = vec4(mc_midTexCoord.xy * " + textureScale + ", 0.0, 1.0);");
+                    "vec4 iris_MidTex() { return vec4(celtium_fetchMidRaw().xy * " + textureScale + ", 0.0, 1.0); }");
             default -> {
             }
         }
-        transformer.injectVariable("layout(location = 5) in vec2 mc_midTexCoord;");
     }
 
     /**
      * Replaces shader-declared mc_Entity with unpacking from Celtium's +2 B auxiliary column
-     * (passed as a uint vertex attribute: ((blockId + 1) << 1) | (renderType & 1)).
+     * (the packed form {@code ((blockId + 1) << 1) | (renderType & 1)} the mesher writes).
+     * Method A (diagnosis T0-2): the column is read from the auxiliary slab by the fetch
+     * header's {@code celtium_fetchEntityRaw()}, evaluated at each use - there is no
+     * location-6 vertex attribute, because no Lane 1 draw binds a vertex buffer.
      */
     public static void replaceMCEntity(Transformer transformer, Parameters parameters) {
         if (parameters.type != ShaderType.VERTEX) {
@@ -409,33 +417,32 @@ public class ShaderTransformer {
         if (type != 0) {
             transformer.removeVariable("mc_Entity");
         }
-        transformer.replaceExpression("mc_Entity", "iris_Entity");
+        transformer.replaceExpression("mc_Entity", "iris_Entity()");
         switch (type) {
             case 0, GLSLLexer.BOOL -> {
                 return;
             }
             case GLSLLexer.FLOAT -> transformer.injectFunction(
-                    "float iris_Entity = float(int(mc_Entity >> 1u) - 1);");
+                    "float iris_Entity() { return float(int(celtium_fetchEntityRaw() >> 1u) - 1); }");
             case GLSLLexer.VEC2 -> transformer.injectFunction(
-                    "vec2 iris_Entity = vec2(int(mc_Entity >> 1u) - 1, mc_Entity & 1u);");
+                    "vec2 iris_Entity() { return vec2(int(celtium_fetchEntityRaw() >> 1u) - 1, celtium_fetchEntityRaw() & 1u); }");
             case GLSLLexer.VEC3 -> transformer.injectFunction(
-                    "vec3 iris_Entity = vec3(int(mc_Entity >> 1u) - 1, mc_Entity & 1u, 0.0);");
+                    "vec3 iris_Entity() { return vec3(int(celtium_fetchEntityRaw() >> 1u) - 1, celtium_fetchEntityRaw() & 1u, 0.0); }");
             case GLSLLexer.VEC4 -> transformer.injectFunction(
-                    "vec4 iris_Entity = vec4(int(mc_Entity >> 1u) - 1, mc_Entity & 1u, 0.0, 1.0);");
+                    "vec4 iris_Entity() { return vec4(int(celtium_fetchEntityRaw() >> 1u) - 1, celtium_fetchEntityRaw() & 1u, 0.0, 1.0); }");
             case GLSLLexer.UINT -> transformer.injectFunction(
-                    "uint iris_Entity = uint(int(mc_Entity >> 1u) - 1);");
+                    "uint iris_Entity() { return uint(int(celtium_fetchEntityRaw() >> 1u) - 1); }");
             case GLSLLexer.INT -> transformer.injectFunction(
-                    "int iris_Entity = int(mc_Entity >> 1u) - 1;");
+                    "int iris_Entity() { return int(celtium_fetchEntityRaw() >> 1u) - 1; }");
             case GLSLLexer.IVEC2 -> transformer.injectFunction(
-                    "ivec2 iris_Entity = ivec2(int(mc_Entity >> 1u) - 1, mc_Entity & 1u);");
+                    "ivec2 iris_Entity() { return ivec2(int(celtium_fetchEntityRaw() >> 1u) - 1, celtium_fetchEntityRaw() & 1u); }");
             case GLSLLexer.IVEC3 -> transformer.injectFunction(
-                    "ivec3 iris_Entity = ivec3(int(mc_Entity >> 1u) - 1, mc_Entity & 1u, 0);");
+                    "ivec3 iris_Entity() { return ivec3(int(celtium_fetchEntityRaw() >> 1u) - 1, celtium_fetchEntityRaw() & 1u, 0); }");
             case GLSLLexer.IVEC4 -> transformer.injectFunction(
-                    "ivec4 iris_Entity = ivec4(int(mc_Entity >> 1u) - 1, mc_Entity & 1u, 0, 1);");
+                    "ivec4 iris_Entity() { return ivec4(int(celtium_fetchEntityRaw() >> 1u) - 1, celtium_fetchEntityRaw() & 1u, 0, 1); }");
             default -> throw new IllegalStateException(
                     "Invalid format for mc_Entity (type token " + type + ").");
         }
-        transformer.injectVariable("layout(location = 6) in uint mc_Entity;");
     }
 
     public static void addIfNotExists(Transformer transformer, String name, String code) {
