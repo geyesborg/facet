@@ -117,6 +117,33 @@ class DrawPathLossWiringTest {
     }
 
     /**
+     * Audit #37 A中-1 (ruling #19233): the shutter's scope is the buffer's provenance, captured
+     * at the mixin's construction seat - the recorder refuses a program-bound retained offer
+     * only for a mod's own buffer, and the retained entry's excursion repeats the same term, so
+     * a vanilla draw is neither converted nor skipped for a guest program's refusal, and the
+     * Q5 counted skip remains the fate of the program owner's buffer only.
+     */
+    @Test
+    void shutterScopeIsTheBuffersProvenance() throws Exception {
+        String recorder = read(
+                "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java",
+                "../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java");
+        assertTrue(recorder.contains(
+                "if (boundProgram != 0 && (retained == null || retained.provenance() == DrawProvenance.MOD)) {"),
+                "the shutter refuses a retained offer only when the buffer is the program owner's own");
+        String draw = read(
+                "forge122/src/main/java/org/soutalab/celtium/core/CeltiumNativeDraw.java",
+                "src/main/java/org/soutalab/celtium/core/CeltiumNativeDraw.java");
+        assertTrue(draw.contains("geometry.provenance() == DrawProvenance.MOD"),
+                "the excursion branch repeats the provenance term at the exit itself");
+        String mixin = read(
+                "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/VertexBufferMixin.java",
+                "src/main/java/org/soutalab/celtium/forge/mixin/core/VertexBufferMixin.java");
+        assertTrue(mixin.contains("new NativeGeometryBuffer(DrawProvenance.capture())"),
+                "provenance is captured at the construction seat, while the creator is on the stack");
+    }
+
+    /**
      * Lux Fix B §3-1 (bridge half): the cancelled vanilla bind/unbind would have carried the
      * array binding into the converter's state mirrors, so the mixin forwards it - the native
      * id at bind, zero at unbind and after the upload - and the excursion draw's pointers then
