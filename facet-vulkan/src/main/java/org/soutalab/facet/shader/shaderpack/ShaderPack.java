@@ -138,7 +138,7 @@ public class ShaderPack {
 		// Vanilla dimensions (Overworld, Nether, End) are pinned and never evicted
 		this.dimensionProgramSets = new LinkedHashMap<>(Math.max(12, MAX_DIMENSION_CACHE), 0.75f, true);
 
-		Optional<Properties> dimensionProperties = loadPropertiesFile(root, "dimension.properties");
+		Optional<Properties> dimensionProperties = loadPropertiesFile(root, "dimension.properties", environmentDefines);
 		boolean hasDimensionProperties = dimensionProperties.isPresent();
 
 		List<String> dimensionFolders = new ArrayList<>();
@@ -431,10 +431,25 @@ public class ShaderPack {
 	}
 
     // TODO: Copy-paste from IdMap, find a way to deduplicate this
-	private static Optional<Properties> loadPropertiesFile(Path shaderPath, String name) {
+	private static Optional<Properties> loadPropertiesFile(Path shaderPath, String name,
+														 Iterable<StringPair> environmentDefines) {
 		String fileContents = readProperties(shaderPath, name);
 		if (fileContents == null) {
 			return Optional.empty();
+		}
+
+		// dimension.properties goes through the same preprocessor as the other
+		// properties files (C4-14): a file carrying #if conditionals over the
+		// environment defines used to be parsed raw, so conditional dimension
+		// mappings silently mis-resolved. Only the environment defines are in
+		// scope here - the pack options do not exist yet at this point of the
+		// load. A file the preprocessor rejects falls back to the raw contents
+		// with a warning instead of failing the whole pack load.
+		try {
+			fileContents = org.soutalab.facet.shader.shaderpack.preprocessor.PropertiesPreprocessor
+					.preprocessSource(fileContents, environmentDefines);
+		} catch (RuntimeException e) {
+			ShaderLogger.LOGGER.warn("Failed to preprocess {} at {}, reading it raw", name, shaderPath, e);
 		}
 
 		StringReader propertiesReader = new StringReader(fileContents);

@@ -325,6 +325,18 @@ public final class ShaderPackAccess {
             if (!rt.packActive()) {
                 return;
             }
+            // Dimension supply (R-203): the pack follows the world's dimension.
+            // A recompile swaps the compiled pack, so its terrain seats are
+            // re-supplied exactly as an activation through syncSelection does.
+            if (rt.noteDimension(ShaderFrameStateFeeder.dimensionNameOf(mc.world))
+                    && rt.compiledPack() != null) {
+                FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+                FacetTerrainDriver.setPackVertexRequirements(
+                        rt.compiledPack().terrainPrograms().vertexRequirements());
+            }
+            if (!rt.packActive()) {
+                return;
+            }
         }
         passPartialTicks = partialTicks;
         // The pack's own constants ride on the frame state, refreshed here from the
@@ -374,19 +386,22 @@ public final class ShaderPackAccess {
 
     /**
      * The active pack's shadow constants, {sunPathRotation degrees, shadow distance}:
-     * the overworld program set's directives, the same source the runtime reads the
-     * shadow extent from. A pack whose directives cannot be read falls back to the
-     * directive defaults (no rotation, the pre-directive 160 extent).
+     * the compiled dimension's program set directives, the same source the runtime
+     * reads the shadow extent from. A pack whose directives cannot be read falls
+     * back to the directive defaults (no rotation, the pre-directive 160 extent) -
+     * with the failure logged, not swallowed (Q-3).
      */
     private static float[] packShadowConstants(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
         try {
-            var directives = compiled.sourcePack().getProgramSet("overworld")
+            var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
                     .getPackDirectives();
             return new float[] {
                     directives.getSunPathRotation(),
                     directives.getShadowDirectives().getDistance()};
         } catch (RuntimeException e) {
+            LOGGER.warn("Failed to read shadow constants for dimension '{}', "
+                    + "falling back to the directive defaults", compiled.dimensionName(), e);
             return new float[] {0.0f, 160.0f};
         }
     }
