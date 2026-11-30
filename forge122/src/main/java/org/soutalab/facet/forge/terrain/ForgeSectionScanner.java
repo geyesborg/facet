@@ -85,9 +85,13 @@ public final class ForgeSectionScanner {
 
     // D11-b P1-3: the previous cell's state and its table id. Block states are
     // singletons and terrain is long runs of one state (air, stone), so the identity
-    // check retires nearly every Block.BLOCK_STATE_IDS lookup in the 5,832-cell loop.
+    // check retires nearly every dense-id lookup in the 5,832-cell loop. The cached
+    // id is the stored state's row; a state the face table flags as dynamic
+    // (R-184) still resolves its actual state per cell below - only the lookup
+    // and the flag read are shared by the run.
     private static IBlockState lastState;
     private static int lastStateId;
+    private static boolean lastStateDynamic;
 
     public static void fill(WorldSectionSnapshot snapshot, IBlockAccess world,
                             ForgeBlockFaceData table, FluidloggedProbe fluids,
@@ -191,12 +195,37 @@ public final class ForgeSectionScanner {
                     }
                     IBlockState state = storage.get(lx, ly, lz);
                     int id;
+                    boolean dynamic;
                     if (state == lastState) {
                         id = lastStateId;
+                        dynamic = lastStateDynamic;
                     } else {
-                        id = Block.BLOCK_STATE_IDS.get(state);
+                        id = table.idOfState(state);
+                        if (id < 0) {
+                            id = fallbackStateId(table, state);
+                        }
+                        dynamic = table.stateResolvesActualState(id);
                         lastState = state;
                         lastStateId = id;
+                        lastStateDynamic = dynamic;
+                    }
+                    if (dynamic) {
+                        // R-184: the stored state of a connection-shaped block is its
+                        // metadata projection - the connections (and the stair shape,
+                        // the snowy flag, ...) live only in the actual state, which
+                        // owns a different row of the now-dense face table. An actual
+                        // state the table does not know (a mod state carrying unlisted
+                        // properties) keeps the stored state's row and state, exactly
+                        // the pre-fix behaviour for that cell.
+                        pos.setPos(wx, wy, wz);
+                        IBlockState actual = resolveActualState(state, world, pos);
+                        if (actual != state) {
+                            int actualId = table.idOfState(actual);
+                            if (actualId >= 0) {
+                                state = actual;
+                                id = actualId;
+                            }
+                        }
                     }
                     // The chunk's own light read, from the storage's raw NibbleArray bytes:
                     // Chunk.getLightFor's storage-present branches are exactly these reads -
@@ -251,11 +280,18 @@ public final class ForgeSectionScanner {
                             int fluid = sectionFluids[x + 16 * (z + 16 * y)];
                             if (fluid != 0) {
                                 IBlockState fluidState = Block.BLOCK_STATE_IDS.getByValue(fluid);
+                                // The probe encodes in BLOCK_STATE_IDS space (the
+                                // Fluidlogged API's own currency); the snapshot's fluid
+                                // column holds face-table ids like every other cell
+                                // value - the mesher reads it through BlockFaceData -
+                                // so translate here, at the boundary. An undecodable or
+                                // unknown fluid state records no fluid, not a wrong row.
+                                int fluidId = fluidState == null ? 0 : table.idOfState(fluidState);
                                 pos.setPos(baseX + x + 1, baseY + y + 1, baseZ + z + 1);
                                 int fluidTint = fluidState == null ? WorldSectionSnapshot.NO_TINT
                                         : resolveTint(world, pos, fluidState, 0);
                                 snapshot.setFluid(WorldSectionSnapshot.index(x + 1, y + 1, z + 1),
-                                        fluid, fluidTint);
+                                        Math.max(fluidId, 0), fluidTint);
                             }
                         }
                     }
@@ -342,6 +378,33 @@ public final class ForgeSectionScanner {
         int index = (y << 8) | (z << 4) | x;
         int b = data[index >> 1];
         return (index & 1) == 0 ? b & 15 : (b >> 4) & 15;
+    }
+
+    /**
+     * The table id of a state the dense table does not contain. Chunk-stored states
+     * are always valid states, so this is a mod-assembled state (an actual state
+     * carrying unlisted properties, say); it degrades to its block's default-state
+     * row rather than to air, and only to air when even that is unknown.
+     */
+    private static int fallbackStateId(ForgeBlockFaceData table, IBlockState state) {
+        int id = table.idOfState(state.getBlock().getDefaultState());
+        return id >= 0 ? id : 0;
+    }
+
+    /**
+     * One stored cell state's actual state (R-184), as vanilla's own renderer would
+     * resolve it before asking for the model. A block that throws against the live
+     * world - or answers null - keeps its stored state: the cell meshes as it did
+     * before actual-state resolution existed, never as air. Package-private so the
+     * contract test drives it against a stub access.
+     */
+    static IBlockState resolveActualState(IBlockState state, IBlockAccess world, BlockPos pos) {
+        try {
+            IBlockState actual = state.getActualState(world, pos);
+            return actual == null ? state : actual;
+        } catch (Throwable ignored) {
+            return state;
+        }
     }
 
     private static int resolveTint(IBlockAccess world, BlockPos pos, IBlockState state, int tintIndex) {

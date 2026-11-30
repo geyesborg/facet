@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,6 +59,23 @@ class AtlasSpriteIndexTest {
     }
 
     @Test
+    void rectangularAtlasKeepsWideAndTallCellsDistinctFromLowByteAliases() {
+        AtlasSpriteIndex index = new AtlasSpriteIndex();
+        index.setAtlasSize(8192, 16384);
+        TextureAtlasSprite low = sprite("test:low", 3 * 16f / 8192, 7 * 16f / 16384);
+        TextureAtlasSprite high = sprite("test:high", 259 * 16f / 8192, 775 * 16f / 16384);
+        int lowIndex = index.indexFor(low);
+        int highIndex = index.indexFor(high);
+
+        int[] cells = index.cellTable();
+        assertEquals(PackedAxisQuad.packCell(3, 7), cells[lowIndex]);
+        assertEquals(PackedAxisQuad.packCell(259, 775), cells[highIndex]);
+        assertSame(high, index.spriteAtCell(cells[highIndex]));
+        assertEquals(16f / 8192, index.rectTable()[2]);
+        assertEquals(16f / 16384, index.rectTable()[3]);
+    }
+
+    @Test
     void spriteAtCellNamesTheOccupantAndCountsSharers() {
         AtlasSpriteIndex index = new AtlasSpriteIndex();
         index.setAtlasSize(1024, 1024);
@@ -72,9 +90,9 @@ class AtlasSpriteIndexTest {
         index.indexFor(elsewhere);
         assertSame(origin, index.spriteAtCell(0));
         assertEquals(2, index.spritesAtCell(0));
-        assertSame(elsewhere, index.spriteAtCell(7 | (3 << 8)));
-        assertEquals(1, index.spritesAtCell(7 | (3 << 8)));
-        assertNull(index.spriteAtCell(9 | (9 << 8)));
-        assertEquals(0, index.spritesAtCell(9 | (9 << 8)));
+        assertSame(elsewhere, index.spriteAtCell(PackedAxisQuad.packCell(7, 3)));
+        assertEquals(1, index.spritesAtCell(PackedAxisQuad.packCell(7, 3)));
+        assertNull(index.spriteAtCell(PackedAxisQuad.packCell(9, 9)));
+        assertEquals(0, index.spritesAtCell(PackedAxisQuad.packCell(9, 9)));
     }
 }
