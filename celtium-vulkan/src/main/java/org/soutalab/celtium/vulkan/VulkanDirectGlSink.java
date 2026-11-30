@@ -416,6 +416,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         for (int i = 0; i < resolved.length; i++) {
             long id = program.samplerTextures[i];
             VulkanGlTexture texture = id == 0 ? null : this.textures.existing((int) id);
+            if (!VulkanDescriptorWrites.celtium$isLive(texture)) {
+                // The name can stand for pixels only the capture store holds: a guest
+                // that uploaded through raw GL calls announced no image, and no Lane 2
+                // lookup has materialized the mirror yet, so the non-creating lookup
+                // above misses a texture that does exist. The registry's creating
+                // lookup fills the mirror from the captured upload - the same supply
+                // Lane 2's draws take - and a name with nothing behind it still
+                // answers null there, refusing below exactly as before (glprobe
+                // checker family, residual hunt (b)).
+                texture = id == 0 ? null : this.textures.get((int) id);
+            }
             if (!VulkanDescriptorWrites.celtium$isLive(texture) || texture.isDepthExternal()) {
                 refuseDraw(SAMPLER_UNBOUND, "sampler " + i + " lacks a live color texture");
                 return null;
