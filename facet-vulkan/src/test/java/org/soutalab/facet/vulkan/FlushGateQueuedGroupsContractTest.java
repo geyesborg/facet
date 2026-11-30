@@ -77,13 +77,14 @@ class FlushGateQueuedGroupsContractTest {
                         + " call takes, with no group ever opened");
     }
 
-    /** The flush entry's head: from its signature to the group-flush counter. */
+    /** The flush entry's head: from its signature through the group-flush counter. */
     private static String flushGate(String source) {
+        String counter = "this.flushBeforeGlDrawWithGroups++;";
         int start = source.indexOf("void flushPendingBeforeGlDraw() {");
         assertTrue(start >= 0, "flushPendingBeforeGlDraw exists");
-        int end = source.indexOf("this.flushBeforeGlDrawWithGroups++;", start);
+        int end = source.indexOf(counter, start);
         assertTrue(end > start, "the gate's head reaches the group-flush counter");
-        return source.substring(start, end);
+        return source.substring(start, end + counter.length());
     }
 
     private static String source() throws IOException {
