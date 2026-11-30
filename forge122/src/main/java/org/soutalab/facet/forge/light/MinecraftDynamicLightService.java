@@ -187,7 +187,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
     }
 
     /** {@return the light level of a held or dropped stack, from its block where it has one}. */
-    static int stackLight(ItemStack stack) {
+    public static int stackLight(ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return 0;
         }

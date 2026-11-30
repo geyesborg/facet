@@ -2426,9 +2426,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             }
             if ("(IIJ)V".equals(descriptor) && name.endsWith("glGetInteger64i_v")) {
                 method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitVarInsn(Opcodes.LLOAD, 2);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glGetInteger64", "(IJ)V", false);
+                        "glGetInteger64Indexed", "(IIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
@@ -2675,9 +2676,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             }
             if ("(IIJ)V".equals(descriptor) && name.endsWith("glGetIntegeri_v")) {
                 method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitVarInsn(Opcodes.LLOAD, 2);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glGetIntegerIndexed", "(IJ)V", false);
+                        "glGetIntegerIndexed", "(IIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

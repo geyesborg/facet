@@ -129,7 +129,11 @@ public final class FacetPackCompiler {
             // Each resolves through its own fallback chain (ParticlesTrans falls back
             // to Particles, Shadow has none), and a pack that omits them simply has
             // no entry - the window then consumes its inputs as counted skips.
+            // ShadowWater joins them with the WATER capture kind (diagnosis
+            // T1-1 (1e)): a water caster draws through shadow_water, which
+            // resolves through its fallback to Shadow.
             ProgramId.Shadow,
+            ProgramId.ShadowWater,
             ProgramId.Particles,
             ProgramId.ParticlesTrans
     };
@@ -385,8 +389,19 @@ public final class FacetPackCompiler {
             float alphaThreshold = src.getDirectives().getAlphaTestOverride()
                     .map(AlphaTestOverride::getReference)
                     .orElse(0.0f);
+            // The raster state the terrain programs already carry (diagnosis
+            // T1-1 (1c)): depth write follows the program's stage - the
+            // translucent-stage programs resolve to the pack's stained-glass
+            // derivation, exactly as the translucent terrain kinds do - and
+            // face culling is on everywhere except the shadow stage, the
+            // terrain rule. The executor's pipeline factory used to hardcode
+            // both off, so entities, block entities and shadow casters wrote
+            // no depth and culled nothing.
+            boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, id);
+            boolean faceCull = !patch.shadow();
             nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
-                    id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold, compiled.bindings()));
+                    id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
+                    compiled.bindings(), depthWrite, faceCull));
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
@@ -1044,8 +1059,73 @@ public final class FacetPackCompiler {
         if (patchedVsh == null || patchedFsh == null) {
             return Optional.empty();
         }
-        return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
-                transformed.get(PatchShaderType.GEOMETRY)));
+        // Per-program constants baked over the transformer's uniform seats
+        // (diagnosis T1-2): a terrain program's alpha discard threshold and
+        // render stage are fixed by its pass kind for the pack's whole life,
+        // so they compile as constants instead of travelling in the shared
+        // frame block - the block is written once per frame for every stage
+        // slice and could never carry a per-program value. The same patched
+        // sources feed the uniform harvest, so the baked names never become
+        // block members at all.
+        int stage = renderStageOrdinal(kind);
+        patchedVsh = bakeRenderStage(patchedVsh, stage);
+        patchedFsh = bakeRenderStage(
+                bakeAlphaDiscardThreshold(patchedFsh, resolveAlphaThreshold(src.getDirectives(), kind)),
+                stage);
+        String patchedGsh = bakeRenderStage(transformed.get(PatchShaderType.GEOMETRY), stage);
+        return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh, patchedGsh));
+    }
+
+    /** The MC_RENDER_STAGE_* ordinal a terrain pass kind draws under, main and shadow alike. */
+    private static int renderStageOrdinal(TerrainPassKind kind) {
+        return switch (kind) {
+            case MAIN_SOLID, SHADOW_SOLID -> 8;
+            case MAIN_CUTOUT, SHADOW_CUTOUT -> 10;
+            case MAIN_TRANSLUCENT, SHADOW_TRANSLUCENT -> 17;
+        };
+    }
+
+    private static final java.util.regex.Pattern RENDER_STAGE_DECLARATION =
+            java.util.regex.Pattern.compile("uniform\\s+int\\s+renderStage\\s*;");
+
+    /**
+     * Replaces a stage's {@code renderStage} uniform declaration with the
+     * compile-time constant of the same value, in whichever stage declares
+     * it. A stage that does not declare it is returned unchanged.
+     */
+    private static String bakeRenderStage(String source, int stageOrdinal) {
+        if (source == null) {
+            return null;
+        }
+        return RENDER_STAGE_DECLARATION.matcher(source)
+                .replaceAll("const int renderStage = " + stageOrdinal + ";");
+    }
+
+    /**
+     * Replaces the transformer-injected {@code iris_currentAlphaTest} uniform
+     * declaration with the program's own discard threshold as a constant, so
+     * the injected discard compares against the value the program record
+     * carries (until this bake the member fell to the harvest's zero writer
+     * and the discard compared against 0.0 - alpha testing silently off).
+     */
+    private static final java.util.regex.Pattern ALPHA_TEST_DECLARATION =
+            java.util.regex.Pattern.compile("uniform\\s+float\\s+iris_currentAlphaTest\\s*;");
+
+    private static String bakeAlphaDiscardThreshold(String fragment, float threshold) {
+        if (fragment == null) {
+            return null;
+        }
+        return ALPHA_TEST_DECLARATION.matcher(fragment).replaceAll(
+                "const float iris_currentAlphaTest = " + floatLiteral(threshold) + ";");
+    }
+
+    /** A GLSL float literal for a compile-time constant: plain decimal, always with a point. */
+    private static String floatLiteral(float value) {
+        if (!Float.isFinite(value)) {
+            value = 0.0f;
+        }
+        String plain = new java.math.BigDecimal(Float.toString(value)).toPlainString();
+        return plain.indexOf('.') >= 0 ? plain : plain + ".0";
     }
 
     private Optional<PatchedSources> patchCatalogSource(
@@ -1075,6 +1155,16 @@ public final class FacetPackCompiler {
         if (patchedVsh == null || patchedFsh == null) {
             return Optional.empty();
         }
+        // The catalog program's alpha discard threshold is its own constant
+        // for the same reason as the terrain one (see patchTerrainSource):
+        // the value its ProgramSpec record carries, baked over the injected
+        // uniform seat. renderStage is NOT baked here - a Lane 2 program's
+        // stage varies per captured draw, so the member stays a uniform and
+        // the windows patch it per draw.
+        float alphaThreshold = src.getDirectives().getAlphaTestOverride()
+                .map(AlphaTestOverride::getReference)
+                .orElse(0.0f);
+        patchedFsh = bakeAlphaDiscardThreshold(patchedFsh, alphaThreshold);
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
                 transformed.get(PatchShaderType.GEOMETRY)));
     }
@@ -1370,7 +1460,7 @@ public final class FacetPackCompiler {
         List<List<String>> draw = drawTargetsOf(terrainDrawTargets, List.of(
                 TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT, TerrainPassKind.MAIN_TRANSLUCENT));
         for (Map.Entry<String, List<String>> catalog : nonTerrainDrawTargets.entrySet()) {
-            if (!"shadow".equals(catalog.getKey())) {
+            if (!isShadowCatalogProgram(catalog.getKey())) {
                 draw.add(catalog.getValue());
             }
         }
@@ -1378,18 +1468,32 @@ public final class FacetPackCompiler {
     }
 
     /**
+     * Whether a catalog program belongs to the shadow stage: the plain shadow
+     * program and its water variant. Their draw targets live in the shadow
+     * colour namespace, so they compose the shadow union and never the gbuffer
+     * union - counting them here would attach shadow targets to the main stage
+     * (and its format key) that no main-stage program declares.
+     */
+    private static boolean isShadowCatalogProgram(String sourceName) {
+        return "shadow".equals(sourceName) || "shadow_water".equals(sourceName);
+    }
+
+    /**
      * The shadow stage's colour attachment union: the shadow terrain kinds plus
-     * the shadow catalog program, in target-index order. The scope's depth entry
-     * (shadowtex0) is not part of the colour union.
+     * the shadow catalog programs (the plain shadow program and its water
+     * variant), in target-index order. The scope's depth entry (shadowtex0) is
+     * not part of the colour union.
      */
     private static List<String> shadowColorUnion(
             Map<TerrainPassKind, List<String>> terrainDrawTargets,
             Map<String, List<String>> nonTerrainDrawTargets) {
         List<List<String>> draw = drawTargetsOf(terrainDrawTargets, List.of(
                 TerrainPassKind.SHADOW_SOLID, TerrainPassKind.SHADOW_CUTOUT, TerrainPassKind.SHADOW_TRANSLUCENT));
-        List<String> shadowCatalog = nonTerrainDrawTargets.get("shadow");
-        if (shadowCatalog != null) {
-            draw.add(shadowCatalog);
+        for (String name : List.of("shadow", "shadow_water")) {
+            List<String> catalogTargets = nonTerrainDrawTargets.get(name);
+            if (catalogTargets != null) {
+                draw.add(catalogTargets);
+            }
         }
         return sortedTargetUnion(draw);
     }
@@ -1636,5 +1740,26 @@ public final class FacetPackCompiler {
             return writeStainedGlassDepth;
         }
         return true;
+    }
+
+    /**
+     * The non-terrain form of the depth-write rule: a program is translucent-stage
+     * when the windows consume its draws in the translucent tail or as a
+     * translucent variant - the water programs, the {@code *_translucent}
+     * variants, clouds and weather (the engine's own stage taxonomy, the one
+     * {@code Lane2CaptureLedger} windows by). Shadow-stage programs are never
+     * translucent here: the shadow water program writes the shadow map's depth
+     * like every other caster.
+     */
+    private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, ProgramId id) {
+        return isTranslucentStage(id) ? writeStainedGlassDepth : true;
+    }
+
+    private static boolean isTranslucentStage(ProgramId id) {
+        return switch (id) {
+            case Water, HandWater, BlockTrans, EntitiesTrans, ParticlesTrans,
+                    Clouds, Weather -> true;
+            default -> false;
+        };
     }
 }

@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.lwjgl.vulkan.VK13.*;
 
@@ -67,6 +68,26 @@ final class PackTextures implements AutoCloseable {
     private TextureImage centerDepthTexture;
     private float centerDepthValue = Float.NaN;
     private boolean centerDepthUploaded;
+
+    // The supply seat's verify readings (Wave 4 smoke pack section 4): the last
+    // value the executor supplied from the frame state - mirrored at the supply
+    // seat itself, so the summary prints the frame state's current value (its
+    // standing default, 0.5, until the first frame supplies one) - and the count
+    // of real texel uploads, which is how a leg reads the re-upload frequency
+    // the change-only upload discipline produces. Exposure only: neither
+    // reading feeds back into the supply.
+    private static volatile float lastCenterDepthSmooth = 0.5f;
+    private static final AtomicLong CENTER_DEPTH_UPLOADS = new AtomicLong();
+
+    /** The frame state's current smoothed centre depth, as last supplied. */
+    static float centerDepthSmoothValue() {
+        return lastCenterDepthSmooth;
+    }
+
+    /** How many times the centre-depth texel has actually been uploaded. */
+    static long centerDepthSmoothUploads() {
+        return CENTER_DEPTH_UPLOADS.get();
+    }
 
     PackTextures(VulkanContext context, PackSubmitter submitter) {
         this.context = context;
@@ -180,6 +201,7 @@ final class PackTextures implements AutoCloseable {
      * lifetime.
      */
     void setCenterDepthSmooth(float value) {
+        lastCenterDepthSmooth = value;
         if (centerDepthTexture != null && Float.compare(value, centerDepthValue) == 0) {
             return;
         }
@@ -348,6 +370,7 @@ final class PackTextures implements AutoCloseable {
     }
 
     private void uploadCenterDepthValue() {
+        CENTER_DEPTH_UPLOADS.incrementAndGet();
         float value = centerDepthValue;
         boolean firstUpload = !centerDepthUploaded;
         PackGpuBuffer staging = new PackGpuBuffer(context.physicalDevice(), context.device(),

@@ -69,14 +69,20 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // The executor gathered the shadow window's block entities from the world as
         // today (their batches are viewpoint products - the ruling's one permitted
         // extra processing); they are censused as gathered, beside the capture. The
-        // captured casters draw through this window.
+        // captured casters draw through this window: a gathered block entity's
+        // batch is its captured TESR input (the same world object, drawn in the
+        // main pass and classified as one since diagnosis T1-1 (1e)), recomposed
+        // into the shadow viewpoint by the uniform patch. The session keeps the
+        // gathered count and the drawn block-entity caster count as a pair, so
+        // the shadow block entities are accounted for as drawn, not only as
+        // gathered (T1-1 (1f)).
         session.noteShadowGatheredBlockEntities(blockEntities.size());
         if (executor == null) {
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.castsShadow()) {
-                emit(input, Lane2CaptureLedger.Input.shadowProgramName(), true, cmd, target);
+                emit(input, input.shadowProgramName(), true, cmd, target);
             }
         }
     }
@@ -144,6 +150,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (skip == null) {
             if (shadow) {
                 ledger.consumeDrawnShadow(input.id());
+                if (input.kind() == Lane2CaptureLedger.InputKind.BLOCK_ENTITY
+                        || input.kind() == Lane2CaptureLedger.InputKind.TESR) {
+                    session.noteShadowBlockEntityCasterDrawn();
+                }
             } else {
                 ledger.consumeDrawnMain(input.id());
             }
@@ -185,7 +195,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (staged == null || ubo == null) {
             return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
         }
-        patchUniforms(ubo.segment(), payload, shadow);
+        patchUniforms(ubo.segment(), payload, input, shadow);
         PackFrameEnvironment.ResolvedTexture drawTexture = payload.textureView() != 0L
                 ? new PackFrameEnvironment.ResolvedTexture(
                         payload.textureView(), payload.textureSampler())
@@ -216,9 +226,37 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * the world pass lands where the shadow camera sees it, without re-running its
      * renderer; the recomposed view is written to both model-view seats the shadow
      * programs read.
+     *
+     * <p>The same composed values also fill the {@code iris_*} transform seats
+     * (diagnosis T1-1 (1b)): a converted program's vertex stage reads its
+     * per-draw transform through them ({@code iris_ftransform} is
+     * {@code iris_ProjectionMatrix * iris_ModelViewMatrix * iris_Vertex}), and
+     * the slice's frame-level copy carries the stage camera's matrices, not
+     * this draw's - a Lane 2 draw left with those would be transformed by the
+     * camera's own view a second time. The projection seat takes the draw's
+     * captured projection in the main windows and the shadow camera's (read
+     * back from the slice the frame supply filled) in the shadow window; the
+     * normal matrix is the model view's, in the packer's own derivation.
      */
     private void patchUniforms(MemorySegment slice, Lane2CaptureSession.Payload payload,
-                               boolean shadow) {
+                               Lane2CaptureLedger.Input input, boolean shadow) {
+        // The per-draw facts only this window knows (diagnosis T1-2): the
+        // render stage of the captured input's kind - the frame block carries
+        // the NONE fallback, and a program's stage comparisons (the sky
+        // programs' sun / moon split) are meaningless until the draw's own
+        // stage lands here - and the captured GL colour as the colour
+        // modulator, for the draws whose colour arrives as fixed-function
+        // state rather than as a vertex attribute. A draw that captured no
+        // colour keeps the frame value (the state's, white by default).
+        writeInt(slice, "renderStage", renderStageOrdinal(input.kind(), input.translucent()));
+        float[] color = payload.constants() != null ? payload.constants().color() : null;
+        if (color != null && color.length > 0) {
+            writeVec4(slice, "iris_ColorModulator",
+                    color[0],
+                    color.length > 1 ? color[1] : 1.0f,
+                    color.length > 2 ? color[2] : 1.0f,
+                    color.length > 3 ? color[3] : 1.0f);
+        }
         float[] modelView = new float[16];
         float[] inverse = new float[16];
         System.arraycopy(payload.modelView(), 0, modelView, 0, 16);
@@ -248,6 +286,43 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 writeMatrix(slice, "gbufferProjectionInverse", projectionInverse);
             }
         }
+        writeMatrix(slice, "iris_ModelViewMatrix", modelView);
+        if (PackMatrixMath.invert(modelView, inverse)) {
+            writeMatrix(slice, "iris_ModelViewMatrixInverse", inverse);
+            writeNormalMatrix(slice, "iris_NormalMatrix", inverse);
+        }
+        float[] projection = shadow ? readMatrix(slice, "shadowProjection")
+                : payload.projection();
+        if (projection != null) {
+            writeMatrix(slice, "iris_ProjectionMatrix", projection);
+            float[] projectionInverse = new float[16];
+            if (PackMatrixMath.invert(projection, projectionInverse)) {
+                writeMatrix(slice, "iris_ProjectionMatrixInverse", projectionInverse);
+            }
+        }
+    }
+
+    /**
+     * Writes a mat3 field in std140 layout: three vec3 columns, each in a
+     * 16-byte column stride - the layout the uniform packer's own mat3 writer
+     * produces. The values are the normal matrix of the draw's model view,
+     * derived from its inverse by {@link PackMatrixMath#normalMatrix}.
+     */
+    private void writeNormalMatrix(MemorySegment slice, String fieldName,
+                                   float[] inverseModelView) {
+        int offset = executor.windowUniformFieldOffset(fieldName);
+        if (offset < 0) {
+            return;
+        }
+        float[] normal = new float[9];
+        PackMatrixMath.normalMatrix(inverseModelView, normal);
+        for (int col = 0; col < 3; col++) {
+            for (int row = 0; row < 3; row++) {
+                slice.set(ValueLayout.JAVA_FLOAT,
+                        offset + (long) col * 16 + (long) row * Float.BYTES,
+                        normal[col * 3 + row]);
+            }
+        }
     }
 
     private float[] readMatrix(MemorySegment slice, String fieldName) {
@@ -270,5 +345,45 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         for (int i = 0; i < 16; i++) {
             slice.set(ValueLayout.JAVA_FLOAT, offset + (long) i * Float.BYTES, matrix[i]);
         }
+    }
+
+    private void writeInt(MemorySegment slice, String fieldName, int value) {
+        int offset = executor.windowUniformFieldOffset(fieldName);
+        if (offset < 0) {
+            return;
+        }
+        slice.set(ValueLayout.JAVA_INT, offset, value);
+    }
+
+    private void writeVec4(MemorySegment slice, String fieldName,
+                           float x, float y, float z, float w) {
+        int offset = executor.windowUniformFieldOffset(fieldName);
+        if (offset < 0) {
+            return;
+        }
+        slice.set(ValueLayout.JAVA_FLOAT, offset, x);
+        slice.set(ValueLayout.JAVA_FLOAT, offset + (long) Float.BYTES, y);
+        slice.set(ValueLayout.JAVA_FLOAT, offset + 2L * Float.BYTES, z);
+        slice.set(ValueLayout.JAVA_FLOAT, offset + 3L * Float.BYTES, w);
+    }
+
+    /**
+     * The MC_RENDER_STAGE_* ordinal of a captured input's kind. The capture
+     * classifies whole draws, so the sky's sub-stages (SUN / MOON / STARS /
+     * SUNSET) are not distinguishable here and a sky draw reports SKY; a hand
+     * draw splits solid from translucent on the input's own flag.
+     */
+    static int renderStageOrdinal(Lane2CaptureLedger.InputKind kind, boolean translucent) {
+        return switch (kind) {
+            case SKY -> 1;
+            case ENTITY, MODEL -> 11;
+            case BLOCK_ENTITY, TESR -> 12;
+            case PARTICLE -> 19;
+            case HAND -> translucent ? 23 : 16;
+            case WATER -> 17;
+            case CLOUD -> 20;
+            case WEATHER -> 21;
+            case OTHER -> 0;
+        };
     }
 }

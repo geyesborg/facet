@@ -13,6 +13,7 @@ import org.lwjgl.vulkan.VkSubmitInfo;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.PackTerrainDriver;
+import org.soutalab.facet.core.shader.WorldPassEndFailures;
 import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
@@ -347,7 +348,14 @@ public final class ShaderPackRuntime {
                 + " nextBeginGuard=" + seatsClosedByNextBeginGuard.get()
                 + " overwritten=" + seatsOverwritten.get() + "]"
                 + " seatsConsumed=" + seatsConsumed.get()
-                + " seatsConsumedStale=" + seatsConsumedStale.get();
+                + " seatsConsumedStale=" + seatsConsumedStale.get()
+                // The Wave 4 exposure slice (smoke pack section 4): the forge
+                // seat's swallowed world-pass-end failures, read from the core
+                // registry they are counted into, and the centre-depth supply
+                // seat's current value and real upload count.
+                + " worldPassEndFailures=" + WorldPassEndFailures.count()
+                + " packCenterDepthSmooth=" + PackTextures.centerDepthSmoothValue()
+                + " packCenterDepthUploads=" + PackTextures.centerDepthSmoothUploads();
     }
 
     /** The final poison's VERIFY label: its AARRGGBB colour, or OFF when unset. */

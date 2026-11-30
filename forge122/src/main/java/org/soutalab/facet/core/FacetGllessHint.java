@@ -3229,17 +3229,33 @@ public final class FacetGllessHint {
         }
     }
 
-    /** Raw {@code glGetIntegeri_v}: the scalar query, index ignored. */
-    public static void glGetIntegerIndexed(int pname, long out) {
+    /**
+     * Raw {@code glGetIntegeri_v}: the indexed query, its index honoured. The router's
+     * {@link Integer#MIN_VALUE} is an internal "untracked" signal and is settled to 0 here -
+     * the same convention the scalar buffer form already writes - because a caller reads the
+     * written word as the answer: fp2's work-group probe took the raw sentinel for a limit
+     * and died validating it (FP2-SOFTCACHE-LEG-VERDICTS-2026-11-30).
+     */
+    public static void glGetIntegerIndexed(int pname, int index, long out) {
         if (out != 0L) {
-            org.lwjgl.system.MemoryUtil.memPutInt(out, org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getInteger(pname));
+            int value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getIntegerIndexed(pname, index);
+            org.lwjgl.system.MemoryUtil.memPutInt(out, value == Integer.MIN_VALUE ? 0 : value);
         }
     }
 
-    /** Raw {@code glGetInteger64v/i_v}: the scalar query widened to the 64-bit output. */
+    /** Raw {@code glGetInteger64v}: the scalar query widened to the 64-bit output, sentinel settled as above. */
     public static void glGetInteger64(int pname, long out) {
         if (out != 0L) {
-            org.lwjgl.system.MemoryUtil.memPutLong(out, org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getInteger(pname));
+            int value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getInteger(pname);
+            org.lwjgl.system.MemoryUtil.memPutLong(out, value == Integer.MIN_VALUE ? 0L : value);
+        }
+    }
+
+    /** Raw {@code glGetInteger64i_v}: the indexed query widened to the 64-bit output, index honoured. */
+    public static void glGetInteger64Indexed(int pname, int index, long out) {
+        if (out != 0L) {
+            int value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getIntegerIndexed(pname, index);
+            org.lwjgl.system.MemoryUtil.memPutLong(out, value == Integer.MIN_VALUE ? 0L : value);
         }
     }
 
@@ -3482,7 +3498,7 @@ public final class FacetGllessHint {
             case "nglGetBooleanIndexedv":
                 return 1;
             case "nglGetIntegerv":
-            // nglGetIntegeri_v is routed to the scalar answer; the zero-writer would hide it.
+            // nglGetIntegeri_v is routed to the indexed answer; the zero-writer would hide it.
             case "nglGetTexLevelParameteriv":
             case "nglGetTexParameteriv":
             case "nglGetTexParameterIiv":

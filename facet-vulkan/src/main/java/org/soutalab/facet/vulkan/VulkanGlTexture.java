@@ -2993,6 +2993,12 @@ public final class VulkanGlTexture {
                     + (levels == null ? "no array" : levelCount + " level(s)"));
         }
         if (levelCount <= 1) {
+            // The single-level arm delegates to the unnamed whole-image upload, whose dump
+            // files and fault key are named from this texture's label: name it here, as the
+            // named doors (uploadFromGlTexture, uploadFromNamedImage) name theirs, so a
+            // capture-filled mirror's dump carries the real GL name instead of -1 (glprobe
+            // evolution stage 1, design section 4.1 item 4 - naming only, no pixel change).
+            noteGlTextureName(glTextureId);
             return uploadFromImage(baseWidth, baseHeight, levels[0]) ? 1 : 0;
         }
         requireOwned("a per-level whole-image upload");

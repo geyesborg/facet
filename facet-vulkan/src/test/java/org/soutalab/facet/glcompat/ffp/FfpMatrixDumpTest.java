@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -121,6 +124,47 @@ final class FfpMatrixDumpTest {
     }
 
     @Test
+    void defaultLineCapIsThePrePropertyCap() {
+        assertEquals(64, FfpMatrixDump.DEFAULT_MAX_LINES,
+                "the default is the cap every run before the property existed was bounded by");
+        assertEquals(FfpMatrixDump.DEFAULT_MAX_LINES, FfpMatrixDump.MAX_LINES,
+                "with the property unset the cap resolves to the default");
+    }
+
+    @Test
+    void capInsideTheWindowIsMarkedOnce() {
+        FfpMatrixDump.resetForTest();
+        FfpMatrixDump.setEnabledForTest(true);
+        FfpMatrixDump.setWindowForTest(0, 1);
+
+        String out = captureStdout(() -> {
+            for (int i = 0; i < FfpMatrixDump.MAX_LINES; i++) {
+                assertTrue(FfpMatrixDump.claimLine(), "line " + i + " is inside the budget");
+            }
+            assertFalse(FfpMatrixDump.claimLine(), "the first claim past the cap is refused");
+            assertFalse(FfpMatrixDump.claimLine(), "further claims past the cap are refused too");
+        });
+
+        assertTrue(FfpMatrixDump.capMarkedForTest(), "the cap was marked");
+        assertEquals(1, occurrences(out, "FACET_GLPROBE_FFP_MATRIX_CAP limit=" + FfpMatrixDump.MAX_LINES),
+                "exactly one cap marker is printed, however many claims were refused: " + out);
+    }
+
+    @Test
+    void aClaimRefusedByTheWindowMarksNoCap() {
+        FfpMatrixDump.resetForTest();
+        FfpMatrixDump.setEnabledForTest(true);
+        FfpMatrixDump.setWindowForTest(5, 1);
+
+        String out = captureStdout(() -> assertFalse(FfpMatrixDump.claimLine()));
+
+        assertFalse(FfpMatrixDump.capMarkedForTest(),
+                "a window refusal is not a cap event - the dump was not truncated, it was not open");
+        assertEquals(0, occurrences(out, "FACET_GLPROBE_FFP_MATRIX_CAP"),
+                "no marker is printed for a window refusal");
+    }
+
+    @Test
     void uploadedMvpIsStashedPerProgram() {
         FfpMatrixDump.resetForTest();
         FfpMatrixDump.setEnabledForTest(true);
@@ -174,6 +218,28 @@ final class FfpMatrixDumpTest {
     }
 
     // -- helpers ----------------------------------------------------------------
+
+    private static String captureStdout(Runnable body) {
+        PrintStream original = System.out;
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(buffer, true, StandardCharsets.UTF_8));
+        try {
+            body.run();
+        } finally {
+            System.setOut(original);
+        }
+        return buffer.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int occurrences(String text, String needle) {
+        int count = 0;
+        int at = 0;
+        while ((at = text.indexOf(needle, at)) >= 0) {
+            count++;
+            at += needle.length();
+        }
+        return count;
+    }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {

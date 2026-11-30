@@ -71,6 +71,29 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private int[] cacheSlots = new int[0];
     private int cacheCount;
     private int[] packed = new int[0];
+
+    // Translucent emission order (issue #429 section 3): the cache indices of the visible
+    // sections that carry translucent quads, sorted back-to-front - descending squared
+    // distance from the sort origin to the section centre. The lineage mechanism (the
+    // retired common/ TranslucentSorter) sorted quads within one section into a rewritten
+    // index buffer; this lane has no index buffer (vertex pulling), so the order lives
+    // here, at section granularity, over the CPU emission, and a section's own quads keep
+    // their slab order (the static within-section order). The sort origin only advances
+    // once the camera has moved at least one block from it (the lineage hysteresis): a
+    // rebuilt visible cache re-measures against the SAME origin, so near-tie sections
+    // cannot swap order frame to frame while the camera drifts sub-block.
+    private long cacheStamp;
+    private int[] translucentOrder = new int[0];
+    private int[] translucentScratch = new int[0];
+    private double[] translucentDistances = new double[0];
+    private double[] translucentDistScratch = new double[0];
+    private int translucentCount;
+    private long translucentStamp = -1L;
+    private double sortOriginX;
+    private double sortOriginY;
+    private double sortOriginZ;
+    private boolean sortOriginSet;
+
     private IndirectDrawSink indirectSink;
     private long indirectFrame;
     private boolean armed;
@@ -131,10 +154,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     public void recordTerrainPassIndirect(VulkanCommandStream stream, TerrainPassKind kind,
                                           TerrainStageProgram program, ActiveRenderTargets targets) {
-        if (indirectSink == null
+        if (indirectSink == null || isTranslucent(kind)
                 || (program != null && program.generalStreamVariant() != null)) {
             // The prebuilt GPU-cull regions bind one program for the whole pass; a
             // program pair (Method A) needs the CPU path's per-stream binding instead.
+            // Translucent kinds also stay on the CPU path: the cull compute appends
+            // commands in atomic order, which carries no back-to-front meaning, and the
+            // CPU emission is the only seat that sorts (issue #429 section 3).
             recordTerrainPass(stream, kind, program, targets);
             return;
         }
@@ -212,15 +238,22 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedPose = pose;
             cachedShadow = kind.isShadow();
             cachedGeneration = generation;
+            cacheStamp++;
         }
-        // Opaque passes group streams to limit pipeline switches. Translucent passes keep
-        // the section order used by the CPU blend path.
-        boolean groupStreams = kind != TerrainPassKind.MAIN_TRANSLUCENT
-                && kind != TerrainPassKind.SHADOW_TRANSLUCENT;
+        // Opaque passes group streams to limit pipeline switches. Translucent passes emit
+        // their sections back-to-front (see ensureTranslucentOrder); within a section the
+        // slab order stands.
+        boolean translucent = isTranslucent(kind);
+        boolean groupStreams = !translucent;
+        if (translucent) {
+            ensureTranslucentOrder(pose);
+        }
         int count = 0;
         int generalCount = 0;
         long quads = 0L;
-        for (int i = 0; i < cacheCount; i++) {
+        int emissionCount = translucent ? translucentCount : cacheCount;
+        for (int e = 0; e < emissionCount; e++) {
+            int i = translucent ? translucentOrder[e] : e;
             SectionDesc desc = cacheDescs[i];
             int slot = cacheSlots[i];
             TerrainSectionStore.LayerRange range = cacheRanges[i][layer];
@@ -267,7 +300,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 // through different fetch programs, so the variant is bound per
                 // maximal same-stream run group and the sink draws each group under
                 // its own binding. Grouped kinds cost at most two binds; translucent
-                // kinds keep their section order, one bind per run group.
+                // kinds keep their back-to-front section order, one bind per run group.
                 int start = 0;
                 while (start < count) {
                     boolean general = packed[start * 4 + 3] != 0;
@@ -295,6 +328,101 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         packed[base + 1] = firstQuad;
         packed[base + 2] = slot;
         packed[base + 3] = stream;
+    }
+
+    private static boolean isTranslucent(TerrainPassKind kind) {
+        return kind == TerrainPassKind.MAIN_TRANSLUCENT
+                || kind == TerrainPassKind.SHADOW_TRANSLUCENT;
+    }
+
+    /**
+     * (Re)builds the translucent emission order over the current visible cache. Runs when
+     * the cache was rebuilt or the camera moved at least one block from the sort origin;
+     * the origin itself only advances on that move, so a rebuild re-measures against the
+     * same reference and the order of surviving sections is stable.
+     */
+    private void ensureTranslucentOrder(CameraPose pose) {
+        double dx = pose.x() - sortOriginX;
+        double dy = pose.y() - sortOriginY;
+        double dz = pose.z() - sortOriginZ;
+        boolean moved = !sortOriginSet || dx * dx + dy * dy + dz * dz >= 1.0;
+        if (!moved && translucentStamp == cacheStamp) {
+            return;
+        }
+        if (moved) {
+            sortOriginX = pose.x();
+            sortOriginY = pose.y();
+            sortOriginZ = pose.z();
+            sortOriginSet = true;
+        }
+        if (translucentOrder.length < cacheCount) {
+            int capacity = Math.max(cacheCount, Math.max(16, translucentOrder.length * 2));
+            translucentOrder = Arrays.copyOf(translucentOrder, capacity);
+            translucentScratch = new int[capacity];
+            translucentDistances = Arrays.copyOf(translucentDistances, capacity);
+            translucentDistScratch = new double[capacity];
+        }
+        int count = 0;
+        for (int i = 0; i < cacheCount; i++) {
+            TerrainSectionStore.LayerRange range =
+                    cacheRanges[i][TerrainSectionStore.LAYER_TRANSLUCENT];
+            if (range.axisQuadCount() == 0 && range.generalQuadCount() == 0) {
+                continue;
+            }
+            SectionDesc desc = cacheDescs[i];
+            double cx = desc.sectionX() * 16.0 + 8.0 - sortOriginX;
+            double cy = desc.sectionY() * 16.0 + 8.0 - sortOriginY;
+            double cz = desc.sectionZ() * 16.0 + 8.0 - sortOriginZ;
+            translucentOrder[count] = i;
+            translucentDistances[count] = cx * cx + cy * cy + cz * cz;
+            count++;
+        }
+        mergeSortBackToFront(0, count);
+        translucentCount = count;
+        translucentStamp = cacheStamp;
+    }
+
+    /**
+     * Stable merge sort of {@code translucentOrder[lo, hi)} by descending distance.
+     * Candidates are collected in cache order, and the merge takes the left run on ties,
+     * so equal-distance sections keep descriptor (key) order.
+     */
+    private void mergeSortBackToFront(int lo, int hi) {
+        if (hi - lo < 2) {
+            return;
+        }
+        int mid = (lo + hi) >>> 1;
+        mergeSortBackToFront(lo, mid);
+        mergeSortBackToFront(mid, hi);
+        System.arraycopy(translucentOrder, lo, translucentScratch, lo, hi - lo);
+        System.arraycopy(translucentDistances, lo, translucentDistScratch, lo, hi - lo);
+        int i = lo;
+        int j = mid;
+        int k = lo;
+        while (i < mid && j < hi) {
+            if (translucentDistScratch[i] >= translucentDistScratch[j]) {
+                translucentOrder[k] = translucentScratch[i];
+                translucentDistances[k] = translucentDistScratch[i];
+                i++;
+            } else {
+                translucentOrder[k] = translucentScratch[j];
+                translucentDistances[k] = translucentDistScratch[j];
+                j++;
+            }
+            k++;
+        }
+        while (i < mid) {
+            translucentOrder[k] = translucentScratch[i];
+            translucentDistances[k] = translucentDistScratch[i];
+            i++;
+            k++;
+        }
+        while (j < hi) {
+            translucentOrder[k] = translucentScratch[j];
+            translucentDistances[k] = translucentDistScratch[j];
+            j++;
+            k++;
+        }
     }
 
     @Override

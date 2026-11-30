@@ -10165,11 +10165,7 @@ public final class Lane2ImmediateRecorder {
             // matrixChannels=persp:0), while reading them on the render thread with the GL context current needs no
             // cooperation from any class and gives exactly what Minecraft is drawing with.
             long matrixCaptureStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
-            if (this.matricesDirty) {
-                captureGlMatrices();
-                this.matricesDirty = false;
-                compareMirroredAndLiveMatrices();
-            }
+            facet$refreshMatricesIfDirty();
             if (BATCH_TIMINGS) facet$noteAcceptPart(PART_MATRIX, System.nanoTime() - matrixCaptureStart);
             int boundTexture = this.immediateState.boundTextureName();
             boolean usesWhiteTexture = !this.immediateState.texture2dEnabled() || facet$layoutHasNoTexture(formatId);
@@ -11308,6 +11304,26 @@ this.frame.frameBufferOpen = false;
     }
 
     /**
+     * Brings the mirrored GL matrices ({@code glModelView} / {@code glProjection})
+     * current when a matrix operation has marked them dirty, reading them from
+     * OpenGL at the moment of the call. The accept path calls this at its matrix
+     * seat; the Lane 2 capture calls it first (diagnosis T1-1 (1a)), because the
+     * capture sits ahead of that seat in {@code submitGeometryBatch} and a batch
+     * submitted right after a matrix change was captured under the previous
+     * batch's transform. Consuming the flag here is sound for the same reason:
+     * the refreshed values are the ones GL holds at this submission, and no
+     * matrix change can intervene between the capture and the accept seat
+     * without marking the flag again.
+     */
+    private void facet$refreshMatricesIfDirty() {
+        if (this.matricesDirty) {
+            captureGlMatrices();
+            this.matricesDirty = false;
+            compareMirroredAndLiveMatrices();
+        }
+    }
+
+    /**
      * Registers one offered batch into the open capture, when the batch is a
      * main-target draw of the world pass. The fixed path proceeds untouched either
      * way; this seat only observes and copies.
@@ -11322,6 +11338,9 @@ this.frame.frameBufferOpen = false;
         if (session == null) {
             return;
         }
+        // The payload's matrices must be this draw's own: refresh them from GL
+        // before the snapshot clones below (see facet$refreshMatricesIfDirty).
+        facet$refreshMatricesIfDirty();
         var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(formatId);
         int stride = layout != null ? layout.strideBytes() : 0;
         byte[] bytes = new byte[0];
@@ -11337,6 +11356,11 @@ this.frame.frameBufferOpen = false;
         } else if (formatId == 5
                 || org.soutalab.facet.vulkan.FramePassTimings.particlesSectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.PARTICLE;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()) {
+            // Ahead of the entities section: TESR rendering nests inside the
+            // entity phase, and a batch submitted through the dispatcher is a
+            // block entity draw whatever phase surrounds it (diagnosis T1-1 (1e)).
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR;
         } else if (org.soutalab.facet.vulkan.FramePassTimings.entitiesSectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ENTITY;
         } else if (org.soutalab.facet.vulkan.FramePassTimings.cloudsSectionActive()) {
@@ -11366,7 +11390,10 @@ this.frame.frameBufferOpen = false;
                 new float[]{this.immediateState.colorRed(), this.immediateState.colorGreen(),
                         this.immediateState.colorBlue(), this.immediateState.colorAlpha()},
                 new float[]{0.0f, 0.0f},
-                new float[]{1.0f, 1.0f});
+                // The lightmap constant travels in Minecraft's raw light space
+                // (0..240), the space the repack now emits per-vertex values in:
+                // full bright is 240, the funnel's own FULL_BRIGHT_LIGHTMAP.
+                new float[]{240.0f, 240.0f});
         session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
