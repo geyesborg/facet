@@ -88,6 +88,8 @@ final class DirectGlRecords {
         final Map<String, Integer> preLinkAttribLocations = new HashMap<>();
         boolean linked;
         boolean failed;
+        /** The recorded glValidateProgram outcome: -1 until validated, else 0/1. Every link resets it. */
+        int validateStatus = -1;
         String infoLog = "";
         long sinkHandle;
         DirectGlShaderCompiler.CompiledProgram compiled;
