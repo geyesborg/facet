@@ -118,7 +118,7 @@ class InstanceDataStoreTest {
      * included), and the frame boundary rewinds the slot's region.
      */
     private static final class SharedRegionRing implements InstanceDataStore.RingSource {
-        private final ByteBuffer memory;
+        private ByteBuffer memory;
         private final long[] cursors;
         private final long capacity;
 
@@ -181,7 +181,11 @@ class InstanceDataStoreTest {
 
         @Override
         public void delete() {
-            MemoryUtil.memFree(this.memory);
+            // Idempotent, like the production sources: the store's delete reaches here too.
+            if (this.memory != null) {
+                MemoryUtil.memFree(this.memory);
+                this.memory = null;
+            }
         }
 
         /** Simulates bytes earlier ring tenants already took in the slot's region. */
