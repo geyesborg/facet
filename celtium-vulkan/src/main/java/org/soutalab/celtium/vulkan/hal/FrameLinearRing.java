@@ -61,6 +61,21 @@ import static org.lwjgl.vulkan.VK10.vkUnmapMemory;
  * <p>
  * Slot count follows {@link FrameSubmissionScheduler#FRAME_SLOTS}: ring slot {@code s} serves the frame recorded
  * into frame slot {@code s}, and comes round again exactly when that frame slot does.
+ * <p>
+ * <b>The records window.</b> The draw-records store normally lives in its own pool; on the configurations
+ * where it runs on this ring instead (the separation's A/B arm, and the fallback when the pool cannot be
+ * created), its binding 0 descriptor needs a window of the slot buffer whose base + dynamic offset + range
+ * stays inside the buffer (VUID-vkCmdBindDescriptorSets-pDescriptorSets-01979). A whole-slot range cannot
+ * promise that - the records' slices sit at non-zero offsets by design - so
+ * {@link #reserveRecordsWindow(long)} partitions each slot: a dedicated window allocator owns the head
+ * {@code [0, W)} for records alone, and the general allocator's floor rises to {@code W}, so no other
+ * tenant is ever handed window bytes. {@code W} is at most half the slot, which is what the descriptor sum
+ * needs: a dynamic offset is always smaller than the window it is relative to, so base (0) + offset + range
+ * ({@code W}) stays under twice the window, hence inside the slot. The partition takes effect for a slot
+ * only at a seat where an applied reset has left the slot empty - never over live slices - and until it
+ * does, records allocations for that slot refuse, which the store already treats as its designed
+ * degradation. A ring whose window was never reserved behaves exactly as before, so the dedicated pool's
+ * default configuration pays nothing for the arm's legality.
  */
 public final class FrameLinearRing implements FrameLinearRingAccess {
     /** Default bytes per slot, from {@code celtium.vulkan.frameRingSlotMiB} (clamped to 16..32, default 32). */
@@ -76,6 +91,12 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
     private final long[] memories;
     private final long[] mapped;
     private final LinearRingAllocator[] allocators;
+    /** The reserved records window's size in bytes, or 0 when no window was ever reserved. */
+    private long recordsWindowBytes;
+    /** One allocator per slot over the window {@code [0, recordsWindowBytes)}; null until reserved. */
+    private LinearRingAllocator[] windowAllocators;
+    /** Whether a slot's partition has taken effect (its general allocator's floor has risen). */
+    private boolean[] windowActive;
     private boolean deleted;
 
     /** Creates one ring slot per frame slot, each {@link #DEFAULT_SLOT_BYTES} bytes. */
@@ -183,6 +204,92 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
     }
 
     /**
+     * Reserves the head of every slot as the draw records' window (see the class comment): at most half
+     * of a slot, whatever {@code windowBytes} asks, because the records descriptor's base + dynamic
+     * offset + range sum needs the window twice over inside the slot. The reservation is established
+     * once; a later call returns the size already in force.
+     * <p>
+     * The partition takes effect per slot at the first seat where the slot stands empty under an
+     * applied reset - immediately for the slots that already do (every slot of a fresh ring), and at
+     * the slot's next applied reset or last hold release for the rest. Until a slot's partition is in
+     * effect, {@link #allocRecords} refuses for that slot rather than handing out bytes another tenant
+     * may still hold.
+     *
+     * @return the window size in force, or 0 when no window could be reserved (a deleted ring, or a
+     *         non-positive request)
+     */
+    public long reserveRecordsWindow(long windowBytes) {
+        if (this.recordsWindowBytes > 0L) {
+            return this.recordsWindowBytes;
+        }
+        if (this.deleted || windowBytes <= 0L) {
+            return 0L;
+        }
+        long effective = Math.min(windowBytes, this.allocators[0].capacity() / 2L);
+        if (effective <= 0L) {
+            return 0L;
+        }
+        this.recordsWindowBytes = effective;
+        this.windowAllocators = new LinearRingAllocator[this.allocators.length];
+        this.windowActive = new boolean[this.allocators.length];
+        for (int slot = 0; slot < this.allocators.length; slot++) {
+            this.windowAllocators[slot] = new LinearRingAllocator(effective);
+            activateWindowIfReady(slot);
+        }
+        return effective;
+    }
+
+    /** {@return the reserved records window's size in bytes}, or 0 when no window was reserved. */
+    public long recordsWindowBytes(int slot) {
+        requireSlot(slot);
+        return this.recordsWindowBytes;
+    }
+
+    /** {@return whether {@code slot}'s records partition has taken effect} (see {@link #reserveRecordsWindow}). */
+    public boolean recordsWindowActive(int slot) {
+        requireSlot(slot);
+        return this.windowAllocators != null && this.windowActive[slot];
+    }
+
+    /**
+     * Hands out a slice of {@code slot}'s records window.
+     *
+     * @return the slice's offset from the slot buffer's base (the window sits at the head, so this is
+     *         also its offset within the window), or {@code -1} when no window is in effect for the
+     *         slot or the slice does not fit in what remains of the window
+     */
+    public long allocRecords(int slot, long size, long alignment) {
+        requireSlot(slot);
+        if (this.deleted || this.windowAllocators == null || !this.windowActive[slot]) {
+            return -1L;
+        }
+        return this.windowAllocators[slot].alloc(size, alignment);
+    }
+
+    /** {@return the bytes handed out of {@code slot}'s records window since its last reset}. */
+    public long recordsUsed(int slot) {
+        requireSlot(slot);
+        return this.windowAllocators == null ? 0L : this.windowAllocators[slot].used();
+    }
+
+    /**
+     * Raises {@code slot}'s general floor over the reserved window, if the slot stands empty under an
+     * applied reset. Reserving over live slices would hand their bytes to the records as well, so any
+     * other state leaves the slot unpartitioned until a later reset or release makes the state
+     * observable here.
+     */
+    private void activateWindowIfReady(int slot) {
+        if (this.windowAllocators == null || this.windowActive[slot]) {
+            return;
+        }
+        LinearRingAllocator general = this.allocators[slot];
+        if (general.used() == 0L && general.holds() == 0 && !general.resetDeferred()) {
+            general.reserveHead(this.recordsWindowBytes);
+            this.windowActive[slot] = true;
+        }
+    }
+
+    /**
      * Records one more consumer holding slices of {@code slot} (see {@link LinearRingAllocator#hold()}): while a
      * hold is outstanding, a confirmed {@link #reset(int)} is deferred rather than applied.
      */
@@ -195,6 +302,10 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
     public void release(int slot) {
         requireSlot(slot);
         this.allocators[slot].release();
+        if (this.windowAllocators != null) {
+            // The release may have applied the deferred reset this slot's partition was waiting for.
+            activateWindowIfReady(slot);
+        }
     }
 
     /** {@return how many consumers currently hold slices of {@code slot}}. */
@@ -216,6 +327,16 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
     public void reset(int slot) {
         requireSlot(slot);
         this.allocators[slot].reset();
+        if (this.windowAllocators != null) {
+            // The records window rewinds at this same seat, and applies even while the general reset
+            // waits for a held consumer: records slices are read by this slot's own submission alone
+            // (the store takes no holds on the ring), and that submission's confirmed completion is
+            // the gate that seated this call - the window's whole reuse discipline. A partition that
+            // has not taken effect yet takes it now, if the general reset just applied left the slot
+            // empty.
+            this.windowAllocators[slot].reset();
+            activateWindowIfReady(slot);
+        }
     }
 
     /**
