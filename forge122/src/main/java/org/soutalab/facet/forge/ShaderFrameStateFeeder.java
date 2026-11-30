@@ -281,29 +281,29 @@ public final class ShaderFrameStateFeeder {
     }
 
     /**
-     * A lookAt up vector that never degenerates against the light direction: world
-     * up, unless the light runs near-parallel to it (the sun near the zenith, where
-     * the plain (0, 1, 0) up made the shadow view NaN), in which case the X axis
-     * takes over.
+     * The rotation part of the shadow view, in the Iris rotation-sequence form
+     * (ShadowMatrices.createBaselineModelViewMatrix): RotX(90°) * RotZ(-360° *
+     * the casting body's celestial angle) * RotX(sunPathRotation). The casting
+     * body's own angle drives the Z turn - the sun's celestial angle by day,
+     * the moon's (half a cycle on) by night - so the rotation's third row is
+     * the light direction itself and the frame turns with the body through the
+     * zenith and midnight without a seam. Frustum planes built from projection
+     * * this rotation are relative to the shadow pose, the convention the
+     * culling stage pairs them under.
+     *
+     * <p>The lookAt form this replaces (diagnosis H1-10) picked its up by a
+     * |lightDir.y| threshold: just before the noon zenith the up flipped
+     * between (0, 1, 0) and (1, 0, 0) and the shadow map's in-plane orientation
+     * snapped while the light direction itself moved smoothly. No up choice
+     * repairs that - the roll is what the sequence fixes.
      */
-    static Vector3f shadowUp(Vector3fc lightDir) {
-        return Math.abs(lightDir.y()) >= 0.999f
-                ? new Vector3f(1.0f, 0.0f, 0.0f)
-                : new Vector3f(0.0f, 1.0f, 0.0f);
-    }
-
-    /**
-     * The rotation part of the shadow view: the same lookAt as the full view with
-     * eye and target collapsed onto the light axis through the origin. Frustum
-     * planes built from projection * this rotation are relative to the shadow pose,
-     * the convention the culling stage pairs them under.
-     */
-    static Matrix4f shadowViewRotation(Vector3fc lightDir) {
-        Vector3f up = shadowUp(lightDir);
-        return new Matrix4f().lookAt(
-                lightDir.x(), lightDir.y(), lightDir.z(),
-                0.0f, 0.0f, 0.0f,
-                up.x, up.y, up.z);
+    static Matrix4f shadowViewRotation(float celestialAngle, float sunPathRotationDegrees) {
+        Vector3f sun = sunDirectionWorld(celestialAngle, sunPathRotationDegrees);
+        float lightCelestial = sun.y >= 0.0f ? celestialAngle : celestialAngle - 0.5f;
+        return new Matrix4f()
+                .rotateX((float) Math.toRadians(90.0))
+                .rotateZ(-lightCelestial * (float) (Math.PI * 2.0))
+                .rotateX((float) Math.toRadians(sunPathRotationDegrees));
     }
 
     /**
@@ -368,13 +368,15 @@ public final class ShaderFrameStateFeeder {
 
         float distance = state.shadowDistance;
         Vector3f lightDir = sunDir.y >= 0.0f ? sunDir : new Vector3f(sunDir).negate();
-        Vector3f up = shadowUp(lightDir);
         // The view is centred on the world origin with positions relative to the
-        // main camera (the Iris shadow form); only its up needed the NaN guard.
-        Matrix4f shadowView = new Matrix4f().lookAt(
-                lightDir.x * distance, lightDir.y * distance, lightDir.z * distance,
-                0.0f, 0.0f, 0.0f,
-                up.x, up.y, up.z);
+        // main camera (the Iris shadow form): the Iris rotation sequence carries
+        // the frame (see shadowViewRotation) and the eye translation rides on
+        // it - the view is the rotation times the translation by -eye, the
+        // lookAt composition with the sequence's rotation in the lookAt frame's
+        // place.
+        Matrix4f shadowView = shadowViewRotation(celestialAngle, state.sunPathRotation);
+        shadowView.translate(
+                -lightDir.x * distance, -lightDir.y * distance, -lightDir.z * distance);
         // Texel snapping (the pack's shadowIntervalSize directive): shift the
         // view's translation by the snapped centre's view-space delta, leaving
         // the rotation untouched. The environment's shadow pose applies the
@@ -463,7 +465,9 @@ public final class ShaderFrameStateFeeder {
         // feeder folded into the shadow model view - so the culling frustum
         // below (projection * rotation, pose-relative) and the shader-side view
         // describe the same shadow camera.
-        Matrix4f shadowRotation = shadowViewRotation(lightDir);
+        // The view rotation is built from the same angle the light direction
+        // above was derived from, so the frustum's frame is the view's frame.
+        Matrix4f shadowRotation = shadowViewRotation(state.sunAngle, state.sunPathRotation);
         Vector3d snapDelta = shadowSnapDeltaWorld(
                 shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
                 state.shadowIntervalSize);
