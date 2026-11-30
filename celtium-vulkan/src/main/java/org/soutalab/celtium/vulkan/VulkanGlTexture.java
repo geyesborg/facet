@@ -2688,6 +2688,15 @@ public final class VulkanGlTexture {
     }
 
     /**
+     * {@return this mirror's construction serial} (item 529, instrument I1): the identity the
+     * cross-seat instruments (the R-161 portal ring among them) compare, because a GL name is
+     * reused and a VkImage handle is recycled while the serial is neither.
+     */
+    public long instanceSerial() {
+        return this.instanceSerial;
+    }
+
+    /**
      * Reports a mirror whose view or sampler is null at the moment a descriptor reads it.
      * <p>
      * Only the pathological case is printed: a descriptor built from handle 0 samples as nothing at all, which is what a

@@ -5386,6 +5386,7 @@ public final class Lane2ImmediateRecorder {
     VulkanGlTexture animationBatchTexture;
 
     public void beginAnimationUploads(int glTextureId) {
+        PortalRingTrace.noteAnimBatch();
         if (this.animationBatchTexture != null || glTextureId <= 0) {
             return;
         }
@@ -5426,6 +5427,7 @@ public final class Lane2ImmediateRecorder {
             return;
         }
         int bound = NativeTextureBindings.current().texture2d();
+        int boundUnit = NativeTextureBindings.current().activeUnit();
         compareBoundTextureWithGl(bound);
         if (!SKIP_ANIMATED_FLUSH && !this.immediateWindowBusy && queuedGroupUsesTexture(bound)) {
             this.animatedUploadFlushes++;
@@ -5455,9 +5457,11 @@ public final class Lane2ImmediateRecorder {
         // The animation runs in runTick, outside the frame bracket, so it is counted here rather than as a pass: in-world
         // calls only (after the first world pass), with their total and worst time.
         long mirrorStart = this.worldPassSeen ? System.nanoTime() : 0L;
+        boolean announced = false;
         FramePassTimings.begin("animMirror");
         try {
-            if (this.textureRegistry.announceFullPixels(bound, data, width, height, x, y)) {
+            announced = this.textureRegistry.announceFullPixels(bound, data, width, height, x, y);
+            if (announced) {
                 this.textureStats.noteAnimatedImageFill();
                 // The original body of func_147955_a issues the glTexSubImage2D for this same region next, and the
                 // stub would convert those pixels a second time to write a capture the mirror no longer needs. The
@@ -5470,6 +5474,14 @@ public final class Lane2ImmediateRecorder {
             }
         } finally {
             FramePassTimings.end("animMirror");
+        }
+        if (PortalRingTrace.ENABLED) {
+            // The R-161 ring's announce seat: which name this portal upload was filed under, which
+            // registry instance that name resolves to now, and the patch's own answer - the three
+            // values candidate 1 separates. Filtered to the portal rect inside the trace.
+            PortalRingTrace.announce(bound, boundUnit, this.atlasSourceGlId,
+                    this.textureRegistry.existing(bound), this.textureRegistry.isExternalImage(bound),
+                    announced, x, y, width, height);
         }
         if (mirrorStart != 0L) {
             long took = System.nanoTime() - mirrorStart;
