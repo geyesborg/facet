@@ -11,10 +11,12 @@ import org.soutalab.facet.vulkan.shader.ModGlslTranslator.BlockBinding;
  * <p>
  * The binding point a uniform block listens to is, in order: the point
  * {@code glUniformBlockBinding} last assigned the block's index (the program record's
- * ledger), the explicit {@code layout(binding = ...)} the source declared (the
- * translator kept it as the block's seat), or 0 - desktop GL's own precedence. A
+ * ledger), the {@code layout(binding = ...)} point the source declared, or 0 - desktop
+ * GL's own precedence. The declared point is GL state the block table carries on its
+ * own field, independent of the descriptor seat the translator assigned the block: the
+ * seat is the converter's private allocation and never answers a supply question. A
  * storage block has no program-side binding call wired through this executor, so its
- * point is the declared rule alone: the explicit binding, or 0.
+ * point is the declared rule alone: the declared point, or 0.
  */
 final class DirectGlBlockBuffers {
 
@@ -26,7 +28,7 @@ final class DirectGlBlockBuffers {
         if (ledgerPoint != null) {
             return ledgerPoint;
         }
-        return block.explicit() ? block.binding() : 0;
+        return block.declaredPoint() >= 0 ? block.declaredPoint() : 0;
     }
 
     /**

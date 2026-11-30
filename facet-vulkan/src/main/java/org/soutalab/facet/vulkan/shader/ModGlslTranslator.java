@@ -88,12 +88,15 @@ public final class ModGlslTranslator {
     public record Attribute(String name, String type, int location) { }
 
     /**
-     * A uniform or buffer block the source declares as a block (not as loose uniforms): the
-     * descriptor set and binding its declaration carries in the lowered text, and whether the
-     * source spelled that pair itself ({@code explicit}) or the lowering assigned the desktop-GL
-     * default the source left open.
+     * A uniform or buffer block the source declares as a block (not as loose uniforms). The
+     * descriptor set and binding are the lowering's own assignment - private allocation,
+     * always in set 0, in first-appearance order - and say nothing about GL state. The GL
+     * binding point the source spelled in its layout is carried separately as
+     * {@code declaredPoint} (per storage class: uniform points and buffer points are
+     * separate index spaces in GL), or -1 when the source spelled none; that point, not
+     * the descriptor seat, is what supply resolves the guest's buffers against.
      */
-    public record BlockBinding(String name, String storage, int set, int binding, boolean explicit) { }
+    public record BlockBinding(String name, String storage, int set, int binding, int declaredPoint) { }
 
     /** The lowered program, or why it could not be lowered. */
     public record Result(String vertex, String fragment, List<Attribute> attributes, List<UniformMember> uniforms,
@@ -814,11 +817,16 @@ public final class ModGlslTranslator {
         // unassigned block outright, so a source in the desktop language's regular form died
         // here. The blocks keep their place in the body text (their members reference the
         // source's own struct types, declared in the body in source order) and gain a
-        // deterministic (set, binding) in their layout instead: a pair the source spelled is
-        // kept, a missing one is assigned the first set-0 binding this lowering does not
-        // itself own, in first-appearance order. The runtime half of the contract - the
-        // guest's glUniformBlockBinding remapping its own binding points onto these - is the
-        // program store's block table (Result.blocks).
+        // deterministic (set, binding) in their layout instead: the pair is always the
+        // lowering's own assignment - the first set-0 binding this lowering does not itself
+        // own, in first-appearance order - because a spelled pair is GL state, not a
+        // descriptor claim: desktop GL keeps uniform-block and buffer binding points in
+        // separate index spaces, so two blocks may legally spell the same point, and a
+        // spelled 0 is the common case, not a claim on the packed block's seat. The spelled
+        // binding survives in the block table as the block's declared GL point. The runtime
+        // half of the contract - supply resolving each block against the ledger point
+        // glUniformBlockBinding assigned, else that declared point, else 0 - is the program
+        // store's block table (Result.blocks).
         List<BlockBinding> blocks = new ArrayList<>();
         boolean stage1Headers = glsmRegionMember != null || !glsmSharedPerFrame.isEmpty();
         String[] blockStages = assignBlockBindings(vertex, fragment, direct, samplers.size(), images.size(),
@@ -1187,7 +1195,6 @@ public final class ModGlslTranslator {
         Integer specifiedBinding;
         int set;
         int binding;
-        boolean explicit;
 
         MergedBlock(BlockDecl first) {
             this.name = first.name;
@@ -1204,10 +1211,13 @@ public final class ModGlslTranslator {
      * Gives every named uniform/buffer block in the two stage bodies a deterministic descriptor
      * pair and rewrites the declarations' layouts to carry it, in place. Returns the rewritten
      * stage bodies and appends the resolved table to {@code out}, in first-appearance order
-     * (vertex stage first). A pair the source spelled (in either stage) is kept and must not
-     * collide with a pair this lowering owns - the packed uniform block, the samplers and images,
-     * the GLSM stage-1 headers - or with another block's pair; a block declared in both stages
-     * must agree on storage and member text, the same agreement GL's link step demands.
+     * (vertex stage first). The pair is always assigned here - the first set-0 binding this
+     * lowering does not itself own (the packed uniform block, the samplers and images, the
+     * GLSM stage-1 headers) - never taken from the source's spelling: a spelled binding is a
+     * GL binding point, state in a per-storage-class index space, and is recorded in the
+     * table as the block's declared point instead. A block declared in both stages must
+     * agree on storage, member text and spelled layout, the same agreement GL's link step
+     * demands.
      */
     private static String[] assignBlockBindings(String vertex, String fragment, boolean direct,
                                                 int samplerCount, int imageCount, boolean packedBlockReserved,
@@ -1260,28 +1270,15 @@ public final class ModGlslTranslator {
             }
         }
         for (MergedBlock block : merged.values()) {
-            block.explicit = block.specifiedSet != null || block.specifiedBinding != null;
-            if (!block.explicit) {
-                continue;
+            int binding = 0;
+            while (used.contains(descriptorPair(0, binding))) {
+                binding++;
             }
-            block.set = block.specifiedSet == null ? 0 : block.specifiedSet;
-            block.binding = block.specifiedBinding == null ? 0 : block.specifiedBinding;
-            if (!used.add(descriptorPair(block.set, block.binding))) {
-                throw new IllegalArgumentException("block " + block.name + " declares set " + block.set
-                        + ", binding " + block.binding + ", which another part of the lowered program owns");
-            }
-        }
-        for (MergedBlock block : merged.values()) {
-            if (!block.explicit) {
-                int binding = 0;
-                while (used.contains(descriptorPair(0, binding))) {
-                    binding++;
-                }
-                block.set = 0;
-                block.binding = binding;
-                used.add(descriptorPair(0, binding));
-            }
-            out.add(new BlockBinding(block.name, block.storage, block.set, block.binding, block.explicit));
+            block.set = 0;
+            block.binding = binding;
+            used.add(descriptorPair(0, binding));
+            out.add(new BlockBinding(block.name, block.storage, block.set, block.binding,
+                    block.specifiedBinding == null ? -1 : block.specifiedBinding));
         }
         return new String[] {rewriteBlocks(vertex, vertexBlocks, merged),
                 rewriteBlocks(fragment, fragmentBlocks, merged)};

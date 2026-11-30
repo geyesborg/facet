@@ -2128,7 +2128,7 @@ class ModGlslTranslatorTest {
                 void main() { gl_Position = pos; }
                 """, LUX_LIGHT_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertEquals(List.of(new ModGlslTranslator.BlockBinding("lightBuffer0", "uniform", 0, 1, false)),
+        assertEquals(List.of(new ModGlslTranslator.BlockBinding("lightBuffer0", "uniform", 0, 1, -1)),
                 result.blocks());
         assertTrue(result.fragment().contains("layout(set = 0, binding = 1, std140) uniform lightBuffer0"),
                 "the block keeps its place in the body and gains the assigned pair:\n" + result.fragment());
@@ -2136,8 +2136,15 @@ class ModGlslTranslatorTest {
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
+    /**
+     * The reassignment contract that replaced the collision refusal: a spelled
+     * {@code binding = 0} asks for GL binding point 0, a piece of GL state - it is not a
+     * claim on the descriptor seat (0, 0), which the lowering owns for the packed block.
+     * The block is seated at the first free descriptor binding like any other, and the
+     * spelled point survives in the table as the declared point supply resolves against.
+     */
     @Test
-    void refusesAnExplicitBlockBindingThatCollidesWithThePackedBlock() {
+    void aSpelledBindingThatCollidesWithThePackedBlockIsReassignedAndKeptAsTheDeclaredPoint() {
         ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
                 #version 120
                 attribute vec4 pos;
@@ -2147,13 +2154,17 @@ class ModGlslTranslatorTest {
                 layout(binding = 0) uniform Other { vec4 tint; };
                 void main() { gl_FragColor = tint; }
                 """);
-        assertNotNull(result.failure());
-        assertTrue(result.failure().contains("Other") && result.failure().contains("binding 0"),
-                () -> "the refusal names the block and the pair: " + result.failure());
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.BlockBinding("Other", "uniform", 0, 1, 0)),
+                result.blocks());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 1, std140) uniform Other"),
+                "the descriptor seat is the lowering's own assignment, not the spelled point:\n"
+                        + result.fragment());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
     @Test
-    void keepsAnExplicitBlockBindingThatCollidesWithNothing() {
+    void aSpelledBindingIsTheDeclaredPointNotTheDescriptorSeat() {
         ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
                 #version 120
                 attribute vec4 pos;
@@ -2164,10 +2175,47 @@ class ModGlslTranslatorTest {
                 void main() { gl_FragColor = tint; }
                 """);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertEquals(List.of(new ModGlslTranslator.BlockBinding("Other", "uniform", 0, 3, true)),
+        assertEquals(List.of(new ModGlslTranslator.BlockBinding("Other", "uniform", 0, 1, 3)),
                 result.blocks());
-        assertTrue(result.fragment().contains("layout(set = 0, binding = 3, std140) uniform Other"),
-                "the spelled pair is kept:\n" + result.fragment());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 1, std140) uniform Other"),
+                "the seat is assigned in appearance order; the spelled 3 lives on as the declared point:\n"
+                        + result.fragment());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * fp2's shape, the general form the collision refusal killed: a uniform block and a
+     * buffer block spelling the same binding point. Desktop GL keeps the two in separate
+     * index spaces, so the spelling is legal; the lowering seats the three blocks at
+     * distinct descriptor bindings and keeps each spelled point as its declared point.
+     */
+    @Test
+    void aUniformBlockAndABufferBlockMaySpellTheSameBindingPoint() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                attribute vec4 pos;
+                void main() { gl_Position = pos; }
+                """, """
+                #version 120
+                layout(std140, binding = 0) uniform GLSTATE { vec4 camera; } glState;
+                layout(std430, binding = 0) readonly buffer QUAD_LISTS { uint quads[4]; } quadLists;
+                layout(std430, binding = 1) readonly buffer QUAD_DATA { vec4 data[4]; } quadData;
+                void main() { gl_FragColor = glState.camera + quadData.data[0]
+                        + vec4(float(quadLists.quads[0])); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(
+                new ModGlslTranslator.BlockBinding("GLSTATE", "uniform", 0, 1, 0),
+                new ModGlslTranslator.BlockBinding("QUAD_LISTS", "buffer", 0, 2, 0),
+                new ModGlslTranslator.BlockBinding("QUAD_DATA", "buffer", 0, 3, 1)),
+                result.blocks());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 1, std140) uniform GLSTATE"),
+                "the uniform block takes the first free seat:\n" + result.fragment());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 2, std430) readonly buffer QUAD_LISTS"),
+                "the buffer block takes the next seat despite spelling the same point:\n" + result.fragment());
+        assertTrue(result.fragment().contains("layout(set = 0, binding = 3, std430) readonly buffer QUAD_DATA"),
+                "the second buffer block follows in appearance order:\n" + result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
@@ -2186,7 +2234,7 @@ class ModGlslTranslatorTest {
                 void main() { gl_FragColor = v + tint; }
                 """);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertEquals(List.of(new ModGlslTranslator.BlockBinding("Shared", "uniform", 0, 0, false)),
+        assertEquals(List.of(new ModGlslTranslator.BlockBinding("Shared", "uniform", 0, 0, -1)),
                 result.blocks());
         assertTrue(result.vertex().contains("layout(set = 0, binding = 0, std140) uniform Shared"),
                 "the vertex declaration carries the pair:\n" + result.vertex());

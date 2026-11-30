@@ -19,9 +19,11 @@ import org.soutalab.facet.vulkan.shader.ModGlslTranslator.BlockBinding;
  * The guest-block supply contract, store side: linking a program registers its block
  * table with the sink (Fix D's table, carried verbatim), and every draw resolves the
  * blocks against the indexed bindings as they stand for that draw - the ledger point
- * glUniformBlockBinding assigned, else the declared binding, else 0 - and pushes the
- * resolved sink buffers beside the sampler push. Colored Lux's light buffers are the
- * measured shape: named std140 blocks with no declared binding, rebound per frame.
+ * glUniformBlockBinding assigned, else the GL binding point the source declared (a
+ * piece of GL state the table carries separately from the descriptor seat), else 0 -
+ * and pushes the resolved sink buffers beside the sampler push. Colored Lux's light
+ * buffers are the measured shape: named std140 blocks with no declared binding,
+ * rebound per frame.
  */
 class DirectGlBlockSupplyTest {
 
@@ -51,6 +53,12 @@ class DirectGlBlockSupplyTest {
     private static final String NO_BLOCK_FRAGMENT = """
             #version 120
             void main() { gl_FragColor = vec4(1.0); }
+            """;
+
+    private static final String SPELLED_ZERO_FRAGMENT = """
+            #version 120
+            layout(std140, binding = 0) uniform State { vec4 tint; };
+            void main() { gl_FragColor = tint; }
             """;
 
     private static ByteBuffer bytes(int size) {
@@ -110,6 +118,36 @@ class DirectGlBlockSupplyTest {
                 "the packed block owns binding 0; the first guest block takes the next free seat");
         assertEquals(2, blocks[1].binding());
         assertTrue(!blocks[0].storage() && !blocks[1].storage(), "std140 blocks are uniform storage");
+    }
+
+    /**
+     * fp2's seat in miniature: a block spelling {@code binding = 0} used to die at link
+     * (the spelled point read as a claim on the packed block's descriptor seat). It now
+     * links, registers at the first free descriptor seat, and its draw resolves the
+     * buffer bound at GL point 0 - the declared point - not at the seat.
+     */
+    @Test
+    void aBlockSpellingBindingZeroLinksAndResolvesAtPointZero() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        FakeSink sink = new FakeSink();
+        executor.setSink(sink);
+        int program = link(executor, SPELLED_ZERO_FRAGMENT);
+        BlockDesc[] blocks = onlyRegistration(sink);
+        assertEquals(1, blocks.length);
+        assertEquals("State", blocks[0].name());
+        assertEquals(1, blocks[0].binding(),
+                "the descriptor seat is the translator's assignment; the packed block keeps binding 0");
+
+        int ubo = executor.genBuffers();
+        executor.bindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
+        executor.bufferData(GL_UNIFORM_BUFFER, bytes(64), GL_STATIC_DRAW);
+        drawOnce(executor, program);
+        assertEquals(1, sink.blockBufferPushes.size());
+        BlockBufferDesc[] push = sink.blockBufferPushes.get(0);
+        assertEquals(1, push.length);
+        assertTrue(push[0].bufferHandle() != 0, "the block's buffer resolved");
+        assertEquals(64, sink.bufferBytes.get(push[0].bufferHandle()).capacity(),
+                "the buffer bound at the declared GL point 0 feeds the block");
     }
 
     @Test
@@ -207,10 +245,13 @@ class DirectGlBlockSupplyTest {
 
     @Test
     void bindingPointPrecedenceIsLedgerThenDeclaredThenZero() {
-        BlockBinding declared = new BlockBinding("b", "uniform", 0, 3, true);
-        BlockBinding undeclared = new BlockBinding("b", "uniform", 0, 1, false);
+        // The descriptor seats (1 and 2) are the translator's private allocation and
+        // play no part here: supply speaks only of GL binding points.
+        BlockBinding declared = new BlockBinding("b", "uniform", 0, 1, 3);
+        BlockBinding undeclared = new BlockBinding("b", "uniform", 0, 2, -1);
         assertEquals(7, DirectGlBlockBuffers.guestBindingPoint(declared, 7));
-        assertEquals(3, DirectGlBlockBuffers.guestBindingPoint(declared, null));
+        assertEquals(3, DirectGlBlockBuffers.guestBindingPoint(declared, null),
+                "the declared GL point 3, not the descriptor seat 1 the translator assigned");
         assertEquals(0, DirectGlBlockBuffers.guestBindingPoint(undeclared, null),
                 "an undeclared block with no ledger entry listens at point 0");
     }
@@ -232,9 +273,9 @@ class DirectGlBlockSupplyTest {
         DirectGlRecords.Program program = new DirectGlRecords.Program();
         program.compiled = new DirectGlShaderCompiler.CompiledProgram(null, List.of(), List.of(), 0,
                 List.of(), 0, List.of(
-                        new BlockBinding("weights", "buffer", 0, 4, true),
-                        new BlockBinding("plain", "buffer", 0, 0, false),
-                        new BlockBinding("uni", "uniform", 0, 1, false)),
+                        new BlockBinding("weights", "buffer", 0, 5, 4),
+                        new BlockBinding("plain", "buffer", 0, 6, -1),
+                        new BlockBinding("uni", "uniform", 0, 1, -1)),
                 null);
         program.uniformBlockBindingPoints.put(0, 9);
 

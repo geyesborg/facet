@@ -14,13 +14,15 @@ import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlockDesc;
  * <p>
  * The sink's layout has exactly two sets: set 0 (the packed uniform block plus, now, the
  * program's guest blocks) and set 1 (samplers). A block the translator seated outside
- * set 0, a block claiming binding 0 (the packed block's seat, which the translator
- * already refuses to hand out on the direct route), a duplicate binding, or a table
- * past the per-program cap makes the plan unsupported: the sink then refuses the
- * program's draws under the refusal census instead of drawing them with silently
- * missing blocks. Guest blocks an ordinary 1.12.2 mod declares - Colored Lux's light
- * buffers are the measured shape - carry no set at all in source and are always
- * assigned set 0 by the translator, so the supported form is the common one.
+ * set 0, a duplicate binding, or a table past the per-program cap makes the plan
+ * unsupported: the sink then refuses the program's draws under the refusal census
+ * instead of drawing them with silently missing blocks. Which seat a block carries is
+ * the translator's own assignment - the direct route never seats a guest block at the
+ * packed block's binding 0 - so the plan judges only the table's shape (set,
+ * duplicates, cap), never a seat's value. Guest blocks an ordinary 1.12.2 mod declares
+ * - Colored Lux's light buffers are the measured shape - carry no set at all in source
+ * and are always assigned set 0 by the translator, so the supported form is the common
+ * one.
  */
 final class DirectGlBlockPlan {
 
@@ -63,10 +65,6 @@ final class DirectGlBlockPlan {
             if (block.set() != 0) {
                 return new Plan("", List.of(), "block " + block.name() + " is seated at set "
                         + block.set() + "; the converter layout serves guest blocks in set 0 only");
-            }
-            if (block.binding() == 0) {
-                return new Plan("", List.of(), "block " + block.name()
-                        + " claims set 0 binding 0, the packed uniform block's seat");
             }
             for (Binding existing : bindings) {
                 if (existing.binding() == block.binding()) {
