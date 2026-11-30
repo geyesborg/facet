@@ -4,9 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -82,6 +85,64 @@ final class GlProbeDiscriminatorLogTest {
     }
 
     @Test
+    void defaultBoundsAreThePrePropertyBounds() {
+        assertEquals(32, GlProbeDiscriminatorLog.DEFAULT_MAX_COMPILE_LINES,
+                "the compile default is the bound every run before the property existed was capped by");
+        assertEquals(32, GlProbeDiscriminatorLog.DEFAULT_MAX_PLAYBACK_VAOS,
+                "the playback default is the bound every run before the property existed was capped by");
+        assertEquals(GlProbeDiscriminatorLog.DEFAULT_MAX_COMPILE_LINES,
+                GlProbeDiscriminatorLog.MAX_COMPILE_LINES,
+                "with the property unset the compile bound resolves to the default");
+        assertEquals(GlProbeDiscriminatorLog.DEFAULT_MAX_PLAYBACK_VAOS,
+                GlProbeDiscriminatorLog.MAX_PLAYBACK_VAOS,
+                "with the property unset the playback bound resolves to the default");
+    }
+
+    @Test
+    void compileCapIsMarkedOnce() {
+        GlProbeDiscriminatorLog.resetForTest();
+        GlProbeDiscriminatorLog.setEnabledForTest(true);
+
+        String out = captureStdout(() -> {
+            for (int i = 0; i < GlProbeDiscriminatorLog.MAX_COMPILE_LINES + 3; i++) {
+                GlProbeDiscriminatorLog.noteListCompile(200 + i, true, true, 64);
+            }
+        });
+
+        assertEquals(GlProbeDiscriminatorLog.MAX_COMPILE_LINES,
+                GlProbeDiscriminatorLog.compileLinesForTest());
+        assertEquals(3, GlProbeDiscriminatorLog.compileSuppressedForTest(),
+                "the compiles past the bound are counted as suppressed");
+        assertTrue(GlProbeDiscriminatorLog.compileCapMarkedForTest(), "the compile cap was marked");
+        assertEquals(1, occurrences(out, "FACET_GLPROBE_LIST_COMPILE_CAP limit="
+                        + GlProbeDiscriminatorLog.MAX_COMPILE_LINES),
+                "exactly one compile cap marker is printed: " + out);
+    }
+
+    @Test
+    void playbackCapIsMarkedOnceAndOnlyForAnUnseenArray() {
+        GlProbeDiscriminatorLog.resetForTest();
+        GlProbeDiscriminatorLog.setEnabledForTest(true);
+
+        String out = captureStdout(() -> {
+            for (int vao = 500; vao < 500 + GlProbeDiscriminatorLog.MAX_PLAYBACK_VAOS; vao++) {
+                GlProbeDiscriminatorLog.firstPlayback(vao);
+            }
+            GlProbeDiscriminatorLog.firstPlayback(500);
+            assertFalse(GlProbeDiscriminatorLog.playbackCapMarkedForTest(),
+                    "an already-claimed array past the bound suppresses nothing and marks nothing");
+            GlProbeDiscriminatorLog.firstPlayback(999_998);
+            GlProbeDiscriminatorLog.firstPlayback(999_999);
+        });
+
+        assertTrue(GlProbeDiscriminatorLog.playbackCapMarkedForTest(),
+                "the first unseen array past the bound marks the playback cap");
+        assertEquals(1, occurrences(out, "FACET_GLPROBE_LIST_PLAYBACK_CAP limit="
+                        + GlProbeDiscriminatorLog.MAX_PLAYBACK_VAOS),
+                "exactly one playback cap marker is printed: " + out);
+    }
+
+    @Test
     void storeReadoutReportsRecordAndShadowWithoutSyncing() {
         DirectGlExecutor executor = new DirectGlExecutor();
 
@@ -127,6 +188,28 @@ final class GlProbeDiscriminatorLogTest {
     }
 
     // -- helpers ----------------------------------------------------------------
+
+    private static String captureStdout(Runnable body) {
+        PrintStream original = System.out;
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(buffer, true, StandardCharsets.UTF_8));
+        try {
+            body.run();
+        } finally {
+            System.setOut(original);
+        }
+        return buffer.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int occurrences(String text, String needle) {
+        int count = 0;
+        int at = 0;
+        while ((at = text.indexOf(needle, at)) >= 0) {
+            count++;
+            at += needle.length();
+        }
+        return count;
+    }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {

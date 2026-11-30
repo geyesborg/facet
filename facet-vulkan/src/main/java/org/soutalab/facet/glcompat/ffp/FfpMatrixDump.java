@@ -26,7 +26,13 @@ import org.soutalab.facet.glcompat.states.Color4;
  * {@code -Dfacet.debug.ffpMatrixDumpFrame} (default 0) through that frame plus
  * {@code -Dfacet.debug.ffpMatrixDumpFrames} (default 1), counted by {@link
  * ShaderManager#endFrame()}, and a hard cap of {@link #MAX_LINES} lines bounds the
- * whole dump whatever the window says. The frame count starts at the process's
+ * whole dump whatever the window says. The cap is
+ * {@code -Dfacet.debug.ffpMatrixDumpLimit} when set (values below 1 fall back to
+ * the default of {@value #DEFAULT_MAX_LINES}, the cap every run before the
+ * property existed was bounded by), and the first in-window line the cap
+ * suppresses prints one {@code FACET_GLPROBE_FFP_MATRIX_CAP} marker, so a capped
+ * dump is never silently indistinguishable from a complete one (glprobe
+ * evolution stage 1, design section 4.2). The frame count starts at the process's
  * first frame, so an armed leg must aim the window at a frame after the world
  * exists - left at the default it spends the dump on the loading frame. The lines
  * pass through {@code FacetLogLimiter}'s per-tag bound (16 by default), so an
@@ -40,7 +46,11 @@ import org.soutalab.facet.glcompat.states.Color4;
  */
 public final class FfpMatrixDump {
 
-    static final int MAX_LINES = 64;
+    /** The line cap every run before the limit property existed was bounded by. */
+    static final int DEFAULT_MAX_LINES = 64;
+
+    static final int MAX_LINES = boundedLimit(
+            Integer.getInteger("facet.debug.ffpMatrixDumpLimit", DEFAULT_MAX_LINES), DEFAULT_MAX_LINES);
     static final int MAX_PROGRAMS = 64;
 
     private static volatile boolean enabled = DebugProps.bool("facet.debug.ffpMatrixDump");
@@ -51,6 +61,7 @@ public final class FfpMatrixDump {
 
     private static int frame;
     private static int lines;
+    private static boolean capMarked;
     // Access-ordered so the bound evicts the least recently uploaded program instead
     // of refusing new entries: program ids are monotonic and never reused, so a
     // refuse-at-cap stash would die permanently partway into a run and start
@@ -166,9 +177,25 @@ public final class FfpMatrixDump {
         return frame >= firstFrame && frame < firstFrame + frameCount;
     }
 
-    /** Claims one line of the dump budget: true (and the line counted) only inside the window. */
+    private static int boundedLimit(int value, int defaultValue) {
+        return value >= 1 ? value : defaultValue;
+    }
+
+    /**
+     * Claims one line of the dump budget: true (and the line counted) only inside the window.
+     * A claim refused by the cap inside the window marks the cap once, so the readout
+     * carries the fact it was truncated; a claim refused by the window is not a cap
+     * event and marks nothing.
+     */
     static synchronized boolean claimLine() {
-        if (!inWindow() || lines >= MAX_LINES) {
+        if (!inWindow()) {
+            return false;
+        }
+        if (lines >= MAX_LINES) {
+            if (!capMarked) {
+                capMarked = true;
+                System.out.println("[Facet] FACET_GLPROBE_FFP_MATRIX_CAP limit=" + MAX_LINES);
+            }
             return false;
         }
         lines++;
@@ -239,7 +266,12 @@ public final class FfpMatrixDump {
     static synchronized void resetForTest() {
         frame = 0;
         lines = 0;
+        capMarked = false;
         UPLOADED.clear();
+    }
+
+    static synchronized boolean capMarkedForTest() {
+        return capMarked;
     }
 
     static synchronized int frameForTest() {
