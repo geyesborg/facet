@@ -2086,6 +2086,13 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            if ("()V".equals(descriptor) && (name.endsWith("glTextureBarrier")
+                    || name.endsWith("glTextureBarrierNV"))) {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTextureBarrier", "()V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(III)V".equals(descriptor) && (name.endsWith("glBindBufferBase")
                     || name.endsWith("glBindBufferBaseEXT") || name.endsWith("glBindBufferBaseNV"))) {
                 for (int slot = 0; slot < 3; slot++) {

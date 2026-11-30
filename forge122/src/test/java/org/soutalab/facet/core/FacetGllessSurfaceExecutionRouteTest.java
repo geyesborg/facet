@@ -93,6 +93,26 @@ class FacetGllessSurfaceExecutionRouteTest {
         assertEquals(1, Collections.frequency(clip, HINT + "glClipControl (II)V"),
                 "glClipControl routes to the hint's clip control entry");
         assertNoUnrouted(clip);
+
+        List<String> texture = transformAndCollect("org.lwjgl.opengl.GL45C",
+                syntheticClass("org/lwjgl/opengl/GL45C",
+                        new String[] {"glTextureBarrier", "()V"}));
+        if (texture == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(texture, HINT + "glTextureBarrier ()V"),
+                "glTextureBarrier routes to the hint's texture barrier entry");
+        assertNoUnrouted(texture);
+
+        List<String> textureNv = transformAndCollect("org.lwjgl.opengl.NVTextureBarrier",
+                syntheticClass("org/lwjgl/opengl/NVTextureBarrier",
+                        new String[] {"glTextureBarrierNV", "()V"}));
+        if (textureNv == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(textureNv, HINT + "glTextureBarrier ()V"),
+                "glTextureBarrierNV routes to the same hint entry as the core spelling");
+        assertNoUnrouted(textureNv);
     }
 
     @Test

@@ -2227,6 +2227,28 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /** GL_TEXTURE_FETCH_BARRIER_BIT: the bit glMemoryBarrier names for texture-fetch ordering. */
+    private static final int GL_TEXTURE_FETCH_BARRIER_BIT = 0x00000008;
+
+    /**
+     * The transformer's {@code glTextureBarrier} route. The call carries no mask because GL
+     * defines it as exactly one ordering - texture fetches after the call observe writes made
+     * before it - and GL_TEXTURE_FETCH_BARRIER_BIT is the bit glMemoryBarrier reserves for
+     * that same ordering, so the route enters the barrier door with the bit set rather than
+     * inventing a bitless form for the sink. The sink's mapping answers the bit with
+     * shader-stage sampled reads on the consuming side, which is the fetch itself; the
+     * producing side it names (all commands, memory write) is a superset of the rendering
+     * writes the call orders, so the caller's ordering is kept whole, never narrowed.
+     */
+    public static void textureBarrierRoute() {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
     /** The transformer's {@code glBindBufferBase} route. */
     public static void bindBufferBaseRoute(int target, int index, int buffer) {
         DirectGlDispatcher.enterLane3();
@@ -4329,7 +4351,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * The indirect-draw family routes to the executor's multi-draw implementation (the single
      * command form of {@code glDrawElementsIndirect} is by definition a multi-draw of count one
      * with stride zero), compute dispatch routes to the GLSM program door its transformed
-     * callers already use, and {@code glClipControl} routes to the clip control ledger.
+     * callers already use, {@code glClipControl} routes to the clip control ledger, and
+     * {@code glTextureBarrier} routes to the barrier door under the texture-fetch bit.
      */
     private static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES =
             buildDirectRoutes();
@@ -4348,6 +4371,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 c -> GLSMDraws.glMultiDrawElementsIndirect((int) c[0], (int) c[1], c[2], 1, 0));
         routes.put("glMemoryBarrier",
                 c -> GLSMBuffers.glMemoryBarrier((int) c[0]));
+        routes.put("glTextureBarrier",
+                c -> GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT));
         routes.put("glClipControl",
                 c -> GLStateManager.glClipControl((int) c[0], (int) c[1]));
         return java.util.Collections.unmodifiableMap(routes);

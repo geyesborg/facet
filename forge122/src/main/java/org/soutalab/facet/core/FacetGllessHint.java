@@ -1809,6 +1809,16 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.memoryBarrierRoute(barriers);
     }
 
+    /**
+     * The texture barrier keeps its own door: the call is by definition the
+     * ordering of texture fetches against prior writes, and the capture route
+     * delivers it under GL's texture-fetch barrier bit, the bit that names
+     * exactly that ordering in glMemoryBarrier.
+     */
+    public static void glTextureBarrier() {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.textureBarrierRoute();
+    }
+
     public static void glBindBufferBase(int target, int index, int buffer) {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bindBufferBaseRoute(target, index, buffer);
     }
