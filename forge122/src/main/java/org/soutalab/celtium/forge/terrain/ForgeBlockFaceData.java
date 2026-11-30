@@ -1229,6 +1229,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public void spriteRect(int textureIndex, float[] out) {
+        // The very table the vertex stage composes atlas UVs from; an index outside it
+        // resolves to entry 0, the stage's own fallback rectangle.
+        float[] table = sprites.rectTable();
+        int index = textureIndex >= 0 && (textureIndex + 1) * 4 <= table.length ? textureIndex : 0;
+        System.arraycopy(table, index * 4, out, 0, 4);
+    }
+
+    @Override
     public int faceTintIndex(int state, int dir) {
         return state >= 0 && state < stateCount ? faceTintIndices[state * 6 + dir] : -1;
     }

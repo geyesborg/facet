@@ -1183,7 +1183,12 @@ public final class CeltiumTerrainDriver {
                         buffers.generalPositions(2)},
                 new int[][]{buffers.generalMeta(0), buffers.generalMeta(1), buffers.generalMeta(2)},
                 new int[]{buffers.generalCount(0), buffers.generalCount(1), buffers.generalCount(2)},
-                buffers.cornerLightColumn());
+                buffers.cornerLightColumn(),
+                new float[][]{buffers.axisMidArray(0), buffers.axisMidArray(1),
+                        buffers.axisMidArray(2)},
+                new float[][]{buffers.generalMidArray(0), buffers.generalMidArray(1),
+                        buffers.generalMidArray(2)},
+                buffers.midEnabled());
     }
 
     // ------------------------------------------------------------------

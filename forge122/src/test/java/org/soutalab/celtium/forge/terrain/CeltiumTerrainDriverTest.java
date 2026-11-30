@@ -386,16 +386,16 @@ class CeltiumTerrainDriverTest {
         // per-corner light column into the raw carrier, in the store's layout - every
         // axis quad's two words in layer order, then every general quad's.
         MeshBuffers buffers = new MeshBuffers();
-        buffers.reset(false);
+        buffers.reset(false, true);
         PackedAxisQuad quad = PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 3, 0, 0, 15, 15,
                 255, 0, 0, 0, 0);
-        buffers.addAxisQuad(0, quad, (short) 0, 1000, 1001);
-        buffers.addAxisQuad(0, quad, (short) 0, 1010, 1011);
-        buffers.addAxisQuad(1, quad, (short) 0, 1100, 1101);
+        buffers.addAxisQuad(0, quad, (short) 0, 1000, 1001, 0.10f, 0.11f);
+        buffers.addAxisQuad(0, quad, (short) 0, 1010, 1011, 0.20f, 0.21f);
+        buffers.addAxisQuad(1, quad, (short) 0, 1100, 1101, 0.30f, 0.31f);
         float[] positions = new float[12];
         int[] uv = new int[4];
-        buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001);
-        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201);
+        buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001, 0.40f, 0.41f);
+        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
 
         SectionGeometryRaw raw = toRaw(buffers);
         assertEquals(3, raw.axisQuadCount());
@@ -404,6 +404,13 @@ class CeltiumTerrainDriverTest {
                 raw.cornerLight(), "axis layers first, then general layers, two words per quad");
         assertArrayEquals(buffers.cornerLightColumn(), raw.cornerLight(),
                 "the carrier holds the buffers' concatenated column itself");
+        // Q8: the mid-texcoord column rides in the same layout - axis layers first, then
+        // general layers, two floats per quad.
+        assertArrayEquals(new float[]{0.10f, 0.11f, 0.20f, 0.21f, 0.30f, 0.31f,
+                        0.40f, 0.41f, 0.50f, 0.51f},
+                raw.midTexCoords(), "axis layers first, then general layers, two floats per quad");
+        assertArrayEquals(buffers.midTexCoordColumn(), raw.midTexCoords(),
+                "the carrier holds the buffers' concatenated mid column itself");
     }
 
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) throws Exception {

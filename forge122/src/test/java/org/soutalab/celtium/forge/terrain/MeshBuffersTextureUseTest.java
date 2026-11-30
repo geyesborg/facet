@@ -24,7 +24,7 @@ class MeshBuffersTextureUseTest {
 
     private static void generalQuad(MeshBuffers buffers, int textureIndex) {
         buffers.addGeneralQuad(TerrainLayer.SOLID.ordinal(), new float[12], textureIndex, 0,
-                0, 0, new int[4], 255, 0, 0);
+                0, 0, new int[4], 255, 0, 0, 0.0f, 0.0f);
     }
 
     private static List<Integer> distinct(MeshBuffers buffers) {
@@ -38,12 +38,12 @@ class MeshBuffersTextureUseTest {
     @Test
     void bothAddPathsNoteTheirTextureInFirstUseOrder() {
         MeshBuffers buffers = new MeshBuffers();
-        buffers.reset(false);
-        buffers.addAxisQuad(TerrainLayer.SOLID.ordinal(), axisQuad(7), (short) 0, 0, 0);
+        buffers.reset(false, false);
+        buffers.addAxisQuad(TerrainLayer.SOLID.ordinal(), axisQuad(7), (short) 0, 0, 0, 0.0f, 0.0f);
         generalQuad(buffers, 9);
-        buffers.addAxisQuad(TerrainLayer.SOLID.ordinal(), axisQuad(7), (short) 0, 0, 0);
+        buffers.addAxisQuad(TerrainLayer.SOLID.ordinal(), axisQuad(7), (short) 0, 0, 0, 0.0f, 0.0f);
         generalQuad(buffers, 9);
-        buffers.addAxisQuad(TerrainLayer.CUTOUT.ordinal(), axisQuad(11), (short) 0, 0, 0);
+        buffers.addAxisQuad(TerrainLayer.CUTOUT.ordinal(), axisQuad(11), (short) 0, 0, 0, 0.0f, 0.0f);
         assertEquals(List.of(7, 9, 11), distinct(buffers),
                 "each texture once, in first-use order, across layers and quad kinds");
     }

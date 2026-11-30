@@ -158,6 +158,20 @@ class SectionMesherTest {
             return 0;
         }
 
+        /** Sprite rectangles by texture index, for the mesher's mid-texcoord computation. */
+        final java.util.Map<Integer, float[]> spriteRects = new java.util.HashMap<>();
+
+        Stub withSpriteRect(int texture, float minU, float minV, float sizeU, float sizeV) {
+            spriteRects.put(texture, new float[]{minU, minV, sizeU, sizeV});
+            return this;
+        }
+
+        @Override
+        public void spriteRect(int textureIndex, float[] out) {
+            float[] rect = spriteRects.getOrDefault(textureIndex, new float[]{0.0f, 0.0f, 1.0f, 1.0f});
+            System.arraycopy(rect, 0, out, 0, 4);
+        }
+
         @Override
         public int faceTintIndex(int state, int dir) {
             return dir == TerrainDirs.UP ? rows[state].topTintIndex : -1;

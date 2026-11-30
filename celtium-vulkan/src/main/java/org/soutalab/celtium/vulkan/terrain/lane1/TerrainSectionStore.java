@@ -18,7 +18,7 @@ import java.util.Map;
  * quads (16 B), general quads (84 B) and - only while a pack asks for it - {@code mc_Entity}
  * auxiliary column (2 B per axis quad) live in ONE slab shared by the main pass and the shadow
  * pass; there is no shadow-only geometry copy. Each section is described by the core
- * {@link SectionDesc} (48 B), which the cull stage reads from the descriptor region.
+ * {@link SectionDesc} (56 B), which the cull stage reads from the descriptor region.
  * <p>
  * Per-layer ranges are not in the descriptor (it carries one range per slab by contract), so the
  * store keeps them in its own side table - {@link LayerRange} per section slot - which the cull
@@ -35,6 +35,13 @@ import java.util.Map;
  * the auxiliary space, but it is NOT requirements-driven: every upload writes it and the
  * descriptor's {@code lightDataBase} (its offset in 4-byte words) points at it for the whole
  * residency; a requirements change preserves the base (see {@link #withAux}).
+ * <p>
+ * The {@code mc_midTexCoord} column (Q8 ruling, ledger D-137: 8 B per logical quad over both
+ * quad kinds, axis quads first then general quads - the corner-light column's numbering) is
+ * requirements-driven exactly like the {@code mc_Entity} column, but independent of it: it has
+ * its own descriptor base ({@code midTexCoordBase}, in 8-byte entries), its own retained
+ * source values, and its own materialize/release path in {@link #setRequirements}. Adding or
+ * removing it never touches the light column's base or lifetime.
  * <p>
  * All frees are timeline-deferred through the regions; the caller drives {@link
  * #collectCompleted(long)} with the scheduler's completed-submission watermark. That
@@ -57,8 +64,11 @@ public final class TerrainSectionStore {
     private static final long GENERAL_ALIGNMENT = GeneralQuad.BYTE_SIZE;
     private static final long AUX_ALIGNMENT = 2L;
     private static final long LIGHT_ALIGNMENT = 4L;
+    private static final long MID_ALIGNMENT = 8L;
     /** Bytes of corner-light column per quad (two packed ints, axis and general alike). */
     private static final long LIGHT_BYTES_PER_QUAD = 8L;
+    /** Bytes of mid-texcoord column per logical quad (one vec2, axis and general alike). */
+    private static final long MID_BYTES_PER_QUAD = 8L;
 
     /** One layer's slice of a section's slab ranges: quad offset (in quads) and count, per slab kind. */
     public record LayerRange(int axisQuadOffset, int axisQuadCount,
@@ -86,10 +96,12 @@ public final class TerrainSectionStore {
         SectionDesc desc;
         final LayerRange[] layers = new LayerRange[LAYER_COUNT];
         short[] mcEntityIds; // retained so a later requirements change can materialize the column (G-5)
+        float[] midTexCoords; // retained so a later requirements change can materialize the column (Q8)
         long axisBytes;
         long generalBytes;
         long auxBytes;
         long lightBytes;
+        long midBytes;
 
         Resident(long key) {
             this.key = key;
@@ -112,7 +124,7 @@ public final class TerrainSectionStore {
     /**
      * @param axisSpace    slab space for the 16 B axis quads
      * @param generalSpace slab space for the 84 B general quads
-     * @param auxSpace     slab space for the 2 B-per-quad auxiliary columns
+     * @param auxSpace     slab space for the auxiliary columns (mc_Entity, corner light, mid-texcoord)
      */
     public TerrainSectionStore(SlabSpace axisSpace, SlabSpace generalSpace, SlabSpace auxSpace) {
         this.axisSpace = axisSpace;
@@ -257,7 +269,7 @@ public final class TerrainSectionStore {
             generalCounts[layer] = geometry.generalLayer(layer).size();
         }
         return doUpload(sectionX, sectionY, sectionZ, axisCounts, generalCounts,
-                geometry.mcEntityIds(), geometry.cornerLight(), new LayerWriter() {
+                geometry.mcEntityIds(), geometry.cornerLight(), geometry.midTexCoords(), new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         List<PackedAxisQuad> axis = geometry.axisLayer(layer);
@@ -292,7 +304,7 @@ public final class TerrainSectionStore {
     public synchronized SectionDesc uploadRaw(int sectionX, int sectionY, int sectionZ,
                                               SectionGeometryRaw raw, long timelineValue) {
         return doUpload(sectionX, sectionY, sectionZ, raw.axisCounts(), raw.generalCounts(),
-                raw.concatenatedAux(), raw.cornerLight(), new LayerWriter() {
+                raw.concatenatedAux(), raw.cornerLight(), raw.midTexCoords(), new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         if (count == 0) {
@@ -326,7 +338,8 @@ public final class TerrainSectionStore {
 
     private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ,
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
-                                 int[] cornerLight, LayerWriter writer, long timelineValue) {
+                                 int[] cornerLight, float[] midTexCoords, LayerWriter writer,
+                                 long timelineValue) {
         long key = sectionKey(sectionX, sectionY, sectionZ);
         int axisCount = axisCounts[0] + axisCounts[1] + axisCounts[2];
         int generalCount = generalCounts[0] + generalCounts[1] + generalCounts[2];
@@ -336,13 +349,19 @@ public final class TerrainSectionStore {
                 && axisCount > 0;
         long auxBytes = wantsAux ? axisCount * 2L : 0L;
         long lightBytes = (long) (axisCount + generalCount) * LIGHT_BYTES_PER_QUAD;
+        boolean wantsMid = requirements.needsMidTexCoordColumn()
+                && midTexCoords.length == (axisCount + generalCount) * 2
+                && axisCount + generalCount > 0;
+        long midBytes = wantsMid ? (long) (axisCount + generalCount) * MID_BYTES_PER_QUAD : 0L;
 
         long axisOffset = axisBytes == 0L ? 0L : axisRegion.allocate(axisBytes, AXIS_ALIGNMENT);
         long generalOffset = generalBytes == 0L ? 0L : generalRegion.allocate(generalBytes, GENERAL_ALIGNMENT);
         long auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
         long lightOffset = lightBytes == 0L ? 0L : auxRegion.allocate(lightBytes, LIGHT_ALIGNMENT);
+        long midOffset = midBytes == 0L ? -1L : auxRegion.allocate(midBytes, MID_ALIGNMENT);
         if ((axisBytes > 0L && axisOffset < 0L) || (generalBytes > 0L && generalOffset < 0L)
-                || (auxBytes > 0L && auxOffset < 0L) || (lightBytes > 0L && lightOffset < 0L)) {
+                || (auxBytes > 0L && auxOffset < 0L) || (lightBytes > 0L && lightOffset < 0L)
+                || (midBytes > 0L && midOffset < 0L)) {
             // The refusal split by region (D11-a instrument): which slab actually turned
             // the upload away - the aggregate frontend count cannot tell a general-slab
             // exhaustion (the D10 regime) from an axis or auxiliary one.
@@ -353,6 +372,9 @@ public final class TerrainSectionStore {
                 refusedGeneral++;
             }
             if (auxBytes > 0L && auxOffset < 0L) {
+                refusedAux++;
+            }
+            if (midBytes > 0L && midOffset < 0L) {
                 refusedAux++;
             }
             if (axisBytes > 0L && axisOffset >= 0L) {
@@ -367,9 +389,13 @@ public final class TerrainSectionStore {
             if (lightBytes > 0L && lightOffset >= 0L) {
                 auxRegion.releaseDeferred(lightOffset, lightBytes, timelineValue);
             }
+            if (midBytes > 0L && midOffset >= 0L) {
+                auxRegion.releaseDeferred(midOffset, midBytes, timelineValue);
+            }
             throw new IllegalStateException("terrain slab cannot fit section (" + sectionX + ", "
                     + sectionY + ", " + sectionZ + "): axis " + axisBytes + " B, general "
-                    + generalBytes + " B, aux " + auxBytes + " B, light " + lightBytes + " B");
+                    + generalBytes + " B, aux " + auxBytes + " B, light " + lightBytes
+                    + " B, mid " + midBytes + " B");
         }
 
         Resident resident = new Resident(key);
@@ -377,7 +403,9 @@ public final class TerrainSectionStore {
         resident.generalBytes = generalBytes;
         resident.auxBytes = auxBytes;
         resident.lightBytes = lightBytes;
+        resident.midBytes = midBytes;
         resident.mcEntityIds = mcEntityIds;
+        resident.midTexCoords = midTexCoords;
 
         MemorySegment axisSegment = axisBytes == 0L ? null : axisSpace.segment(axisOffset, axisBytes);
         MemorySegment generalSegment = generalBytes == 0L ? null
@@ -429,8 +457,17 @@ public final class TerrainSectionStore {
             }
             lightDataBase = (int) (lightOffset / 4L);
         }
+        int midTexCoordBase = SectionDesc.NO_MID_TEXCOORD;
+        if (midOffset >= 0L) {
+            MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
+            for (int i = 0; i < midTexCoords.length; i++) {
+                midSegment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, midTexCoords[i]);
+            }
+            midTexCoordBase = (int) (midOffset / 8L);
+        }
         resident.desc = new SectionDesc(sectionX, sectionY, sectionZ, 0,
-                axisOffset, generalOffset, axisCount, generalCount, lightDataBase, mcEntityBase);
+                axisOffset, generalOffset, axisCount, generalCount, lightDataBase, mcEntityBase,
+                midTexCoordBase);
 
         generation++;
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
@@ -468,8 +505,10 @@ public final class TerrainSectionStore {
 
     /**
      * Switches the active vertex requirements (gap G-5): only auxiliary columns change. Sections
-     * that gain a requirement get a column materialized from their retained ids; sections that lose
-     * it release theirs timeline-deferred. Geometry ranges never move.
+     * that gain a requirement get a column materialized from their retained values; sections that
+     * lose it release theirs timeline-deferred. Geometry ranges never move. The mc_Entity column
+     * and the mid-texcoord column transition independently of each other, and neither transition
+     * touches the corner-light column.
      */
     public synchronized void setRequirements(TerrainVertexRequirements newRequirements, long timelineValue) {
         if (newRequirements.equals(requirements)) {
@@ -477,34 +516,65 @@ public final class TerrainSectionStore {
         }
         boolean wasAux = requirements.needsAuxiliaryColumn();
         boolean wantsAux = newRequirements.needsAuxiliaryColumn();
+        boolean wasMid = requirements.needsMidTexCoordColumn();
+        boolean wantsMid = newRequirements.needsMidTexCoordColumn();
         requirements = newRequirements;
-        if (wasAux == wantsAux) {
+        if (wasAux == wantsAux && wasMid == wantsMid) {
             return;
         }
         for (Resident resident : sections.values()) {
-            if (wantsAux) {
-                short[] ids = resident.mcEntityIds;
-                if (ids == null || ids.length == 0 || ids.length != resident.desc.axisQuadCount()) {
-                    continue; // no source data: the section stays unarmed (fallback id 0), never garbage
+            if (wasAux != wantsAux) {
+                if (wantsAux) {
+                    short[] ids = resident.mcEntityIds;
+                    if (ids != null && ids.length != 0 && ids.length == resident.desc.axisQuadCount()) {
+                        long auxBytes = ids.length * 2L;
+                        long auxOffset = auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
+                        if (auxOffset >= 0L) {
+                            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
+                            for (int i = 0; i < ids.length; i++) {
+                                auxSegment.set(ValueLayout.JAVA_SHORT, (long) i * 2L, ids[i]);
+                            }
+                            resident.auxBytes = auxBytes;
+                            resident.desc = withAux(resident.desc, (int) (auxOffset / 2L));
+                            sortedPut(resident.key, resident.desc);
+                        }
+                        // slab pressure: stays unarmed rather than failing the pack switch
+                    }
+                    // no source data: the section stays unarmed (fallback id 0), never garbage
+                } else if (resident.desc.hasAuxiliaryColumn()) {
+                    auxRegion.releaseDeferred((long) resident.desc.mcEntityBase() * 2L, resident.auxBytes,
+                            timelineValue);
+                    resident.auxBytes = 0L;
+                    resident.desc = withAux(resident.desc, SectionDesc.NO_AUXILIARY);
+                    sortedPut(resident.key, resident.desc);
                 }
-                long auxBytes = ids.length * 2L;
-                long auxOffset = auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
-                if (auxOffset < 0L) {
-                    continue; // slab pressure: stays unarmed rather than failing the pack switch
+            }
+            if (wasMid != wantsMid) {
+                if (wantsMid) {
+                    float[] values = resident.midTexCoords;
+                    int total = resident.desc.totalQuadCount();
+                    if (values != null && total > 0 && values.length == total * 2) {
+                        long midBytes = (long) total * MID_BYTES_PER_QUAD;
+                        long midOffset = auxRegion.allocate(midBytes, MID_ALIGNMENT);
+                        if (midOffset >= 0L) {
+                            MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
+                            for (int i = 0; i < values.length; i++) {
+                                midSegment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, values[i]);
+                            }
+                            resident.midBytes = midBytes;
+                            resident.desc = withMid(resident.desc, (int) (midOffset / 8L));
+                            sortedPut(resident.key, resident.desc);
+                        }
+                        // slab pressure: stays unarmed rather than failing the pack switch
+                    }
+                    // no source data: the section stays unarmed (NO_MID_TEXCOORD), never garbage
+                } else if (resident.desc.hasMidTexCoordColumn()) {
+                    auxRegion.releaseDeferred((long) resident.desc.midTexCoordBase() * 8L,
+                            resident.midBytes, timelineValue);
+                    resident.midBytes = 0L;
+                    resident.desc = withMid(resident.desc, SectionDesc.NO_MID_TEXCOORD);
+                    sortedPut(resident.key, resident.desc);
                 }
-                MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
-                for (int i = 0; i < ids.length; i++) {
-                    auxSegment.set(ValueLayout.JAVA_SHORT, (long) i * 2L, ids[i]);
-                }
-                resident.auxBytes = auxBytes;
-                resident.desc = withAux(resident.desc, (int) (auxOffset / 2L));
-                sortedPut(resident.key, resident.desc);
-            } else if (resident.desc.hasAuxiliaryColumn()) {
-                auxRegion.releaseDeferred((long) resident.desc.mcEntityBase() * 2L, resident.auxBytes,
-                        timelineValue);
-                resident.auxBytes = 0L;
-                resident.desc = withAux(resident.desc, SectionDesc.NO_AUXILIARY);
-                sortedPut(resident.key, resident.desc);
             }
         }
     }
@@ -669,11 +739,21 @@ public final class TerrainSectionStore {
             auxRegion.releaseDeferred((long) resident.desc.lightDataBase() * 4L, resident.lightBytes,
                     timelineValue);
         }
+        if (resident.midBytes > 0L && resident.desc.hasMidTexCoordColumn()) {
+            auxRegion.releaseDeferred((long) resident.desc.midTexCoordBase() * 8L, resident.midBytes,
+                    timelineValue);
+        }
     }
 
     private static SectionDesc withAux(SectionDesc desc, int mcEntityBase) {
         return new SectionDesc(desc.sectionX(), desc.sectionY(), desc.sectionZ(), desc.flags(),
                 desc.axisSlabOffset(), desc.generalSlabOffset(), desc.axisQuadCount(),
-                desc.generalQuadCount(), desc.lightDataBase(), mcEntityBase);
+                desc.generalQuadCount(), desc.lightDataBase(), mcEntityBase, desc.midTexCoordBase());
+    }
+
+    private static SectionDesc withMid(SectionDesc desc, int midTexCoordBase) {
+        return new SectionDesc(desc.sectionX(), desc.sectionY(), desc.sectionZ(), desc.flags(),
+                desc.axisSlabOffset(), desc.generalSlabOffset(), desc.axisQuadCount(),
+                desc.generalQuadCount(), desc.lightDataBase(), desc.mcEntityBase(), midTexCoordBase);
     }
 }
