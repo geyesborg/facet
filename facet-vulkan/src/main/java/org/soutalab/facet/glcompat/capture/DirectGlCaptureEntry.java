@@ -2425,6 +2425,70 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         GLSMFramebuffer.glBindFramebuffer(target, name);
     }
 
+    /**
+     * The transformer's texture-binding route: the crossing a raw
+     * {@code GL11.glBindTexture} has to make and, until this route existed, did
+     * not. The hint recorded the bind in the Native ledger only, so the name
+     * never reached the converter: the FFP fragment key read the GLSM unit
+     * state, and the draw assembler resolved its samplers from the converter's
+     * binding map, which an excursion seeds from the shared register - a
+     * register the raw bind never published to either. A fixed-function caller
+     * that bound its texture this way (the glprobe checker's upload-then-draw
+     * form is the measured case) therefore sampled whatever name an earlier
+     * excursion had left in the seed, or nothing.
+     * <p>
+     * The route writes every ledger the capture dispatch writes, from the one
+     * seat: the Native record stays the manager-route form
+     * ({@code noteBoundTexture}), because the upload, parameter and copy paths
+     * read its last-bound name to file their work under this bind. The GLSM
+     * face runs inside a dispatcher excursion, so its outcome publishes back
+     * to the register at the excursion's exit - the register being the only
+     * channel the next excursion seeds from. The executor's binding map is
+     * written unconditionally beside it: the GLSM face is cache-gated, so a
+     * rebind of the very name its cache already holds executes nothing there,
+     * and without this write the map would keep the excursion's stale seed
+     * (and the exit would publish that seed back over the rebind). A bind
+     * being recorded into a display list (GL_COMPILE) executes nothing, so
+     * the map write is skipped there, exactly as the GLSM face skips
+     * execution; COMPILE_AND_EXECUTE executes, and the write stands.
+     */
+    public static void bindTextureRoute(int target, int texture) {
+        NativeTextureBindings.current().noteBoundTexture(target, texture);
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMTextures.glBindTexture(target, texture);
+            if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                DirectGlExecutor.EXECUTOR.bindTexture(target, texture);
+            }
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The transformer's active-unit route: the same crossing as
+     * {@link #bindTextureRoute}, for the unit selector a raw
+     * {@code GL11.glActiveTexture} issues. The Native ledger takes the unit
+     * index (its readers add the GL_TEXTURE0 base back, the form the capture
+     * dispatch's SEM_ACTIVE_TEXTURE case pins), the GLSM face takes the enum,
+     * and the executor's unit follows unconditionally inside the excursion -
+     * the GLSM face is cache-gated the same way, so reselection of the unit
+     * it already holds would otherwise leave the converter working on the
+     * seeded unit while the guest's binds land on another.
+     */
+    public static void activeTextureRoute(int unit) {
+        NativeTextureBindings.current().activeUnit(unit - 0x84C0);
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMTextures.glActiveTexture(unit);
+            if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                DirectGlExecutor.EXECUTOR.activeTexture(unit);
+            }
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
 
     // ---- attribute stacks, ported from the monolith (E4-b2) ----------------------------------
     private int attribPushes;

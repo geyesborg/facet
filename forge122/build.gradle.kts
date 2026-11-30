@@ -410,6 +410,12 @@ dependencies {
     // and runs against Cleanroom's LWJGL; this is test classpath only.
     val lwjglTestVersion = rootProject.findProperty("facet_mod_lwjgl_version")
     "testRuntimeOnly"("org.lwjgl:lwjgl:$lwjglTestVersion")
+    // The GLSM texture state the hint's bind route drives initialises through
+    // VAOManager, whose class initialiser references org.lwjgl.opengl.GL20 -
+    // the OpenGL bindings live in the lwjgl-opengl artifact, not the core jar,
+    // so tests that execute the GLSM state (rather than only loading the hint)
+    // need it beside the core jar. Test classpath only, same as above.
+    "testRuntimeOnly"("org.lwjgl:lwjgl-opengl:$lwjglTestVersion")
     // The trampoline initialiser loads liblwjgl through LWJGL's own loader, and the
     // core jar alone cannot locate the library - the host's natives artifact has to
     // ride along, with the classifier picked for the host the same way
