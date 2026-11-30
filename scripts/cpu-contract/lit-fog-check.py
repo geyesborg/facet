@@ -9,7 +9,7 @@ changed" but "the picture moved toward the fog colour by the amount the fog curv
 This checker reads a pair of presented dumps - one arm without lit fog, one with it - and answers four questions
 with numbers:
 
-The flag that used to produce the pair no longer exists: ``-Dceltium.vulkan.litFog`` has no reader anywhere in
+The flag that used to produce the pair no longer exists: ``-Dfacet.vulkan.litFog`` has no reader anywhere in
 the tree, and the lit fog it switched is adopted and permanently on. So the pair must come from the archive
 (runs made while the flag existed) or from two builds (the code change itself as the A/B). Never generate a
 fresh pair by flipping the dead flag: both arms would be the same build, the pictures would be identical, and
@@ -55,8 +55,8 @@ def load_rgb(path: str) -> "Image.Image":
 def find_presented(run_dir: str, stage: str = "world") -> str:
     """Finds the presented dump a run kept for ``stage``; the -kept copy is the one the identity file describes."""
     patterns = [
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*-kept.png"),
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*-kept.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*.png"),
     ]
     for pattern in patterns:
         found = sorted(glob.glob(pattern))
@@ -68,7 +68,7 @@ def find_presented(run_dir: str, stage: str = "world") -> str:
 def parse_fog(text: str) -> tuple[float, float, float]:
     parts = [p for p in text.replace(" ", "").split(",") if p]
     if len(parts) != 3:
-        raise SystemExit("--fog wants R,G,B (0..255), the leg's CELTIUM_FOG_STATE colour")
+        raise SystemExit("--fog wants R,G,B (0..255), the leg's FACET_FOG_STATE colour")
     values = tuple(float(p) for p in parts)
     for value in values:
         if value < 0 or value > 255:
@@ -246,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--before", required=True, help="run directory (or picture) of the arm without lit fog "
                         "(an archived flag-off run, or the build without the change)")
     parser.add_argument("--after", required=True, help="run directory (or picture) of the arm with lit fog")
-    parser.add_argument("--fog", required=True, help="the leg's fog colour, R,G,B (CELTIUM_FOG_STATE colour=...)")
+    parser.add_argument("--fog", required=True, help="the leg's fog colour, R,G,B (FACET_FOG_STATE colour=...)")
     parser.add_argument("--stage", default="world", help="which presented stage to compare (default: world)")
     parser.add_argument("--sky-fraction", type=float, default=0.15,
                         help="the top fraction of rows that must not change (the sky band)")

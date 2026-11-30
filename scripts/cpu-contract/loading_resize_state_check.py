@@ -7,8 +7,8 @@ import tempfile
 from loading_capture_boundary_check import method
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = ROOT / "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core"
-BRIDGE = ROOT / "forge122/src/main/java/org/soutalab/celtium/interfaces/LoadingProgressState.java"
+CORE = ROOT / "forge122/src/main/java/org/soutalab/facet/forge/mixin/core"
+BRIDGE = ROOT / "forge122/src/main/java/org/soutalab/facet/interfaces/LoadingProgressState.java"
 
 
 def main():
@@ -20,14 +20,14 @@ def main():
     assert 'method = {"resize(II)V", "func_71370_a(II)V"}' in minecraft and 'opcode = Opcodes.PUTFIELD' in minecraft
     assert 'target = "Lnet/minecraft/client/Minecraft;field_71461_s:Lnet/minecraft/client/LoadingScreenRenderer;"' in minecraft
     assert '<init>' not in loading, "unrelated progress-renderer construction must remain untouched"
-    selector = method(minecraft, "private void celtium$replaceLoadingScreen(")
-    transfer = method(loading, "public void celtium$copyLoadingTask(")
+    selector = method(minecraft, "private void facet$replaceLoadingScreen(")
+    transfer = method(loading, "public void facet$copyLoadingTask(")
     getters = "\n".join(method(loading, signature) for signature in (
-        "public String celtium$loadingTitle(", "public String celtium$loadingMessage(",
-        "public boolean celtium$loadingSuccess(",
+        "public String facet$loadingTitle(", "public String facet$loadingMessage(",
+        "public boolean facet$loadingSuccess(",
     ))
     java = r'''
-import org.soutalab.celtium.interfaces.LoadingProgressState;
+import org.soutalab.facet.interfaces.LoadingProgressState;
 class LoadingResizeCheck {
     static class Minecraft { Object loadingScreen; }
     static class LoadingScreenRenderer implements LoadingProgressState {
@@ -40,7 +40,7 @@ class LoadingResizeCheck {
     static void check(boolean ok,String label) { if (!ok) throw new AssertionError(label); }
     static LoadingScreenRenderer resize(Minecraft mc) {
         LoadingScreenRenderer replacement = new LoadingScreenRenderer();
-        new LoadingResizeCheck().celtium$replaceLoadingScreen(mc,replacement);
+        new LoadingResizeCheck().facet$replaceLoadingScreen(mc,replacement);
         check(mc.loadingScreen==replacement,"replacement was not assigned");
         return replacement;
     }
@@ -73,7 +73,7 @@ class LoadingResizeCheck {
     }
 }
 '''
-    with tempfile.TemporaryDirectory(prefix="celtium-loading-state-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="facet-loading-state-") as tmp:
         path = Path(tmp) / "LoadingResizeCheck.java"
         path.write_text(java)
         subprocess.run([shutil.which("javac"), "-d", tmp, str(BRIDGE), str(path)], check=True)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the patch-group table against the mixins that actually exist.
 
-The table lives in `celtium-vulkan/.../patch/PatchGroups.java` (item 356 design, step 356-A). It decides which
+The table lives in `facet-vulkan/.../patch/PatchGroups.java` (item 356 design, step 356-A). It decides which
 mixin classes are registered together and therefore which group a persistent quarantine can name, so a table that
 drifts from the source tree either hides a mixin from the gate or names a group member that no longer exists.
 Three properties are checked, from two inputs (the Java table and the mixin source tree):
@@ -19,12 +19,12 @@ Three properties are checked, from two inputs (the Java table and the mixin sour
    they are shadowed, not merely unused. Adding a name there would silently shadow a live mixin the same way,
    and removing one of the two would let the companion pass register and apply it for the first time - both
    are behaviour changes that belong to their own item, not to an edit of this file.
-5. **No patch property reads in the plugin** - the mixin plugin may not carry a `celtium.patch.` property
+5. **No patch property reads in the plugin** - the mixin plugin may not carry a `facet.patch.` property
    literal: the kill-switch and ledger reads live in the ledger class, so the gate's decisions stay in the
    module the offline tests can reach (and the plugin's early path stays free of property reads, as the
    GL-less CPU contract already requires for its own reasons).
 
-Discovery mirrors the runtime rule in `CeltiumMixinPlugin.getMixins()` at source level: a file below the
+Discovery mirrors the runtime rule in `FacetMixinPlugin.getMixins()` at source level: a file below the
 mixin package that carries an `@Mixin` annotation in code (comments and string literals do not count) is a mixin.
 Exit status is 0 when clean and 1 when a problem is reported, like `scripts/check_agent_docs.py`.
 """
@@ -36,13 +36,13 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-TABLE = Path("celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java")
-MIXIN_DIR = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin")
+TABLE = Path("facet-vulkan/src/main/java/org/soutalab/facet/patch/PatchGroups.java")
+MIXIN_DIR = Path("forge122/src/main/java/org/soutalab/facet/forge/mixin")
 CONFIG_JSON = Path("forge122/src/main/resources/mixins.facet.json")
-PLUGIN = Path("forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java")
+PLUGIN = Path("forge122/src/main/java/org/soutalab/facet/forge/mixin/FacetMixinPlugin.java")
 SHADOW_ENTRIES = ("core.GLAllocationMixin", "core.SplashProgressMixin")
-PROPERTY_LITERAL = '"celtium.patch.'
-PACKAGE = "org.soutalab.celtium.forge.mixin."
+PROPERTY_LITERAL = '"facet.patch.'
+PACKAGE = "org.soutalab.facet.forge.mixin."
 MIXIN_ANNOTATION = re.compile(r"@Mixin\s*\(")
 GROUP_CALL = re.compile(r"(?<![\w.$])group\s*\(")
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')

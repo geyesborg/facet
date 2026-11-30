@@ -66,26 +66,26 @@ class KpiTests(unittest.TestCase):
     def test_scene_and_camera_difference_is_not_a_speedup(self):
         left, right = self.metric(), self.metric()
         right["conditions"]["cameraRequested"] = "different camera"
-        with self.assertRaises(kpi.KpiError): kpi.same_conditions({"celtium": left, "celeritas": right})
+        with self.assertRaises(kpi.KpiError): kpi.same_conditions({"facet": left, "celeritas": right})
         right = self.metric()
         right["conditions"]["captureWidth"] = None
-        with self.assertRaises(kpi.KpiError): kpi.same_conditions({"celtium": left, "celeritas": right})
+        with self.assertRaises(kpi.KpiError): kpi.same_conditions({"facet": left, "celeritas": right})
 
     def test_a_starved_repetition_is_dropped_from_the_statistics_not_just_named(self):
         # A median that keeps the starved pair is a number about the machine. Three clean pairs must survive with their
         # ratio, and the starved one must not move it - nor be counted toward the three the verdict needs.
         clean = []
         for ratio in (1.10, 1.20, 1.30):
-            pair = {"celtium": self.metric(), "control": self.metric()}
-            pair["celtium"]["p50Ms"] = ratio
+            pair = {"facet": self.metric(), "control": self.metric()}
+            pair["facet"]["p50Ms"] = ratio
             pair["control"]["p50Ms"] = 1.0
-            pair["celtium"]["samples"] = 4400
+            pair["facet"]["samples"] = 4400
             pair["control"]["samples"] = 4300
             clean.append(pair)
-        starved = {"celtium": self.metric(), "control": self.metric()}
-        starved["celtium"]["p50Ms"] = 99.0
+        starved = {"facet": self.metric(), "control": self.metric()}
+        starved["facet"]["p50Ms"] = 99.0
         starved["control"]["p50Ms"] = 1.0
-        starved["celtium"]["samples"] = 4400
+        starved["facet"]["samples"] = 4400
         starved["control"]["samples"] = 1200
         summary = kpi.summarize(clean + [starved], [])
         self.assertEqual([round(x, 2) for x in summary["controlRatios"]], [1.10, 1.20, 1.30])
@@ -95,8 +95,8 @@ class KpiTests(unittest.TestCase):
     def test_ranking_mode_without_a_reference_still_reports_the_control_ratio(self):
         # Dropping the reference arm halves the number of legs a ranking needs; the control ratio is what ranks builds
         # and the reference ratio is what answers "how far from Celeritas", which needs a quiet machine anyway.
-        pair = {"celtium": self.metric(), "control": self.metric()}
-        pair["celtium"]["p50Ms"] = 1.16
+        pair = {"facet": self.metric(), "control": self.metric()}
+        pair["facet"]["p50Ms"] = 1.16
         pair["control"]["p50Ms"] = 1.0
         summary = kpi.summarize([pair] * 3, [])
         self.assertIsNone(summary["medianPairRatio"])
@@ -106,8 +106,8 @@ class KpiTests(unittest.TestCase):
     def test_pairs_whose_arms_produced_very_different_frame_counts_have_no_verdict(self):
         # The frames each arm completed is the throughput it actually got. A control leg that managed a quarter of the
         # candidate's frames was starved by something else, and its millisecond figure is not a measurement of the build.
-        starved = {"celtium": self.metric(), "celeritas": self.metric(), "control": self.metric()}
-        starved["celtium"]["samples"] = 4461
+        starved = {"facet": self.metric(), "celeritas": self.metric(), "control": self.metric()}
+        starved["facet"]["samples"] = 4461
         # The reference legitimately produces far more frames in the same window - a faster renderer completes more of
         # them - so only the same-family pair may be compared.
         starved["celeritas"]["samples"] = 6768
@@ -116,24 +116,24 @@ class KpiTests(unittest.TestCase):
         self.assertEqual(summary["verdict"], "NO_SPEED_VERDICT")
         self.assertEqual(summary["disturbedRepetitions"], [1, 2, 3])
         # A healthy spread keeps its verdict.
-        healthy = {"celtium": self.metric(), "celeritas": self.metric()}
-        healthy["celtium"]["samples"] = 4461
+        healthy = {"facet": self.metric(), "celeritas": self.metric()}
+        healthy["facet"]["samples"] = 4461
         healthy["celeritas"]["samples"] = 6768
         self.assertEqual(kpi.summarize([healthy] * 3, [])["verdict"], "NOT_SLOWER",
                          "a 1.67x frame-count gap against the reference is normal and must not be called starvation")
         # Two same-family arms that disagree by 1.67x are starved, reference or none.
-        skewed = {"celtium": self.metric(), "control": self.metric()}
-        skewed["celtium"]["samples"] = 4461
+        skewed = {"facet": self.metric(), "control": self.metric()}
+        skewed["facet"]["samples"] = 4461
         skewed["control"]["samples"] = 2600
         self.assertEqual(kpi.summarize([skewed] * 3, [])["verdict"], "NO_SPEED_VERDICT")
 
     def test_goal_condition_needs_every_percentile_faster_in_every_pair(self):
         def pair(scale99):
-            celtium, celeritas = self.metric(), self.metric()
+            facet, celeritas = self.metric(), self.metric()
             for key in ("p50Ms", "p95Ms", "p99Ms"):
-                celeritas[key] = celtium[key] * 1.2
-            celeritas["p99Ms"] = celtium["p99Ms"] * scale99
-            return {"celtium": celtium, "celeritas": celeritas}
+                celeritas[key] = facet[key] * 1.2
+            celeritas["p99Ms"] = facet["p99Ms"] * scale99
+            return {"facet": facet, "celeritas": celeritas}
         self.assertEqual(kpi.summarize([pair(1.2)] * 3, [])["goalCondition"], "MET")
         # One pair whose p99 is slower fails the condition even though every median is below 1.
         self.assertEqual(kpi.summarize([pair(1.2), pair(1.2), pair(0.9)], [])["goalCondition"], "NOT_MET")
@@ -148,20 +148,20 @@ class KpiTests(unittest.TestCase):
         self.assertAlmostEqual(kpi.external_cores(start, loaded), 2.0)
 
     def test_single_pairs_asymmetric_flags_or_frame_caps_never_pass_the_kpi(self):
-        pair = {"celtium": self.metric(), "celeritas": self.metric()}
+        pair = {"facet": self.metric(), "celeritas": self.metric()}
         self.assertEqual(kpi.summarize([pair], [])["verdict"], "NO_SPEED_VERDICT")
         self.assertEqual(kpi.summarize([pair] * 3, ["-Dchanged=true"])["verdict"], "NO_SPEED_VERDICT")
         self.assertEqual(kpi.summarize([pair] * 3, [])["verdict"], "NOT_SLOWER")
         pair["celeritas"]["p50Ms"] = 1
         self.assertEqual(kpi.summarize([pair] * 3, [])["verdict"], "SLOWER")
-        pair["celtium"]["conditions"]["framerateLimitSetting"] = 120
+        pair["facet"]["conditions"]["framerateLimitSetting"] = 120
         self.assertEqual(kpi.summarize([pair] * 3, [])["verdict"], "NO_SPEED_VERDICT")
 
     def test_statistic_is_the_median_of_paired_ratios_not_unpaired_medians(self):
         pairs = []
         for left, right in ((2, 1), (100, 1000), (30, 10)):
-            pair = {"celtium": self.metric(), "celeritas": self.metric()}
-            pair["celtium"]["p50Ms"], pair["celeritas"]["p50Ms"] = left, right
+            pair = {"facet": self.metric(), "celeritas": self.metric()}
+            pair["facet"]["p50Ms"], pair["celeritas"]["p50Ms"] = left, right
             pairs.append(pair)
         self.assertEqual(kpi.summarize(pairs, [])["medianPairRatio"], 2)
 
@@ -178,9 +178,9 @@ class KpiTests(unittest.TestCase):
         # than that build", and it is the only one that can rank two builds: both legs are the same renderer family in
         # the same window, so a machine that slows down moves both.
         def metric(p50):
-            pair = {"celtium": self.metric(), "celeritas": self.metric()}
+            pair = {"facet": self.metric(), "celeritas": self.metric()}
             pair["control"] = self.metric()
-            pair["celtium"]["p50Ms"] = p50
+            pair["facet"]["p50Ms"] = p50
             pair["control"]["p50Ms"] = 1.0
             return pair
 
@@ -189,13 +189,13 @@ class KpiTests(unittest.TestCase):
         self.assertEqual([round(x, 2) for x in summary["controlRatios"]], [1.10, 1.30, 1.20])
         self.assertEqual(summary["medianControlRatio"], 1.20)
         # A pair set without a control still summarises; it simply has no control ratio.
-        self.assertNotIn("medianControlRatio", kpi.summarize([{"celtium": self.metric(), "celeritas": self.metric()}] * 3, []))
+        self.assertNotIn("medianControlRatio", kpi.summarize([{"facet": self.metric(), "celeritas": self.metric()}] * 3, []))
 
     def test_stage_artifacts_are_bound_to_explicit_successful_build_provenance(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             renderer, fixture, reference = (stage / name for name in (
-                "celtium-forge-mc1.12.2-test.jar", "celtium-validation-client-test.jar", "reference.jar"))
+                "facet-forge-mc1.12.2-test.jar", "facet-validation-client-test.jar", "reference.jar"))
             for path in (renderer, fixture, reference): path.write_bytes(path.name.encode())
             provenance = {"head": "a" * 40, "buildExitCode": 0, "artifacts": {
                 path.name: {"sha256": kpi.digest(path)} for path in (renderer, fixture)}}
@@ -214,7 +214,7 @@ class FreePackCopyTests(unittest.TestCase):
             for name in ("mods", "cache", "logs", "screenshots"):
                 (game / name).mkdir()
                 (game / name / "f").write_text("x")
-            with patch.dict(os.environ, {"CELTIUM_KPI_KEEP_PACK": ""}):
+            with patch.dict(os.environ, {"FACET_KPI_KEEP_PACK": ""}):
                 kpi.free_pack_copy(game)
             self.assertFalse((game / "mods").exists())
             self.assertFalse((game / "cache").exists())
@@ -227,7 +227,7 @@ class FreePackCopyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             game = Path(tmp)
             (game / "mods").mkdir()
-            with patch.dict(os.environ, {"CELTIUM_KPI_KEEP_PACK": "1"}):
+            with patch.dict(os.environ, {"FACET_KPI_KEEP_PACK": "1"}):
                 kpi.free_pack_copy(game)
             self.assertTrue((game / "mods").exists())
 

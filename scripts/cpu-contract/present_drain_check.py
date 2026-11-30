@@ -2,7 +2,7 @@
 """The present must drain queued immediate work before it asks whether a frame is waiting.
 
 Owner: **splash-visibility** (startup loading-screen defect). What it exists to catch: under the GL-less window,
-`Minecraft.updateDisplay` -> `celtium$presentFrame` blitted the frame image while immediate groups for the bound
+`Minecraft.updateDisplay` -> `facet$presentFrame` blitted the frame image while immediate groups for the bound
 target were still queued - the draws since the last bind boundary waited for the *next* window, so the presented
 picture lagged one flush behind every frame. Measured at startup (leg f3-ab-f3on): the splash's composite reached
 the frame image three seconds after the updateDisplay that should have presented it, and the first presented
@@ -10,7 +10,7 @@ loading frame was pure white. GL's `updateDisplay` presents everything drawn sin
 to do the same.
 
 This is a source-order contract, because the flush itself is a Vulkan queue submission that no CPU-only test can
-observe. It checks, inside `celtium$presentFrame`, that the pending drain runs after the swap point's ensure and
+observe. It checks, inside `facet$presentFrame`, that the pending drain runs after the swap point's ensure and
 before the `lastFrameReachedQueue` gate - an ordering that cannot regress without this check failing. The ensure
 at the swap point is the existence-only `ensureSwapchainForPresent()` since R-06 split the swap point in two:
 the full `ensureSwapchain()` consumes a pending rebuild, and consuming it at the head would drop the swapchain
@@ -33,10 +33,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
-BACKEND = ROOT / "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanBackendAdapter.java"
-PRESENT = ROOT / "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java"
-SWAPCHAIN = ROOT / "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java"
-FIXTURE = ROOT / "validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java"
+BACKEND = ROOT / "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java"
+PRESENT = ROOT / "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java"
+SWAPCHAIN = ROOT / "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java"
+FIXTURE = ROOT / "validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java"
 
 
 def method(source, signature):
@@ -60,7 +60,7 @@ def main():
     # (the presentFrame delegation) and the funnel (the presented-dump stamps), so the
     # backend surface is their union.
     backend = (BACKEND.read_text()
-               + (ROOT / "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java").read_text())
+               + (ROOT / "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java").read_text())
     present_source = PRESENT.read_text()
     swapchain = SWAPCHAIN.read_text()
     fixture = FIXTURE.read_text()
@@ -68,15 +68,15 @@ def main():
     # The present was split into presentFrame -> presentFrameImpl -> presentFrameBody so each stays under HotSpot's
     # HugeMethodLimit; the contract is about the order across that chain, so the three bodies are read in order.
     # The chain itself was extracted from the backend into PresentSwapchain (refactoring plan R10, item 704);
-    # the backend's celtium$presentFrame() is now a one-line delegation to it, and the state the chain gates on
+    # the backend's facet$presentFrame() is now a one-line delegation to it, and the state the chain gates on
     # (lastFrameReachedQueue, presentFlushFailures, the immediate flush) stayed backend-owned, so inside the
     # extracted class those reads are spelled through its seat references (frame.<field> /
     # funnel.<field>), not this.<field>.
-    check("presentSwapchain.celtium$presentFrame()" in backend,
+    check("presentSwapchain.facet$presentFrame()" in backend,
           "the backend's presentFrame must delegate to the extracted PresentSwapchain chain")
-    present = (method(present_source, "public boolean celtium$presentFrame()")
-               + method(present_source, "private boolean celtium$presentFrameImpl()")
-               + method(present_source, "private boolean celtium$presentFrameBody()"))
+    present = (method(present_source, "public boolean facet$presentFrame()")
+               + method(present_source, "private boolean facet$presentFrameImpl()")
+               + method(present_source, "private boolean facet$presentFrameBody()"))
     check("ensureSwapchainForPresent()" in present,
           "presentFrame no longer ensures a swapchain at the swap point")
     check("ensureSwapchain()" not in present,
@@ -109,7 +109,7 @@ def main():
     # finish between the drain and the gate, the drained groups stay in the open buffer and miss this
     # present - one frame late on the composite path, and on the direct-present path recorded against
     # an image that has already been presented and released.
-    finish = present.index("celtium$finishFrameBuffer()", drain)
+    finish = present.index("facet$finishFrameBuffer()", drain)
     check(drain < finish < gate,
           "a finish must follow the present-time drain before the completed-frame gate "
           "- drained groups left in the open frame buffer are never queued for this present (B4)")
@@ -127,10 +127,10 @@ def main():
           "the swapchain must expose the per-path write serials")
     check("seenDumpWriteSerialByName" in backend and "presentedDumpWrittenFrames" in backend,
           "the backend must stamp the presented frame when a write lands")
-    check("celtium$presentedDumpWrittenFrameFor(" in backend,
+    check("facet$presentedDumpWrittenFrameFor(" in backend,
           "the backend must expose the written-frame binding to the fixture, keyed by file name")
-    complete = method(fixture, "private void celtium$completePendingDumps()")
-    check("celtium$presentedDumpWrittenFrame(evidence)" in complete,
+    complete = method(fixture, "private void facet$completePendingDumps()")
+    check("facet$presentedDumpWrittenFrame(evidence)" in complete,
           "the fixture must name the frame from the write when the record exists")
     check("presented-frame counter read" in complete,
           "the observed-counter fallback must stay for a backend that predates the record")

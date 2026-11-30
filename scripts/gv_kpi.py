@@ -37,8 +37,8 @@ def digest(path: Path) -> str:
 
 def stage_inputs(jars: Path, role: str) -> tuple[Path, Path, dict]:
     """Resolves one staged renderer/fixture pair and checks it against that stage's own build provenance."""
-    renderer = gv_leg.one_jar(jars, "celtium-forge-mc1.12.2-*.jar")
-    fixture = gv_leg.one_jar(jars, "celtium-validation-client-*.jar")
+    renderer = gv_leg.one_jar(jars, "facet-forge-mc1.12.2-*.jar")
+    fixture = gv_leg.one_jar(jars, "facet-validation-client-*.jar")
     provenance_path = jars / "build-provenance.json"
     provenance = object_at(provenance_path)
     if provenance.get("buildExitCode") != 0 or not re.fullmatch(r"[0-9a-f]{40}", str(provenance.get("head", ""))):
@@ -141,7 +141,7 @@ def warm_metric(report: dict, process: dict, result: dict, manifest: dict, pinne
 
 
 def same_conditions(pair: dict) -> None:
-    left, right = pair["celtium"]["conditions"], pair["celeritas"]["conditions"]
+    left, right = pair["facet"]["conditions"], pair["celeritas"]["conditions"]
     if any(value is None for value in left.values()) or left != right:
         raise KpiError("the arms have missing/different scene, camera, resolution, distance, clouds, time or pacing settings")
 
@@ -154,19 +154,19 @@ def summarize(pairs: list[dict], arm_only: list[str]) -> dict:
     # A repetition whose same-family arms produced very different frame counts did not run on one machine. It is
     # dropped from the statistics rather than merely flagged: a median that includes it is a number about the machine.
     def starved(pair: dict) -> bool:
-        same_family = [pair[name]["samples"] for name in ("celtium", "control") if name in pair]
+        same_family = [pair[name]["samples"] for name in ("facet", "control") if name in pair]
         return len(same_family) == 2 and max(same_family) > 1.5 * min(same_family)
 
     disturbed = [p.get("repetition", index + 1) for index, p in enumerate(pairs) if starved(p)]
     clean = [p for p in pairs if not starved(p)]
     reference_pairs = [p for p in clean if "celeritas" in p]
-    ratios = [p["celtium"]["p50Ms"] / p["celeritas"]["p50Ms"] for p in reference_pairs]
+    ratios = [p["facet"]["p50Ms"] / p["celeritas"]["p50Ms"] for p in reference_pairs]
     ratio = statistics.median(ratios) if ratios else None
-    control_ratios = [p["celtium"]["p50Ms"] / p["control"]["p50Ms"] for p in clean if "control" in p]
+    control_ratios = [p["facet"]["p50Ms"] / p["control"]["p50Ms"] for p in clean if "control" in p]
     # A single pair, asymmetrical flags, or a frame limiter cannot establish the product's performance KPI.
     paced = any(p[name]["conditions"].get("vsyncEnabled") is not False
                 or p[name]["conditions"].get("framerateLimitSetting") != 260
-                for p in pairs for name in ("celtium", "celeritas") if name in p)
+                for p in pairs for name in ("facet", "celeritas") if name in p)
     verdict = ("NO_SPEED_VERDICT" if len(clean) < 3 or arm_only or paced or disturbed or not ratios
                else ("NOT_SLOWER" if ratio <= 1 else "SLOWER"))
     summary = {"metric": "frameIntervalWarmP50Ms", "windowWorldTicks": [400, 600], "pairs": pairs,
@@ -178,8 +178,8 @@ def summarize(pairs: list[dict], arm_only: list[str]) -> dict:
     # its meaning; a run that has no verdict cannot meet it.
     metric_ratios = {}
     for key in ("p50Ms", "p95Ms", "p99Ms"):
-        values = [p["celtium"][key] / p["celeritas"][key] for p in reference_pairs
-                  if key in p["celtium"] and key in p["celeritas"]]
+        values = [p["facet"][key] / p["celeritas"][key] for p in reference_pairs
+                  if key in p["facet"] and key in p["celeritas"]]
         metric_ratios[key] = {"pairs": values, "median": statistics.median(values) if values else None}
     every_pair_faster = all(m["pairs"] and len(m["pairs"]) == len(reference_pairs) and max(m["pairs"]) < 1
                             for m in metric_ratios.values())
@@ -190,9 +190,9 @@ def summarize(pairs: list[dict], arm_only: list[str]) -> dict:
     split_ratios = {}
     for key in ("tickP50Ms", "tickP90Ms", "tickP95Ms", "tickP99Ms",
                 "plainP50Ms", "plainP95Ms", "plainP99Ms"):
-        values = [p["celtium"]["frameSplit"][key] / p["celeritas"]["frameSplit"][key]
+        values = [p["facet"]["frameSplit"][key] / p["celeritas"]["frameSplit"][key]
                   for p in reference_pairs
-                  if key in p["celtium"].get("frameSplit", {}) and key in p["celeritas"].get("frameSplit", {})
+                  if key in p["facet"].get("frameSplit", {}) and key in p["celeritas"].get("frameSplit", {})
                   and p["celeritas"]["frameSplit"][key]]
         if values:
             split_ratios[key] = {"pairs": values, "median": statistics.median(values)}
@@ -231,8 +231,8 @@ PACK_COPY_DIRS = ("mods", "cache", "vintagefix", "saves", "resourcepacks")
 
 def free_pack_copy(game: Path) -> None:
     """Drop a finished leg's copied pack once its report is read: ~0.9 GB a leg, and a 10-leg A/B pair filled the disk
-    mid-run (l9bbatch, [Errno 28]). Logs, screenshots and the reports stay. CELTIUM_KPI_KEEP_PACK=1 keeps it."""
-    if os.environ.get("CELTIUM_KPI_KEEP_PACK") == "1":
+    mid-run (l9bbatch, [Errno 28]). Logs, screenshots and the reports stay. FACET_KPI_KEEP_PACK=1 keeps it."""
+    if os.environ.get("FACET_KPI_KEEP_PACK") == "1":
         return
     for name in PACK_COPY_DIRS:
         shutil.rmtree(game / name, ignore_errors=True)
@@ -257,7 +257,7 @@ def external_cores(start: dict, end: dict) -> float:
 
 def main(argv: list[str]) -> int:
     if not argv:
-        raise KpiError("usage: gv-kpi.sh TAG [SECONDS=240] [shared flags...] [-- celtium-only flags...]")
+        raise KpiError("usage: gv-kpi.sh TAG [SECONDS=240] [shared flags...] [-- facet-only flags...]")
     tag = argv[0]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", tag):
         raise KpiError("TAG must be 1-40 ASCII letters/digits/_/-, starting with a letter or digit")
@@ -265,75 +265,75 @@ def main(argv: list[str]) -> int:
     duration = int(tail.pop(0)) if tail and tail[0].isdigit() else 240
     split = tail.index("--") if "--" in tail else len(tail)
     shared, arm_only = tail[:split], tail[split + 1:]
-    reps = int(os.environ.get("CELTIUM_KPI_REPS", "3"))
+    reps = int(os.environ.get("FACET_KPI_REPS", "3"))
     if not 1 <= reps <= 20 or duration <= 0:
         raise KpiError("positive duration and 1..20 repetitions required")
-    if not os.environ.get("CELTIUM_KPI_JARS"):
-        raise KpiError("set CELTIUM_KPI_JARS to an explicit build stage")
-    if not os.environ.get("CELTIUM_KPI_REFERENCE") and not os.environ.get("CELTIUM_KPI_SKIP_REFERENCE") == "1":
-        raise KpiError("set CELTIUM_KPI_REFERENCE to the reference jar, or CELTIUM_KPI_SKIP_REFERENCE=1 with a control")
+    if not os.environ.get("FACET_KPI_JARS"):
+        raise KpiError("set FACET_KPI_JARS to an explicit build stage")
+    if not os.environ.get("FACET_KPI_REFERENCE") and not os.environ.get("FACET_KPI_SKIP_REFERENCE") == "1":
+        raise KpiError("set FACET_KPI_REFERENCE to the reference jar, or FACET_KPI_SKIP_REFERENCE=1 with a control")
     # Optional third stage: a fixed build measured in the same repetitions as the candidate. Its ratio to the
     # candidate is same-arm and same-window, so machine drift between legs moves both legs and cancels - which the
     # reference ratio cannot do, because the reference is a different renderer with a different cost profile.
-    control = Path(os.environ["CELTIUM_KPI_CONTROL_JARS"]).resolve() if os.environ.get("CELTIUM_KPI_CONTROL_JARS") else None
+    control = Path(os.environ["FACET_KPI_CONTROL_JARS"]).resolve() if os.environ.get("FACET_KPI_CONTROL_JARS") else None
     # The reference arm answers "how far from Celeritas are we"; the control arm answers "is this build faster than
     # that build". Ranking a change only needs the second, and dropping the reference arm cuts a run from nine legs to
     # six - which matters when the machine is loaded and every leg is a chance to be starved.
-    skip_reference = os.environ.get("CELTIUM_KPI_SKIP_REFERENCE") == "1"
+    skip_reference = os.environ.get("FACET_KPI_SKIP_REFERENCE") == "1"
     if skip_reference and control is None:
-        raise KpiError("CELTIUM_KPI_SKIP_REFERENCE needs CELTIUM_KPI_CONTROL_JARS: without either arm there is nothing "
+        raise KpiError("FACET_KPI_SKIP_REFERENCE needs FACET_KPI_CONTROL_JARS: without either arm there is nothing "
                        "to compare")
     root = Path(__file__).resolve().parent.parent
     os.chdir(root)
-    jars = Path(os.environ["CELTIUM_KPI_JARS"]).resolve()
-    reference = Path(os.environ["CELTIUM_KPI_REFERENCE"]).resolve() if os.environ.get("CELTIUM_KPI_REFERENCE") else None
+    jars = Path(os.environ["FACET_KPI_JARS"]).resolve()
+    reference = Path(os.environ["FACET_KPI_REFERENCE"]).resolve() if os.environ.get("FACET_KPI_REFERENCE") else None
     pinned = inputs(jars, None if skip_reference else reference, control)
-    load_limit = float(os.environ.get("CELTIUM_KPI_LOAD_LIMIT", "2"))
-    external_limit = float(os.environ.get("CELTIUM_KPI_EXTERNAL_LIMIT", "0.5"))
+    load_limit = float(os.environ.get("FACET_KPI_LOAD_LIMIT", "2"))
+    external_limit = float(os.environ.get("FACET_KPI_EXTERNAL_LIMIT", "0.5"))
     # The starting guard measures the CPU actually busy over a short sample rather than the one-minute load average:
     # that average still carries the previous run's game for minutes, so a KPI started right after another one was
     # refused on a machine doing nothing (Intel after AMD: 2.08 > 2.0).
     load = busy_cores(10.0)
     start_load_average = os.getloadavg()[0]
-    if os.environ.get("CELTIUM_KPI_FORCE") != "1" and load > load_limit:
+    if os.environ.get("FACET_KPI_FORCE") != "1" and load > load_limit:
         raise KpiError(f"loaded machine ({load:.2f} busy cores > {load_limit}); wait, lower the limit only to record "
-                       "it, or explicitly choose CELTIUM_KPI_FORCE=1")
-    scene, gpu = os.environ.get("CELTIUM_KPI_SCENE", "world"), os.environ.get("CELTIUM_KPI_GPU", "amd")
-    common = ["-Dceltium.vulkan.validation=false", "-Dceltium.vulkan.presentReadback=false",
-              "-Dceltium.vulkan.presentedDumpEvery=0"]
+                       "it, or explicitly choose FACET_KPI_FORCE=1")
+    scene, gpu = os.environ.get("FACET_KPI_SCENE", "world"), os.environ.get("FACET_KPI_GPU", "amd")
+    common = ["-Dfacet.vulkan.validation=false", "-Dfacet.vulkan.presentReadback=false",
+              "-Dfacet.vulkan.presentedDumpEvery=0"]
     # These come LAST: no scene option may accidentally restore the fixture's usual ~200-tick early finish.
-    window = ["-Dceltium.validation.warmFromTick=400", "-Dceltium.validation.warmToTick=600",
-              "-Dceltium.validation.holdUntilTick=620"]
-    old_reference = os.environ.get("CELTIUM_LEG_REFERENCE_RENDERER")
+    window = ["-Dfacet.validation.warmFromTick=400", "-Dfacet.validation.warmToTick=600",
+              "-Dfacet.validation.holdUntilTick=620"]
+    old_reference = os.environ.get("FACET_LEG_REFERENCE_RENDERER")
     plans = []
     try:
         for rep in range(1, reps + 1):
             pair = {}
-            arms = ["celtium"] + ([] if skip_reference else ["celeritas"]) + (["control"] if control is not None else [])
+            arms = ["facet"] + ([] if skip_reference else ["celeritas"]) + (["control"] if control is not None else [])
             for name in arms:
                 if name == "celeritas":
-                    os.environ["CELTIUM_LEG_REFERENCE_RENDERER"] = str(reference)
+                    os.environ["FACET_LEG_REFERENCE_RENDERER"] = str(reference)
                 else:
-                    os.environ.pop("CELTIUM_LEG_REFERENCE_RENDERER", None)
+                    os.environ.pop("FACET_LEG_REFERENCE_RENDERER", None)
                 stage = control if name == "control" else jars
                 pair[name] = gv_leg.make_plan(f"{tag}-{name}-r{rep}", stage, scene, gpu, duration,
-                                             common + shared + (arm_only if name == "celtium" else []) + window, root=root)
+                                             common + shared + (arm_only if name == "facet" else []) + window, root=root)
             plans.append(pair)
     finally:
-        if old_reference is None: os.environ.pop("CELTIUM_LEG_REFERENCE_RENDERER", None)
-        else: os.environ["CELTIUM_LEG_REFERENCE_RENDERER"] = old_reference
+        if old_reference is None: os.environ.pop("FACET_LEG_REFERENCE_RENDERER", None)
+        else: os.environ["FACET_LEG_REFERENCE_RENDERER"] = old_reference
     evidence = root / ".gv-verify" / f"{tag}-kpi-input.json"
     with evidence.open("x") as out:
         json.dump({"inputs": pinned, "gpu": gpu, "mode": scene, "reps": reps, "duration": duration,
-                   "sharedFlags": shared, "celtiumOnlyFlags": arm_only, "initialBusyCores": round(load, 3), "initialLoadAverage": start_load_average,
-                   "loadLimit": load_limit, "loadGuardBypassed": os.environ.get("CELTIUM_KPI_FORCE") == "1"},
+                   "sharedFlags": shared, "facetOnlyFlags": arm_only, "initialBusyCores": round(load, 3), "initialLoadAverage": start_load_average,
+                   "loadLimit": load_limit, "loadGuardBypassed": os.environ.get("FACET_KPI_FORCE") == "1"},
                   out, indent=2)
     pairs = []
     cpu_start = cpu_snapshot()
     for rep, plans_for_pair in enumerate(plans, 1):
         pair = {"repetition": rep}
         # Alternate order to expose order/thermal/JIT drift rather than always giving one renderer the second run.
-        order = ["celtium"] + ([] if skip_reference else ["celeritas"]) + (["control"] if control is not None else [])
+        order = ["facet"] + ([] if skip_reference else ["celeritas"]) + (["control"] if control is not None else [])
         if rep % 2 == 0:
             order.reverse()
         for name in order:
@@ -344,7 +344,7 @@ def main(argv: list[str]) -> int:
             # validation-process.json on one control leg). A failed leg names itself now.
             if result.get("accepted") is not True or result.get("exitCode") != 0:
                 raise KpiError(f"{plan.leg} was not accepted: {result.get('problems')}")
-            report = object_at(plan.paths["game"] / "logs/celtium-validation.json")
+            report = object_at(plan.paths["game"] / "logs/facet-validation.json")
             process = object_at(plan.paths["game"] / "validation-process.json")
             metric = warm_metric(report, process, result, plan.manifest, pinned, name == "celeritas",
                                  "control" if name == "control" else None)
@@ -361,7 +361,7 @@ def main(argv: list[str]) -> int:
     summary["environment"] = {"initialBusyCores": round(load, 3), "initialLoadAverage": start_load_average, "finalLoadAverage": os.getloadavg()[0],
                               "loadLimit": load_limit, "cpuCount": os.cpu_count(),
                               "externalCpuCores": round(external, 3), "externalLimit": external_limit,
-                              "guardBypassed": os.environ.get("CELTIUM_KPI_FORCE") == "1"}
+                              "guardBypassed": os.environ.get("FACET_KPI_FORCE") == "1"}
     if load > load_limit or external > external_limit:
         # Persistent external load (the browser showing this session) is not a renderer property: the paired,
         # order-alternating design cancels it between arms, but the absolute milliseconds keep its floor. The final

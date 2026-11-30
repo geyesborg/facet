@@ -10,10 +10,10 @@
 **症状**: 計器が 0 行 ⇒ 「描かれていない」「呼ばれていない」と結論してしまう。
 
 **実例（すべてこのセッションで実際に踏んだ）**
-- `CELTIUM_GROUP_BOUNDS` が 0 行 → 原因は計器側。`groupBoundsGuiOnly` は **HUD セクション限定**で、画面の quad は対象外だった。
-- `CELTIUM_DRAW_SITE` が 0 行 → `enqFormat=7` が **enqueue 行まで絞る**ため、draw-site のゲートも閉じていた。専用 switch（`drawSite` / `drawSiteFormat`）を足して解決。
+- `FACET_GROUP_BOUNDS` が 0 行 → 原因は計器側。`groupBoundsGuiOnly` は **HUD セクション限定**で、画面の quad は対象外だった。
+- `FACET_DRAW_SITE` が 0 行 → `enqFormat=7` が **enqueue 行まで絞る**ため、draw-site のゲートも閉じていた。専用 switch（`drawSite` / `drawSiteFormat`）を足して解決。
 - さらに 0 行 → `drawSiteMinFrame=800` に対し、その leg の frame 番号は最大 **774** だった（tick と frame は別物）。
-- `celtium.probe.texture=37` の 8 行上限が **main menu 中に消費**され、目当ての videoSettings 段が出なかった（caller で dedup して解決）。
+- `facet.probe.texture=37` の 8 行上限が **main menu 中に消費**され、目当ての videoSettings 段が出なかった（caller で dedup して解決）。
 
 **規約**: 0行なら有効条件（switch・format・frame/tick下限・行数上限・出力先）を読み、計器が有効な陽性対照を確認する。上限を変えても0だった、だけで呼出し不存在を証明したことにはならない。不足が残れば「未観測」と書く。
 
@@ -56,7 +56,7 @@
 
 **症状**: frame interval が 500〜1000 ms あるので「レンダラが遅い」と結論。
 
-**訂正**: 旧手順の`celtium.validation.presentedDumpEvery=0`は存在しないキーだった。旧`gv-notax-*`のeffective argsにも誤指定があり、p50 34.2msを「dump税除去後」とする説明は撤回する。生の観測値まで偽だったという意味ではない。
+**訂正**: 旧手順の`facet.validation.presentedDumpEvery=0`は存在しないキーだった。旧`gv-notax-*`のeffective argsにも誤指定があり、p50 34.2msを「dump税除去後」とする説明は撤回する。生の観測値まで偽だったという意味ではない。
 
 **規約**: 周期dump停止は **ハーネスファイルの `presentedDumpEvery=0`**、frameDumpDir経路は別の **`frameDumpEvery=0`**。要求capture/readback/validation等はなお残る。全frame intervalとrender bracketの測定区間を揃え、外側を自動的に「mods/fixture由来」と帰属させない。手順は [development.md](<development.md>)。
 
@@ -80,7 +80,7 @@
 | 編集が反映されない | python で一括編集 → `assert` 失敗時は**最後の write に到達せず**ファイル未変更 | 編集後は必ず `grep` で確認してから build |
 | 自分のshellが死ぬ | `pgrep`/`pkill`のパターンが自分にも一致した旧記録 | 管理job/PIDと所有process groupを使う。スクリプト経由でも無差別killは安全にならない |
 | 古いjarで検証 | build失敗後に旧jarが残る | build成功・今回の出力・full SHA256を紐づける。hashだけでもHEADからのbuildは証明しない |
-| leg が沈黙 | 二重の celtium jar（`celtium-*pre-stub-changes.jar`）が instance mods に残っていた | leg 前に `<run>/mods/` の celtium jar を数える |
+| leg が沈黙 | 二重の facet jar（`facet-*pre-stub-changes.jar`）が instance mods に残っていた | leg 前に `<run>/mods/` の facet jar を数える |
 | mixin が効かない | overloaded target は descriptor 必須／plugin の `shouldApplyMixin` は常に false（走査で登録） | 原典で descriptor を確認。config 経由の登録は当てにしない |
 | `git checkout main` が失敗 | worktree が main を使用中 | `git diff origin/main --name-only` / detached で比較 |
 | 環境の取り残し | java/lockを所有者不明のまま削除 | 自分のjobを回収・停止し、その終了を確認する。他人のjavaやgame-slot所有者を消さない |
@@ -90,7 +90,7 @@
 ## 8. 主張の書き方（証拠の形）
 
 - GPU の主張には **jar hash・GPU 名・scene・camera・flags・leg 名**を添える。
-- **Intel** は `CELTIUM_NATIVE_DEVICE name="Intel(R) UHD Graphics 630 (CFL GT2)"` と
+- **Intel** は `FACET_NATIVE_DEVICE name="Intel(R) UHD Graphics 630 (CFL GT2)"` と
   `gpuRequirementMet=true` の**両方**で確定（render node だけでは選ばれない。`DRI_PRIME=pci-0000_00_02_0!`）。
 - `validationClean=true` は成功ではない。**verdict の欠落は成功ではない。**
 - 較正済み scene の床を割ったら**それは証拠**。上書きする前に仮説を分離する実験を取る。
@@ -98,10 +98,10 @@
 - 指示・観測・推論を混ぜない。歴史資料にある「最終指示」「現在」「確定」を現行の命令/受入へ昇格させない。
 - 同じ失敗の再試行が続いたら、成功条件・不足証拠・次の判別条件を短く残す。印や自己評価の反復ではなく、検証可能な次の操作を選ぶ。
 
-## 同じ状態を glGetBooleanv と glGetFloatv が別の答えで返す（2026-11-02 実測、Celtiumのみ）
+## 同じ状態を glGetBooleanv と glGetFloatv が別の答えで返す（2026-11-02 実測、Facetのみ）
 
 fixture が **同じ frame・同じ raster mirror** から `glGetFloatv(GL_COLOR_WRITEMASK)` と
-`glGetBooleanv(GL_COLOR_WRITEMASK)` を続けて読むと、Celtium は `cm=1111` / `cmB=0000`、Celeritas 実GLは
+`glGetBooleanv(GL_COLOR_WRITEMASK)` を続けて読むと、Facet は `cm=1111` / `cmB=0000`、Celeritas 実GLは
 `cm=1111` / `cmB=1111` を返した。`colorMaskHistogram` は全 group が `0xf` なので pipeline は 0xF で描いており、
 **boolean 側の in-run 経路だけが答えていない**（CPUの dispatch テストでは両方正しい）。GL は boolean 状態を
 どの glGet* 幅でも答えるので、mod の save/restore が boolean 形式を読むと 0 を得て「誤った状態を戻す」。
@@ -114,12 +114,12 @@ fixture が **同じ frame・同じ raster mirror** から `glGetFloatv(GL_COLOR
 
 `glPushAttrib`/`glPopAttrib` の復元を state readback で測るとき、push の**前**の値が偶然 0 だと
 「書いた値 = 前の値」になり、inside と before が一致して**何も測っていない**のに「戻った」と読める。
-Celtium の最初の leg（`r30a`）はまさにこれで、`cm=0000`/`dm=0` が before と inside で同じだった。
+Facet の最初の leg（`r30a`）はまさにこれで、`cm=0000`/`dm=0` が before と inside で同じだった。
 正しい gate は3つ組: (1) inside が before と**全部違う**（probe が効いた）、(2) after が before と**全部同じ**
 （mask が選んだ集団が戻った）、(3) mask 外の集団は **after でも書き換わったまま**（戻していない）。
 画像側は、mask が選ぶ集団の quad が見え、選ばない集団の quad が**見えない**ことで同じ規則を別の計器で押さえる。
 
-## `celtium.vulkan.skipImmediateRecord`（旧スイッチ）は分離計測に使えない（2026-10-23 実測、スイッチ自体は項目396で削除）
+## `facet.vulkan.skipImmediateRecord`（旧スイッチ）は分離計測に使えない（2026-10-23 実測、スイッチ自体は項目396で削除）
 
 terrain と flush を分離する目的でこのフラグを立てたところ、frame は **6.8ms → 28.0ms**、fps は **20.5/15.7** と
 *悪化*した（leg `kpi-noimm`）。即時描画の記録を止めると別経路（GLスタブ側の処理）が走るためで、
@@ -146,16 +146,16 @@ delta はスナップショット更新**前**に計算し、更新は最後に�
 
 ## `skipDrawCalls` は即時経路に効いていなかった（2026-10-23）
 
-`-Dceltium.debug.skipDrawCalls=true` は `VulkanDynamicMesh.draw()` だけを見ており、
+`-Dfacet.debug.skipDrawCalls=true` は `VulkanDynamicMesh.draw()` だけを見ており、
 即時フラッシュが実際に使う `bindAndDraw` の **drawForm インライン `vkCmdDrawIndexed` を見ていなかった**。
 そのため以前の「ドローを止めても時間が変わらない」という測定は**無効**。修正後に測ると
 frame 7.0→5.3ms、winRecord 2.5→1.5ms と、ドローコマンドが1.0ms/frameを占めることが分かった。
 
 ## 計器が受入スイッチで有効になっていた（2026-10-23）
 
-`FramePassTimings.enabled()` が `VulkanDiagnostics.enabled()` に連動し、それが `celtium.vulkan.validation=true`
+`FramePassTimings.enabled()` が `VulkanDiagnostics.enabled()` に連動し、それが `facet.vulkan.validation=true`
 で有効化されていた。受入legは必ず validation を渡すので、**判定されるフレームが計器のコスト（group毎に8 bracket）を
-払っていた**。bracket は `passSplit` / `celtium.vulkan.brackets` の時だけ有効に変更。
+払っていた**。bracket は `passSplit` / `facet.vulkan.brackets` の時だけ有効に変更。
 教訓: 計測フラグの既定値が「受入で必ず付くスイッチ」に連動していないか確認する。
 
 ## 結合censusのキーに per-group オブジェクトを使うと「結合不能」に見える（2026-10-23）
@@ -170,7 +170,7 @@ frame 7.0→5.3ms、winRecord 2.5→1.5ms と、ドローコマンドが1.0ms/fr
 
 `matrixMirrorDelta=proj:0.0,view:0.0` を「GL照会とミラーが一致している証拠」と読んだが、
 GL照会（`glGetFloatv(GL_MODELVIEW_MATRIX)` 等）自体が **ミラー（VulkanGlState）から答えている**
-（`celtium$mirroredModelView()` を返す実装）。したがってこの差分は**ミラーとミラーの比較**で、
+（`facet$mirroredModelView()` を返す実装）。したがってこの差分は**ミラーとミラーの比較**で、
 ミラーが完全に間違っていても 0.0 になる。
 
 ⇒ 「matrixMirrorDelta=0」を**ミラーの正しさの証拠に使わない**。
@@ -193,14 +193,14 @@ KPI harness は計測用に次の3つを**明示的に切る**（`scripts/gv_kpi
 
 ## 旧 GL bridge を対照に使わない（2026-10-30・モード削除）
 
-旧プロパティ `celtium.vulkan.glless` と GL bridge（実OpenGL）の leg は**削除された**。渡しても無視され、ウィンドウは常に
+旧プロパティ `facet.vulkan.glless` と GL bridge（実OpenGL）の leg は**削除された**。渡しても無視され、ウィンドウは常に
 `GLFW_NO_API` で作られ、GL は常に stub が答える。したがって:
 
 - 「bridge leg と比べて差が出た」という形の A/B はもう成立しない。比較の対照は Celeritas 参照JARか、同一JAR内の
-  lab switch（`-Dceltium.vulkan.*` の測定用スイッチ）に限る。
-- ログで経路を確認するときは `CELTIUM_GLSTUB` 行（旧 `CELTIUM_GLLESS`）を見る。旧タグを grep しても 0 行になる。
-- 旧手順・旧レシピに残る `celtium.vulkan.glless=true` は無害だが、**フラグを渡したこと自体を「GL-lessで走った証拠」
-  にしない**。証拠は `CELTIUM_GLSTUB` 行、window の `GLFW_NO_API`、present のカウンタで取る。
+  lab switch（`-Dfacet.vulkan.*` の測定用スイッチ）に限る。
+- ログで経路を確認するときは `FACET_GLSTUB` 行（旧 `FACET_GLLESS`）を見る。旧タグを grep しても 0 行になる。
+- 旧手順・旧レシピに残る `facet.vulkan.glless=true` は無害だが、**フラグを渡したこと自体を「GL-lessで走った証拠」
+  にしない**。証拠は `FACET_GLSTUB` 行、window の `GLFW_NO_API`、present のカウンタで取る。
 
 ## bind時のflush延期（2026-10-31 に2回試作し、2回ともドライバを落とした）
 
@@ -208,7 +208,7 @@ KPI harness は計測用に次の3つを**明示的に切る**（`scripts/gv_kpi
 
 結果: どちらも `vkCmdBeginRenderPass` でSIGSEGV（`libvulkan_radeon.so`）。1回目は境界drainが削除済みpairへ描画。2回目は境界drainを生存pairのみに限定し、フレームバッファ削除時にもflushを足したが同じだった。したがって原因は「pairが既に無い」ことではなく、延期したwindowのrender pass/framebufferが、記録時点のpair generationと一致していないこと。
 
-再入条件: 延期groupをpair generationに固定して記録し、generationが変わったら**記録せずに破棄して計数する**設計を先に用意する。それが無い状態で再試行しない。計測用のflush源カウンタ（`CELTIUM_FLUSH_SITES`, `CELTIUM_FLUSH_SOURCES`）は残してある。
+再入条件: 延期groupをpair generationに固定して記録し、generationが変わったら**記録せずに破棄して計数する**設計を先に用意する。それが無い状態で再試行しない。計測用のflush源カウンタ（`FACET_FLUSH_SITES`, `FACET_FLUSH_SOURCES`）は残してある。
 
 ## 較正キーは `guiScale` で落ちる（2026-10-31 に復旧）
 
@@ -217,25 +217,25 @@ clone プロファイル（0.7.11/0.7.12・Supersymmetry）で `gv_leg.py plain`
 `guiScale=3` で測られ、clone の `options.txt` は `guiScale:2` だった（`sceneCalibrationKey` と
 `sceneReferenceCalibrationKey` を比べれば1行で分かる）。
 
-復旧: `guiScale:3` にした options を `CELTIUM_LEG_SEED_OPTIONS` で渡す。
+復旧: `guiScale:3` にした options を `FACET_LEG_SEED_OPTIONS` で渡す。
 
 ```bash
-cp <instance>/minecraft/options.txt .celtium-work/options/guiScale3.txt
-sed -i 's/^guiScale:.*/guiScale:3/' .celtium-work/options/guiScale3.txt
-CELTIUM_INSTANCE_COHORT=<0.7.11 instance> \
-CELTIUM_LEG_SEED_OPTIONS=$PWD/.celtium-work/options/guiScale3.txt \
+cp <instance>/minecraft/options.txt .facet-work/options/guiScale3.txt
+sed -i 's/^guiScale:.*/guiScale:3/' .facet-work/options/guiScale3.txt
+FACET_INSTANCE_COHORT=<0.7.11 instance> \
+FACET_LEG_SEED_OPTIONS=$PWD/.facet-work/options/guiScale3.txt \
 python3 scripts/gv_leg.py <leg> .gv-verify/jars/release-0.1.4-rc10 plain amd 200
 ```
 
 実測（2026-10-31, rc.10, AMD RX 6400）: `verdict=PASSED`・`sceneCalibrationKeyMatches=true`・
-`sceneGateFloorsEnforced=true`・画像付き。`world` モードは引き続き `celtium-world-accept`（較正済み clone）が
-必要で、Supersymmetry を `CELTIUM_INSTANCE_WORLD` にしても world 段の画像要求は発火しない（world ステージの
+`sceneGateFloorsEnforced=true`・画像付き。`world` モードは引き続き `facet-world-accept`（較正済み clone）が
+必要で、Supersymmetry を `FACET_INSTANCE_WORLD` にしても world 段の画像要求は発火しない（world ステージの
 capture 条件が満たされない）。
 
 ## material順ソートは効かなかった（2026-10-31 A/B）
 
 material順ソートのABBA A/B（Susy world、同一JAR・交互2legずつ）: **ON 2.538ms / OFF 2.508ms** = ONが1.2%悪化。理由は構造的で、並べ替えてもgroupごとの**push定数（行列）が異なる**ためbind/pushの削減に繋がらず、ソート自体のコストだけ増える。reorderable母集団は約2割ある（depth-write OFFが最大の非対象）が、それでも効果なし。再入条件は「records方式でpushをレコード化し、array setでtextureを外した状態」で並べ替えること（その時点で初めて並べ替えがrun形成に効く）。
-**2026-11-07: スイッチと実装（`celtium$buildDrawOrder`・reorderable判定・sortOrder census）を削除した。** 既定OFFで
+**2026-11-07: スイッチと実装（`facet$buildDrawOrder`・reorderable判定・sortOrder census）を削除した。** 既定OFFで
 測って悪化した実験を残す理由が無く、group loop は到着順を直接読む（挙動不変）。再入するなら indirect/records の
 run 形成と同時に、新しい形で入れる。
 
@@ -261,13 +261,13 @@ XDG_RUNTIME_DIR=/tmp/sway-celt WAYLAND_DISPLAY=wayland-1 SDL_VIDEODRIVER=wayland
   python3 scripts/prism_validation.py <instance> ... --headless --render-node <node> --window-size 1920x1080
 ```
 
-確認は `CELTIUM_SWAPCHAIN surface-offer` の `currentExtent=unspecified(0xFFFFFFFF)`（Wayland の署名）。
+確認は `FACET_SWAPCHAIN surface-offer` の `currentExtent=unspecified(0xFFFFFFFF)`（Wayland の署名）。
 `--headless` は `--run` と `--render-node` を要求する。`sway` は「Could not find config for output HEADLESS-1」を
 出しても動作しており、ソケット名は `wayland-1` を実ファイルで確認する。
 
 ## bind flush の延期は3度目も失敗（2026-11-01）
 
-bind flush 延期のフラグ（`celtium.vulkan.deferBindFlushes`）を、境界drainと「pairが消えたtargetのgroup破棄」を備えた v3 として再実装し、
+bind flush 延期のフラグ（`facet.vulkan.deferBindFlushes`）を、境界drainと「pairが消えたtargetのgroup破棄」を備えた v3 として再実装し、
 世界legで測った。結果: **windows/frame は 33（基準~30）で削減なし、P50 31ms（基準2.45ms）、破棄 966 groups**。
 理由は構造的で、1フレームに現れる target はほぼ毎回異なる（A→B→C…）ため、延期しても drain は target ごとに
 1 window ずつ必要で、window 数は変わらない。破棄は内容の欠落そのもの（FBOが消えたもの）。以後この方向は再入しない。
@@ -298,7 +298,7 @@ rc26 JAR は通るので「renderer の回帰」に見える。`presentedBlackFr
 クラス初期化の宣言順で評価されるため、この時点の `COLOUR_ATTR_OFFSET` は既定値 0。地形の `a_Color` が
 byte 12 ではなく byte 0（position の float の下位バイト）を読み、地形が黒くなった。
 
-**判別**: `CELTIUM_TERRAIN_LAYOUT` の `colorOffset` が rc26 の 12 に対し 0。ログ1行で決まる。同じ変更群の他の
+**判別**: `FACET_TERRAIN_LAYOUT` の `colorOffset` が rc26 の 12 に対し 0。ログ1行で決まる。同じ変更群の他の
 static final は、初期化時点で読まれない（実行時にしか読まれない）ため無事だった。
 
 **規約**: 設定値を static final にする時は、**その値を初期化時に読む static 初期化子より前**に宣言する。
@@ -320,7 +320,7 @@ static final は、初期化時点で読まれない（実行時にしか読ま�
 `FastFileNotFoundException`）。GL で同じ条件なら同じ市松になる＝renderer の拒否ではない。
 
 **判別**: log の `Failed to load texture` の有無と、その名前のリソースが instance のどこにあるか（`resources/` /
-`resourcepacks/` / mod jar）。`CELTIUM_LEG_COPY_PACK_DIRS=resources` で運ぶと失敗行が消え、背景が
+`resourcepacks/` / mod jar）。`FACET_LEG_COPY_PACK_DIRS=resources` で運ぶと失敗行が消え、背景が
 40,40,40（`GuiScreen.drawBackground` の 64/255 tint で 10,10,10）になる。**この時も gate は通らない**:
 背景が pack 自身のほぼ黒い画像なので `presentedBlackFraction=0.314154`（pack の widgets は (19,19,19) 面＋
 (33,34,36) 枠＋(0,93,112) アクセントで、frame の画素値は `widgets.png` と一致する）。つまり floor 側が
@@ -333,7 +333,7 @@ vanilla 風 widget で測られており、pack の画面にはそのまま使�
 ## menu の presented dump は「要求した」だけでは撮れない（2026-11-02 実測）
 
 **症状**: ハーネスファイルに `dumpPresentedMenuTick=20`・`menuHoldTicks=40` を書いた leg が
-`menuHeldTicks=40` を報告するのに `celtium-presented-menu-*.png` も `menuDumpClientTick` も無い。
+`menuHeldTicks=40` を報告するのに `facet-presented-menu-*.png` も `menuDumpClientTick` も無い。
 
 **原因は3つ重なっていた**。(1) 要求条件が `mc.currentScreen instanceof GuiMainMenu` で、受け入れ instance の
 title screen は CustomMainMenu の `lumien.custommainmenu.gui.GuiCustom` なので一度も要求されない。
@@ -348,12 +348,12 @@ dump の evidence を上書きし、`completed` を見る hold が presented を
 
 ## 上限付きの計器の「行が無い」を「出来事が無い」と読まない（2026-11-02 実測）
 
-**症状**: r12b-menu の menu hold 中、`CELTIUM_UNIT_BIND` は font atlas 510 と 513 の96行だけ、
-`CELTIUM_ANNOUNCE_EXTENT` は12行だけだった。これを「menu 画像は bind も upload もされていない」と読み、
+**症状**: r12b-menu の menu hold 中、`FACET_UNIT_BIND` は font atlas 510 と 513 の96行だけ、
+`FACET_ANNOUNCE_EXTENT` は12行だけだった。これを「menu 画像は bind も upload もされていない」と読み、
 根因を mod 側へ寄せた。実際は menu 画像の quad が legacy 経路の既定OFFで捨てられていただけで、
 **bind の記録上限（非panorama 96行・panorama帯 40行）に既に達していた**ため、後から来た bind は1行も出ない。
-`CELTIUM_ANNOUNCE_EXTENT` は32行、`CELTIUM_LEGACY_REFUSED` は4行で同じく打ち切られる（`VulkanGlState` /
-`VulkanTextureRegistry` / `CeltiumGlStub` の定数）。
+`FACET_ANNOUNCE_EXTENT` は32行、`FACET_LEGACY_REFUSED` は4行で同じく打ち切られる（`VulkanGlState` /
+`VulkanTextureRegistry` / `FacetGlStub` の定数）。
 
 **規約**: 上限のある tag で「無い」を根拠にする時は、(a) 行数が上限に達していないこと、(b) 同じ tag に陽性対照
 （別の名前・別の時刻）があること、(c) 上限を超える名前は summary/census の数値側で確認すること、を先に満たす。
@@ -379,10 +379,10 @@ target は main。font のラベルと右下の icon だけが出る。r13 は�
 `GuiCustom` は panorama 無しの構成で黒の全面 quad を `GL11.glColor3f(0,0,0)`（生の GL）で描き、その後
 `GlStateManager.color(1,1,1,1)` で白に戻して画像を描く。生の GL 呼び出しはキャッシュを通らないので、
 キャッシュは白のまま → `color(1,1,1,1)` は省略 → GL の current colour は黒のまま → 背景と banner は黒で描かれ、
-黒地に黒で消える。`CELTIUM_LEGACY_RUN ... colour=0.0,0.0,0.0,1.0` がそのまま出る。
+黒地に黒で消える。`FACET_LEGACY_RUN ... colour=0.0,0.0,0.0,1.0` がそのまま出る。
 button/icon が白いのは、button 経路がキャッシュに無い色を一度通すため。
 
-**修正**: `CeltiumGllessHint.glColor4f`（raw 色の入口）で `GlStateManager.color(...)` を呼び、キャッシュを GL の
+**修正**: `FacetGllessHint.glColor4f`（raw 色の入口）で `GlStateManager.color(...)` を呼び、キャッシュを GL の
 実際の current colour に合わせる。同値なら本体は省略され、再帰もしない。GL の無い probe では classpath に
 `GlStateManager` が無いので try/catch で無視する。
 
@@ -406,14 +406,14 @@ tick 境界（下記）で終わるため、2枚目が *run の最後の present
 ## この scene の leg は tick 境界で終わる（200s では足りないことがある・2026-11-02 実測）
 
 **症状**: 同じ `plain` / `displaylist` / 同 flags の leg が 187s・195s・213s とばらつき、`--duration 200` の
-`r29c` は tick 300 で kill され `celtium-validation.json` が **1つも書かれなかった**（`harnessExitCode=124`）。
+`r29c` は tick 300 で kill され `facet-validation.json` が **1つも書かれなかった**（`harnessExitCode=124`）。
 
 **原因**: terrain scene の capture は「pinned で安定した section 集合」を待つので tick で決まる。実測の
-`captureStartTick` は Celtium 287（`r29d`）・Celeritas 400（`r29e`）、round 8 の leg は 358。1 tick の実時間は
+`captureStartTick` は Facet 287（`r29d`）・Celeritas 400（`r29e`）、round 8 の leg は 358。1 tick の実時間は
 validation と dump の stall（`submitToFenceMs worst≈10s`）で伸びるので、遅い leg は 200s で capture に届かない。
 
 **規約**: この scene は `--duration 300` を既定にする。frame 数（`displayListDrawnFrames` 51 vs 172）を FPS と
-して読まない — run の終端が tick で決まるので frame 数は run 長の関数であり、round 8 の同じ Celtium の leg は
+して読まない — run の終端が tick で決まるので frame 数は run 長の関数であり、round 8 の同じ Facet の leg は
 `frameIntervalP50Ms=73.7`、今回の `r29d` は 1710 で、window の定義が違う。性能は専用 leg で測る。
 
 ## 送っていないルートは bytecode 検証を通過する（2026-11-02 実測・修正）
@@ -462,15 +462,15 @@ checker の test は「key を消したとき」と「key があるのに読め�
 
 **規約**: 状態を1つ描画へ通すときは、(a) その状態を**読む**コード（pipeline の state key と raster state）と、
 (b) その状態を**変えたとき絵が変わる** fixture の両方を同じ変更に含める。fixture は同じ frame に「片方だけが残る」
-2つの quad を置き、実 GL 参照（`CELTIUM_LEG_REFERENCE_RENDERER`）で期待値を先に取る。cull の場合は
+2つの quad を置き、実 GL 参照（`FACET_LEG_REFERENCE_RENDERER`）で期待値を先に取る。cull の場合は
 `armF`（back-facing・`GL_FRONT` で残る）と `armG`（front-facing・消える）で、旧実装はこの2つが**逆転**する。
 renderer 側の変更が「新しい pipeline を作る」だけで終わっていないことも確かめる: 間接描画の record-reading twin は
-`celtium$culls()` の真偽値だけを受けていたので、符号化した state を渡すよう直した（渡し忘れると run の中だけ
+`facet$culls()` の真偽値だけを受けていたので、符号化した state を渡すよう直した（渡し忘れると run の中だけ
 cull-back に戻る）。
 
 ## 「状態を戻す」を集団の数で数えると、戻っていない集団を見落とす（2026-11-03 実測）
 
-**症状**: `celtium/attrib[... restoredGroups= selectedUnrestoredGroups=]` は「何集団を戻したか」を数えるが、
+**症状**: `facet/attrib[... restoredGroups= selectedUnrestoredGroups=]` は「何集団を戻したか」を数えるが、
 その数は**マスクが選んだ集団の数**であって、その集団の中身が実際に変わったかは言わない。plain leg の
 `selectedUnrestoredGroups=105` は fixture 自身の `GL_LIGHTING_BIT` push 105回で、パックの mod の push は
 その scene では一度も走っていなかった。集団の対応表を作るには、まず**誰がどのマスクで push しているか**を
@@ -512,22 +512,22 @@ modelview の下で設定した同じ値なので、push 時の snapshot と pop
 
 - **KPI/A-B の最中に build・test を走らせない**。`gv_kpi.py` は busy cores > 2.0 を測ると
   `KPI unusable (loaded machine …)` で**拒否**する（l9batch、自分の Gradle で 2.44）。拒否は正しい挙動で、
-  `CELTIUM_KPI_FORCE=1` で通すのは記録目的の時だけ。速度legの間は読むだけにする。
+  `FACET_KPI_FORCE=1` で通すのは記録目的の時だけ。速度legの間は読むだけにする。
 - **legの順番待ちを game slot に任せない**。`gv-leg.sh` の slot 待ちは `SLOT_WAIT=120` 秒で、超えると
   `--slot-wait … expired` で失敗する（l13xaero-ref）。前のjob/scriptの終了を `pgrep` で待ってから起動する。
 - **world-accept のタイトル画面は CustomMainMenu**（`lumien.custommainmenu.gui.GuiCustom`）。`GuiMainMenu` を
   前提にした fixture の分岐は通らない（world switch が tick 100 で止まった、l8/l11）。title 判定は
-  `celtium$isTitleScreen` を使う。
+  `facet$isTitleScreen` を使う。
 - **素の `world` legは warm窓（tick 400–600）を持たない**: `warmTickP50Ms=-1`。warm の値やprofileが要るなら
   KPI と同じ `warmFromTick/warmToTick/holdUntilTick` を付ける（`scripts/warm-profile.sh` は付けている）。
 - **KPI/A-B の run は終わるまで pack のコピー（~0.9 GB/leg）を抱える**。10 legの A/B 2本を続けると数十GB
   になり、`No space left on device` で途中終了する（l9bbatch）。leg の結果JSONが出たrunから `mods/` `cache/` を消す
-  （`gv_kpi.py` が各legの報告を読んだ直後に消す、e10ecb397。残すなら `CELTIUM_KPI_KEEP_PACK=1`）。ディスクの空きはleg開始前に確認する。
+  （`gv_kpi.py` が各legの報告を読んだ直後に消す、e10ecb397。残すなら `FACET_KPI_KEEP_PACK=1`）。ディスクの空きはleg開始前に確認する。
 
 ## 打ち切り付き・1回だけの計器の数値を、回数や挙動として引用しない（2026-11-18、原典確認）
 
 **症状**: 計器が出した**行数**や**1回のサンプル**を、そのまま対象の挙動として書く。実例は 2 つで、どちらも
-「計器の定数」を「測定結果」に昇格させていた（`~/workspace/celtium-plan/ITEM343-DIAGNOSIS-2026-11-18.md` の §5-R1/R2）。
+「計器の定数」を「測定結果」に昇格させていた（`~/workspace/facet-plan/ITEM343-DIAGNOSIS-2026-11-18.md` の §5-R1/R2）。
 
 **実例（どちらも原典の条件式で確認した）**
 - **`terrain passes to bound target` を「4 frame 連続」と読む。** ログは
@@ -535,9 +535,9 @@ modelview の下で設定した同じ値なので、push 時の snapshot と pop
   で印字するだけ。カウンタ本体（`:3057`、`long`）は run 中リセットされず、要約行にも出ない。よって印字される
   `frame=` の 4 行は**最初の 4 回**であって、5 回目以降があったかは記録から言えない（毎フレームの可能性を排除できない）。
   「4 行だから 4 フレームで止まった」は、コードの定数 4 を挙動の限界として読み直しただけになる。
-- **`CELTIUM_LAYER_GEOMETRY` の 1 行を層の恒常状態として読む。** `CeleritasWorldRenderer.java:57`
+- **`FACET_LAYER_GEOMETRY` の 1 行を層の恒常状態として読む。** `CeleritasWorldRenderer.java:57`
   `LAYER_GEOMETRY_REPORT_DRAW = 120`、`:210-253` は layer 名ごとに draw 呼び出しを数え、`if (draws < 120)` が
-  偽になった最初の呼び出しで 1 回だけ印字し、`celtium$layerGeometryReported` に入れて二度と出さない（switch は無く、
+  偽になった最初の呼び出しで 1 回だけ印字し、`facet$layerGeometryReported` に入れて二度と出さない（switch は無く、
   この打ち切り自体が唯一のゲート）。しかも印字するのは `lists.hasPass(pass)`、つまり**その時点の可視 region の
   upload 済み pass set** であって build の有無ではない。1 回の `false` は「その draw の時点で可視 region に
   その pass の geometry が無い」であり、「build されない」「通常は空」ではない。
@@ -569,7 +569,7 @@ view キーが実例で、着地形は「影パスの view 分離が配線され
 **原典（どちらも grep と定義で確認した一次事実）**
 - `RenderSectionManager.isInShadowPass()` は `return false;` の固定実装で、この木に override は無い。
   view の供給点は `renderLayer` のこの分岐だけなので、`BatchCacheParams.SHADOW_VIEW` はどの経路でもキーに
-  入らない。`CELTIUM_BATCH_CACHE` の `views=` は 1 のまま、`keyMismatch=` は 0 のままになる。
+  入らない。`FACET_BATCH_CACHE` の `views=` は 1 のまま、`keyMismatch=` は 0 のままになる。
 - `updateForShadowPass` の in-tree 呼び出し元は `SimpleWorldRenderer.setupShadowTerrain`（:205）経由だけ
   で、その `setupShadowTerrain` 自体の in-tree 呼び出し元は 0 件。実際の呼び出し元は shader pack 経路
   （Demonica）側にある。
@@ -593,7 +593,7 @@ view キーが実例で、着地形は「影パスの view 分離が配線され
 再入条件（どんな条件が揃えば再挑戦してよいか）まで一緒に消え、将来の試行が同じ失敗を再発見する。
 
 **原典（項目396 で移した1件）**
-- font run の行列 bake（旧 `celtium.vulkan.fontBake` スイッチ、plan.md 棄却節「94 run 中 8」）の再入条件は
+- font run の行列 bake（旧 `facet.vulkan.fontBake` スイッチ、plan.md 棄却節「94 run 中 8」）の再入条件は
   実装 javadoc にだけあった。arm ごと削除したので、条件をここへ移す:
   "a scene where the font runs are not interleaved with other draws, or a change that lets a run be
   reordered past a non-overlapping draw" — このどちらかが成立するまで bake を再実装しない。
@@ -608,16 +608,16 @@ view キーが実例で、着地形は「影パスの view 分離が配線され
 
 **症状**: パッチ群の隔離（quarantine）が「配線したはずなのに1件も断れない」「ゲートの例外で
 全パッチが静かに消える」「証明のつもりの注入で何も起きない」の形で壊れる。機構の原典は
-`org.soutalab.celtium.patch`（`PatchGroups` / `PatchLedger` / `PatchGate`）と
+`org.soutalab.facet.patch`（`PatchGroups` / `PatchLedger` / `PatchGate`）と
 forge122 の mixin プラグインで、設計は ITEM356-DESIGN-2026-11-18.md §7。
 
 **実例（設計時に原典の行つきで確定したもの。実走で踏んだ罠ではないので区別する）**
 - companion list はプラグインの適用判定を通らない（CleanMix の `MixinConfig.postInitialise` が
   `ignorePlugin = true` で準備する）。判定メソッドの `false` だけを写すと dead code になり、
-  1件も断れない。celtium のゲートは `getMixins()` の濾過側に置いてある。
+  1件も断れない。facet のゲートは `getMixins()` の濾過側に置いてある。
 - `getMixins()` が例外を投げると、Mixin 側はエラーを記録して **mixin 0件** で登録を続行する。
   ゲームは起動するが全パッチが静かに消える。→ ゲートは `catch (Throwable)` で全件返す
-  fail-open が規約（`CELTIUM_PATCH_TABLE gate=fail-open` の行がその記録）。
+  fail-open が規約（`FACET_PATCH_TABLE gate=fail-open` の行がその記録）。
 - 群のキーを mixin の単純名にすると衝突する組が実在する（`RenderItemMixin`、`TextureUtilMixin`、
   `TextureAtlasSpriteMixin` はそれぞれ2箇所）。キーはパッケージ相対名
   （`core.RenderItemMixin` の形）。単純名キーへの変更は `scripts/check_patch_groups.py` と
@@ -628,13 +628,13 @@ forge122 の mixin プラグインで、設計は ITEM356-DESIGN-2026-11-18.md �
   続行し「隔離が働かない」ように見える。注入先は required な mixin（項目402 の第一候補は
   tweaks 群の `core.MixinDirection` 相当の required anchor）。
 - essential 群（mechanism / terrain_geometry / entities / textures）は隔離も off もできない。
-  失敗は fatal のままで、`CELTIUM_PATCH_ESSENTIAL` の1行が「切れない」ことを言う。
-  essential へ向けたスイッチや台帳行は黙って捨てず `CELTIUM_PATCH_IGNORED` で見える形にする。
+  失敗は fatal のままで、`FACET_PATCH_ESSENTIAL` の1行が「切れない」ことを言う。
+  essential へ向けたスイッチや台帳行は黙って捨てず `FACET_PATCH_IGNORED` で見える形にする。
 
 **規約**
 - ゲートまわりを触ったら、既定（全部 on）で APPLY 数が不変なことと、1群だけ切ったときに
   その群の APPLY だけが消えることを、起動1回の census で確認する（項目356-B の受入そのもの）。
-- 隔離の証明は「落とした → 台帳に1行 → 次回起動で名指し skip（`CELTIUM_PATCH_SKIPPED`）→
+- 隔離の証明は「落とした → 台帳に1行 → 次回起動で名指し skip（`FACET_PATCH_SKIPPED`）→
   台帳行を消すと再び落ちる → 戻すと正常」の4起動で取る（項目402）。途中の起動だけで
   「働いた」と書かない。
 

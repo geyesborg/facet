@@ -43,7 +43,7 @@ Runs without a GPU:
 or with explicit inputs:
 
     python3 scripts/cpu-contract/sign-text-afterimage-check.py \
-        --report <run>/logs/celtium-validation.json \
+        --report <run>/logs/facet-validation.json \
         --pictures <run>/screenshots --leg r28a-signtext
 """
 import argparse
@@ -186,7 +186,7 @@ def main():
     args = parser.parse_args()
 
     if args.run is not None:
-        report_path = args.run / "logs" / "celtium-validation.json"
+        report_path = args.run / "logs" / "facet-validation.json"
         pictures = args.run / "screenshots"
     else:
         report_path = args.report

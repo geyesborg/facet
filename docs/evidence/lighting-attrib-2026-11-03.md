@@ -87,7 +87,7 @@ validationClean=true gpuRequirementMet=true`, 0 `VUID`, 0 `DEVICE_LOST`, no cras
 Leg `r34b-world` (same stage, world, `sceneCalibrationKeyMatches=true`, `sceneGateCalibrated=true`,
 `sceneGateFloorsEnforced=true`, pose x=217.5 y=48 z=217.5 yaw=180 pitch=10, floors enforced): **PASSED** (exit 0,
 `problems` [], `fixtureStatus=PASSED`, `presentedBlackFraction=0.006596`, `pictureScreenshotNonBlackFraction_world=0.98031`),
-`celtium/vulkan-check passes=47573 skipped=0 errors=0`, validation 0, 0 `VUID`, 0 `DEVICE_LOST`. The kept picture was
+`facet/vulkan-check passes=47573 skipped=0 errors=0`, validation 0, 0 `VUID`, 0 `DEVICE_LOST`. The kept picture was
 inspected: terrain, HUD, Xorero minimap, entities and machines normal, no black regions.
 
 Its attribute census:
@@ -140,12 +140,12 @@ written reasons. The next round should not spend itself on attribute groups.
 ## Re-running
 
 ```sh
-CELTIUM_INSTANCE_COHORT=$HOME/.local/share/PrismLauncher/instances/Supersymmetry \
-CELTIUM_LEG_SEED_OPTIONS=$PWD/.celtium-work/options/guiScale3.txt \
+FACET_INSTANCE_COHORT=$HOME/.local/share/PrismLauncher/instances/Supersymmetry \
+FACET_LEG_SEED_OPTIONS=$PWD/.facet-work/options/guiScale3.txt \
 scripts/gv-leg.sh <fresh> .gv-verify/jars/<stage> plain amd 300 \
-  -Dceltium.validation.screen=displaylist -Dceltium.validation.screenshotAtTick=120
+  -Dfacet.validation.screen=displaylist -Dfacet.validation.screenshotAtTick=120
 python3 scripts/cpu-contract/display-list-legacy-check.py --run .gv-verify/run-<fresh>
 
-CELTIUM_LEG_SEED_OPTIONS=$PWD/.celtium-work/options/guiScale3.txt \
+FACET_LEG_SEED_OPTIONS=$PWD/.facet-work/options/guiScale3.txt \
 scripts/gv-leg.sh <fresh> .gv-verify/jars/<stage> world amd 300
 ```

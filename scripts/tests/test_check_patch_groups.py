@@ -8,20 +8,20 @@ spec = importlib.util.spec_from_file_location("check_patch_groups", SCRIPT)
 groups = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(groups)
 
-TABLE = "celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchGroups.java"
-MIXINS = "forge122/src/main/java/org/soutalab/celtium/forge/mixin"
+TABLE = "facet-vulkan/src/main/java/org/soutalab/facet/patch/PatchGroups.java"
+MIXINS = "forge122/src/main/java/org/soutalab/facet/forge/mixin"
 CONFIG_JSON = "forge122/src/main/resources/mixins.facet.json"
-PLUGIN = "forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java"
+PLUGIN = "forge122/src/main/java/org/soutalab/facet/forge/mixin/FacetMixinPlugin.java"
 SHADOW_JSON = '{\n  "client": [\n    "core.SplashProgressMixin",\n    "core.GLAllocationMixin"\n  ]\n}\n'
-CLEAN_PLUGIN = "package org.soutalab.celtium.forge.mixin;\npublic class CeltiumMixinPlugin {}\n"
+CLEAN_PLUGIN = "package org.soutalab.facet.forge.mixin;\npublic class FacetMixinPlugin {}\n"
 
 # A mixin is a file carrying the annotation in code; the body is irrelevant to the checker.
-MIXIN = "package org.soutalab.celtium.forge.mixin;\n@Mixin(Target.class)\npublic class {} {}\n"
+MIXIN = "package org.soutalab.facet.forge.mixin;\n@Mixin(Target.class)\npublic class {} {}\n"
 
 
 class PatchGroupTableTests(unittest.TestCase):
     def table(self, entries):
-        return "package org.soutalab.celtium.patch;\npublic final class PatchGroups {\n" \
+        return "package org.soutalab.facet.patch;\npublic final class PatchGroups {\n" \
                "    private static void group(String id, String title, boolean essential, String cost, String... members) {}\n" \
                "    private static void table() {\n" + entries + "    }\n}\n"
 
@@ -134,7 +134,7 @@ class PatchGroupTableTests(unittest.TestCase):
                 "public final class PatchGroups {\n    /** Mentions group(\"doc\", \"x\", true, \"y\", \"core.Z\"). */"),
                 encoding="utf-8")
             (root / MIXINS / "core/MentionedMixin.java").write_text(
-                'package org.soutalab.celtium.forge.mixin;\nclass MentionedMixin { String s = "@Mixin(Target.class)"; }\n',
+                'package org.soutalab.facet.forge.mixin;\nclass MentionedMixin { String s = "@Mixin(Target.class)"; }\n',
                 encoding="utf-8")
             problems, summary = groups.analyze(root)
             # A comment or a string literal names nothing: the tree is clean and no phantom group or mixin appeared.
@@ -200,7 +200,7 @@ class PatchGroupTableTests(unittest.TestCase):
             self.assertIn("plugin property reads=0", groups.describe(summary))
         with tempfile.TemporaryDirectory() as tmp:
             root = self.tree(tmp, entries, mixins,
-                             plugin='class P { String s = "celtium.patch.tweaks"; }\n')
+                             plugin='class P { String s = "facet.patch.tweaks"; }\n')
             problems = groups.check(root)
             self.assertTrue(any("patch property literal" in problem for problem in problems), problems)
 

@@ -14,8 +14,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BACKEND = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java'
-MESH = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanDynamicMesh.java'
+BACKEND = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java'
+MESH = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDynamicMesh.java'
 
 
 def brace_body(src, start):
@@ -74,9 +74,9 @@ def main():
     require('one explicitly closed frame per group draw, not one per flush',
             method.count(scoped) == 1 and loop < method.index(scoped))
     require('the viewport uses the group-local stack',
-            'celtium$setGroupViewport(groupStack, group,' in method)
+            'facet$setGroupViewport(groupStack, group,' in method)
     require('viewport does not allocate on the outer flush stack',
-            'celtium$setGroupViewport(stack, group,' not in method)
+            'facet$setGroupViewport(stack, group,' not in method)
     if method.count(scoped) != 1:
         # Without the scoped try there is no body to inspect; the checks above
         # already failed, so report and stop instead of raising.
@@ -84,22 +84,22 @@ def main():
         return 1
     body, body_end = brace_body(method, method.index(scoped))
     require('group frame begins before first viewport/native bind',
-            body.index(scoped) < body.index('celtium$setGroupViewport(groupStack, group,'))
+            body.index(scoped) < body.index('facet$setGroupViewport(groupStack, group,'))
     # Stage 5 stage 6: the per-family per-group draws are deleted with their pipeline
     # classes; an uncaptured quad group of any family is drawn by the generalized direct
     # twin fallback and a non-quad group by the emitter fallback, both called inside this
     # same bounded scope (each helper's own stack frame nests inside the group frame -
     # the bounded lifetime this check exists for).
     require('direct twin fallback draw is issued inside bounded group scope',
-            'celtium$drawGroupDirect(group, mesh, prepared, push)' in body)
+            'facet$drawGroupDirect(group, mesh, prepared, push)' in body)
     require('non-quad emitter fallback draw is issued inside bounded group scope',
-            'celtium$emitNonQuadGroup(group, mesh, prepared, push)' in body)
+            'facet$emitNonQuadGroup(group, mesh, prepared, push)' in body)
     # Stage 5 S5-3: the particle family's per-group pipeline form is deleted; an uncaptured
     # particle group is drawn by the backend fallback helper, whose only call site must stay
     # inside this same bounded scope (its bind arrays allocate from stackGet(), which resolves
     # to the group frame while the scope is open - the bounded lifetime this check exists for).
     require('particle fallback draw is issued inside bounded group scope',
-            'celtium$drawParticleGroupFallback(group, mesh, prepared, push)' in body)
+            'facet$drawParticleGroupFallback(group, mesh, prepared, push)' in body)
     # The mod-program draw form retired with VulkanModProgramPipeline (S3-b ruling step 5):
     # no fourth draw form remains inside the scope, and the retired call must not reappear.
     require('the retired mod-program draw form does not reappear inside group scope',

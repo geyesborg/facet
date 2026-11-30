@@ -44,7 +44,7 @@ class IsolatedGameDirectoryCheck(unittest.TestCase):
         })
 
     def test_prior_accepted_run_is_preserved(self):
-        self.assert_preserved({"logs/celtium-validation.json": b'{"fixtureStatus":"PASSED"}',
+        self.assert_preserved({"logs/facet-validation.json": b'{"fixtureStatus":"PASSED"}',
                                "screenshots/presented.png": b"picture"})
 
     def test_unknown_existing_files_are_preserved(self):

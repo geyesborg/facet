@@ -17,7 +17,7 @@ Semaphores are binary only; timeline semaphores are not used anywhere.
 | Slots | one persistent fence per command slot | `VulkanTerrainGpuBackend` (policy: `FrameSubmissionScheduler`) |
 
 No other code creates semaphores or fences. The async presenter
-(`VulkanContext.celtium$presentAsync`) creates none of its own; it
+(`VulkanContext.facet$presentAsync`) creates none of its own; it
 consumes the swapchain's acquire/renderFinished pair it is handed.
 
 ## Rules

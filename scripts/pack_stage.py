@@ -54,7 +54,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-USER_AGENT = {"User-Agent": "celtium-pack-stage/1.0 (renderer compatibility staging)"}
+USER_AGENT = {"User-Agent": "facet-pack-stage/1.0 (renderer compatibility staging)"}
 CORE_PLUGIN = re.compile(r"FMLCorePlugin:\s*(\S+)")
 CORE_PLUGIN_MOD = "FMLCorePluginContainsFMLMod"
 

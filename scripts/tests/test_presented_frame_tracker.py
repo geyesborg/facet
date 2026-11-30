@@ -8,11 +8,11 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-TRACKER = ROOT / "validation/client/src/main/java/org/soutalab/celtium/validation/PresentedFrameTracker.java"
-CLIENT = ROOT / "validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java"
+TRACKER = ROOT / "validation/client/src/main/java/org/soutalab/facet/validation/PresentedFrameTracker.java"
+CLIENT = ROOT / "validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java"
 
 JAVA_DRIVER = r"""
-package org.soutalab.celtium.validation;
+package org.soutalab.facet.validation;
 
 public class PresentedFrameTrackerTestDriver {
     static void check(boolean condition, String label) {
@@ -274,8 +274,8 @@ class TestPresentedFrameTracker(unittest.TestCase):
         java = find_jdk_tool("java")
         self.assertIsNotNone(javac, "javac is required to run PresentedFrameTracker tests")
         self.assertIsNotNone(java, "java is required to run PresentedFrameTracker tests")
-        with tempfile.TemporaryDirectory(prefix="celtium-presented-tracker-") as tmp:
-            pkg_dir = Path(tmp) / "org/soutalab/celtium/validation"
+        with tempfile.TemporaryDirectory(prefix="facet-presented-tracker-") as tmp:
+            pkg_dir = Path(tmp) / "org/soutalab/facet/validation"
             pkg_dir.mkdir(parents=True)
             shutil.copy2(TRACKER, pkg_dir / "PresentedFrameTracker.java")
             driver = pkg_dir / "PresentedFrameTrackerTestDriver.java"
@@ -285,7 +285,7 @@ class TestPresentedFrameTracker(unittest.TestCase):
                 check=True,
             )
             result = subprocess.run(
-                [java, "-cp", tmp, "org.soutalab.celtium.validation.PresentedFrameTrackerTestDriver"],
+                [java, "-cp", tmp, "org.soutalab.facet.validation.PresentedFrameTrackerTestDriver"],
                 capture_output=True,
                 text=True,
             )
@@ -298,10 +298,10 @@ class TestPresentedFrameTracker(unittest.TestCase):
     def test_validation_client_wires_tracker_without_hard_backend_type(self):
         src = CLIENT.read_text(encoding="utf-8")
         self.assertIn("new PresentedFrameTracker()", src)
-        self.assertIn("celtium$frameTracker.onWorldFrame(", src)
-        self.assertIn("celtium$frameTracker.evaluate(", src)
+        self.assertIn("facet$frameTracker.onWorldFrame(", src)
+        self.assertIn("facet$frameTracker.evaluate(", src)
         self.assertIn("picturePreWorldPresented_", src)
-        self.assertIn("celtium$skipsAtArrival", src)
+        self.assertIn("facet$skipsAtArrival", src)
         # Ensure FMLModContainer annotation scanning never sees a hard VulkanTerrainGpuBackend signature.
         for line in src.splitlines():
             stripped = line.strip()

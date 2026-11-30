@@ -11,8 +11,8 @@ import subprocess
 import tempfile
 
 ROOT=Path(__file__).resolve().parents[2]
-LOADER=ROOT/'forge122/src/main/java/org/soutalab/celtium/impl/CeltiumAtlasLoader.java'
-MIXIN=ROOT/'forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/TextureMapParallelMixin.java'
+LOADER=ROOT/'forge122/src/main/java/org/soutalab/facet/impl/FacetAtlasLoader.java'
+MIXIN=ROOT/'forge122/src/main/java/org/soutalab/facet/forge/mixin/core/TextureMapParallelMixin.java'
 
 
 def method(source, signature):
@@ -31,8 +31,8 @@ def main():
     parser.add_argument('--source',type=Path,default=LOADER)
     opts=parser.parse_args()
     mixin=MIXIN.read_text()
-    assert 'if (!CeltiumAtlasLoader.ENABLED)' in mixin
-    assert 'return CeltiumAtlasLoader.submit(self,' in mixin
+    assert 'if (!FacetAtlasLoader.ENABLED)' in mixin
+    assert 'return FacetAtlasLoader.submit(self,' in mixin
     assert 'this.celeritas$pendingStitch.add(sprite);' in mixin
     src=opts.source.read_text()
     submit=method(src,'public static boolean submit(final TextureMap map, final String basePath, final int mipmapLevels,')
@@ -54,7 +54,7 @@ class TextureAtlasSprite {
     int getFrameCount(){return frames;}
     String getIconName(){return name;}
 }
-public class CeltiumAtlasLoader {
+public class FacetAtlasLoader {
     static class Logger {void error(String f,String n) {}}
     static final Logger LOGGER=new Logger();
     static final Map<TextureAtlasSprite,Future<Boolean>> PENDING=new ConcurrentHashMap<>();
@@ -92,10 +92,10 @@ public class CeltiumAtlasLoader {
 }
 '''
     with tempfile.TemporaryDirectory() as directory:
-        path=Path(directory)/'CeltiumAtlasLoader.java'
+        path=Path(directory)/'FacetAtlasLoader.java'
         path.write_text(java)
         subprocess.run(['javac','--release','21','-d',directory,str(path)],check=True)
-        subprocess.run(['java','-cp',directory,'CeltiumAtlasLoader'],check=True)
+        subprocess.run(['java','-cp',directory,'FacetAtlasLoader'],check=True)
 
 
 if __name__=='__main__':

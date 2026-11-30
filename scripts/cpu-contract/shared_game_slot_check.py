@@ -51,12 +51,12 @@ class SharedGameSlotCheck(unittest.TestCase):
                 "commit", "-m", "fixture")
             git("worktree", "add", "-b", "test-other", str(second))
             self.assertEqual(runner.shared_game_slot(repo), runner.shared_game_slot(second))
-            self.assertEqual(runner.shared_game_slot(repo), repo / ".celtium-work/game-slot")
+            self.assertEqual(runner.shared_game_slot(repo), repo / ".facet-work/game-slot")
 
     def test_standalone_source_keeps_a_local_slot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.assertEqual(runner.shared_game_slot(root), root / ".celtium-work/game-slot")
+            self.assertEqual(runner.shared_game_slot(root), root / ".facet-work/game-slot")
 
     def test_competing_processes_see_one_complete_pid(self):
         # fork is deliberate: this Linux-only launcher check does not create GL contexts or launch Minecraft.

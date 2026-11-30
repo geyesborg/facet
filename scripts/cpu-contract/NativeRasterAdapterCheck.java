@@ -3,13 +3,13 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.jar.JarFile;
 import org.objectweb.asm.*;
-import org.soutalab.celtium.vulkan.NativeRasterState;
-import org.soutalab.celtium.core.CeltiumGllessNativeTransformer;
+import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.core.FacetGllessNativeTransformer;
 
 /** Executes transformed native declarations from the real LWJGL jar without initializing a GL class or context. */
 public class NativeRasterAdapterCheck {
     public static void main(String[] args) throws Exception {
-        String probe = "org.lwjgl.opengl.CeltiumRasterAbiProbe";
+        String probe = "org.lwjgl.opengl.FacetRasterAbiProbe";
         ClassWriter writer = new ClassWriter(0);
         writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, probe.replace('.', '/'), null, "java/lang/Object", null);
         Map<String, String> signatures = new HashMap<>();
@@ -34,7 +34,7 @@ public class NativeRasterAdapterCheck {
         }
         writer.visitEnd();
         check(signatures.size() == 9, "real LWJGL declarations missing: " + signatures);
-        byte[] rewritten = new CeltiumGllessNativeTransformer().transform(probe, probe, writer.toByteArray());
+        byte[] rewritten = new FacetGllessNativeTransformer().transform(probe, probe, writer.toByteArray());
         Class<?> api = new ClassLoader(NativeRasterAdapterCheck.class.getClassLoader()) {
             Class<?> define() { return defineClass(probe, rewritten, 0, rewritten.length); }
         }.define();

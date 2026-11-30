@@ -7,7 +7,7 @@ Owner: **gui-fix**. Unit: "GUI text darkens - the main-pass strokes that lose to
 
 The coalesced font run in {@code FontBatch} holds quads that were appended under one draw state and is
 submitted later - at the next batch, boundary or state difference seen at append time. The group's state is
-captured at *submit* time ({@code VulkanTerrainGpuBackend#celtium$captureState}), so a run that outlives a
+captured at *submit* time ({@code VulkanTerrainGpuBackend#facet$captureState}), so a run that outlives a
 state change draws under the state that came after. The measured case is the vanilla tooltip: Forge brackets
 it with {@code GlStateManager.disableDepth() ... enableDepth()} ({@code GuiUtils.drawHoveringText}), the run
 holding the shadow pass is still pending when the second call arrives, and a later flush submits it
@@ -16,7 +16,7 @@ depth-tested - the shadow's equal-depth write then kills the main pass's interio
 
 The fix is a boundary at the mutation site, not at the next append:
 
-* the mirror setters flush the pending run before writing ({@code celtium$fontDrawStateBoundary}), and only
+* the mirror setters flush the pending run before writing ({@code facet$fontDrawStateBoundary}), and only
   when the value actually changes - {@code GlStateManager} calls its setters on its own cache misses too;
 * the capture entry holds no draw-state records of its own (E4-c removed the monolith that did): its
   dispatch routes the capabilities and calls the group capture reads live (blend enable/factors/equation,
@@ -39,11 +39,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BACKEND = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java'
-ENTRY = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java'
-GLSM_BLEND = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/GLSMBlend.java'
-GLSM_RASTERIZER = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/GLSMRasterizer.java'
-RASTER = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/NativeRasterState.java'
+BACKEND = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java'
+ENTRY = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java'
+GLSM_BLEND = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMBlend.java'
+GLSM_RASTERIZER = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMRasterizer.java'
+RASTER = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/NativeRasterState.java'
 
 # (setter name, mutation call that must come after the boundary) in VulkanTerrainGpuBackend.
 MIRROR_SETTERS = [
@@ -118,7 +118,7 @@ def check_backend(text, failures):
         if body is None:
             failures.append('backend: setter %s not found' % name)
             continue
-        boundary = body.find('celtium$fontDrawStateBoundary()')
+        boundary = body.find('facet$fontDrawStateBoundary()')
         if boundary < 0:
             failures.append('backend: %s mutates without a font boundary' % name)
             continue
@@ -130,8 +130,8 @@ def check_backend(text, failures):
 
     # The raster records moved into NativeRasterState (one owner for the stub and the mirror); the backend registers
     # the font boundary as that owner's before-change callback.
-    if 'celtium$setDrawStateBoundaryHook' not in text and not re.search(
-            r'rasterState\.beforeChange\([^;]*celtium\$fontDrawStateBoundary', text):
+    if 'facet$setDrawStateBoundaryHook' not in text and not re.search(
+            r'rasterState\.beforeChange\([^;]*facet\$fontDrawStateBoundary', text):
         failures.append('backend: the stub boundary hook is never registered')
 
 

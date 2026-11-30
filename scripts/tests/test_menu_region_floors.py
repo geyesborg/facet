@@ -1,7 +1,7 @@
 """The menu top-band floor separates the two working GPU captures from the two measured defects.
 
 `scripts/cpu-contract/menu-region-floor-check.py` is the executable calibration for
-`ValidationClient#celtium$gateMenuStage`: it re-measures the four committed pictures with the gate's rule and
+`ValidationClient#facet$gateMenuStage`: it re-measures the four committed pictures with the gate's rule and
 cross-checks the Java constants. This test keeps it in the suite the round is required to run, so the gate's floors
 cannot be changed (or its evidence pictures removed) without a failing unit test.
 """

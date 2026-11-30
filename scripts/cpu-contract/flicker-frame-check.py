@@ -7,9 +7,9 @@ code".
 ## What this checks
 
 The harness file's `flickerArmTick=T` hides the HUD, clears the world's particles and sets
-`-Dceltium.debug.flickerArm=true` at world tick `T`. The swapchain (`-Dceltium.debug.flickerSample`) then reads back
-the next two presented frames and compares them, and (`-Dceltium.debug.flickerDump`) writes them as
-`celtium-flicker-prev.png` and `celtium-flicker-cur.png` in the run directory.
+`-Dfacet.debug.flickerArm=true` at world tick `T`. The swapchain (`-Dfacet.debug.flickerSample`) then reads back
+the next two presented frames and compares them, and (`-Dfacet.debug.flickerDump`) writes them as
+`facet-flicker-prev.png` and `facet-flicker-cur.png` in the run directory.
 
 The scene is chosen so that nothing in it can change by itself: the camera pose is pinned by the fixture, the world
 time is pinned, the clouds are off, the flat stack is solid blocks (no water, lava or fire, whose textures animate),
@@ -19,7 +19,7 @@ flicker a player reports as "the blocks flicker".
 
 ## Why a fraction and not a picture
 
-The renderer's own sampler already prints `CELTIUM_FLICKER changed=N/M fraction=F maxDelta=D`. This script reads the
+The renderer's own sampler already prints `FACET_FLICKER changed=N/M fraction=F maxDelta=D`. This script reads the
 two dumped frames and says the same thing independently, plus *where* the difference is: a difference on one object's
 edges is an ordering fault, a difference across a whole surface is a shading or sampling fault, and a difference in
 one corner is the sky or the sun. The bounding box is the cheapest form of that answer.
@@ -119,8 +119,8 @@ def verdict(census, max_fraction=MAX_FRACTION):
 def find_frames(run):
     """Returns the two dumped frames of a run, or (None, None) when the run has none."""
     run = pathlib.Path(run)
-    previous = run / "celtium-flicker-prev.png"
-    current = run / "celtium-flicker-cur.png"
+    previous = run / "facet-flicker-prev.png"
+    current = run / "facet-flicker-cur.png"
     if previous.is_file() and current.is_file():
         return previous, current
     return None, None
@@ -140,7 +140,7 @@ def main(argv=None):
     elif args.run:
         previous, current = find_frames(args.run)
         if previous is None:
-            print("INCONCLUSIVE: no celtium-flicker-prev.png / -cur.png in %s" % args.run)
+            print("INCONCLUSIVE: no facet-flicker-prev.png / -cur.png in %s" % args.run)
             return 2
     else:
         parser.error("give --run or both --prev and --cur")

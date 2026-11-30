@@ -8,13 +8,13 @@ GL stores the commands between `glNewList` and `glEndList` and runs them at `glC
 a `GL_COMPILE` list does not become the caller's current colour. `GL_COMPILE_AND_EXECUTE` is the exception the spec
 names: it records *and* runs, so there the colour really does become current.
 
-Celtium's legacy immediate capture is fed by the transformer's direct colour route (`celtium$legacyColor`), which does
+Facet's legacy immediate capture is fed by the transformer's direct colour route (`facet$legacyColor`), which does
 not pass the stub's "a list being compiled does not execute" guard: it wrote the capture's mirror straight through. So
 after a mod's `glEndList` the list's last colour stayed current, and every following `glBegin` that does not set a
 colour of its own - the shape Forge's splash bar and GregTech's overlays use - was drawn in it. A wrong picture, not a
 missing one.
 
-![left: Celtium presented dump (renderer 1e934e9a), right: Celeritas 2.5.0-dev (radeonsi) - the compile-colour arm is the caller's blue in both, in both frames, next to the two squares whose colours are unchanged](display-list-compile-colour-2026-11-02.png)
+![left: Facet presented dump (renderer 1e934e9a), right: Celeritas 2.5.0-dev (radeonsi) - the compile-colour arm is the caller's blue in both, in both frames, next to the two squares whose colours are unchanged](display-list-compile-colour-2026-11-02.png)
 
 ## The change
 
@@ -25,7 +25,7 @@ missing one.
   capture the list's own colour as if it were the caller's.
 * `GL_COMPILE_AND_EXECUTE` (0x1301) is not rolled back: the command ran, so the mirror it left is the correct one.
   The provenance flags (`colourSetInList`/`texSetInList`) are still cleared on every close, as before.
-* `CeltiumGlStub` keeps its *own* snapshot of `GL_CURRENT_COLOR` for the same compile (`openCompileState`), because
+* `FacetGlStub` keeps its *own* snapshot of `GL_CURRENT_COLOR` for the same compile (`openCompileState`), because
   the two mirrors are fed by different writers: the capture's only by the raw colour route that feeds vertices, the
   stub's by every path that sets the colour (the game's `GlStateManager.color` included) and by the backend's colour
   mirror, which formats 6, 7 and 9 and the model replay read for the group tint. Each is restored to what it held, and
@@ -33,12 +33,12 @@ missing one.
 * The colour a compile records is still baked into the run's vertex bytes when the list sets it before/within the run
   (round 7's `runColourInList`/mid-run flags are unchanged): the rollback restores the *caller's* state, it does not
   discard the list's own commands.
-* Instrument: `celtium/legacyListRuns[...]` gains `provenance[... rollbacks=<n>]`; the capture's one-line summary
+* Instrument: `facet/legacyListRuns[...]` gains `provenance[... rollbacks=<n>]`; the capture's one-line summary
   gains `compileRollbacks=`.
 
 ## The scene
 
-`-Dceltium.validation.screen=displaylist` (`DisplayListLegacyScreen`, fixture only) gained **arm C** next to the two
+`-Dfacet.validation.screen=displaylist` (`DisplayListLegacyScreen`, fixture only) gained **arm C** next to the two
 layout arms, in the free bottom-left slot the direct control's column leaves empty (`armC=85,225,10`, a 20x20 GUI-unit
 quad at the panel's bottom row, clear of the direct textured control at the centre of that row):
 
@@ -60,7 +60,7 @@ Same fixture JAR in both: `7c3305609d396f910b0e006c41c67e6b3c820215e5dde2396ad29
 
 | arm | leg | renderer | device | picture source |
 |---|---|---|---|---|
-| Celtium | `r29d-compilecolour` | `42418bb82d426cf960c4d4423615b0a2c4f26917520346e8f5805739e0c67a26` | AMD Radeon RX 6400 (RADV NAVI24) | presented dumps, presented frames 13 and 14 |
+| Facet | `r29d-compilecolour` | `42418bb82d426cf960c4d4423615b0a2c4f26917520346e8f5805739e0c67a26` | AMD Radeon RX 6400 (RADV NAVI24) | presented dumps, presented frames 13 and 14 |
 | Celeritas 2.5.0-dev | `r29e-compilecolour-ref` | `567dcf8aadd6f4f4d5d594b02549c7997385b7dc8ade5e9722d1e9756056092c` | AMD Radeon RX 6400 (radeonsi, navi24, ACO) | game screenshot at tick 120 |
 
 Both legs are `exitCode=2 INCONCLUSIVE problems=[]` **by construction**: a named screen moves the calibration key off
@@ -69,7 +69,7 @@ the acceptance gate is not.
 
 ## The readings
 
-Celtium (`display-list-legacy-check.py --run`), both frames:
+Facet (`display-list-legacy-check.py --run`), both frames:
 
 ```
 displaylist-f8-a band0_red=32400 band0_green=0 band1_red=0 band1_green=32400 triangle_cyan=340 direct_yellow=14400
@@ -88,17 +88,17 @@ armC_outside=3600 armC_inside=0`, `triangle_cyan=1014`, `direct_yellow=14400`, a
 leaves the caller's blue current after `GL_COMPILE`**, which is the rule the fix implements.
 
 The state instrument agrees with the picture in both arms: `colourAfterCompile=0,0,255` and
-`compileColourLeaks=0` over `compileColourFrames=51` (Celtium) and `172` (Celeritas). Before the fix the same query
+`compileColourLeaks=0` over `compileColourFrames=51` (Facet) and `172` (Celeritas). Before the fix the same query
 returned the recorded red - and the arm's quad would have been painted in it, which the third control above shows the
 check would have rejected.
 
-## Renderer health for the Celtium arm
+## Renderer health for the Facet arm
 
-* `celtium/vulkan-check passes=1440 errors=0`; 0 `VUID` lines in the log.
+* `facet/vulkan-check passes=1440 errors=0`; 0 `VUID` lines in the log.
 * `run-r29d-compilecolour/validation-process.json`: `validationMessageCount=0`, `validationClean=true`
   (VK_LAYER_KHRONOS_validation loaded).
 * `lostDevices=0` in the backend's `waitOutcomes`; no device-lost line.
-* `celtium/legacyListRuns[enabled=true recorded=56/223 replayed=255/969 lists=6 bytes=400 droppedBytes=0
+* `facet/legacyListRuns[enabled=true recorded=56/223 replayed=255/969 lists=6 bytes=400 droppedBytes=0
   replayRefusals=0 callState=153 layout=102 provenance[colour=2 tex=55 midRun=0 rollbacks=66]]` - the 66 rollbacks
   are the fixture's 51 frames plus the startup compiles this leg's lists and models made; `recorded=56` is the five
   fixture runs plus the 51 arm-C runs (the arm is compiled and deliberately never called).
@@ -107,7 +107,7 @@ check would have rejected.
 
 * A *pack* list's compile being rolled back is not separately counted: the counter shows the mechanism ran 66 times, and
   GregTech's marker compile is the shape the scene reproduces, but no leg here sat in a world with a wrench held.
-* The font colour capture (`CeltiumFontGlyphCapture.currentColor`) is a third mirror of the same GL state and is *not*
+* The font colour capture (`FacetFontGlyphCapture.currentColor`) is a third mirror of the same GL state and is *not*
   rolled back; vanilla sets a colour before every glyph run, so the stale value is unlikely to be read, but that is an
   assumption and not a measurement.
 * The dump requests used to be at draw frames 40/41, which land on presented frames 42/43 - exactly where this scene's

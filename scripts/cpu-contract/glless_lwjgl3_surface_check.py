@@ -29,9 +29,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-STUB = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java'
-JAR = ROOT / 'forge122/build/libs/celtium-forge-mc1.12.2-2.5.0-dev.jar'
-INTEROP_LIB = ROOT / 'celtium-interop/build/install/celtium-interop/lib'
+STUB = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java'
+JAR = ROOT / 'forge122/build/libs/facet-forge-mc1.12.2-2.5.0-dev.jar'
+INTEROP_LIB = ROOT / 'facet-interop/build/install/facet-interop/lib'
 PRISM = Path('/home/s0u7a/.local/share/PrismLauncher/libraries')
 
 HARNESS = r'''
@@ -46,7 +46,7 @@ import org.lwjgl.opengl.ARBShaderObjects;
  */
 public class Lwjgl3SurfaceCheck {
     public static void main(String[] args) throws Exception {
-        Class<?> stub = Class.forName("org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry");
+        Class<?> stub = Class.forName("org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry");
         System.out.println("install " + (stub.getMethod("install").invoke(null) != null));
         GLCapabilities caps = GL.getCapabilities();
         System.out.println("capabilities " + (caps == null ? "null" : "present"));
@@ -95,17 +95,17 @@ def main():
         print(('ok  ' if ok else 'FAIL') + label)
 
     source = STUB.read_text(encoding='utf-8')
-    coremod = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java').read_text(encoding='utf-8')
+    coremod = (ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetLoadingPlugin.java').read_text(encoding='utf-8')
     require('the native replacement is installed from the transformer chain',
-            'CeltiumGllessNativeTransformer' in coremod)
-    native_transformer = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java').read_text(encoding='utf-8')
+            'FacetGllessNativeTransformer' in coremod)
+    native_transformer = (ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java').read_text(encoding='utf-8')
     require('it rewrites only native methods in the LWJGL GL package',
             'ACC_NATIVE' in native_transformer and 'org.lwjgl.opengl.' in native_transformer)
     require('it returns this project\'s identity for glGetString rather than null',
             'IDENTITY' in native_transformer and 'glGetString' in native_transformer)
     require('the capabilities path that regressed the cohort is gone',
-            'ensureThreadCapabilities' not in (ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java').read_text(encoding='utf-8')
-            and 'CeltiumGllessModLoadTransformer' not in coremod)
+            'ensureThreadCapabilities' not in (ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java').read_text(encoding='utf-8')
+            and 'FacetGllessModLoadTransformer' not in coremod)
     # The probe is allowed now, but only guarded: GL.getCapabilities() throws when the thread has none, which is
     # the case it is asking about. The runtime half of this contract proves the behaviour on a second thread.
 

@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BACKEND = ROOT / "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java"
+BACKEND = ROOT / "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java"
 
 
 def main():
@@ -32,10 +32,10 @@ def main():
         name, _, kind = arg.partition(":")
         spec.append((name, kind or "long"))
 
-    path = ROOT / ("celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/%s.java" % class_name)
+    path = ROOT / ("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/%s.java" % class_name)
     source = BACKEND.read_text(encoding="utf-8")
     body = [
-        "package org.soutalab.celtium.vulkan;",
+        "package org.soutalab.facet.vulkan;",
         "",
         "/**",
         " * The %s domain's counters (refactoring plan R2)." % class_name.replace("Statistics", "").lower(),

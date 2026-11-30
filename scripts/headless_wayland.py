@@ -35,7 +35,7 @@ class HeadlessWayland:
                 raise FileNotFoundError(f"Headless validation requires {executable}")
         self.directory.mkdir(parents=True, exist_ok=False)
         # Unix socket paths have a small fixed limit; game paths can be long.
-        self.runtime = tempfile.TemporaryDirectory(prefix="celtium-hl-")
+        self.runtime = tempfile.TemporaryDirectory(prefix="facet-hl-")
         runtime = Path(self.runtime.name)
         capture = self.directory / "capture_environment.py"
         ready = self.directory / "display.json"

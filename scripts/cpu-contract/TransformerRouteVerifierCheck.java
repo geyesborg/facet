@@ -1,5 +1,5 @@
 /*
- * CPU check: runs CeltiumGllessNativeTransformer over real LWJGL native declarations and lets the JVM verifier load the
+ * CPU check: runs FacetGllessNativeTransformer over real LWJGL native declarations and lets the JVM verifier load the
  * result. A route whose emitted bytecode fails verification would fail a whole GL class at runtime, so this catches the
  * crash class the compiler and the source audits cannot see.
  *
@@ -11,7 +11,7 @@ import java.util.*;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import org.objectweb.asm.*;
-import org.soutalab.celtium.core.CeltiumGllessNativeTransformer;
+import org.soutalab.facet.core.FacetGllessNativeTransformer;
 
 public class TransformerRouteVerifierCheck {
     static final String[] NAMES = {
@@ -151,7 +151,7 @@ public class TransformerRouteVerifierCheck {
             }
         }
         System.out.println("declarations found: " + found.size() + "/" + NAMES.length);
-        String internal = "org/lwjgl/opengl/CeltiumRouteProbe";
+        String internal = "org/lwjgl/opengl/FacetRouteProbe";
         ClassWriter writer = new ClassWriter(0);
         writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, internal, null, "java/lang/Object", null);
         for (Map.Entry<String, String> e : found.entrySet()) {
@@ -159,12 +159,12 @@ public class TransformerRouteVerifierCheck {
                     null, null).visitEnd();
         }
         writer.visitEnd();
-        byte[] rewritten = new CeltiumGllessNativeTransformer().transform("org.lwjgl.opengl.CeltiumRouteProbe",
-                "org.lwjgl.opengl.CeltiumRouteProbe", writer.toByteArray());
+        byte[] rewritten = new FacetGllessNativeTransformer().transform("org.lwjgl.opengl.FacetRouteProbe",
+                "org.lwjgl.opengl.FacetRouteProbe", writer.toByteArray());
         Class<?> api;
         try {
             api = new ClassLoader(TransformerRouteVerifierCheck.class.getClassLoader()) {
-                Class<?> define() { return defineClass("org.lwjgl.opengl.CeltiumRouteProbe", rewritten, 0, rewritten.length); }
+                Class<?> define() { return defineClass("org.lwjgl.opengl.FacetRouteProbe", rewritten, 0, rewritten.length); }
             }.define();
             api.getDeclaredMethods();
         } catch (VerifyError | ClassFormatError error) {
@@ -212,7 +212,7 @@ public class TransformerRouteVerifierCheck {
                 }
                 byte[] transformed;
                 try {
-                    transformed = new CeltiumGllessNativeTransformer().transform(cn, cn, original);
+                    transformed = new FacetGllessNativeTransformer().transform(cn, cn, original);
                 } catch (RuntimeException | LinkageError error) {
                     System.out.println("TRANSFORM-FAIL " + cn + " -> " + error);
                     classFailures++;
@@ -244,7 +244,7 @@ public class TransformerRouteVerifierCheck {
             try (InputStream stream = jar.getInputStream(jar.getJarEntry("org/lwjgl/opengl/GL11.class"))) {
                 original = stream.readAllBytes();
             }
-            byte[] transformed = new CeltiumGllessNativeTransformer().transform("org/lwjgl/opengl/GL11",
+            byte[] transformed = new FacetGllessNativeTransformer().transform("org/lwjgl/opengl/GL11",
                     "org.lwjgl.opengl.GL11", original);
             final Set<String> wanted = new HashSet<>(Arrays.asList(COLOUR_NATIVES));
             final Map<String, Boolean> routed = new HashMap<>();
@@ -262,7 +262,7 @@ public class TransformerRouteVerifierCheck {
                             // (noteUnrouted), so counting every invokestatic would report a dropped spelling as routed
                             // - the positive control that removed one route was answered with 32/32 before this.
                             if (opcode == Opcodes.INVOKESTATIC
-                                    && "org/soutalab/celtium/core/CeltiumGllessHint".equals(owner)
+                                    && "org/soutalab/facet/core/FacetGllessHint".equals(owner)
                                     && hintName.startsWith("glColor")) {
                                 routed.put(name, Boolean.TRUE);
                                 hintCalls.add(hintName + hintDescriptor);
@@ -283,7 +283,7 @@ public class TransformerRouteVerifierCheck {
             // the route, not by executing it: the hint's static initialisers need the Vulkan/LWJGL natives this check
             // deliberately does not load, so initialization is asked for as false and only the method lookup runs.
             // This is the failure mode that compiles fine and first appears in whichever mod calls that spelling.
-            Class<?> hintClass = Class.forName("org.soutalab.celtium.core.CeltiumGllessHint", false,
+            Class<?> hintClass = Class.forName("org.soutalab.facet.core.FacetGllessHint", false,
                     TransformerRouteVerifierCheck.class.getClassLoader());
             for (String call : hintCalls) {
                 int paren = call.indexOf('(');
@@ -306,7 +306,7 @@ public class TransformerRouteVerifierCheck {
                     hintClass.getDeclaredMethod(methodName, parameters.toArray(new Class<?>[0]));
                     colourResolved++;
                 } catch (NoSuchMethodException missing) {
-                    System.out.println("COLOUR-MISSING " + call + " is not declared by CeltiumGllessHint");
+                    System.out.println("COLOUR-MISSING " + call + " is not declared by FacetGllessHint");
                     colourMissing++;
                 }
             }
@@ -319,7 +319,7 @@ public class TransformerRouteVerifierCheck {
         // positive control (one route deleted) reports the spelling by name instead of still reading full coverage.
         int texcoordMissing = 0;
         // The legacy immediate-mode routes are unconditional (item 396 removed the
-        // -Dceltium.gless.legacyImmediate switch), so this phase always runs.
+        // -Dfacet.gless.legacyImmediate switch), so this phase always runs.
         if (true) {
             final Set<String> wantedCoords = new HashSet<>(Arrays.asList(TEXCOORD_NATIVES));
             final Map<String, Boolean> routedCoords = new HashMap<>();
@@ -333,7 +333,7 @@ public class TransformerRouteVerifierCheck {
                         @Override public void visitMethodInsn(int opcode, String owner, String hintName,
                                 String hintDescriptor, boolean isInterface) {
                             if (opcode == Opcodes.INVOKESTATIC
-                                    && "org/soutalab/celtium/core/CeltiumGllessHint".equals(owner)
+                                    && "org/soutalab/facet/core/FacetGllessHint".equals(owner)
                                     && (hintName.startsWith("glLegacyTexCoord")
                                             || hintName.startsWith("glLegacyMultiTexCoord"))) {
                                 routedCoords.put(methodName, Boolean.TRUE);
@@ -404,7 +404,7 @@ public class TransformerRouteVerifierCheck {
                     original = stream.readAllBytes();
                 }
             }
-            byte[] transformed = new CeltiumGllessNativeTransformer().transform(owner, owner, original);
+            byte[] transformed = new FacetGllessNativeTransformer().transform(owner, owner, original);
             Set<String> calls = new LinkedHashSet<>();
             new ClassReader(transformed).accept(new ClassVisitor(Opcodes.ASM9) {
                 @Override public MethodVisitor visitMethod(int access, String methodName, String descriptor,
@@ -416,7 +416,7 @@ public class TransformerRouteVerifierCheck {
                         @Override public void visitMethodInsn(int opcode, String callOwner, String hintName,
                                 String hintDescriptor, boolean isInterface) {
                             if (opcode == Opcodes.INVOKESTATIC
-                                    && "org/soutalab/celtium/core/CeltiumGllessHint".equals(callOwner)) {
+                                    && "org/soutalab/facet/core/FacetGllessHint".equals(callOwner)) {
                                 calls.add(hintName + hintDescriptor);
                             }
                         }
@@ -442,7 +442,7 @@ public class TransformerRouteVerifierCheck {
         // so a harness that fails it is failing its own marshalling rather than the route.
         int queryAnswerFailures = 0;
         try {
-            Class<?> stubClass = Class.forName("org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry");
+            Class<?> stubClass = Class.forName("org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry");
             var constructor = stubClass.getDeclaredConstructor();
             constructor.setAccessible(true);
             Object stub = constructor.newInstance();
@@ -513,18 +513,18 @@ public class TransformerRouteVerifierCheck {
         // the line is read back. Without this, "none" in a leg is not evidence of anything.
         int drawingCensusFailures = 0;
         try {
-            org.soutalab.celtium.core.CeltiumGllessNativeTransformer
-                    .celtium$noteUnroutedForCheck("glDrawElements(IIIJ)V");
+            org.soutalab.facet.core.FacetGllessNativeTransformer
+                    .facet$noteUnroutedForCheck("glDrawElements(IIIJ)V");
             java.io.PrintStream original = System.out;
             java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
             try {
                 System.setOut(new java.io.PrintStream(captured, true, "UTF-8"));
-                org.soutalab.celtium.core.CeltiumGllessNativeTransformer.printSurfaceReport("positive-control");
+                org.soutalab.facet.core.FacetGllessNativeTransformer.printSurfaceReport("positive-control");
             } finally {
                 System.setOut(original);
             }
             String text = captured.toString("UTF-8");
-            String expected = "CELTIUM_GL_SURFACE_DRAWING trigger=positive-control glDrawElements(IIIJ)V=1";
+            String expected = "FACET_GL_SURFACE_DRAWING trigger=positive-control glDrawElements(IIIJ)V=1";
             if (!text.contains(expected)) {
                 System.out.println("DRAWING-CENSUS-FAIL expected [" + expected + "] in [" + text.trim() + "]");
                 drawingCensusFailures++;

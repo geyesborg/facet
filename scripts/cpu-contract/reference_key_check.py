@@ -2,7 +2,7 @@
 """Fails if the picture gate's reference calibration key can be moved by the candidate.
 
 The audit's A03: referenceCalibrationKey called calibrationKey with the reference pose and
-scale, and calibrationKey reads celtium.validation.worldLayers / blockSweep / allBlocks and
+scale, and calibrationKey reads facet.validation.worldLayers / blockSweep / allBlocks and
 the entity flags from the running JVM. So the reference variant followed the candidate, the
 two keys always matched, and sceneCalibrationKeyMatches=true meant nothing - a run with
 allBlocks reported its reference as allBlocks too, against references measured on plain
@@ -17,9 +17,9 @@ import pathlib
 import re
 import sys
 
-SOURCE = pathlib.Path(__file__).resolve().parents[2] / "validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java"
+SOURCE = pathlib.Path(__file__).resolve().parents[2] / "validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java"
 LIVE = ("System.getProperty", "Boolean.getBoolean", "Integer.getInteger", "Long.getLong")
-CALLEES = ("celtium$calibrationKey", "celtium$entityVariant", "celtium$runCalibrationKey")
+CALLEES = ("facet$calibrationKey", "facet$entityVariant", "facet$runCalibrationKey")
 
 
 def body_of(text, signature):
@@ -40,9 +40,9 @@ def body_of(text, signature):
 
 def main():
     text = SOURCE.read_text()
-    body = body_of(text, "private static String celtium$referenceCalibrationKey(Scene scene)")
+    body = body_of(text, "private static String facet$referenceCalibrationKey(Scene scene)")
     if body is None:
-        print("reference_key_check: could not find celtium$referenceCalibrationKey in " + str(SOURCE))
+        print("reference_key_check: could not find facet$referenceCalibrationKey in " + str(SOURCE))
         return 1
     failures = []
     for needle in LIVE:

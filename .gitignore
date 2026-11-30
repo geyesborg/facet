@@ -48,7 +48,7 @@ bin/
 
 local/**
 
-/.celtium-work/
+/.facet-work/
 __pycache__/
 
 ### 検証ハーネスの作業ディレクトリ（run 成果物・jar ステージ・13GB 級）

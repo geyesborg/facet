@@ -51,8 +51,8 @@ def load_rgb(path: str) -> "Image.Image":
 def find_presented(run_dir: str, stage: str) -> str:
     """Finds the presented dump a run kept for ``stage``; the -kept copy is the one the identity file describes."""
     patterns = [
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*-kept.png"),
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*-kept.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*.png"),
     ]
     for pattern in patterns:
         found = sorted(glob.glob(pattern))

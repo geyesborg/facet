@@ -6,8 +6,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java"
-HOOK = ROOT / "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/LoadingScreenRendererMixin.java"
+SOURCE = ROOT / "validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java"
+HOOK = ROOT / "forge122/src/main/java/org/soutalab/facet/forge/mixin/core/LoadingScreenRendererMixin.java"
 
 
 def method(source, signature):
@@ -28,7 +28,7 @@ def main():
     assert 'shift =' not in hook, "request must precede the producer's present, not follow it"
     assert 'HarnessConfig.bool("dumpLoadingProgress", false)' in hook
     assert '.getMethod("requestLoadingProgressDump", int.class, String.class, String.class)' in hook
-    body = method(source, "private boolean celtium$resizeLoadingFrame(") + "\n" + method(source, "public static void requestLoadingProgressDump(")
+    body = method(source, "private boolean facet$resizeLoadingFrame(") + "\n" + method(source, "public static void requestLoadingProgressDump(")
     code = r'''
 import java.util.*;
 class HarnessConfig {
@@ -50,20 +50,20 @@ class ValidationClient {
     }
     static class PictureEvidence { int presentedFramesAtRequest = 12; }
     static ValidationClient instance;
-    boolean enabled, launched, finished, celtium$controlledLoadingProbe;
-    int celtium$loadingProgressCaptures, celtium$clientTicks = 7, worldTicks = 0, requests;
-    int celtium$loadingResizeTitleFrames, resizeCalls;
-    boolean celtium$resizeRequested;
+    boolean enabled, launched, finished, facet$controlledLoadingProbe;
+    int facet$loadingProgressCaptures, facet$clientTicks = 7, worldTicks = 0, requests;
+    int facet$loadingResizeTitleFrames, resizeCalls;
+    boolean facet$resizeRequested;
     final List<String> events = new ArrayList<>();
-    static int celtium$guiScale() { return 3; }
-    static long celtium$windowHandle() { return 1L; }
-    static int[] celtium$glfwSize(long window,String query) { return new int[]{1280,720}; }
-    boolean celtium$requestResize(Minecraft mc,String reason) {
+    static int facet$guiScale() { return 3; }
+    static long facet$windowHandle() { return 1L; }
+    static int[] facet$glfwSize(long window,String query) { return new int[]{1280,720}; }
+    boolean facet$requestResize(Minecraft mc,String reason) {
         check(reason.equals("loading"),"not a loading transition");
-        resizeCalls++; events.add("resize"); celtium$resizeRequested = true; return true;
+        resizeCalls++; events.add("resize"); facet$resizeRequested = true; return true;
     }
     JsonObject report = new JsonObject();
-    PictureEvidence celtium$requestPresentedDump(Minecraft mc,String stage) {
+    PictureEvidence facet$requestPresentedDump(Minecraft mc,String stage) {
         check(stage.equals("loading-progress-"+(requests+1)),"wrong request stage");
         requests++; events.add("capture"); return new PictureEvidence();
     }
@@ -89,8 +89,8 @@ class ValidationClient {
         capture(); check(instance.requests==0,"finished fixture captured");
         instance.finished = false;
         capture();
-        instance.celtium$controlledLoadingProbe = true;
-        requestLoadingProgressDump(50,"Celtium loading probe","Controlled renderer probe (not world progress)");
+        instance.facet$controlledLoadingProbe = true;
+        requestLoadingProgressDump(50,"Facet loading probe","Controlled renderer probe (not world progress)");
         JsonObject nativeFrame = (JsonObject)instance.report.data.get("loading-progress-1");
         JsonObject controlled = (JsonObject)instance.report.data.get("loading-progress-2");
         check(nativeFrame.data.get("progress").equals(-1) && nativeFrame.data.get("controlledProbe").equals(false),
@@ -103,31 +103,31 @@ class ValidationClient {
         check(nativeFrame.data.get("title").equals("Loading level")
               && controlled.data.get("windowSize").equals("1280x720"),"producer identity missing");
         for (int i=0;i<20;i++) capture();
-        check(instance.requests==8 && instance.celtium$loadingProgressCaptures==8 && instance.report.data.size()==8,
+        check(instance.requests==8 && instance.facet$loadingProgressCaptures==8 && instance.report.data.size()==8,
               "producer capture limit not enforced");
-        check(instance.celtium$clientTicks==7 && instance.worldTicks==0,"capture changed simulation time");
+        check(instance.facet$clientTicks==7 && instance.worldTicks==0,"capture changed simulation time");
         check(controlled.data.get("guiScaleFactor").equals(3)
               && controlled.data.get("glfwFramebufferSize").equals("1280x720"),"loading environment absent");
         check(instance.resizeCalls==0,"default capture resized a window");
         HarnessConfig.set("resizeDuringLoading","true");
         ValidationClient policy = new ValidationClient();
-        policy.celtium$controlledLoadingProbe = true;
-        check(!policy.celtium$resizeLoadingFrame("Loading world"),"controlled frame triggered native resize");
-        policy.celtium$controlledLoadingProbe = false;
-        check(!policy.celtium$resizeLoadingFrame("") && !policy.celtium$resizeLoadingFrame(null),"blank title triggered resize");
-        check(!policy.celtium$resizeLoadingFrame("Loading world"),"lost the pre-resize title control");
-        check(policy.celtium$resizeLoadingFrame("Loading world"),"second native title did not trigger resize");
-        for(int i=0;i<20;i++) check(!policy.celtium$resizeLoadingFrame("Loading world"),"repeat resize attempt");
+        policy.facet$controlledLoadingProbe = true;
+        check(!policy.facet$resizeLoadingFrame("Loading world"),"controlled frame triggered native resize");
+        policy.facet$controlledLoadingProbe = false;
+        check(!policy.facet$resizeLoadingFrame("") && !policy.facet$resizeLoadingFrame(null),"blank title triggered resize");
+        check(!policy.facet$resizeLoadingFrame("Loading world"),"lost the pre-resize title control");
+        check(policy.facet$resizeLoadingFrame("Loading world"),"second native title did not trigger resize");
+        for(int i=0;i<20;i++) check(!policy.facet$resizeLoadingFrame("Loading world"),"repeat resize attempt");
         instance = new ValidationClient(); instance.enabled = true; instance.launched = true;
         capture(); capture(); capture();
         check(instance.resizeCalls==1 && instance.events.equals(Arrays.asList("capture","capture","resize","capture")),
               "resize not requested exactly once after capturing its input frame");
-        check(instance.celtium$clientTicks==7 && instance.worldTicks==0,"resize required a progressing tick");
+        check(instance.facet$clientTicks==7 && instance.worldTicks==0,"resize required a progressing tick");
         System.out.println("Loading producer capture: guards, frozen ticks, frame identity, bound and one-shot resize PASS");
     }
 }
 '''
-    with tempfile.TemporaryDirectory(prefix="celtium-loading-capture-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="facet-loading-capture-") as tmp:
         path = Path(tmp) / "ValidationClient.java"
         path.write_text(code)
         subprocess.run([shutil.which("javac"), "-d", tmp, str(path)], check=True)

@@ -19,13 +19,13 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs/instruments.md"
 SCAN_DIRS = (
-    "celtium-vulkan/src/main", "forge122/src/main", "common/src/main",
-    "celtium-core/src/main", "celtium-core/src/harness",
+    "facet-vulkan/src/main", "forge122/src/main", "common/src/main",
+    "facet-core/src/main", "facet-core/src/harness",
     "validation/client",
 )
 STRING = r'"(?:\\.|[^"\\])*"'
 LEXICAL = re.compile(STRING + r"|'(?:\\.|[^'\\])*'|//[^\n]*|/\*.*?\*/", re.DOTALL)
-KEY = re.compile(r"(?:celtium|celeritas)\.[A-Za-z0-9._-]+\Z")
+KEY = re.compile(r"(?:facet|celeritas)\.[A-Za-z0-9._-]+\Z")
 IDENT = r"[A-Za-z_$][A-Za-z0-9_$]*"
 CONSTANT = re.compile(
     rf'\b(?:static\s+final|final\s+static)\s+String\s+({IDENT})\s*=\s*({STRING})\s*;'
@@ -36,7 +36,7 @@ READER = re.compile(
     rf'DebugProps\s*\.\s*bool)\s*\(\s*'
     rf'({STRING}|{IDENT}(?:\s*\.\s*{IDENT})*)\s*(?=[,)])'
 )
-MARKER = re.compile(r"\bCELTIUM_[A-Z][A-Z0-9_]*\b")
+MARKER = re.compile(r"\bFACET_[A-Z][A-Z0-9_]*\b")
 
 
 def without_comments(text: str) -> str:
@@ -109,7 +109,7 @@ def location(rel: str, line: int) -> str:
 
 def render(props, markers) -> str:
     out = [
-        "# Celtium 計器索引（自動生成）", "",
+        "# Facet 計器索引（自動生成）", "",
         "生成: `python3 scripts/instrument-index.py`。手で編集しない。", "",
         f"システムプロパティの読み取りキー **{len(props)} 個**／文字列内マーカー **{len(markers)} 個**。",
         "機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。", "",

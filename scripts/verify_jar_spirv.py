@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-validate every SPIR-V binary packaged inside a built celtium jar.
+"""Re-validate every SPIR-V binary packaged inside a built facet jar.
 
 verify_forge_jar.py proves each required .spv is present in the jar; nothing proved the
 packaged bytes are still valid SPIR-V. Build-time glslangValidator compiles the GLSL
@@ -21,7 +21,7 @@ from pathlib import Path
 
 def main():
     if len(sys.argv) != 2:
-        print("usage: verify_jar_spirv.py <celtium jar>", file=sys.stderr)
+        print("usage: verify_jar_spirv.py <facet jar>", file=sys.stderr)
         return 2
     spirv_val = shutil.which("spirv-val")
     if spirv_val is None:

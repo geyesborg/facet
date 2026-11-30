@@ -9,8 +9,8 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-MIXIN = ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/DynamicTextureMixin.java'
-BACKEND = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java'
+MIXIN = ROOT / 'forge122/src/main/java/org/soutalab/facet/forge/mixin/core/DynamicTextureMixin.java'
+BACKEND = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java'
 
 
 def main():
@@ -18,12 +18,12 @@ def main():
     backend = BACKEND.read_text()
     for name in ('width', 'height'):
         assert re.search(r'@Shadow\s+@Final\s+private\s+int\s+' + name + r'\s*;', mixin), name
-    assert re.search(r'vulkan\.announceDynamicTexture\(\s*\(\(DynamicTexture\).*?celtium\$pixels\.get\(this\),\s*this\.width,\s*this\.height\)', mixin, re.S)
+    assert re.search(r'vulkan\.announceDynamicTexture\(\s*\(\(DynamicTexture\).*?facet\$pixels\.get\(this\),\s*this\.width,\s*this\.height\)', mixin, re.S)
     # A two-argument overload has no dimensions and historically queried GL45C;
     # it must not be reachable from a GL-less game or silently reintroduced.
     assert not re.search(r'public\s+void\s+announceDynamicTexture\s*\(\s*int\s+glTextureId\s*,\s*int\[\]\s+pixels\s*\)', backend)
     assert re.search(r'public\s+void\s+announceDynamicTexture\s*\(\s*int\s+glTextureId\s*,\s*int\[\]\s+pixels\s*,\s*int\s+width\s*,\s*int\s+height\s*\)', backend)
-    original = ROOT / '.celtium-work/mc-sources/net/minecraft/client/renderer/texture/DynamicTexture.java'
+    original = ROOT / '.facet-work/mc-sources/net/minecraft/client/renderer/texture/DynamicTexture.java'
     if original.exists():
         src = original.read_text()
         for name in ('width', 'height'):
