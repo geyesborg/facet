@@ -594,6 +594,8 @@ final class DirectGlStateTracker {
             case GL_MAX_TEXTURE_SIZE -> 16384;
             case GL_MAX_TEXTURE_IMAGE_UNITS -> 32;
             case GL_MAX_VERTEX_ATTRIBS -> 16;
+            case 0x935C -> org.soutalab.facet.vulkan.ClipControlState.current().origin(); // GL_CLIP_ORIGIN
+            case 0x935D -> org.soutalab.facet.vulkan.ClipControlState.current().depthMode(); // GL_CLIP_DEPTH_MODE
             case 0x0D32 -> this.viewport[2]; // GL_MAX_VIEWPORT_DIMS handled by the buffer form
             default -> 0;
         };
@@ -641,11 +643,19 @@ final class DirectGlStateTracker {
     }
 
     public String getString(int pname) {
+        // The version answers read the one context terms, like every other surface: this
+        // tracker used to tell its own story here ("4.6 (Compatibility Profile)
+        // Mesa-compatible" / "4.60") beside the terms' version string, which was the last
+        // surface still disagreeing with the single source (GL45 advertising disposition,
+        // 2026-11-30). Its measured consumers tolerate the one story: RenderSystem's
+        // maxGlslVersion only gates a >= 130 check, its GLES and clip-distance probes read
+        // only the "OpenGL ES " prefix, and the program binary cache keys simply re-key.
         return switch (pname) {
             case GL_VENDOR -> "Facet";
             case GL_RENDERER -> "Facet Vulkan (direct-GL converter)";
-            case GL_VERSION -> "4.6 (Compatibility Profile) Mesa-compatible";
-            case GL_SHADING_LANGUAGE_VERSION -> "4.60";
+            case GL_VERSION -> org.soutalab.facet.glcompat.capture.GlContextTerms.versionString();
+            case GL_SHADING_LANGUAGE_VERSION ->
+                    org.soutalab.facet.glcompat.capture.GlContextTerms.current().glslVersionString();
             case GL_EXTENSIONS -> "";
             default -> "";
         };

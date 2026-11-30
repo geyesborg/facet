@@ -65,7 +65,8 @@ public class FacetLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader 
                 "org.soutalab.facet.core.FacetGllessSplashTransformer",
                 "org.soutalab.facet.core.FacetSdlLogTransformer",
                 "org.soutalab.facet.core.FacetGllessSdlSwapTransformer",
-                "org.soutalab.facet.core.FacetGllessWindowGlTransformer"};
+                "org.soutalab.facet.core.FacetGllessWindowGlTransformer",
+                "org.soutalab.facet.core.compat.FacetModProfileTransformer"};
     }
 
     @Override

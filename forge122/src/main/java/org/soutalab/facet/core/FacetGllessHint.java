@@ -208,11 +208,11 @@ public final class FacetGllessHint {
      * and cannot parse a renderer name.
      * <p>
      * So the answers are per name and deliberately the same strings {@code GlsmFrontend} gives the LWJGL2 surface -
-     * the {@code GlContextTerms} version string for GL_VERSION ({@code "3.0.0 Facet"} by default, the version
+     * the {@code GlContextTerms} version string for GL_VERSION ({@code "3.3.0 Facet"} by default, the version
      * whose gates are all backed, per the stub's own note; the core terms when a core-profile context was
      * requested at creation, per {@code GlContextTerms}),
      * {@code GL_ARB_shader_image_load_store} for GL_EXTENSIONS (the storage-image entry points are backed),
-     * {@code "1.20"} for the shading language -
+     * the terms' shading-language string for the shading language -
      * because the two GL surfaces have to agree: one of them being parseable and the other not is a crash, not a
      * difference of opinion.
      */
@@ -239,7 +239,10 @@ public final class FacetGllessHint {
                 break;
             case 0x8B8C: // GL_SHADING_LANGUAGE_VERSION
             case 0x821B: // GL_SHADING_LANGUAGE_VERSION_ARB - the same question, the ARB spelling
-                value = "1.20";
+                // From the one terms, like the version string above: this seat used to answer a
+                // fixed "1.20" (the GLSL of the old 3.0 floor) even when the terms reported
+                // 3.3 - the GL45 advertising disposition (2026-11-30) made it follow the terms.
+                value = org.soutalab.facet.glcompat.capture.GlContextTerms.current().glslVersionString();
                 break;
             default:
                 value = "";

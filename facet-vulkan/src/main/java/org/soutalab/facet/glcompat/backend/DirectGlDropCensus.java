@@ -79,6 +79,9 @@ public final class DirectGlDropCensus {
     private DirectGlDropCensus() {}
 
     public static void note(Reason reason) {
+        // A dropped draw while a mod GL profile is active is also a Breach of that profile's
+        // contract (see ModProfileCensus); the drop's own count here is unchanged.
+        org.soutalab.facet.glcompat.capture.ModProfileCensus.noteBreach("drop " + reason.key());
         synchronized (COUNTS) {
             COUNTS[reason.ordinal()]++;
         }
@@ -106,6 +109,7 @@ public final class DirectGlDropCensus {
                             int attribIndex, int attribBuffer,
                             long repackOffset, int repackStride, int repackShadowCapacity,
                             int repackRangeStart, int repackRangeCount) {
+        org.soutalab.facet.glcompat.capture.ModProfileCensus.noteBreach("drop " + reason.key());
         synchronized (COUNTS) {
             COUNTS[reason.ordinal()]++;
             int slot = ringWrite;

@@ -3341,6 +3341,16 @@ public class GLStateManager {
 
     public static void glClipPlane(int plane, DoubleBuffer equation) { GLSMRasterizer.glClipPlane(plane, equation); }
 
+    /**
+     * {@code glClipControl} (GL 4.5): writes the clip control ledger, the household state both
+     * surfaces' integer queries read back. What the values can honestly mean on this converter
+     * is the ledger's own contract (see {@code ClipControlState}): a call the converter cannot
+     * honour is a counted refusal there, never a silent no-op here.
+     */
+    public static void glClipControl(int origin, int depthMode) {
+        org.soutalab.facet.vulkan.ClipControlState.current().clipControl(origin, depthMode);
+    }
+
     /** Returns true if any GL_CLIP_PLANE0..7 is currently enabled. */
             public static boolean anyClipPlaneEnabled() { return GLSMRasterizer.anyClipPlaneEnabled(); }
 
