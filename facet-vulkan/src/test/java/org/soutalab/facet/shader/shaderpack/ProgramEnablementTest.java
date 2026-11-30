@@ -254,4 +254,56 @@ class ProgramEnablementTest {
         assertFalse(ProgramEnablement.isDisabled(Set.of(), "world0/composite"));
         assertFalse(ProgramEnablement.isDisabled(Set.of("composite"), null));
     }
+
+    @Test
+    void definedTestsDeclarationNotValue() {
+        // INT-14: packs gate passes with the preprocessor form defined(NAME).
+        // Before this, "defined" parsed as an ordinary option name, the "("
+        // then failed to parse as an operator, and the gate always read off.
+        OptionValues defaults = atDefaults();
+        // Declared options are defined whatever their value — DOF defaults
+        // to false and is still defined.
+        assertTrue(ProgramEnablement.evaluate("defined(MOTION_BLUR)", defaults));
+        assertTrue(ProgramEnablement.evaluate("defined(DOF)", defaults));
+        assertTrue(ProgramEnablement.evaluate("defined(COLORED_LIGHTING)", defaults));
+        assertTrue(ProgramEnablement.evaluate("defined ( SHADOW_QUALITY )", defaults));
+        assertTrue(ProgramEnablement.evaluate("defined WATER_QUALITY", defaults));
+        assertFalse(ProgramEnablement.evaluate("defined(UNDEFINED_LEVEL)", defaults));
+        assertTrue(ProgramEnablement.evaluate("!defined(UNDEFINED_LEVEL)", defaults));
+        assertFalse(ProgramEnablement.evaluate("!defined(MOTION_BLUR)", defaults));
+        // defined() composes with the rest of the grammar.
+        assertTrue(ProgramEnablement.evaluate("defined(COLORED_LIGHTING) && COLORED_LIGHTING == 2", defaults));
+        assertFalse(ProgramEnablement.evaluate("defined(UNDEFINED_LEVEL) && COLORED_LIGHTING == 2", defaults));
+        assertTrue(ProgramEnablement.evaluate("defined(UNDEFINED_LEVEL) || COLORED_LIGHTING == 2", defaults));
+    }
+
+    @Test
+    void definedReadsSuppliedValuesAsDeclarations() {
+        // The anonymous harness declares nothing in its OptionSet; a name
+        // carrying a supplied value still counts as defined, mirroring how
+        // a #define reaches the preprocessor.
+        assertTrue(ProgramEnablement.evaluate("defined(MOTION_BLUR)",
+                values(Map.of("MOTION_BLUR", false), Map.of())));
+        assertTrue(ProgramEnablement.evaluate("defined(WATER_QUALITY)",
+                values(Map.of(), Map.of("WATER_QUALITY", "1"))));
+        assertFalse(ProgramEnablement.evaluate("defined(MOTION_BLUR)", empty()));
+    }
+
+    @Test
+    void signedOptionReferenceNegatesTheValue() {
+        // INT-14: the identifier scan used to consume '-' as a name
+        // character, so -OPT looked up an option literally called "-OPT"
+        // (never declared) and the gate read off. The sign is an operator.
+        OptionValues defaults = atDefaults();
+        // SHADOW_QUALITY defaults to -1, so its negation is 1.
+        assertTrue(ProgramEnablement.evaluate("-SHADOW_QUALITY == 1", defaults));
+        assertTrue(ProgramEnablement.evaluate("-COLORED_LIGHTING == -2", defaults));
+        assertFalse(ProgramEnablement.evaluate("-COLORED_LIGHTING == 2", defaults));
+        // A negated boolean reads by its numeric value: -DOF is 0 (off),
+        // -MOTION_BLUR is -1 (on, like any nonzero gate value).
+        assertFalse(ProgramEnablement.evaluate("-DOF", defaults));
+        assertTrue(ProgramEnablement.evaluate("-MOTION_BLUR", defaults));
+        // Negative literals still parse as numbers, not signed identifiers.
+        assertTrue(ProgramEnablement.evaluate("SHADOW_QUALITY == -1", defaults));
+    }
 }
