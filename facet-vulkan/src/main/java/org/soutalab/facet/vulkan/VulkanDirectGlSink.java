@@ -355,7 +355,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 if (FrameCoordinator.captureActiveAny()) {
                     FrameCoordinator.noteLane3SideFboDuringCaptureAny();
                 }
-                suspendMain(cmd, main);
+                closeOpenMainRendering(cmd);
                 beginSideRendering(cmd, stack, fbo);
             } else {
                 // The pack window's Lane 3 overlay (Q-B ruling): a direct-GL mod's draw
@@ -366,7 +366,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 if (FrameCoordinator.packWindowOpenAny()) {
                     FrameCoordinator.notePackLane3OverlayAny();
                 }
-                beginMainRendering(cmd, stack, main);
+                ensureMainRendering(cmd, stack, main);
             }
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -396,10 +396,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
             } finally {
                 if (!mainTarget) {
-                    finishSideRendering(cmd, stack, fbo, main);
-                } else {
-                    VulkanDynamicRendering.endRendering(cmd);
+                    finishSideRendering(cmd, stack, fbo);
                 }
+                // A main draw leaves the coalesced bracket open: the next main entrance
+                // joins it, and the next other-kind entrance closes it first.
             }
         }
         BackendCallCounters.noteLane3Draw();
@@ -407,8 +407,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     /**
      * Emits one main-target draw held by the Lane 2 capture, against the settle's
-     * live frame bridge: the same begin / bind / draw / end the immediate path
-     * records, counted as a Lane 3 overlay pass. A bridge that is no longer
+     * live frame bridge: the same bind / draw the immediate path records, inside
+     * the coalesced main bracket (the settle fires held emits back to back, and
+     * consecutive entries join the one open instance), counted as a Lane 3
+     * overlay pass. A bridge that is no longer
      * recording drops the draw silently - the settle runs inside the frame's own
      * recording, so this is a guard, not an expected path.
      *
@@ -445,35 +447,31 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
         FrameCoordinator.notePackLane3OverlayAny();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            beginMainRendering(cmd, stack, main);
-            try {
-                VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                applyDynamicState(cmd, stack, main, drawState);
-                if (programSet != null) {
-                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
-                            UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
-                } else if (uniforms != null) {
-                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
-                            UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
-                }
-                if (samplerSet != VK_NULL_HANDLE) {
-                    VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
-                            SAMPLER_SET, stack.longs(samplerSet), null);
-                }
-                VK10.vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertexHandle),
-                        stack.longs(vertices.offsetBytes()));
-                if (draw.indexed()) {
-                    VK10.vkCmdBindIndexBuffer(cmd, indexBuffer.buffer.buffer(), indices.offsetBytes(),
-                            indices.indexType() == IndexSpan.IndexType.UINT32
-                                    ? VK10.VK_INDEX_TYPE_UINT32 : VK10.VK_INDEX_TYPE_UINT16);
-                    VK10.vkCmdDrawIndexed(cmd, draw.indexCount(), draw.instanceCount(), draw.firstIndex(),
-                            draw.vertexOffset(), draw.firstInstance());
-                } else {
-                    VK10.vkCmdDraw(cmd, draw.vertexCount(), draw.instanceCount(), draw.firstVertex(),
-                            draw.firstInstance());
-                }
-            } finally {
-                VulkanDynamicRendering.endRendering(cmd);
+            ensureMainRendering(cmd, stack, main);
+            VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            applyDynamicState(cmd, stack, main, drawState);
+            if (programSet != null) {
+                VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                        UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
+            } else if (uniforms != null) {
+                VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                        UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
+            }
+            if (samplerSet != VK_NULL_HANDLE) {
+                VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                        SAMPLER_SET, stack.longs(samplerSet), null);
+            }
+            VK10.vkCmdBindVertexBuffers(cmd, 0, stack.longs(vertexHandle),
+                    stack.longs(vertices.offsetBytes()));
+            if (draw.indexed()) {
+                VK10.vkCmdBindIndexBuffer(cmd, indexBuffer.buffer.buffer(), indices.offsetBytes(),
+                        indices.indexType() == IndexSpan.IndexType.UINT32
+                                ? VK10.VK_INDEX_TYPE_UINT32 : VK10.VK_INDEX_TYPE_UINT16);
+                VK10.vkCmdDrawIndexed(cmd, draw.indexCount(), draw.instanceCount(), draw.firstIndex(),
+                        draw.vertexOffset(), draw.firstInstance());
+            } else {
+                VK10.vkCmdDraw(cmd, draw.vertexCount(), draw.instanceCount(), draw.firstVertex(),
+                        draw.firstInstance());
             }
         }
     }
@@ -601,6 +599,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             samplers = resolveSamplers(cmd, rec, null);
             if (samplers == null) return;
         }
+        // A dispatch is recorded outside any rendering instance: close the coalesced
+        // main bracket first if a main entrance left it open (bundle K, R-229). The
+        // refusal returns above record nothing, so they leave the bracket untouched -
+        // the same placement the pre-compute dispatch had relative to its own
+        // no-pipeline return.
+        closeOpenMainRendering(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ProgramSetDraw programSet = null;
             UniformDraw uniforms = null;
@@ -698,26 +702,94 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         BackendCallCounters.noteBarrier();
     }
 
-    private static void suspendMain(VkCommandBuffer cmd, ActiveRenderTargets main) {
-        if (main != null) {
-            VulkanDynamicRendering.endRendering(cmd);
+    // -- the coalesced main bracket (bundle K, R-229) --------------------------
+    //
+    // The sink holds at most one main-target rendering instance open, across
+    // consecutive main entrances: a main draw, a main clear and a capture-settle
+    // held emit join the instance the previous main entrance opened instead of
+    // paying a begin/end pair each. The held state is keyed by the recording's
+    // identity - the bridge's command buffer and the published targets object.
+    // The coordinator builds a fresh targets object at every frame-head
+    // publication (FrameCoordinator's publication seat), so a key can match
+    // only the publication it was taken from: state left over from an earlier
+    // frame never joins, it is forgotten without recording (its buffer has
+    // already been ended by its owner) or, when the same buffer is named with
+    // a different target, closed before the new instance opens.
+    //
+    // Every other recording entrance closes the held instance before it
+    // records: a side draw, a side clear, a framebuffer blit and a compute
+    // dispatch all call closeOpenMainRendering first, so no recording of
+    // another kind ever lands inside the held instance, and no other-kind
+    // entrance ever finds one open. The side bracket itself stays paired
+    // (begin/end around its own recording) exactly as before; what changed is
+    // that finishing a side recording no longer resumes the main instance -
+    // the next main entrance reopens it through the same resume construction.
+    //
+    // The one boundary this shape cannot close from inside the sink is the
+    // frame's own end: if a frame's last converter entrance is a main one, the
+    // instance is still open when the owner ends the buffer. No frame-end
+    // signal reaches the sink - the bridge publishes and withdraws without
+    // listeners, and the context's only sink hook is the device-idle teardown
+    // - so the guarantee is the keying above (nothing stale is ever joined or
+    // recorded into) plus the close-first rule at every other entrance. The
+    // exposure itself is older than the coalescing: the side bracket's resume
+    // and the blit's resume have always left the instance open in exactly the
+    // frames whose last converter entrance was a side draw, a side clear or a
+    // blit, with no closer running there either. The fix record
+    // (BUNDLE-K-RECORDING-SHAPE-FIX-2026-12-01) carries this in full, and the
+    // acceptance ridealong is where the shape is exercised on a real device.
+    // Render thread only, like every recording seat in this class.
+
+    /** The buffer the held main instance was recorded into, or null when none is held. */
+    private VkCommandBuffer openMainCmd;
+
+    /** The published targets the held main instance was opened for. */
+    private ActiveRenderTargets openMainTarget;
+
+    /**
+     * Joins the main instance already held open on {@code cmd} for the published {@code main}
+     * targets, or opens it - the resume construction - when none is held for this recording.
+     * Callers reach here only with a non-null main (the target resolution above refuses or
+     * returns otherwise). The instance stays open when this returns; see the bracket note
+     * above for what closes it.
+     */
+    private void ensureMainRendering(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets main) {
+        if (main == null) {
+            return;
         }
+        if (this.openMainCmd == cmd && this.openMainTarget == main) {
+            return;
+        }
+        closeOpenMainRendering(cmd);
+        beginMainRendering(cmd, stack, main);
+        this.openMainCmd = cmd;
+        this.openMainTarget = main;
     }
 
     /**
-     * Opens the published main target's rendering instance for a converter recording that names
-     * the main target itself (a draw in {@link #submitDraw}, a clear in
-     * {@link #recordFramebufferClear}). No frame code keeps an instance open on the converter's
-     * behalf: the stage machinery opens and closes its own instances around its own recording
-     * and never re-enters the converter while one is open - the converter's only entrance is the
-     * runtime's interception of game GL calls, which arrive in game phases (RenderWorldLast,
-     * entity, GUI), never inside a stage's recording. So the main path brackets its recording
-     * exactly like the side path does. The begin is {@link #resumeMain}'s construction - the
-     * memory barrier plus a LOAD begin in the published images' layouts - so the recording
-     * continues the main target's contents rather than discarding them; the caller closes the
-     * instance with {@code endRendering} in a finally. Callers reach here only with a non-null
-     * main (the target resolution above refuses or returns otherwise), so the pair is balanced.
-     * The bracket's shape is pinned by the DirectGlMainTargetBracketContractTest contract test.
+     * Closes the held main instance if it was recorded into {@code cmd}, and forgets the held
+     * state either way. A held instance on a different buffer belongs to a recording its owner
+     * has already ended; recording an end into {@code cmd} for it would close an instance this
+     * recording never opened, so that state is dropped silently.
+     */
+    private void closeOpenMainRendering(VkCommandBuffer cmd) {
+        if (this.openMainCmd == cmd && this.openMainTarget != null) {
+            VulkanDynamicRendering.endRendering(cmd);
+        }
+        this.openMainCmd = null;
+        this.openMainTarget = null;
+    }
+
+    /**
+     * Opens the published main target's rendering instance. No frame code keeps an instance
+     * open on the converter's behalf: the stage machinery opens and closes its own instances
+     * around its own recording and never re-enters the converter while one is open - the
+     * converter's only entrance is the runtime's interception of game GL calls, which arrive
+     * in game phases (RenderWorldLast, entity, GUI), never inside a stage's recording. The
+     * begin is {@link #resumeMain}'s construction - the memory barrier plus a LOAD begin in
+     * the published images' layouts - so the recording continues the main target's contents
+     * rather than discarding them. This is the one opener behind {@link #ensureMainRendering};
+     * the bracket's shape is pinned by the DirectGlMainTargetBracketContractTest contract test.
      */
     private void beginMainRendering(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets main) {
         resumeMain(cmd, stack, main);
@@ -753,11 +825,32 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 ActiveRenderTargets.LoadOp.LOAD, view.storeOp());
     }
 
+    // The side bracket's dependency shape (bundle K, R-229): a side image's consumers are its
+    // own rendering (the attachment stages) and later sampling through the registry (the
+    // fragment stage). Transfers reach a side image only through the blit path, whose own
+    // transitions keep the whole-pipeline form, so the four transitions of the side bracket
+    // name exactly the attachment and sampling stages and accesses. The consumer census
+    // behind this is in the bundle's fix record.
+    private static final long SIDE_SAMPLING_STAGE = VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    private static final long SIDE_SAMPLING_ACCESS = VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    private static final long SIDE_COLOR_ATTACHMENT_STAGE =
+            VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    private static final long SIDE_COLOR_ATTACHMENT_ACCESS =
+            VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    private static final long SIDE_DEPTH_ATTACHMENT_STAGE =
+            VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    private static final long SIDE_DEPTH_ATTACHMENT_ACCESS = VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+            | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
     private static void beginSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo) {
         int depthLayout = restingLayout(cmd, fbo.depth);
         transition(cmd, stack, fbo.color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        transition(cmd, stack, fbo.depth, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS,
+                SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS);
+        transition(cmd, stack, fbo.depth, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS,
+                SIDE_DEPTH_ATTACHMENT_STAGE, SIDE_DEPTH_ATTACHMENT_ACCESS);
         ActiveRenderTargets targets = fbo.targets;
         if (fbo.depth != null && depthLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
             ActiveRenderTargets.RenderTargetView depth = targets.depthAttachment();
@@ -770,28 +863,54 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 hasStencil(fbo.depth));
     }
 
-    private void finishSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo, ActiveRenderTargets main) {
+    private void finishSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo) {
         VulkanDynamicRendering.endRendering(cmd);
         transition(cmd, stack, fbo.color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS,
+                SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS);
         transition(cmd, stack, fbo.depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        resumeMain(cmd, stack, main);
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                SIDE_DEPTH_ATTACHMENT_STAGE, SIDE_DEPTH_ATTACHMENT_ACCESS,
+                SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS);
+        // The main instance is not resumed here: under the coalesced bracket the next main
+        // entrance reopens it through ensureMainRendering, which runs the same resume
+        // construction this method used to run eagerly.
     }
 
+    /**
+     * The whole-pipeline form of {@link #transition(VkCommandBuffer, MemoryStack, FramebufferImage,
+     * int, int, long, long, long, long)}: include attachment LOAD/STORE, shader sampling, and
+     * transfer commands in the dependency. The blit path keeps this form - its transfers name
+     * layouts on both sides of the copy, and narrowing it is a separate seat's question.
+     */
     private static void transition(VkCommandBuffer cmd, MemoryStack stack, FramebufferImage image,
                                    int oldLayout, int newLayout) {
+        long memoryAccess = VK13.VK_ACCESS_2_MEMORY_READ_BIT | VK13.VK_ACCESS_2_MEMORY_WRITE_BIT;
+        transition(cmd, stack, image, oldLayout, newLayout,
+                VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, memoryAccess,
+                VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, memoryAccess);
+    }
+
+    /**
+     * One side image's layout transition with the dependency named by the caller. An {@code
+     * UNDEFINED} old layout has no prior access to order, so the source side of the dependency
+     * is empty whatever the caller passes - the same special case the whole-pipeline form has
+     * always carried.
+     */
+    private static void transition(VkCommandBuffer cmd, MemoryStack stack, FramebufferImage image,
+                                   int oldLayout, int newLayout,
+                                   long srcStageMask, long srcAccessMask,
+                                   long dstStageMask, long dstAccessMask) {
         if (image == null) {
             return;
         }
-        // Include attachment LOAD/STORE, shader sampling, and transfer commands in the dependency.
-        long memoryAccess = VK13.VK_ACCESS_2_MEMORY_READ_BIT | VK13.VK_ACCESS_2_MEMORY_WRITE_BIT;
         try (MemoryStack barrierStack = stack.push()) {
             VkImageMemoryBarrier2.Buffer barriers = VkImageMemoryBarrier2.calloc(1, barrierStack);
             barriers.get(0).sType$Default()
-                    .srcStageMask(oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
-                    .srcAccessMask(oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : memoryAccess)
-                    .dstStageMask(VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT).dstAccessMask(memoryAccess)
+                    .srcStageMask(oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : srcStageMask)
+                    .srcAccessMask(oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : srcAccessMask)
+                    .dstStageMask(dstStageMask).dstAccessMask(dstAccessMask)
                     .oldLayout(oldLayout).newLayout(newLayout)
                     .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
@@ -1733,18 +1852,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             rect.rect().extent().set(x1 - x0, y1 - y0);
 
             if (fbo != null) {
-                suspendMain(cmd, main);
+                closeOpenMainRendering(cmd);
                 beginSideRendering(cmd, stack, fbo);
             } else {
-                beginMainRendering(cmd, stack, main);
+                // A main-target clear names the same target as the coalesced bracket:
+                // it joins the held instance when one is open for this recording.
+                ensureMainRendering(cmd, stack, main);
             }
             try {
                 VK10.vkCmdClearAttachments(cmd, attachments, rectangles);
             } finally {
                 if (fbo != null) {
-                    finishSideRendering(cmd, stack, fbo, main);
-                } else {
-                    VulkanDynamicRendering.endRendering(cmd);
+                    finishSideRendering(cmd, stack, fbo);
                 }
             }
         }
@@ -1786,10 +1905,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             if (color == null && depthStencil == null) {
                 return;
             }
-            suspendMain(cmd, main);
+            closeOpenMainRendering(cmd);
             recordBlitTransfer(cmd, stack, color, region);
             recordBlitTransfer(cmd, stack, depthStencil, region);
-            resumeMain(cmd, stack, main);
+            // The main instance is not resumed after a blit: the next main entrance
+            // reopens it through ensureMainRendering, which runs the resume construction.
         }
     }
 
