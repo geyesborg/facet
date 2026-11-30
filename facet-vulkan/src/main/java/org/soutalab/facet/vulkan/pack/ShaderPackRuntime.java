@@ -355,7 +355,17 @@ public final class ShaderPackRuntime {
                 // seat's current value and real upload count.
                 + " worldPassEndFailures=" + WorldPassEndFailures.count()
                 + " packCenterDepthSmooth=" + PackTextures.centerDepthSmoothValue()
-                + " packCenterDepthUploads=" + PackTextures.centerDepthSmoothUploads();
+                + " packCenterDepthUploads=" + PackTextures.centerDepthSmoothUploads()
+                // The fallback census (symptom-5 discrimination): how many image
+                // bindings the executor answered with the 1x1 white fallback,
+                // split by why - an environment-owned name supplied nothing
+                // (nullSupply) is the terrain gtexture's live hypothesis - and
+                // the first frame that fell.
+                + " packFallbacks=" + PackTextures.fallbackTotal()
+                + " packFallbackNullSupply=" + PackTextures.fallbackNullSupply()
+                + " packFallbackNameUnresolved=" + PackTextures.fallbackNameUnresolved()
+                + " packFallbackOther=" + PackTextures.fallbackOther()
+                + " packFallbackFirstFrame=" + PackTextures.fallbackFirstFrame();
     }
 
     /** The final poison's VERIFY label: its AARRGGBB colour, or OFF when unset. */

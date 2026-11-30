@@ -89,6 +89,67 @@ final class PackTextures implements AutoCloseable {
         return CENTER_DEPTH_UPLOADS.get();
     }
 
+    // The fallback census (symptom-5 discrimination): every image binding the
+    // executor could not resolve - answered with this class's 1x1 white
+    // fallback, or, for a storage binding, the storage placeholder - is counted
+    // here by the executor's terminal branch, split by why the resolution
+    // failed, with the first frame that fell. The terrain gtexture's live
+    // hypothesis is NULL_SUPPLY: the environment owns the atlas and lightmap
+    // spellings, so an empty answer for one of those names means the frame's
+    // supply itself was null (the backend's atlas mirror not yet established).
+    // Exposure only: no reading feeds back into the resolution.
+    /** Why one image binding fell to the executor's fallback. */
+    enum FallbackReason {
+        /** The name is environment-owned (atlas / lightmap) and the environment supplied nothing. */
+        NULL_SUPPLY,
+        /** The name is recorded, but no custom texture, plan target or environment entry answers it. */
+        NAME_UNRESOLVED,
+        /** The binding carries no recorded name, or the fall matches no supply seat. */
+        OTHER
+    }
+
+    private static final AtomicLong FALLBACK_TOTAL = new AtomicLong();
+    private static final AtomicLong FALLBACK_NULL_SUPPLY = new AtomicLong();
+    private static final AtomicLong FALLBACK_NAME_UNRESOLVED = new AtomicLong();
+    private static final AtomicLong FALLBACK_OTHER = new AtomicLong();
+    private static final AtomicLong FALLBACK_FIRST_FRAME = new AtomicLong(-1L);
+
+    /** Notes one binding's fall to the fallback, from the executor's terminal branch. */
+    static void noteFallback(FallbackReason reason, long frameId) {
+        FALLBACK_TOTAL.incrementAndGet();
+        switch (reason) {
+            case NULL_SUPPLY -> FALLBACK_NULL_SUPPLY.incrementAndGet();
+            case NAME_UNRESOLVED -> FALLBACK_NAME_UNRESOLVED.incrementAndGet();
+            case OTHER -> FALLBACK_OTHER.incrementAndGet();
+        }
+        FALLBACK_FIRST_FRAME.compareAndSet(-1L, frameId);
+    }
+
+    /** How many image bindings have fallen to the fallback, all reasons. */
+    static long fallbackTotal() {
+        return FALLBACK_TOTAL.get();
+    }
+
+    /** How many falls were an environment-owned name the environment supplied nothing for. */
+    static long fallbackNullSupply() {
+        return FALLBACK_NULL_SUPPLY.get();
+    }
+
+    /** How many falls were a recorded name nothing answers. */
+    static long fallbackNameUnresolved() {
+        return FALLBACK_NAME_UNRESOLVED.get();
+    }
+
+    /** How many falls match no supply seat (a binding with no recorded name, above all). */
+    static long fallbackOther() {
+        return FALLBACK_OTHER.get();
+    }
+
+    /** The first frame that fell to the fallback, or -1 when no binding has fallen yet. */
+    static long fallbackFirstFrame() {
+        return FALLBACK_FIRST_FRAME.get();
+    }
+
     PackTextures(VulkanContext context, PackSubmitter submitter) {
         this.context = context;
         this.submitter = submitter;
