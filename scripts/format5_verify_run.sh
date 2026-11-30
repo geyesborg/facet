@@ -8,17 +8,17 @@
 #   scripts/format5_verify_run.sh [run-name]
 #
 # Run name defaults to "particles". Outputs, as the mission's run shape asks:
-#   .celtium-work/runtime/<run-name>/            the game directory and its logs
-#   .celtium-work/<run-name>.json                the validation output copy
+#   .facet-work/runtime/<run-name>/            the game directory and its logs
+#   .facet-work/<run-name>.json                the validation output copy
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$PWD
 NAME=${1:-particles}
-GD="$ROOT/.celtium-work/runtime/$NAME"
-BACKEND="celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java"
-MOD_JAR="build-1122/build/libs/2.5.12-celtium.0.1.0-dev.1/celtium-forge-mc1.12.2-2.5.12-celtium.0.1.0-dev.1.jar"
-CLIENT_JAR="forge122/build/libs/celtium-validation-client-2.5.12-celtium.0.1.0-dev.1.jar"
+GD="$ROOT/.facet-work/runtime/$NAME"
+BACKEND="facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java"
+MOD_JAR="build-1122/build/libs/2.5.12-facet.0.1.0-dev.1/facet-forge-mc1.12.2-2.5.12-facet.0.1.0-dev.1.jar"
+CLIENT_JAR="forge122/build/libs/facet-validation-client-2.5.12-facet.0.1.0-dev.1.jar"
 
 for pid in $(pgrep -x java); do
     if tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -q foundation.boot.Foundation; then
@@ -36,10 +36,10 @@ if [ ! -f "$MOD_JAR" ] || [ "$MOD_JAR" -ot "$BACKEND" ]; then
     exit 3
 fi
 
-export VK_LAYER_PATH="$ROOT/.celtium-work/gpu-tools/extracted/usr/share/vulkan/explicit_layer.d"
-export LD_LIBRARY_PATH="$ROOT/.celtium-work/gpu-tools/extracted/usr/lib/x86_64-linux-gnu"
+export VK_LAYER_PATH="$ROOT/.facet-work/gpu-tools/extracted/usr/share/vulkan/explicit_layer.d"
+export LD_LIBRARY_PATH="$ROOT/.facet-work/gpu-tools/extracted/usr/lib/x86_64-linux-gnu"
 
-HARNESS="$ROOT/.celtium-work/$NAME-harness.properties"
+HARNESS="$ROOT/.facet-work/$NAME-harness.properties"
 printf '%s\n' \
   'vulkanValidation=true' \
   'presentReadback=true' \
@@ -49,10 +49,10 @@ printf '%s\n' \
   > "$HARNESS"
 
 timeout 300 python3 scripts/prism_validation.py /home/s0u7a/.local/share/PrismLauncher/instances/cleanroom-0.6.13-alpha \
-  --output ".celtium-work/$NAME.json" --game-dir "$GD" \
+  --output ".facet-work/$NAME.json" --game-dir "$GD" \
   --mod "$MOD_JAR" \
   --mod "$CLIENT_JAR" \
-  --library .celtium-work/runtime/celtium-headless-interop/test-libraries/lwjgl-vulkan-3.4.1.jar \
+  --library .facet-work/runtime/facet-headless-interop/test-libraries/lwjgl-vulkan-3.4.1.jar \
   --harness-file "$HARNESS" \
   --run --validate --duration 110 --headless --force-x11 \
   --render-node /dev/dri/by-path/pci-0000:03:00.0-render

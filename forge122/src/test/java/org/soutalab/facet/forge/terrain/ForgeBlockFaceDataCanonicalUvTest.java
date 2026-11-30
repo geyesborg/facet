@@ -1,0 +1,211 @@
+package org.soutalab.facet.forge.terrain;
+
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.util.EnumFacing;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The D11-a candidate A-4 contract for the canonical full-sprite check (candidate A-1):
+ * a quad shaped exactly like vanilla FaceBakery's output for a full-cube face - the
+ * per-facing corner positions of {@code EnumFaceDirection}'s vertex tables, the
+ * {@code BlockFaceUV} vertex assignment {@code (u1,v1), (u1,v2), (u2,v2), (u2,v1)} over
+ * the full default rectangle of {@code BlockPart}, and FaceBakery's 0.1% corner pull-in
+ * ({@code storeVertexData} interpolates each corner 0.999 toward itself and 0.001 toward
+ * the opposite corner, so the baked locals are 0.001 / 0.999, never 0 / 1) - classifies
+ * as canonical (axis path) on every facing, while partial rectangles and rotated
+ * assignments escape to the general pool per the UV ruling's section 5.3 invariant.
+ */
+class ForgeBlockFaceDataCanonicalUvTest {
+
+    /** FaceBakery's per-facing corner positions (x, y, z per corner, vertex order). */
+    private static final float[][][] FACE_CORNERS = {
+            {{0, 0, 1}, {0, 0, 0}, {1, 0, 0}, {1, 0, 1}}, // DOWN
+            {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}}, // UP
+            {{1, 1, 0}, {1, 0, 0}, {0, 0, 0}, {0, 1, 0}}, // NORTH
+            {{0, 1, 1}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}}, // SOUTH
+            {{0, 1, 0}, {0, 0, 0}, {0, 0, 1}, {0, 1, 1}}, // WEST
+            {{1, 1, 1}, {1, 0, 1}, {1, 0, 0}, {1, 1, 0}}, // EAST
+    };
+
+    /** The shrunk full-sprite locals in FaceBakery vertex order: (0,0), (0,1), (1,1), (1,0) pulled in by 0.1%. */
+    private static final float[][] FULL_LOCALS = {
+            {0.001f, 0.001f}, {0.001f, 0.999f}, {0.999f, 0.999f}, {0.999f, 0.001f}};
+
+    /** A 16x16 sprite at atlas offset (256, 512) of a 1024x1024 atlas. */
+    private static TextureAtlasSprite sprite() {
+        TextureAtlasSprite sprite = new TextureAtlasSprite("minecraft:blocks/stone") {
+        };
+        sprite.setIconWidth(16);
+        sprite.setIconHeight(16);
+        sprite.initSprite(1024, 1024, 256, 512, false);
+        return sprite;
+    }
+
+    /** A 256x256 sprite at atlas offset (256, 512) of a 1024x1024 atlas. */
+    private static TextureAtlasSprite largeSprite() {
+        TextureAtlasSprite sprite = new TextureAtlasSprite("minecraft:blocks/large") {
+        };
+        sprite.setIconWidth(256);
+        sprite.setIconHeight(256);
+        sprite.initSprite(1024, 1024, 256, 512, false);
+        return sprite;
+    }
+
+    /** Builds one quad in FaceBakery's ITEM-format layout: position, shade, UV per corner (7 ints). */
+    private static BakedQuad quad(TextureAtlasSprite sprite, int dir, float[][] locals) {
+        int[] data = new int[28];
+        float du = sprite.getMaxU() - sprite.getMinU();
+        float dv = sprite.getMaxV() - sprite.getMinV();
+        for (int c = 0; c < 4; c++) {
+            int base = c * 7;
+            data[base] = Float.floatToRawIntBits(FACE_CORNERS[dir][c][0]);
+            data[base + 1] = Float.floatToRawIntBits(FACE_CORNERS[dir][c][1]);
+            data[base + 2] = Float.floatToRawIntBits(FACE_CORNERS[dir][c][2]);
+            data[base + 3] = -1;
+            data[base + 4] = Float.floatToRawIntBits(sprite.getMinU() + locals[c][0] * du);
+            data[base + 5] = Float.floatToRawIntBits(sprite.getMinV() + locals[c][1] * dv);
+        }
+        return new BakedQuad(data, -1, EnumFacing.VALUES[dir], sprite, true,
+                DefaultVertexFormats.ITEM);
+    }
+
+    @Test
+    void vanillaFaceBakeryFullCubeFacesClassifyCanonicalOnEveryFacing() {
+        TextureAtlasSprite sprite = sprite();
+        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+            assertTrue(ForgeBlockFaceData.hasCanonicalFullSpriteUv(quad(sprite, dir, FULL_LOCALS), dir),
+                    "vanilla standard face must stay on the axis path: dir " + dir);
+        }
+    }
+
+    @Test
+    void partialRectangleEscapesToGeneral() {
+        TextureAtlasSprite sprite = sprite();
+        // The left half of the sprite only (u2 at half width): a partial rectangle.
+        float[][] half = {
+                {0.001f, 0.001f}, {0.001f, 0.999f}, {0.499f, 0.999f}, {0.499f, 0.001f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, half), TerrainDirs.SOUTH));
+        // A rectangle missing one texel at the far edge (15/16 of the sprite).
+        float fifteenSixteenths = 15.0f / 16.0f;
+        float[][] missing = {
+                {0.001f, 0.001f}, {0.001f, 0.999f},
+                {fifteenSixteenths, 0.999f}, {fifteenSixteenths, 0.001f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, missing), TerrainDirs.SOUTH),
+                "a one-texel defect is far outside the 2e-3 ruling tolerance");
+    }
+
+    @Test
+    void largeSpriteKeepsTheRulingToleranceEdges() {
+        TextureAtlasSprite sprite = largeSprite();
+        // The ruling's flat 2e-3 tolerance (orientation ruling section 3.2) is in
+        // sprite-normalised units at every sprite size: the 0.001 pull-in of a genuine
+        // full face still classifies canonical on a 256px sprite...
+        assertTrue(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, FULL_LOCALS), TerrainDirs.SOUTH),
+                "a shrunk full face on a 256px sprite stays on the axis path");
+        // ...while a rectangle missing exactly one texel at the far edge (a deviation of
+        // 1/256 = 0.00391) still escapes. A size-scaled tolerance of the form
+        // 0.5/iconSize + 0.002 would reach 0.00395 here and wrongly absorb it - the
+        // corner overall audit #29 low-1 caught, and the reason the constant is flat.
+        float missingOneTexel = 255.0f / 256.0f;
+        float[][] missing = {
+                {0.001f, 0.001f}, {0.001f, 0.999f},
+                {missingOneTexel, 0.999f}, {missingOneTexel, 0.001f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, missing), TerrainDirs.SOUTH),
+                "a one-texel defect on a 256px sprite escapes to the general pool");
+    }
+
+    @Test
+    void oneTexelInsetEscapesToGeneral() {
+        TextureAtlasSprite sprite = sprite();
+        // Inset by a full texel on every edge (1/16 in local units): far beyond the
+        // ruling's flat 2e-3 tolerance, so the routing invariant still rejects it.
+        float inset = 1.0f / 16.0f;
+        float[][] insetLocals = {
+                {inset, inset}, {inset, 1 - inset}, {1 - inset, 1 - inset}, {1 - inset, inset}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.UP, insetLocals), TerrainDirs.UP));
+    }
+
+    @Test
+    void rotatedAssignmentEscapesToGeneral() {
+        TextureAtlasSprite sprite = sprite();
+        // The full-sprite locals rotated one vertex step against the standard assignment.
+        float[][] rotated = {
+                {0.001f, 0.001f}, {0.999f, 0.001f}, {0.999f, 0.999f}, {0.001f, 0.999f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, rotated), TerrainDirs.SOUTH));
+    }
+
+    @Test
+    void axisParametrisationAssignmentIsNotTheVanillaStandard() {
+        TextureAtlasSprite sprite = sprite();
+        // The raw (u = uAxis coord, v = vAxis coord) assignment on the SOUTH face: vanilla's
+        // standard runs V backwards there (BlockPart's default rectangle against the
+        // EnumFaceDirection corner order), so this form must NOT classify canonical - it is
+        // the sideways-log class of non-standard assignment, not the standard form.
+        float[][] raw = {
+                {0.001f, 0.999f}, {0.001f, 0.001f}, {0.999f, 0.001f}, {0.999f, 0.999f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, raw), TerrainDirs.SOUTH));
+        // The same class on UP: the standard there is (a, b), so (a, 1 - b) is a
+        // non-standard flip and escapes as well (the ruling's section 4.1 negatives).
+        float[][] upFlipped = {
+                {0.001f, 0.999f}, {0.001f, 0.001f}, {0.999f, 0.001f}, {0.999f, 0.999f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.UP, upFlipped), TerrainDirs.UP));
+    }
+
+    @Test
+    void halfTurnRotationEscapesToGeneral() {
+        TextureAtlasSprite sprite = sprite();
+        // The standard assignment rotated 180 degrees (the glazed-terracotta class).
+        float[][] halfTurn = {
+                {0.999f, 0.999f}, {0.999f, 0.001f}, {0.001f, 0.001f}, {0.001f, 0.999f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, halfTurn), TerrainDirs.SOUTH));
+    }
+
+    @Test
+    void threeQuarterTurnRotationEscapesToGeneral() {
+        TextureAtlasSprite sprite = sprite();
+        // The standard assignment rotated 270 degrees: each corner's (u, v) mapped by
+        // (u, v) -> (1 - v, u). Added by name under the D11-a conformance audit's
+        // finding low-1 - the 90- and 180-degree pins alone left this rotation unnamed
+        // even though the classifier's per-corner check rejects it by the same path.
+        float[][] threeQuarterTurn = {
+                {0.999f, 0.001f}, {0.001f, 0.001f}, {0.001f, 0.999f}, {0.999f, 0.999f}};
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(
+                quad(sprite, TerrainDirs.SOUTH, threeQuarterTurn), TerrainDirs.SOUTH),
+                "a 270-degree rotated assignment escapes to the general pool");
+    }
+
+    @Test
+    void multiQuadFaceEscapesToGeneralAtTheFillRowGate() {
+        TextureAtlasSprite sprite = sprite();
+        // The routing invariant's fourth category (UV ruling section 5.3): the gate
+        // fillRow applies per face. One canonical quad routes to the axis path...
+        BakedQuad canonical = quad(sprite, TerrainDirs.SOUTH, FULL_LOCALS);
+        assertTrue(ForgeBlockFaceData.faceRoutesToAxis(
+                List.of(canonical), TerrainDirs.SOUTH),
+                "a single canonical quad face stays on the axis path");
+        // ...but a face baked as two quads escapes unconditionally, even when every
+        // quad is individually canonical - the packed axis form holds one face.
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxis(
+                List.of(canonical, canonical), TerrainDirs.SOUTH),
+                "a two-quad face escapes to the general pool");
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxis(
+                List.of(), TerrainDirs.SOUTH),
+                "an empty face routes nowhere");
+    }
+}

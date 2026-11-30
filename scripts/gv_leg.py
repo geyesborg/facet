@@ -2,7 +2,7 @@
 """Run a fresh GPU leg; zero means the requested renderer's calibrated scene gates passed.
 
 CLI: gv-leg.sh LEG JAR_DIR {cohort,plain,e2e,recipe,world} {amd,intel} [SECONDS] [-D...|-X...]
-Native Vulkan is the default. CELTIUM_LEG_REFERENCE_RENDERER explicitly selects a GL reference,
+Native Vulkan is the default. FACET_LEG_REFERENCE_RENDERER explicitly selects a GL reference,
 whose GPU and screenshot evidence are checked as GL, never as native acceptance.
 The tracked Prism harness owns the only game-slot lock. This wrapper never deletes
 old artifacts, never changes the source instance, and never resumes a paused goal.
@@ -30,86 +30,86 @@ import zlib
 
 import loss_counter_gate
 
-RENDERER = "celtium-forge-mc1.12.2-*.jar"
-FIXTURE = "celtium-validation-client-*.jar"
+RENDERER = "facet-forge-mc1.12.2-*.jar"
+FIXTURE = "facet-validation-client-*.jar"
 UNCALIBRATED = "UNCALIBRATED_PRESENTED_IMAGE"
 SLOT_WAIT = 120
 STARTUP_BUDGET = 120
 # HeadlessWayland can spend up to nine seconds stopping its separate Sway session.
 TERMINATE_GRACE = 12
-NATIVE_DEVICE = re.compile(r'CELTIUM_NATIVE_DEVICE name="([^"]+)" uuid=([0-9a-fA-F-]+) matchedOpenGl=(?:true|false)')
+NATIVE_DEVICE = re.compile(r'FACET_NATIVE_DEVICE name="([^"]+)" uuid=([0-9a-fA-F-]+) matchedOpenGl=(?:true|false)')
 #: Pack content directories a leg may ask the harness to carry into the isolated copy. The harness owns the same
 #: list; the tests compare the two rather than importing the harness here, because this wrapper has to run - and
 #: refuse a bad request - without the launcher module being importable.
 COPYABLE_PACK_DIRS = ("scripts", "schematics", "structures", "resources")
 
 
-# The packs the `e2e` mode can run (CELTIUM_E2E_PACK). E2E-E's exclusions are the ones its passing legs used:
-# competitors Celtium refuses, a patch that needs the excluded Nothirium, the pack's older relauncher (the instance
+# The packs the `e2e` mode can run (FACET_E2E_PACK). E2E-E's exclusions are the ones its passing legs used:
+# competitors Facet refuses, a patch that needs the excluded Nothirium, the pack's older relauncher (the instance
 # carries 1.3.0), and FermiumBooter, which Cleanroom 0.7.14 bundles - its jar name starts with a backtick.
 E2E_PACKS = {
     "e2e": {
-        "instance": lambda root: root / ".celtium-work/modpack-p0/prism-e2e-private/instances/e2e-1.93a",
-        "staged": lambda root: root / ".celtium-work/modpack-p0/e2e-staged/mods",
+        "instance": lambda root: root / ".facet-work/modpack-p0/prism-e2e-private/instances/e2e-1.93a",
+        "staged": lambda root: root / ".facet-work/modpack-p0/e2e-staged/mods",
         "exclude": [],
     },
     "e2ee": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-e2ee-1.87.3",
-        "staged": lambda root: root / ".celtium-work/modpack-e2ee/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-e2ee-1.87.3",
+        "staged": lambda root: root / ".facet-work/modpack-e2ee/staged/mods",
         "exclude": ["SmoothFont-*", "gnetum-*", "NothiriumLittleTilesPatch-*", "CustomLoadingScreen-*",
                     "!cleanroom-relauncher-1.1.4*", "`FermiumBooter-*"],
     },
     # SkyFactory 4 4.2.4 (CurseForge 296062 / 3565683): Rongmario's gist's removals and replacements are applied in the
-    # staged directory itself (.celtium-work/modpack-sf4/SUBSTITUTIONS.md), so nothing is excluded at leg time.
+    # staged directory itself (.facet-work/modpack-sf4/SUBSTITUTIONS.md), so nothing is excluded at leg time.
     "sf4": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-sf4-4.2.4",
-        "staged": lambda root: root / ".celtium-work/modpack-sf4/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-sf4-4.2.4",
+        "staged": lambda root: root / ".facet-work/modpack-sf4/staged/mods",
         "exclude": [],
     },
     # All the Mods 3 6.1.1 (CurseForge 269708 / 3615258): the gist's removals and additions are applied in the staged
-    # directory (.celtium-work/modpack-atm3/SUBSTITUTIONS.md).
+    # directory (.facet-work/modpack-atm3/SUBSTITUTIONS.md).
     "atm3": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-atm3-6.1.1",
-        "staged": lambda root: root / ".celtium-work/modpack-atm3/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-atm3-6.1.1",
+        "staged": lambda root: root / ".facet-work/modpack-atm3/staged/mods",
         "exclude": [],
     },
     # RLCraft 2.9.3 (CurseForge 285109 / 4612979): the gist's removals, additions and updates are applied in the
-    # staged directory (.celtium-work/modpack-rlcraft/SUBSTITUTIONS.md).
+    # staged directory (.facet-work/modpack-rlcraft/SUBSTITUTIONS.md).
     "rlcraft": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-rlcraft-2.9.3",
-        "staged": lambda root: root / ".celtium-work/modpack-rlcraft/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-rlcraft-2.9.3",
+        "staged": lambda root: root / ".facet-work/modpack-rlcraft/staged/mods",
         "exclude": [],
     },
     # SevTech: Ages 3.2.3 (CurseForge 268208 / 3569915): the gist's removals, additions and updates are applied in the
-    # staged directory (.celtium-work/modpack-sevtech/SUBSTITUTIONS.md).
+    # staged directory (.facet-work/modpack-sevtech/SUBSTITUTIONS.md).
     "sevtech": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-sevtech-3.2.3",
-        "staged": lambda root: root / ".celtium-work/modpack-sevtech/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-sevtech-3.2.3",
+        "staged": lambda root: root / ".facet-work/modpack-sevtech/staged/mods",
         "exclude": [],
     },
     # Nomifactory CEu 1.7.7 (GitHub release Nomi-CEu/Nomi-CEu 1.7.7): the gist's changes are applied in the staged
-    # directory (.celtium-work/modpack-nomi/SUBSTITUTIONS.md).
+    # directory (.facet-work/modpack-nomi/SUBSTITUTIONS.md).
     "nomi": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-nomi-1.7.7",
-        "staged": lambda root: root / ".celtium-work/modpack-nomi/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-nomi-1.7.7",
+        "staged": lambda root: root / ".facet-work/modpack-nomi/staged/mods",
         "exclude": [],
     },
     # Project Ozone 3 3.4.11F (CurseForge 256289 / 4345063): the gist's changes are applied in the staged directory
-    # (.celtium-work/modpack-po3/SUBSTITUTIONS.md).
+    # (.facet-work/modpack-po3/SUBSTITUTIONS.md).
     "po3": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-po3-3.4.11F",
-        "staged": lambda root: root / ".celtium-work/modpack-po3/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-po3-3.4.11F",
+        "staged": lambda root: root / ".facet-work/modpack-po3/staged/mods",
         "exclude": [],
     },
     # Supersymmetry 0.2.0.2 (Cleanroom 0.7.14 + relauncher, 188 mods): the Cleanroom 0.7 migration changes are
-    # applied in the staged directory (.celtium-work/modpack-susy/SUBSTITUTIONS.md). The instance is a dedicated
+    # applied in the staged directory (.facet-work/modpack-susy/SUBSTITUTIONS.md). The instance is a dedicated
     # clone with an empty minecraft/mods: the pack jars arrive from `staged` at leg time, exactly as e2ee does it,
-    # and modpack-reverify.sh writes saves/celtium-gen into this instance - so it must never be the instance the
+    # and modpack-reverify.sh writes saves/facet-gen into this instance - so it must never be the instance the
     # KPI world legs run on (ITEM362-PLAN-2026-11-18.md §5.2). The staged pack still ships Custom Loading Screen
-    # 1.5.9, which Celtium refuses at startup, so it is excluded at leg time like e2ee's copy (item 634).
+    # 1.5.9, which Facet refuses at startup, so it is excluded at leg time like e2ee's copy (item 634).
     "susy": {
-        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/celtium-susy-0.2.0.2",
-        "staged": lambda root: root / ".celtium-work/modpack-susy/staged/mods",
+        "instance": lambda root: Path.home() / ".local/share/PrismLauncher/instances/facet-susy-0.2.0.2",
+        "staged": lambda root: root / ".facet-work/modpack-susy/staged/mods",
         "exclude": ["CustomLoadingScreen-*"],
     },
 }
@@ -141,63 +141,63 @@ class Plan:
 
 # The harness keys whose -D form the 2026-11-20 flag consolidation retired: the validation client's
 # whole namespace, the renderer's harness switches, and the two debug traces the gate legs use. A leg
-# names them in the harness file instead (HarnessConfig reads celtium-harness.properties from the game
+# names them in the harness file instead (HarnessConfig reads facet-harness.properties from the game
 # directory). Every other -D - the renderer's diagnostic long tail, the patch switches, the bench
 # harness's own namespace - still goes to the JVM as an argument, unchanged.
 # scripts/tests/test_gv_leg_harness_keys.py pins this table's completeness against the Java readers:
 # a renderer-side HarnessConfig key with no row here keeps its -D as a plain JVM argument that its
 # reader never sees, so the leg's control silently does nothing (bughunt 09-06).
 HARNESS_KEYS = {
-    "celtium.vulkan.validation": "vulkanValidation",
-    "celtium.vulkan.presentReadback": "presentReadback",
-    "celtium.vulkan.presentedDumpEvery": "presentedDumpEvery",
-    "celtium.vulkan.frameBudget": "frameBudget",
-    "celtium.vulkan.frameBudgetFrames": "frameBudgetFrames",
-    "celtium.vulkan.frameBudgetLines": "frameBudgetLines",
-    "celtium.vulkan.frameStats": "frameStats",
-    "celtium.vulkan.batchTimings": "batchTimings",
-    "celtium.vulkan.gpuPassTimings": "gpuPassTimings",
-    "celtium.vulkan.loopSpan": "loopSpan",
-    "celtium.vulkan.otherSplit": "otherSplit",
-    "celtium.vulkan.presentInterval": "presentInterval",
-    "celtium.vulkan.frameDumpDir": "frameDumpDir",
-    "celtium.vulkan.frameDumpEvery": "frameDumpEvery",
-    "celtium.vulkan.frameDumpCount": "frameDumpCount",
-    "celtium.vulkan.tickTimings": "tickTimings",
-    "celtium.vulkan.tickTimingsFrom": "tickTimingsFrom",
-    "celtium.vulkan.tickTimingsTo": "tickTimingsTo",
-    "celtium.vulkan.tickSplit2": "tickSplit2",
-    "celtium.vulkan.tickTimingsCpu": "tickTimingsCpu",
-    "celtium.vulkan.passSplit": "passSplit",
-    "celtium.vulkan.acceptFlush": "acceptFlush",
-    "celtium.vulkan.passSplitCpu": "passSplitCpu",
-    "celtium.vulkan.passSplitMicros": "passSplitMicros",
-    "celtium.vulkan.brackets": "brackets",
-    "celtium.vulkan.passCounts": "passCounts",
-    "celtium.vulkan.tickSplitFrames": "tickSplitFrames",
-    "celtium.vulkan.tickPercentiles": "tickPercentiles",
-    "celtium.vulkan.tickPercentileFrames": "tickPercentileFrames",
-    "celtium.vulkan.dumpTextures": "dumpTextures",
-    "celtium.vulkan.dumpTexturesEvery": "dumpTexturesEvery",
-    "celtium.vulkan.dumpLoadingProgress": "dumpLoadingProgress",
-    "celtium.vulkan.commandBufferTargets": "commandBufferTargets",
-    "celtium.vulkan.failImmediateSubmits": "failImmediateSubmits",
-    "celtium.vulkan.legacyProbeBool": "legacyProbeBool",
-    "celtium.vulkan.legacyProbeCount": "legacyProbeCount",
-    "celtium.vulkan.legacyProbeDir": "legacyProbeDir",
-    "celtium.vulkan.legacyProbeLong": "legacyProbeLong",
-    "celtium.vulkan.legacyProbeText": "legacyProbeText",
-    "celtium.debug.markTrace": "markTrace",
+    "facet.vulkan.validation": "vulkanValidation",
+    "facet.vulkan.presentReadback": "presentReadback",
+    "facet.vulkan.presentedDumpEvery": "presentedDumpEvery",
+    "facet.vulkan.frameBudget": "frameBudget",
+    "facet.vulkan.frameBudgetFrames": "frameBudgetFrames",
+    "facet.vulkan.frameBudgetLines": "frameBudgetLines",
+    "facet.vulkan.frameStats": "frameStats",
+    "facet.vulkan.batchTimings": "batchTimings",
+    "facet.vulkan.gpuPassTimings": "gpuPassTimings",
+    "facet.vulkan.loopSpan": "loopSpan",
+    "facet.vulkan.otherSplit": "otherSplit",
+    "facet.vulkan.presentInterval": "presentInterval",
+    "facet.vulkan.frameDumpDir": "frameDumpDir",
+    "facet.vulkan.frameDumpEvery": "frameDumpEvery",
+    "facet.vulkan.frameDumpCount": "frameDumpCount",
+    "facet.vulkan.tickTimings": "tickTimings",
+    "facet.vulkan.tickTimingsFrom": "tickTimingsFrom",
+    "facet.vulkan.tickTimingsTo": "tickTimingsTo",
+    "facet.vulkan.tickSplit2": "tickSplit2",
+    "facet.vulkan.tickTimingsCpu": "tickTimingsCpu",
+    "facet.vulkan.passSplit": "passSplit",
+    "facet.vulkan.acceptFlush": "acceptFlush",
+    "facet.vulkan.passSplitCpu": "passSplitCpu",
+    "facet.vulkan.passSplitMicros": "passSplitMicros",
+    "facet.vulkan.brackets": "brackets",
+    "facet.vulkan.passCounts": "passCounts",
+    "facet.vulkan.tickSplitFrames": "tickSplitFrames",
+    "facet.vulkan.tickPercentiles": "tickPercentiles",
+    "facet.vulkan.tickPercentileFrames": "tickPercentileFrames",
+    "facet.vulkan.dumpTextures": "dumpTextures",
+    "facet.vulkan.dumpTexturesEvery": "dumpTexturesEvery",
+    "facet.vulkan.dumpLoadingProgress": "dumpLoadingProgress",
+    "facet.vulkan.commandBufferTargets": "commandBufferTargets",
+    "facet.vulkan.failImmediateSubmits": "failImmediateSubmits",
+    "facet.vulkan.legacyProbeBool": "legacyProbeBool",
+    "facet.vulkan.legacyProbeCount": "legacyProbeCount",
+    "facet.vulkan.legacyProbeDir": "legacyProbeDir",
+    "facet.vulkan.legacyProbeLong": "legacyProbeLong",
+    "facet.vulkan.legacyProbeText": "legacyProbeText",
+    "facet.debug.markTrace": "markTrace",
 }
 
 
 def harness_short_key(key: str) -> str | None:
     """The harness-file key for a -D argument name, or None if the argument is not a harness key."""
     name = key[2:] if key.startswith("-D") else key
-    if name == "celtium.validation":
+    if name == "facet.validation":
         return None  # The master switch itself stays a JVM argument.
-    if name.startswith("celtium.validation."):
-        return name[len("celtium.validation."):]
+    if name.startswith("facet.validation."):
+        return name[len("facet.validation."):]
     return HARNESS_KEYS.get(name)
 
 
@@ -262,7 +262,7 @@ def foundation_pids() -> list[int]:
 
 
 def jfr_spec() -> dict | None:
-    """Parse ``CELTIUM_LEG_JFR=delay=SECONDS,duration=SECONDS,path=FILE``, or ``None`` when unset.
+    """Parse ``FACET_LEG_JFR=delay=SECONDS,duration=SECONDS,path=FILE``, or ``None`` when unset.
 
     Why this exists rather than ``-XX:StartFlightRecording``: that option reaches both the Java 8 launcher and the
     Cleanroom relauncher, and both write the same file. The launcher exits last, so its recording - two idle threads
@@ -271,7 +271,7 @@ def jfr_spec() -> dict | None:
     a world. Attaching with ``jcmd`` to the process that owns the run directory records the thread the profile is
     about; the same leg re-run that way (``r45b-accept``) gave 1824 client-thread samples in 45 s.
     """
-    raw = os.environ.get("CELTIUM_LEG_JFR", "").strip()
+    raw = os.environ.get("FACET_LEG_JFR", "").strip()
     if not raw:
         return None
     fields = {}
@@ -279,22 +279,22 @@ def jfr_spec() -> dict | None:
         key, separator, value = part.partition("=")
         key = key.strip()
         if not separator or key not in ("delay", "duration", "path"):
-            raise LegError("CELTIUM_LEG_JFR must be delay=SECONDS,duration=SECONDS,path=FILE")
+            raise LegError("FACET_LEG_JFR must be delay=SECONDS,duration=SECONDS,path=FILE")
         if key in fields:
-            raise LegError(f"CELTIUM_LEG_JFR names {key} twice")
+            raise LegError(f"FACET_LEG_JFR names {key} twice")
         fields[key] = value.strip()
     if set(fields) != {"delay", "duration", "path"}:
-        raise LegError("CELTIUM_LEG_JFR needs delay, duration and path")
+        raise LegError("FACET_LEG_JFR needs delay, duration and path")
     try:
         delay = int(fields["delay"])
         duration = int(fields["duration"])
     except ValueError:
-        raise LegError("CELTIUM_LEG_JFR delay and duration must be whole seconds")
+        raise LegError("FACET_LEG_JFR delay and duration must be whole seconds")
     if delay < 1 or duration < 1:
-        raise LegError("CELTIUM_LEG_JFR delay and duration must be at least one second")
+        raise LegError("FACET_LEG_JFR delay and duration must be at least one second")
     path = Path(fields["path"])
     if not path.is_absolute():
-        raise LegError("CELTIUM_LEG_JFR path must be absolute")
+        raise LegError("FACET_LEG_JFR path must be absolute")
     if os.path.lexists(path):
         raise LegError(f"JFR output already exists; preserve it and choose a fresh path: {path}")
     return {"delay": delay, "duration": duration, "path": str(path)}
@@ -327,7 +327,7 @@ def jfr_attach(plan: Plan) -> dict:
     """
     spec = plan.jfr
     if spec is None:
-        return {"started": False, "reason": "no CELTIUM_LEG_JFR"}
+        return {"started": False, "reason": "no FACET_LEG_JFR"}
     pid = game_pid(plan)
     if pid is None:
         return {"started": False, "reason": "no process owns the run directory yet"}
@@ -373,11 +373,11 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
             raise LegError(f"extra JVM argument must be a complete -Dname[=value], -X... or -XX:Name=value "
                            f"argument: {arg!r}")
         key, _, value = arg.partition("=")
-        if key == "-Dceltium.validation.presentedDumpEvery":
-            raise LegError("unknown celtium.validation.presentedDumpEvery; use presentedDumpEvery=0 in the harness "
-                           "file (the cadence is the renderer-side key, formerly -Dceltium.vulkan.presentedDumpEvery)")
-        if key == "-Dceltium.validation" and value.lower() != "true":
-            raise LegError("this native acceptance runner requires -Dceltium.validation=true")
+        if key == "-Dfacet.validation.presentedDumpEvery":
+            raise LegError("unknown facet.validation.presentedDumpEvery; use presentedDumpEvery=0 in the harness "
+                           "file (the cadence is the renderer-side key, formerly -Dfacet.vulkan.presentedDumpEvery)")
+        if key == "-Dfacet.validation" and value.lower() != "true":
+            raise LegError("this native acceptance runner requires -Dfacet.validation=true")
         short = harness_short_key(key)
         if short is not None:
             # A harness key named the old way is translated into the harness file the runner seeds, and
@@ -396,7 +396,7 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
             harness_entries[short] = value
             continue
         kept_extras.append(arg)
-    root = require_dir(root or Path(os.environ.get("CELTIUM_ROOT", Path(__file__).resolve().parent.parent)))
+    root = require_dir(root or Path(os.environ.get("FACET_ROOT", Path(__file__).resolve().parent.parent)))
     gv = root / ".gv-verify"
     if gv.is_symlink():
         raise LegError(f"artifact directory must not be a symlink: {gv}")
@@ -404,14 +404,14 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     harness = require_file(root / "scripts/prism_validation.py")
     headless = require_file(root / "scripts/headless_wayland.py")
     # The Vulkan bindings jar must be the LWJGL version the instance actually runs: Cleanroom 0.7 ships 3.4.3 and
-    # exposes no GL, while 0.6 ships 3.4.1. The default is 3.4.3: Celtium refuses 0.6 hosts, and with a 3.4.1 binding a
+    # exposes no GL, while 0.6 ships 3.4.1. The default is 3.4.3: Facet refuses 0.6 hosts, and with a 3.4.1 binding a
     # 0.7 instance that does not ship its own (cleanroom-0.7.11-alpha, leg r71-light-amd) never created the renderer -
     # validation needs VkDebugUtilsMessengerCallbackEXTI - and timed out with MISSING_REPORT.
-    library = require_file(Path(os.environ.get("CELTIUM_LEG_LWJGL_VULKAN", str(gv / "lib/lwjgl-vulkan-3.4.3.jar"))))
+    library = require_file(Path(os.environ.get("FACET_LEG_LWJGL_VULKAN", str(gv / "lib/lwjgl-vulkan-3.4.3.jar"))))
     # Extra classpath jars for one leg, for features whose bindings the validated installation does not ship yet (the
-    # in-process GLSL compiler is the first): `CELTIUM_LEG_EXTRA_LIBS` is a colon-separated list, kept out of the
+    # in-process GLSL compiler is the first): `FACET_LEG_EXTRA_LIBS` is a colon-separated list, kept out of the
     # standard set so a normal leg's classpath stays exactly what the product would have.
-    extra_libraries = [Path(p) for p in os.environ.get("CELTIUM_LEG_EXTRA_LIBS", "").split(":") if p.strip()]
+    extra_libraries = [Path(p) for p in os.environ.get("FACET_LEG_EXTRA_LIBS", "").split(":") if p.strip()]
     for extra in extra_libraries:
         require_file(extra)
     jar_dir = require_dir(jar_dir)
@@ -419,33 +419,33 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     # Celeritas in place of this renderer, so a gate for a modpack world is calibrated from the reference that actually
     # draws it rather than from the flat fixture scene. The jar is named as it is - the harness only stages it - and the
     # leg is labelled by the caller (a "glref" prefix), which is what keeps the two arms apart in the evidence.
-    reference_renderer = os.environ.get("CELTIUM_LEG_REFERENCE_RENDERER", "").strip()
+    reference_renderer = os.environ.get("FACET_LEG_REFERENCE_RENDERER", "").strip()
     if reference_renderer:
         renderer = require_file(Path(reference_renderer))
     else:
         renderer = one_jar(jar_dir, RENDERER)
         # A broader family match catches stale/renamed renderer builds, not only the chosen version family.
-        if len(list(jar_dir.glob("celtium-forge-*.jar"))) != 1:
+        if len(list(jar_dir.glob("facet-forge-*.jar"))) != 1:
             raise LegError(f"multiple or non-packaged renderer JARs in {jar_dir}")
     fixture = one_jar(jar_dir, FIXTURE)
     defaults = {
         "cohort": Path.home() / ".local/share/PrismLauncher/instances/cleanroom-0.6.13-alpha",
         # The instance the passing E2E legs used (e2e-amd-r3, e2e-intel-r1); the old "-no-stellar-parallel" copy is gone.
-        "e2e": root / ".celtium-work/modpack-p0/prism-e2e-private/instances/e2e-1.93a",
-        "recipe": root / ".celtium-work/modpack-p0/recipe-profile/instances/rlcraft-2.9.3-recipe",
+        "e2e": root / ".facet-work/modpack-p0/prism-e2e-private/instances/e2e-1.93a",
+        "recipe": root / ".facet-work/modpack-p0/recipe-profile/instances/rlcraft-2.9.3-recipe",
         # The standard real-world profile: the clone of the cohort instance that carries the distributed map
         # (QMAGNET's Test Map) as the save "qmagnet". Clone it and install the map as that save to reproduce.
-        "world": Path.home() / ".local/share/PrismLauncher/instances/celtium-world-accept",
+        "world": Path.home() / ".local/share/PrismLauncher/instances/facet-world-accept",
     }
     # E2E-E (a superset of E2E) runs as the `e2e` mode with its own instance, staged jars and exclusions. One switch
     # selects all three, so a leg cannot pair E2E-E's instance with E2E's jars; each variable still overrides its part.
-    e2e_pack = os.environ.get("CELTIUM_E2E_PACK", "e2e").strip() or "e2e"
+    e2e_pack = os.environ.get("FACET_E2E_PACK", "e2e").strip() or "e2e"
     if e2e_pack not in E2E_PACKS:
-        raise LegError(f"CELTIUM_E2E_PACK must be one of {sorted(E2E_PACKS)}, not {e2e_pack!r}")
+        raise LegError(f"FACET_E2E_PACK must be one of {sorted(E2E_PACKS)}, not {e2e_pack!r}")
     if mode == "e2e":
         defaults["e2e"] = E2E_PACKS[e2e_pack]["instance"](root)
     profile = "cohort" if mode == "plain" else mode
-    instance = require_dir(Path(os.environ.get(f"CELTIUM_INSTANCE_{profile.upper()}", defaults[profile])))
+    instance = require_dir(Path(os.environ.get(f"FACET_INSTANCE_{profile.upper()}", defaults[profile])))
     require_file(instance / "mmc-pack.json")
     require_file(instance / "instance.cfg")
     require_dir(instance / "minecraft/mods")
@@ -457,26 +457,26 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     # `supersymmetry:menu_background/gui.png` (in `resources/`) was absent, and the run logged the failed load. A
     # requested directory that the source profile does not have is refused before anything is created, so the leg
     # cannot silently run without the content it says it needs.
-    for name in shlex.split(os.environ.get("CELTIUM_LEG_COPY_PACK_DIRS", "")):
+    for name in shlex.split(os.environ.get("FACET_LEG_COPY_PACK_DIRS", "")):
         if name not in COPYABLE_PACK_DIRS:
-            raise LegError("CELTIUM_LEG_COPY_PACK_DIRS accepts only " + ", ".join(COPYABLE_PACK_DIRS)
+            raise LegError("FACET_LEG_COPY_PACK_DIRS accepts only " + ", ".join(COPYABLE_PACK_DIRS)
                            + f"; refused: {name}")
         if name not in supplemental:
             supplemental.append(name)
     for name in supplemental:
         require_dir(instance / "minecraft" / name)
     mods = [renderer, fixture]
-    instance_exclusions = ["celtium-*pre-stub-changes.jar"]
+    instance_exclusions = ["facet-*pre-stub-changes.jar"]
     # A pack mod can make an otherwise valid scene unjudgeable by replacing the screen it drives: measured 2026-11-02,
     # the Supersymmetry clone's TipTheScales answers the Video Settings button with its own screen, so the videoSettings
     # scene's precondition ("the screen has to be a GuiVideoSettings") fails before its capture. Excluding the replacement
     # is what makes the scene measurable on the pack instance the symptom was reported on. Patterns are shell-quoted so a
     # list stays one variable, and they apply to the isolated copy only - the source instance is never modified.
-    for pattern in shlex.split(os.environ.get("CELTIUM_LEG_EXCLUDE_INSTANCE_MODS", "")):
+    for pattern in shlex.split(os.environ.get("FACET_LEG_EXCLUDE_INSTANCE_MODS", "")):
         if pattern:
             instance_exclusions.append(pattern)
     if mode == "cohort":
-        mods.extend(jars_in(root / ".celtium-work/modcohort"))
+        mods.extend(jars_in(root / ".facet-work/modcohort"))
         if os.environ.get("CLASH_DIR"):
             mods.extend(jars_in(Path(os.environ["CLASH_DIR"])))
     if mode == "e2e":
@@ -494,7 +494,7 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
         mods.extend(staged)
     if len({p.name for p in mods}) != len(mods):
         raise LegError("supplied JARs have colliding filenames")
-    if any(fnmatch.fnmatchcase(p.name, "celtium-forge-*.jar") or fnmatch.fnmatchcase(p.name, FIXTURE)
+    if any(fnmatch.fnmatchcase(p.name, "facet-forge-*.jar") or fnmatch.fnmatchcase(p.name, FIXTURE)
            for p in mods[2:]):
         raise LegError("pack inputs contain another renderer or validation fixture")
     paths = {"game": gv / f"run-{leg}", "output": gv / f"{leg}.out",
@@ -507,9 +507,9 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     if busy:
         raise LegError(f"another Foundation client is running (pids {busy}); no client was launched")
     environment = os.environ.copy()
-    window_system = os.environ.get("CELTIUM_LEG_WINDOW_SYSTEM", "x11").strip().lower() or "x11"
+    window_system = os.environ.get("FACET_LEG_WINDOW_SYSTEM", "x11").strip().lower() or "x11"
     if window_system not in ("x11", "wayland"):
-        raise LegError("CELTIUM_LEG_WINDOW_SYSTEM must be x11 or wayland")
+        raise LegError("FACET_LEG_WINDOW_SYSTEM must be x11 or wayland")
     environment["SDL_VIDEODRIVER"] = window_system
     # The canonical script imports its sibling helper. Never prepend a stale .gv-verify module copy.
     environment.pop("PYTHONPATH", None)
@@ -532,7 +532,7 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     harness_file = gv / f"{leg}-harness.properties"
     jvm_args = (["-Xmx5g"] if mode in ("e2e", "recipe") else []) + [
         "-Dfml.readTimeout=120",
-        "-Dceltium.validation=true",
+        "-Dfacet.validation=true",
         *kept_extras,
     ]
     command = [sys.executable, "-B", "-E", str(harness), str(instance), "--output", str(paths["runtimeLock"]),
@@ -540,12 +540,12 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
                "--harness-file", str(harness_file)]
     # A different drawable size, for asking whether a frame is bound by the GPU or by the render thread: the calibration
     # is 1280x720, so this is for legs that measure rather than accept, and unset keeps the calibrated size.
-    window_size = os.environ.get("CELTIUM_LEG_WINDOW_SIZE", "").strip()
+    window_size = os.environ.get("FACET_LEG_WINDOW_SIZE", "").strip()
     if window_size:
         if not re.fullmatch(r"[0-9]{3,4}x[0-9]{3,4}", window_size):
-            raise LegError("CELTIUM_LEG_WINDOW_SIZE must look like 1280x720")
+            raise LegError("FACET_LEG_WINDOW_SIZE must look like 1280x720")
         command.extend(["--window-size", window_size])
-    options_file = os.environ.get("CELTIUM_LEG_SEED_OPTIONS", "").strip()
+    options_file = os.environ.get("FACET_LEG_SEED_OPTIONS", "").strip()
     seeded_options = require_file(Path(options_file)) if options_file else None
     if seeded_options is not None:
         command.extend(["--seed-options", str(seeded_options)])
@@ -602,7 +602,7 @@ def write_json_new(path: Path, value: dict) -> None:
 def copied_artifacts(plan: Plan) -> list[dict]:
     mods = plan.paths["game"] / "mods"
     result = []
-    renderer_pattern = plan.renderer.name if plan.reference_renderer else "celtium-forge-*.jar"
+    renderer_pattern = plan.renderer.name if plan.reference_renderer else "facet-forge-*.jar"
     for role, source, pattern in (("renderer", plan.renderer, renderer_pattern),
                                   ("fixture", plan.fixture, FIXTURE)):
         matches = list(mods.rglob(pattern)) if mods.is_dir() else []
@@ -689,7 +689,7 @@ def postcheck(plan: Plan, harness_code: int) -> dict:
                 problems.append(f"E2E replaced renderer(s) remain in the run: {remaining}")
         runtime = json_object(plan.paths["runtimeLock"])
         process = json_object(plan.paths["game"] / "validation-process.json")
-        fixture = json_object(plan.paths["game"] / "logs/celtium-validation.json")
+        fixture = json_object(plan.paths["game"] / "logs/facet-validation.json")
         if runtime.get("isolatedGameDirectory") != str(plan.paths["game"]):
             problems.append("runtime-lock game directory does not identify this leg")
         if runtime.get("sourceInstance") != plan.manifest["sourceInstance"]:
@@ -836,7 +836,7 @@ def group_running(pgid: int) -> bool:
 # A pack's own helper process may outlive the game by a few seconds: E2E-E's Crash Assistant starts a separate JVM that
 # watches the game and exits after it (measured: still present when the harness returned, gone moments later, under
 # both renderers). The group is given this long to empty before a leftover is reported.
-CHILD_EXIT_GRACE = float(os.environ.get("CELTIUM_LEG_CHILD_EXIT_GRACE", "60"))
+CHILD_EXIT_GRACE = float(os.environ.get("FACET_LEG_CHILD_EXIT_GRACE", "60"))
 
 
 def wait_group_empty(pgid: int, grace: float, exists=None, sleep=time.sleep, clock=time.monotonic) -> float:

@@ -1,0 +1,391 @@
+plugins {
+    id 'java-library'
+}
+
+group = 'org.soutalab.facet'
+version = '0.1.0-dev.1'
+
+repositories {
+    mavenCentral()
+    // The GLSL transformation library the direct-GL converter's FFP shader
+    // transformer parses with is published as a GTNH build on the GTNH nexus
+    // (the same artifact Actinium bundles); it is not on Maven Central.
+    // S5-a's absorbed shader core resolves the same artifact from here.
+    maven { url = 'https://nexus.gtnewhorizons.com/repository/public/' }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    // Java 25 since the v0.4.0 S1-a stage (design V040-FINAL-PLAN section 2.4): the FFM
+    // MemorySegment/Arena surface is part of how this module writes off-heap state, so the release-21
+    // ceiling the 2026-10-09 decision set is superseded for this module. :forge122 stays at release 21
+    // as the Mixin/ASM safety boundary; :facet-core is release 25 as well.
+    options.release = 25
+    options.encoding = 'UTF-8'
+    // Forked with an explicit compiler stack: the absorbed shader tree (S5-a) contains sources
+    // whose ASTs overflow the default Windows compiler-thread stack inside Lombok's JavacAST
+    // construction (StackOverflowError in :facet-vulkan:compileJava on windows-latest, while
+    // the same sources compile in-process on Linux/macOS). The fork only sizes the compiler
+    // JVM's stack; it changes no compilation semantics.
+    options.fork = true
+    options.forkOptions.jvmArgs += ['-Xss16m']
+}
+
+// The mod-side Vulkan code is compiled against the LWJGL version the validated Cleanroom installation ships.
+// It is never bundled: the installation provides the bindings, and when they are missing every entry point
+// reports a diagnostic instead of failing.
+def lwjglVersion = providers.gradleProperty('facet_mod_lwjgl_version').getOrElse('3.4.3')
+
+// The test runtime loads the real shaderc library, so its natives must match the host that runs the tests: the
+// classifier used to be pinned to natives-linux, which handed a Windows or macOS test JVM a Linux .so and failed
+// the binding's own initialiser there - the same failure the four-part-notation comment in the dependencies block
+// describes, one OS over. LWJGL names these classifiers natives-<os>[-arm64]; the arm64 variants are what Apple
+// Silicon and ARM Linux hosts load.
+def lwjglNativesClassifier = {
+    def os = System.getProperty('os.name', '').toLowerCase(java.util.Locale.ROOT)
+    def arch = System.getProperty('os.arch', '').toLowerCase(java.util.Locale.ROOT)
+    def arm = arch.contains('aarch64') || arch.contains('arm64')
+    if (os.contains('win')) {
+        return 'natives-windows'
+    }
+    if (os.contains('mac')) {
+        return arm ? 'natives-macos-arm64' : 'natives-macos'
+    }
+    return arm ? 'natives-linux-arm64' : 'natives-linux'
+}()
+
+// The Vulkan terrain backend implements the mod's own interfaces from :facet-core below.
+// The core classes are provided by the mod at runtime; nothing is bundled here.
+
+// The v0.4.0 contract module: the native interfaces and geometry contracts this backend implements
+// against, and - since the S1-a move - the home of HarnessConfig, which this module's classes read.
+// Like :common above, the classes are provided by the mod jar at runtime; nothing is bundled here.
+def facetCoreProject = findProject(':facet-core')
+if (facetCoreProject != null) {
+    dependencies {
+        compileOnly(project(':facet-core')) { transitive = false }
+        testImplementation(project(':facet-core')) { transitive = false }
+        // The default project dependency resolves to :facet-core's main classes directory,
+        // which does not carry the harness source set's classes (they live in their own output);
+        // HarnessConfig comes from the harnessJar artifact, the same way :common consumes it.
+        compileOnly(project(path: ':facet-core', configuration: 'harnessJar')) { transitive = false }
+        testImplementation(project(path: ':facet-core', configuration: 'harnessJar')) { transitive = false }
+    }
+}
+
+dependencies {
+    compileOnly platform("org.lwjgl:lwjgl-bom:$lwjglVersion")
+    compileOnly 'org.lwjgl:lwjgl'
+    compileOnly 'org.lwjgl:lwjgl-opengl'
+    compileOnly 'org.lwjgl:lwjgl-vulkan'
+    // The swapchain needs the window's native handles, which GLFW exposes; like the other LWJGL modules this is
+    // never bundled and the module reports a diagnostic when it is missing.
+    // Cleanroom 0.7 replaced the GLFW window with SDL 3 and provides GLFW through its LWJGLY shim at runtime,
+    // so the compile classpath keeps GLFW until the surface is moved to SDL explicitly.
+    compileOnly 'org.lwjgl:lwjgl-glfw'
+    compileOnly 'org.lwjgl:lwjgl-sdl'
+    // A mod's GLSL program is compiled at link time when shaderc is present (ModShaderCompiler checks for it and
+    // reports when it is not); it is not bundled until its distribution is decided.
+    compileOnly 'org.lwjgl:lwjgl-shaderc'
+    // The direct-GL converter (org.soutalab.facet.glcompat, S4) parses GLSL for its FFP
+    // shader transforms with the Embeddium GLSL transformation library, running on the
+    // ANTLR 4 runtime. Both are compileOnly here; forge122 embeds the two jars into the
+    // distribution, the same way Actinium bundles them. Non-transitive, matching
+    // Actinium's own bundling (the ANTLR runtime is named separately).
+    compileOnly('org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH') { transitive = false }
+    compileOnly 'org.antlr:antlr4-runtime:4.13.2'
+    // The converter's GTNHLib bytebuf fork annotates with JetBrains annotations; LWJGL
+    // carries them at runtime, so compileOnly suffices.
+    compileOnly 'org.jetbrains:annotations:24.1.0'
+    testImplementation 'org.jetbrains:annotations:24.1.0'
+    // The converted GLSM sources log through log4j directly (the module's own code
+    // reaches it through :common until now). The game provides log4j at runtime;
+    // the version matches the testImplementation named below.
+    compileOnly 'org.apache.logging.log4j:log4j-api:2.0-beta9'
+    testImplementation('org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH') { transitive = false }
+    testImplementation 'org.antlr:antlr4-runtime:4.13.2'
+    compileOnly 'com.google.code.gson:gson:2.10.1'
+    // Built-in shader pack interpreter (v0.4.0 S5-a): C preprocessor, ANTLR4 runtime and GLSL AST transformer.
+    // Embedded and relocated into the mod jar by :forge122's shadowRemapJar; Guava and log4j are supplied by MC 1.12.2.
+    compileOnly 'org.anarres:jcpp:1.4.14'
+    compileOnly 'org.antlr:antlr4-runtime:4.13.2'
+    compileOnly('org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH') { transitive = false }
+    compileOnly 'com.google.guava:guava:21.0'
+    compileOnly 'org.apache.logging.log4j:log4j-api:2.0-beta9'
+    compileOnly 'org.jetbrains:annotations:24.1.0'
+    def lombokVersion = rootProject.findProperty('lombok_version') ?: '1.18.44'
+    compileOnly "org.projectlombok:lombok:${lombokVersion}"
+    annotationProcessor "org.projectlombok:lombok:${lombokVersion}"
+    // The mod's core API exposes joml matrices. They are relocated into the mod's own namespace by the shadow
+    // step, and this module goes through that same step, so it compiles against the original coordinates.
+    compileOnly 'org.joml:joml:1.10.5'
+    // The mod's render API is expressed with fastutil collections, which Minecraft already provides.
+    // Compile against the OLDEST fastutil the product runs on (vanilla 1.12.2's 7.1.0), because that is where the
+    // primitive-key Map-compatibility overloads (get(Integer), put(Integer, Long), add(Integer)) still exist and javac
+    // prefers them. Cleanroom 0.7 ships 8.5.18, which declares get(int) only, so a call site that lets javac pick the
+    // boxed form links to a method the game does not have - a NoSuchMethodError at the first draw that uses it (leg
+    // r9-supply: every GUI quad refused with "copy failed"). FastutilLinkageTest reads the compiled constant pools and
+    // rejects any call that passes a boxed key; do not compile against 8.5.18 instead, which would hide the mismatch.
+    compileOnly 'it.unimi.dsi:fastutil:7.1.0'
+    // The tests that touch the GL stub need the collections at runtime; the game provides them in production.
+    testImplementation 'it.unimi.dsi:fastutil:7.1.0'
+
+    testImplementation platform("org.lwjgl:lwjgl-bom:$lwjglVersion")
+    testImplementation 'org.lwjgl:lwjgl'
+    testImplementation 'org.lwjgl:lwjgl-opengl'
+    // Version pinned: testRuntimeOnly does not extend testImplementation, so the BOM declared there does not constrain
+    // this configuration and the unversioned form silently resolved to nothing.
+    // Four-part notation: the three-part form is group:name:version, so "natives-linux" there was read as a version and
+    // the natives jar never resolved - the test then failed on the binding being present without its library.
+    // The core natives are required as well: the shaderc binding's initialiser needs liblwjgl.so first, and its absence
+    // was what the load failure actually said once the diagnosis printed the cause chain instead of the first message.
+    testRuntimeOnly 'org.lwjgl:lwjgl:' + lwjglVersion + ':' + lwjglNativesClassifier
+    testImplementation 'org.lwjgl:lwjgl-vulkan'
+    // Mod GLSL lowering (ModGlslTranslatorTest) is checked by compiling its output with the real compiler.
+    testImplementation 'org.lwjgl:lwjgl-shaderc'
+    testRuntimeOnly 'org.lwjgl:lwjgl-shaderc:' + lwjglVersion + ':' + lwjglNativesClassifier
+    // E4-b2-tail T1/T2: the immediate-mode machinery (VertexFormatElement's buffer-state
+    // setup) initialises GL11, whose class initialiser loads liblwjgl_opengl.so - the
+    // opengl natives have to ride the test runtime beside the core and shaderc ones, and
+    // the test task's unpack step flattens every lwjgl natives jar it finds into
+    // org.lwjgl.librarypath. Test-only; nothing ships in the mod jar.
+    testRuntimeOnly 'org.lwjgl:lwjgl-opengl:' + lwjglVersion + ':' + lwjglNativesClassifier
+    // Frame pacing (FacetFramePacingTest): merely linking the pacing class resolves the SDL
+    // binding it sleeps through, which is compileOnly above - the same test-scope shape as the
+    // shaderc and opengl bindings, natives included so the binding's initialiser finds its
+    // library. Test-only; nothing ships in the mod jar.
+    testImplementation 'org.lwjgl:lwjgl-sdl'
+    testRuntimeOnly 'org.lwjgl:lwjgl-sdl:' + lwjglVersion + ':' + lwjglNativesClassifier
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation 'org.anarres:jcpp:1.4.14'
+    testImplementation 'org.antlr:antlr4-runtime:4.13.2'
+    testImplementation('org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH') { transitive = false }
+    testImplementation 'com.google.guava:guava:21.0'
+    testImplementation 'org.jetbrains:annotations:24.1.0'
+    // The common modJar is consumed non-transitively, so the log4j-api that common's
+    // classes link against statically (e.g. NativeBuffer's logger) must be named here.
+    testImplementation 'org.apache.logging.log4j:log4j-api:2.0-beta9'
+    // The replay transform's composition is matrix arithmetic, and its unit tests have to be able to check it; the
+    // mod still gets joml from the installation (compileOnly above) and nothing is bundled by this.
+    testImplementation 'org.joml:joml:1.10.5'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// The mod consumes exactly this jar, with no runtime dependencies and no
+// classes/resources directory variants for Gradle to confuse on RFG's shadow classpath.
+configurations {
+    modEmbed {
+        canBeConsumed = true
+        canBeResolved = false
+        attributes {
+            attribute(Attribute.of('com.gtnewhorizons.retrofuturagradle.obfuscation', String), 'mcp')
+            attribute(Attribute.of('rfgDeobfuscatorTransformed', Boolean), true)
+        }
+    }
+}
+artifacts {
+    modEmbed(tasks.named('jar'))
+}
+tasks.named('test') {
+    useJUnitPlatform()
+    // LWJGL extracts a native from the classpath only when java.library.path is not already set, and a Gradle test JVM
+    // sets it - so the shaderc natives are unpacked and pointed at with org.lwjgl.librarypath instead of being relied
+    // on to appear. Measured: without this the binding class fails its own initialiser with NoClassDefFoundError and
+    // the compiler reports "could not be loaded", which is a distribution problem as much as a test one: a shipped mod
+    // has to put the library somewhere LWJGL will find it.
+    def shadercNatives = layout.buildDirectory.dir('lwjgl-natives')
+    doFirst {
+        def dir = shadercNatives.get().asFile
+        dir.mkdirs()
+        configurations.testRuntimeClasspath.resolve()
+                .findAll { it.name.startsWith('lwjgl') && it.name.contains('natives') }
+                .each { jar ->
+                    // The natives jar keeps LWJGL's own layout (linux/x64/org/lwjgl/shaderc/libshaderc.so) and LWJGL
+                    // looks for the library directly in org.lwjgl.librarypath, so the files are flattened as they are
+                    // copied. Measured: extracting with the layout intact left the loader with no library in that
+                    // directory and the binding class failing its initialiser.
+                    copy {
+                        from zipTree(jar).matching { include '**/*.so', '**/*.dylib', '**/*.dll' }
+                        into dir
+                        eachFile { it.path = it.name }
+                        includeEmptyDirs = false
+                    }
+                }
+    }
+    systemProperty 'org.lwjgl.librarypath', shadercNatives.get().asFile.absolutePath
+}
+
+// ------------------------------------------------------------------------------------------------
+// Terrain shaders: GLSL -> SPIR-V, as part of the build.
+//
+// These shaders used to ship as committed .spv files that nothing regenerated, so editing the GLSL
+// changed nothing in the running game and two rounds of "measured, no change" were measuring the
+// previous build. Compiling them here - into the resources the loader already reads - makes that
+// impossible: the sources are declared inputs, and a stale artefact cannot survive a build.
+// ------------------------------------------------------------------------------------------------
+def terrainSpirvOutput = layout.buildDirectory.dir('generated/terrain-spirv')
+
+/**
+ * Compiles the terrain and immediate shaders into the resources the loader reads.
+ * <p>
+ * Written as a task class with an injected {@link ExecOperations}, because the provider-based exec API forbids configuring
+ * the process's standard streams ("Standard streams cannot be configured for exec output provider") and the compiler's own
+ * message is exactly what a failed shader needs to report - the layout migration that was reverted had to be diagnosed by
+ * running glslangValidator over every file by hand.
+ */
+abstract class FacetCompileShaders extends DefaultTask {
+    @Inject
+    abstract ExecOperations getExecOperations()
+
+    @InputFiles
+    abstract ConfigurableFileCollection getShaderSources()
+
+    /** The explicit {@code -Pglslang_validator=...}, or empty when the candidates below decide. */
+    @Input
+    abstract Property<String> getCompilerPath()
+
+    /**
+     * Where the compiler may be, in the order it is tried: the explicit property, the developer machine's copy under
+     * {@code .facet-work} (the extracted Debian package - gitignored, so a fresh checkout does not have it), and the
+     * bare name {@code glslangValidator}, which {@link #findOnPath} resolves. Listing them as inputs is what makes a
+     * change of compiler re-run the task.
+     */
+    @Input
+    abstract ListProperty<String> getCompilerCandidates()
+
+    @OutputDirectory
+    abstract DirectoryProperty getSpirvDirectory()
+
+    /**
+     * {@return the first candidate that can be started}.
+     * <p>
+     * The default used to be the workspace copy alone, so a checkout without the gitignored {@code .facet-work}
+     * directory - CI, a fresh clone, another machine - could not start the program at all and failed with a bare
+     * {@code Exec failed, error: 2} that named neither the tool nor what to install. A missing compiler is a build
+     * input problem, so it is reported as one.
+     */
+    private String resolveCompiler() {
+        def candidates = getCompilerCandidates().get().findAll { it != null && !it.isEmpty() }
+        for (candidate in candidates) {
+            def file = new File(candidate)
+            if (file.isAbsolute()) {
+                if (file.canExecute()) {
+                    return candidate
+                }
+                continue
+            }
+            def onPath = findOnPath(candidate)
+            if (onPath != null) {
+                return onPath
+            }
+        }
+        throw new GradleException(compilerNotFound(candidates))
+    }
+
+    /**
+     * {@return the first executable {@code name} on {@code PATH}, then in the package's own directories}.
+     * <p>
+     * Resolved here rather than left to the OS because the Gradle daemon outlives the shell that installed the
+     * package: its PATH can be the one from before the install. {@code /usr/bin} is where the Debian/Ubuntu package
+     * puts it, so a daemon started earlier still finds it.
+     */
+    private static String findOnPath(String name) {
+        def path = System.getenv('PATH')
+        def directories = []
+        if (path != null) {
+            directories.addAll(path.split(File.pathSeparator).findAll { !it.isEmpty() })
+        }
+        directories.addAll(['/usr/bin', '/usr/local/bin', '/bin'])
+        // Windows executables carry the .exe suffix and a probe for the bare name never matches one, so the PATH
+        // candidate silently never resolved on Windows even with the compiler installed and on PATH - the build
+        // there failed with the not-found message until the compiler was handed over with -Pglslang_validator.
+        def names = [name]
+        if (System.getProperty('os.name', '').toLowerCase(java.util.Locale.ROOT).contains('win')) {
+            names.add(name + '.exe')
+        }
+        for (directory in directories) {
+            for (candidateName in names) {
+                def candidate = new File(directory, candidateName)
+                if (candidate.canExecute()) {
+                    return candidate.absolutePath
+                }
+            }
+        }
+        return null
+    }
+
+    /** The message a build without the work directory and without the package needs, naming both ways out. */
+    private static String compilerNotFound(List<String> candidates) {
+        return "glslangValidator was not found. Looked at: ${candidates.join(', ')}.\n" +
+                "The shaders are compiled into the packaged resources, so this task cannot be skipped - install the " +
+                "compiler (Debian/Ubuntu: 'apt-get install glslang-tools'; macOS: 'brew install glslang'; Windows: " +
+                "the Khronos glslang release, with glslangValidator.exe on PATH) or point the build at one with " +
+                "-Pglslang_validator=/absolute/path/to/glslangValidator."
+    }
+
+    @TaskAction
+    void compileShaders() {
+        def compiler = resolveCompiler()
+        logger.lifecycle("compileTerrainShaders: compiling ${getShaderSources().files.size()} shaders with ${compiler}")
+        def directory = new File(getSpirvDirectory().get().asFile, 'org/soutalab/facet/vulkan/spirv')
+        directory.mkdirs()
+        getShaderSources().files.sort { it.name }.each { shader ->
+            def output = new ByteArrayOutputStream()
+            def result
+            try {
+                // A shader may need a newer SPIR-V environment than the rest: gl_DrawID (which the per-group data merge
+                // is built on) only exists from Vulkan 1.1, and asking for it at vulkan1.0 is a compile error. The marker
+                // is in the name rather than in the source so the toolchain stays one list.
+                // Mesh and task stages are the second marker: glslang keys the stage off the file
+                // extension (.mesh / .task), and mesh shading is defined against the SPIR-V 1.4+
+                // environment, so those files compile for vulkan1.2 where the rest stay at 1.0.
+                def targetEnv = (shader.name.endsWith('.mesh') || shader.name.endsWith('.task'))
+                        ? 'vulkan1.2'
+                        : (shader.name.contains('_vk11_') ? 'vulkan1.1' : 'vulkan1.0')
+                result = getExecOperations().exec {
+                    commandLine compiler, '-V', '--target-env', targetEnv, shader.absolutePath,
+                            '-o', new File(directory, shader.name + '.spv').absolutePath
+                    standardOutput = output
+                    errorOutput = output
+                    ignoreExitValue = true
+                }
+            } catch (java.io.IOException failure) {
+                // A candidate that disappeared between the check and the launch lands here; keep the actionable message
+                // rather than the raw IOException.
+                throw new GradleException(compilerNotFound(getCompilerCandidates().get()) + "\nUnderlying: ${failure.message}",
+                        failure)
+            }
+            if (result.exitValue != 0) {
+                logger.error("glslangValidator failed on ${shader.name} (exit ${result.exitValue}):\n${output.toString('UTF-8')}")
+                throw new GradleException("shader compilation failed: ${shader.name} - the compiler output is above")
+            }
+        }
+    }
+}
+
+def compileTerrainShaders = tasks.register('compileTerrainShaders', FacetCompileShaders) {
+    def workspaceRoot = rootProject.projectDir.parentFile
+    def compilerSetting = providers.gradleProperty('glslang_validator').orNull
+    // Include fragments (*.glsl, e.g. terrain_cull.glsl) are not standalone modules: they are
+    // pulled into a stage file by #include and have no stage of their own to compile to.
+    def terrainShaderTree = fileTree('src/main/shaders')
+    terrainShaderTree.exclude('**/*.glsl')
+    shaderSources.from(terrainShaderTree)
+    compilerPath.set(compilerSetting == null ? ''
+            : (new File(compilerSetting).absolute ? compilerSetting : new File(workspaceRoot, compilerSetting).absolutePath))
+    // The workspace copy first so this machine keeps using the pinned package, then PATH so a checkout that has no
+    // .facet-work (CI, a fresh clone, another machine) can compile and validate the same shaders instead of failing
+    // to start a program that was never there. The property, when given, wins over both.
+    compilerCandidates.set([
+            compilerPath.get(),
+            new File(workspaceRoot, '.facet-work/gpu-tools/extracted/usr/bin/glslangValidator').absolutePath,
+            'glslangValidator',
+            // Upstream renamed the validator binary to glslang (glslang 15+); the official release archives for
+            // Windows ship only glslang.exe. Same program, so it is accepted as the last candidate - after the
+            // historical name, so a machine that has both keeps using the one it uses today.
+            'glslang',
+    ])
+    spirvDirectory.set(terrainSpirvOutput)
+}
+sourceSets.main.resources.srcDir(terrainSpirvOutput)
+tasks.named('processResources') { dependsOn compileTerrainShaders }

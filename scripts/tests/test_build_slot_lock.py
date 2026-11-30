@@ -2,7 +2,7 @@
 
 A pid alone is recycled by the kernel. Before the fix, a lock left behind by a killed build whose pid
 had been recycled to an unrelated live process (an editor, a shell) made the next build wait out the
-whole CELTIUM_BUILD_WAIT for a slot that was actually free. These tests pin the four shapes: recycled
+whole FACET_BUILD_WAIT for a slot that was actually free. These tests pin the four shapes: recycled
 pid reclaims at once, dead pid reclaims, a genuine holder is waited for, and a legacy pid-only lock
 file keeps the old kill -0 semantics.
 """
@@ -40,7 +40,7 @@ class BuildSlotLockTest(unittest.TestCase):
         gradlew = self.tmp / "gradlew"
         gradlew.write_text(STUB_GRADLEW)
         gradlew.chmod(0o755)
-        self.slot = self.tmp / ".celtium-work" / "build-slot"
+        self.slot = self.tmp / ".facet-work" / "build-slot"
         self.slot.mkdir(parents=True)
         self.lock = self.slot / "owner.pid"
         self.children = []
@@ -57,7 +57,7 @@ class BuildSlotLockTest(unittest.TestCase):
 
     def run_build(self, wait_seconds, stub_sleep=0):
         env = dict(os.environ)
-        env["CELTIUM_BUILD_WAIT"] = str(wait_seconds)
+        env["FACET_BUILD_WAIT"] = str(wait_seconds)
         env["STUB_SLEEP"] = str(stub_sleep)
         return subprocess.run(
             ["bash", str(self.tmp / "scripts" / "build.sh")],
@@ -106,7 +106,7 @@ class BuildSlotLockTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Waiting for the build slot", result.stdout)
         # It waited for the holder's 4-second build instead of stealing the slot, and it did not
-        # wait out the whole CELTIUM_BUILD_WAIT either. (Once the holder exits, reclaiming its
+        # wait out the whole FACET_BUILD_WAIT either. (Once the holder exits, reclaiming its
         # leftover lock file is the normal path - build.sh execs gradle, so its EXIT trap never
         # runs - and an unreaped zombie holder must count as gone, not as alive.)
         self.assertGreaterEqual(elapsed, 2)
@@ -118,7 +118,7 @@ class BuildSlotLockTest(unittest.TestCase):
         self.lock.write_text(f"{sleeper.pid}\n")
         result = self.run_build(wait_seconds=1)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("CELTIUM_BUILD_WAIT expired", result.stderr)
+        self.assertIn("FACET_BUILD_WAIT expired", result.stderr)
 
 
 if __name__ == "__main__":

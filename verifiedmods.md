@@ -1,6 +1,6 @@
 # Verified mods
 
-Mods and modpacks that have been run with Celtium on the test machines (AMD Radeon RX 6400 and Intel UHD Graphics 630,
+Mods and modpacks that have been run with Facet on the test machines (AMD Radeon RX 6400 and Intel UHD Graphics 630,
 Linux/Mesa, Cleanroom 0.7.11-alpha) and checked on the presented Vulkan image. Each entry says **what** was checked;
 anything not listed here is untested, not "probably fine". Mods that fail or are refused are in
 [notworkingmods.md](notworkingmods.md).
@@ -30,7 +30,7 @@ draw, nothing more specific.
 
 | Pack | Mods | Result | Notes |
 | --- | --- | --- | --- |
-| Enigmatica 2: Expert - Extended (E2E-E) | 1.87.3, 421 jars | AMD: fixture PASSED, validation 0 (leg `e2ee-amd-c4`, renderer `e5cef155…`); presented image within 0.25 % of Celeritas over 16 levels | Needs the Cleanroom 0.7 substitutions in `.celtium-work/modpack-e2ee/SUBSTITUTIONS.md` (ThaumcraftFix, Trinity, Fugue lists, ZenUtils, CodeChickenLib) — those are Cleanroom 0.7 issues, present without Celtium too. Custom Loading Screen, SmoothFont, Gnetum and Nothirium are removed (see [notworkingmods.md](notworkingmods.md)) |
+| Enigmatica 2: Expert - Extended (E2E-E) | 1.87.3, 421 jars | AMD: fixture PASSED, validation 0 (leg `e2ee-amd-c4`, renderer `e5cef155…`); presented image within 0.25 % of Celeritas over 16 levels | Needs the Cleanroom 0.7 substitutions in `.facet-work/modpack-e2ee/SUBSTITUTIONS.md` (ThaumcraftFix, Trinity, Fugue lists, ZenUtils, CodeChickenLib) — those are Cleanroom 0.7 issues, present without Facet too. Custom Loading Screen, SmoothFont, Gnetum and Nothirium are removed (see [notworkingmods.md](notworkingmods.md)) |
 | Enigmatica 2: Expert (E2E) | 1.93a, 270 jars | AMD: fixture PASSED (leg `e2e-lod3`, `af1e97fe0`); presented black fraction 0.004, floor drawn to the horizon as in Celeritas. The earlier black band came from the terrain sampling atlas mip levels the game never wrote (the pack runs with mipmaps off) | Nothirium removed; Pulsar replaces Alfheim |
 
 Notable mods inside the E2E-E pass (loaded and present in the world, not individually compared): Thaumcraft 6 and its

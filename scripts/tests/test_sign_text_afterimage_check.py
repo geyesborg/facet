@@ -1,7 +1,7 @@
 """The sign-text checker separates "the text was removed and stayed removed" from "the text is still there".
 
 `scripts/cpu-contract/sign-text-afterimage-check.py` reads the three presented dumps one tick apart that
-`-Dceltium.validation.signTextAbTick=T` produces (on / off / off) and asks whether the first off frame still carries
+`-Dfacet.validation.signTextAbTick=T` produces (on / off / off) and asks whether the first off frame still carries
 the text's pixels. The leg that produces the triple needs a GPU and a two-minute game launch, so this test pins the
 reading itself: a text present only in the on frame has to pass, a text still present in the first off frame has to
 fail as the afterimage, a scene with no text at all has to fail as "nothing was measured", a scene that moves between

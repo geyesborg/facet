@@ -39,16 +39,16 @@ def verify_line(**overrides):
     }
     parts.update(overrides)
     body = " ".join(f"{name}={value}" for name, value in parts.items())
-    return f"[Celtium] CELTIUM_VERIFY via=shutdown celtium/device[passes=3] {body}"
+    return f"[Facet] FACET_VERIFY via=shutdown facet/device[passes=3] {body}"
 
 
 CLEAN_LOG = "\n".join([
     verify_line(),
-    "[Celtium] CELTIUM_PRESENT hookCalls=300 attempts=300 presented=299 failures=0 "
+    "[Facet] FACET_PRESENT hookCalls=300 attempts=300 presented=299 failures=0 "
     "drainFailures=0 drainUnfinished=0 skips=1",
-    "[Celtium] CELTIUM_NATIVE_PASS via=shutdown registered=4 compiled=4 compileRefusals=0 "
+    "[Facet] FACET_NATIVE_PASS via=shutdown registered=4 compiled=4 compileRefusals=0 "
     "executed=120 execRefusals=0 lastFailure=[none]",
-    "[Celtium] CELTIUM_BATCH_ROUTE captured=50 arrayCaptured=50 fallback=0 droppedDraws=0 "
+    "[Facet] FACET_BATCH_ROUTE captured=50 arrayCaptured=50 fallback=0 droppedDraws=0 "
     "discardedSegments=0 batcherDropped=0",
 ])
 
@@ -82,7 +82,7 @@ class LossCounterGateTest(unittest.TestCase):
     def test_present_failures_fail_but_skips_do_not(self):
         log = "\n".join([
             verify_line(),
-            "[Celtium] CELTIUM_PRESENT hookCalls=300 attempts=300 presented=290 failures=2 "
+            "[Facet] FACET_PRESENT hookCalls=300 attempts=300 presented=290 failures=2 "
             "drainFailures=1 drainUnfinished=0 skips=9",
         ])
         problems, breakdown = loss_counter_gate.check(log)
@@ -94,7 +94,7 @@ class LossCounterGateTest(unittest.TestCase):
     def test_native_pass_refusals_fail(self):
         log = "\n".join([
             verify_line(),
-            "[Celtium] CELTIUM_NATIVE_PASS via=shutdown registered=4 compiled=3 "
+            "[Facet] FACET_NATIVE_PASS via=shutdown registered=4 compiled=3 "
             "compileRefusals=1 executed=90 execRefusals=2 lastFailure=[bloom: state]",
         ])
         problems, _ = loss_counter_gate.check(log)
@@ -104,7 +104,7 @@ class LossCounterGateTest(unittest.TestCase):
     def test_batch_route_losses_fail(self):
         log = "\n".join([
             verify_line(),
-            "[Celtium] CELTIUM_BATCH_ROUTE captured=50 arrayCaptured=48 fallback=2 "
+            "[Facet] FACET_BATCH_ROUTE captured=50 arrayCaptured=48 fallback=2 "
             "droppedDraws=5 discardedSegments=1 batcherDropped=0",
         ])
         problems, breakdown = loss_counter_gate.check(log)
@@ -124,12 +124,12 @@ class LossCounterGateTest(unittest.TestCase):
 
     def test_verify_line_without_aggregate_is_unproven(self):
         problems, _ = loss_counter_gate.check(
-            "[Celtium] CELTIUM_VERIFY via=shutdown celtium/device[passes=3] gpuStalled=false")
+            "[Facet] FACET_VERIFY via=shutdown facet/device[passes=3] gpuStalled=false")
         self.assertTrue(any("no lossAggregate" in p for p in problems))
 
     def test_suppressed_verify_tag_is_unproven(self):
         log = verify_line(logLimitSuppressed="17",
-                          logLimitSuppressedByTag="[CELTIUM_VERIFY=9,CELTIUM_PRESENT=8]")
+                          logLimitSuppressedByTag="[FACET_VERIFY=9,FACET_PRESENT=8]")
         problems, breakdown = loss_counter_gate.check(log)
         self.assertTrue(breakdown["verifySuppressed"])
         self.assertTrue(any("unproven" in p for p in problems))
@@ -137,8 +137,8 @@ class LossCounterGateTest(unittest.TestCase):
     def test_log_limit_line_naming_verify_is_unproven(self):
         log = "\n".join([
             verify_line(),
-            "[Celtium] CELTIUM_LOG_LIMIT suppressed 25 lines in 2 tags after 16 each "
-            "(-Dceltium.debug.periodicLogs=true prints all): CELTIUM_VERIFY=20 CELTIUM_FONT=5",
+            "[Facet] FACET_LOG_LIMIT suppressed 25 lines in 2 tags after 16 each "
+            "(-Dfacet.debug.periodicLogs=true prints all): FACET_VERIFY=20 FACET_FONT=5",
         ])
         problems, breakdown = loss_counter_gate.check(log)
         self.assertTrue(breakdown["verifySuppressed"])
@@ -165,9 +165,9 @@ FOLLOWUP_ZERO = (
     "feedback=0 sampler_unbound=0 descriptor_exhausted=0 pipeline_failed=0] "
     "nativePassExecRefusals=0 nativePassCompileRefusals=0 "
     "stageGate[terrainPipelines=on failures=0 trips=0] "
-    "celtium/offerDeaths[swallowed=0 noData=0 noAddress=0] "
-    "celtium/nativeDrawSkips[stalled=0 refused=0] "
-    "celtium/noCameraSkips[flagTrue=0 worldSkips=0 maxConsecutiveWorldSkips=0 hudSkips=0] "
+    "facet/offerDeaths[swallowed=0 noData=0 noAddress=0] "
+    "facet/nativeDrawSkips[stalled=0 refused=0] "
+    "facet/noCameraSkips[flagTrue=0 worldSkips=0 maxConsecutiveWorldSkips=0 hudSkips=0] "
     "modelRunDropped=0 modelInstancesFailed=0 modelMissingMeshes=0 "
     "fontRetainedRuns=0 fontRetainedQuads=0 fontRetainedDroppedRuns=0 "
     "fontRetainedDroppedQuads=0 fontRetainedBoundaryDroppedRuns=0 "
@@ -192,7 +192,7 @@ class FollowupWiringTest(unittest.TestCase):
         self.assertEqual([], problems)
         self.assertEqual(0, breakdown["postChainCreationFailures"])
         self.assertEqual(0, breakdown["stageGateSum"])
-        self.assertEqual(0, breakdown["celtium/offerDeathsSum"])
+        self.assertEqual(0, breakdown["facet/offerDeathsSum"])
         self.assertEqual(0, breakdown["totalPostAcceptDrops"])
 
     def test_followup_scalar_losses_fail(self):
@@ -237,12 +237,12 @@ class FollowupWiringTest(unittest.TestCase):
         cases = {
             "stageGate[terrainPipelines=on failures=0 trips=0":
                 "stageGate[terrainPipelines=on failures=1 trips=0",
-            "celtium/offerDeaths[swallowed=0":
-                "celtium/offerDeaths[swallowed=2",
-            "celtium/nativeDrawSkips[stalled=0 refused=0":
-                "celtium/nativeDrawSkips[stalled=0 refused=1",
-            "celtium/noCameraSkips[flagTrue=0 worldSkips=0":
-                "celtium/noCameraSkips[flagTrue=0 worldSkips=4",
+            "facet/offerDeaths[swallowed=0":
+                "facet/offerDeaths[swallowed=2",
+            "facet/nativeDrawSkips[stalled=0 refused=0":
+                "facet/nativeDrawSkips[stalled=0 refused=1",
+            "facet/noCameraSkips[flagTrue=0 worldSkips=0":
+                "facet/noCameraSkips[flagTrue=0 worldSkips=4",
         }
         for token, replacement in cases.items():
             with self.subTest(replacement=replacement):

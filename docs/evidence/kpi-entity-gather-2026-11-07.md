@@ -1,7 +1,7 @@
 # The entity gather walk: from every loaded chunk to the chunks that have entities (2026-11-07)
 
-Round 8 of phase 4. Round 7 split the entity pass and named the gather walk as the one Celtium-owned item in the
-settled p99 frame's excess: 146 us of a 2 268 us tick frame on the fixture scene, 100 % tick-gated, and Celtium's own
+Round 8 of phase 4. Round 7 split the entity pass and named the gather walk as the one Facet-owned item in the
+settled p99 frame's excess: 146 us of a 2 268 us tick frame on the fixture scene, 100 % tick-gated, and Facet's own
 addition (the reference walks every chunk twice a frame). This round removed it, and the measurement says the walk was
 never about the entities.
 
@@ -72,7 +72,7 @@ per-chunk cache stays: the index says *which* chunks, the cache says *what* they
 the positive control for the index:
 
 ```
-CELTIUM_ENTITY_GATHER gathers=400 chunks=135 entities=428 rebuilds=22 auditedChunks=135 auditMismatches=0
+FACET_ENTITY_GATHER gathers=400 chunks=135 entities=428 rebuilds=22 auditedChunks=135 auditMismatches=0
   auditedIndexes=8 indexMismatches=0
 ```
 
@@ -87,7 +87,7 @@ paired set is what decides.
 
 ## Where the tick frame's time actually is
 
-`r8kpi-tail` (same renderer, `-Dceltium.debug.frameTail=true`) splits the loop itself. Settled block, microseconds,
+`r8kpi-tail` (same renderer, `-Dfacet.debug.frameTail=true`) splits the loop itself. Settled block, microseconds,
 **slowest tenth of tick loops / all tick loops / loops without a tick**:
 
 | part | slowest tenth | all tick loops | loops without a tick |
@@ -120,7 +120,7 @@ external 0.232; Intel 0.165 / 0.168; limits 2.0 / 0.5).
 
 Absolute warm-window frame intervals (ms):
 
-| GPU | rep | Celtium p50/p95/p99 | Celeritas p50/p95/p99 |
+| GPU | rep | Facet p50/p95/p99 | Celeritas p50/p95/p99 |
 |---|---|---|---|
 | AMD | 1 | 2.090 / 4.170 / 5.443 | 2.430 / 4.633 / 5.559 |
 | AMD | 2 | 2.494 / 4.601 / 5.786 | 2.546 / 4.950 / 6.191 |
@@ -131,21 +131,21 @@ Absolute warm-window frame intervals (ms):
 
 Against r130 (`c219ed9a`, before this round): AMD p50 0.869 → 0.944, p95 0.881 → 0.929, **p99 1.034 → 0.979**;
 Intel p50 0.898 → 0.889, p95 0.983 → 0.944, **p99 0.985 → 0.914**. Intel now passes the every-pair condition on all
-three percentiles. AMD's p50 passes on all three pairs; its p95 and p99 fail on pair 3 only, where Celtium's own p99
+three percentiles. AMD's p50 passes on all three pairs; its p95 and p99 fail on pair 3 only, where Facet's own p99
 spread (5.443 / 5.786 / 6.150, 13 %) met Celeritas's best run (5.814) - the pairing, not a per-frame regression.
 
 ## What this says to do next
 
 1. **AMD's p99 needs more than the remaining renderer excess.** The tick-gated renderer excess left is 210 us at the
    p99 rank (block entities 101, terrain 47, lightmap 42, flush 23); removing all of it takes the median ratio from
-   0.979 to ~0.96, but pair 3 would still read ~1.02 (Celtium 6.150 against Celeritas 5.814 needs 336 us). So the
+   0.979 to ~0.96, but pair 3 would still read ~1.02 (Facet 6.150 against Celeritas 5.814 needs 336 us). So the
    every-pair condition on AMD needs the **spread** as well as the median: the 13 % run-to-run spread is the wave's
    tail inside the warm window, and the wave's p99 is `gui` +1 229 us, `lightmap` +442 and `flush` +324 - not the
    entity pass.
 2. **Block entities are the largest remaining tick-gated render item** (101 us at the p99 rank, 521 us total). The
    offer path is ~5 % of it, so the question is how many block entities are rendered and how often, not the batch path.
 3. **`lightmap` 42 us and `terrain` 47 us are tick-gated** and both are the game's own work; they need a comparative
-   measurement against Celeritas before they are called Celtium's.
+   measurement against Celeritas before they are called Facet's.
 4. **The p99's spread is the wave.** The warm window starts ~20 s after the join and the chunk-load wave's tail decides
    whether the p99 is a wave frame or a settled one; that is why one pair can read 1.058 while the median reads 0.979.
 
@@ -153,14 +153,14 @@ spread (5.443 / 5.786 / 6.150, 13 %) met Celeritas's best run (5.814) - the pair
 
 ```sh
 scripts/gv-leg.sh r8kpi-index .gv-verify/jars/r8-index world amd 240 \
-  -Dceltium.vulkan.validation=false -Dceltium.vulkan.presentReadback=false \
-  -Dceltium.vulkan.presentedDumpEvery=0 -Dceltium.validation.warmFromTick=400 \
-  -Dceltium.validation.warmToTick=600 -Dceltium.validation.holdUntilTick=620 \
-  -Dceltium.validation.guiScale=3 -Dceltium.vulkan.frameStats=true \
-  -Dceltium.debug.logLinesPerTag=1000000 -Dceltium.vulkan.passSplit=true \
-  -Dceltium.vulkan.tickPercentiles=true -Dceltium.vulkan.tickPercentileFrames=1024 \
-  -Dceltium.vulkan.entityGatherCensus=true -Dceltium.vulkan.entityCacheAudit=true
+  -Dfacet.vulkan.validation=false -Dfacet.vulkan.presentReadback=false \
+  -Dfacet.vulkan.presentedDumpEvery=0 -Dfacet.validation.warmFromTick=400 \
+  -Dfacet.validation.warmToTick=600 -Dfacet.validation.holdUntilTick=620 \
+  -Dfacet.validation.guiScale=3 -Dfacet.vulkan.frameStats=true \
+  -Dfacet.debug.logLinesPerTag=1000000 -Dfacet.vulkan.passSplit=true \
+  -Dfacet.vulkan.tickPercentiles=true -Dfacet.vulkan.tickPercentileFrames=1024 \
+  -Dfacet.vulkan.entityGatherCensus=true -Dfacet.vulkan.entityCacheAudit=true
 ```
 
 The before leg is the same command with `.gv-verify/jars/r7-entity` and without the two census switches. The loop
-split adds `-Dceltium.debug.frameTail=true`.
+split adds `-Dfacet.debug.frameTail=true`.

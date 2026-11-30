@@ -115,7 +115,7 @@ def check(path):
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else "celtium-vulkan/src/main/shaders"
+    root = sys.argv[1] if len(sys.argv) > 1 else "facet-vulkan/src/main/shaders"
     paths = sorted(glob.glob(os.path.join(root, "*.vert")) + glob.glob(os.path.join(root, "*.frag")))
     if not paths:
         print("no shaders under %s" % root)

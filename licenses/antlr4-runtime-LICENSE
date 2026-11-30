@@ -1,4 +1,4 @@
-Celtium bundles the ANTLR 4 runtime (org.antlr:antlr4-runtime 4.13.2), which the
+Facet bundles the ANTLR 4 runtime (org.antlr:antlr4-runtime 4.13.2), which the
 bundled GLSL transformation library's generated parsers run on.
 
 The ANTLR 4 runtime is licensed under the BSD 3-Clause License:

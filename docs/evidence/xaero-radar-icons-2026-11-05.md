@@ -10,9 +10,9 @@ Reported: E2E-E 1.87.3 leg, Xaero Minimap 25.3.13 radar shows no entity icons (e
   `framebufferTexture2D(type, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0)` - the same framebuffer object
   gets a different colour texture (the icon atlas texture, then its own one back).
 
-## Observed in Celtium's code
+## Observed in Facet's code
 
-- `CeltiumGllessHint.reportRawFramebuffer` and `celtium$adoptRawFramebufferColorTexture` derive the render-target
+- `FacetGllessHint.reportRawFramebuffer` and `facet$adoptRawFramebufferColorTexture` derive the render-target
   identity from the framebuffer's GL name only (`RenderTargetRegistry.rawFramebufferIdentity(framebuffer)`), and the
   off-target image is one per identity.
 - `PublishedFrameTextures.bindColorTexture` re-points that identity to the new texture and removes the previous
@@ -21,7 +21,7 @@ Reported: E2E-E 1.87.3 leg, Xaero Minimap 25.3.13 radar shows no entity icons (e
 ## Hypothesis (not measured)
 
 GL keeps one storage per texture: draws while the atlas texture is attached land in the atlas, and re-attaching the
-framebuffer's own texture does not touch the atlas. Celtium keeps one image per framebuffer, so (a) the draw for the
+framebuffer's own texture does not touch the atlas. Facet keeps one image per framebuffer, so (a) the draw for the
 next attachment overwrites the icon in the same image, and (b) after the swap back the atlas texture has no identity,
 so the radar's draws sampling it read the atlas's own (empty) mirror: no icons.
 
@@ -30,12 +30,12 @@ so the radar's draws sampling it read the atlas's own (empty) mirror: no icons.
 Identity per colour texture for raw framebuffers that have one (the framebuffer name only when nothing is attached),
 used by the bind report, the adoption path and the raw delete/orphan paths alike, so that the image lives with the
 texture. It changes routing that the working minimap tiles depend on, so it is not made without a leg: E2E-E with
-`CELTIUM_E2E_PACK=e2ee`, radar icons visible near mobs, the minimap tiles and the world map unchanged against the
+`FACET_E2E_PACK=e2ee`, radar icons visible near mobs, the minimap tiles and the world map unchanged against the
 current jar, validation 0.
 
 ## Implemented behind a switch (unverified)
 
-`-Dceltium.vulkan.rawFboTextureIdentity=true` (default off, so the shipped routing is unchanged): the raw bind report
+`-Dfacet.vulkan.rawFboTextureIdentity=true` (default off, so the shipped routing is unchanged): the raw bind report
 and the adoption path key the image by the attached colour texture (`RenderTargetRegistry.rawTargetIdentity`); a raw
 framebuffer's deletion keeps the image, and the texture's deletion forgets it. Acceptance as written above, with the
 switch on, before it can become the default.
@@ -52,12 +52,12 @@ switch on, before it can become the default.
   them** - this is the user's "radar entity icons missing", and the texture identity alone does not restore it.
 
 Next: which draw produces those icons (the radar's per-entity icon quads sample the icon atlas the creator renders
-into), and whether that atlas texture has a published image under the switch - `CELTIUM_RAW_FBO_ADOPTED` printed
-nothing in either Celtium leg. The switch stays off by default.
+into), and whether that atlas texture has a published image under the switch - `FACET_RAW_FBO_ADOPTED` printed
+nothing in either Facet leg. The switch stays off by default.
 
 ## The attachment census (`l17xaero-diag`, 2026-11-06 02:29, renderer `327d960c…` = 03a1f5083, switch on, PASSED)
 
-`CELTIUM_RAW_ATTACH` printed 15 lines (limit 64): each framebuffer took its own texture once (fb 1/3, 6/7, 23/24 …
+`FACET_RAW_ATTACH` printed 15 lines (limit 64): each framebuffer took its own texture once (fb 1/3, 6/7, 23/24 …
 138/139) and **no framebuffer ever had its colour texture swapped** - the `setFramebufferTexture` path the hypothesis
 rests on did not run in this leg. The 1024x1024 texture 139 (fb 138, a size that fits the icon atlas) was deleted at
 "Reloading radar icon resources...", and no attachment followed it. No OpenGLException or Xaero error in the log.

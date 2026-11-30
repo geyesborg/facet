@@ -1,5 +1,5 @@
 pluginManagement {
-    includeBuild("../plugins/celtium-remapper")
+    includeBuild("../plugins/facet-remapper")
     repositories {
         gradlePluginPortal()
         mavenCentral()
@@ -28,8 +28,8 @@ require(JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_25)) {
         "Also provide JDK 21 for mod compilation and JDK 8 for Minecraft preparation."
 }
 
-rootProject.name = "celtium-1122"
-include("forge122", "celtium-vulkan", "celtium-core")
+rootProject.name = "facet-1122"
+include("forge122", "facet-vulkan", "facet-core")
 project(":forge122").projectDir = file("../forge122")
-project(":celtium-vulkan").projectDir = file("../celtium-vulkan")
-project(":celtium-core").projectDir = file("../celtium-core")
+project(":facet-vulkan").projectDir = file("../facet-vulkan")
+project(":facet-core").projectDir = file("../facet-core")

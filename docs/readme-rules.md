@@ -1,6 +1,6 @@
 # README rules
 
-The README is the product page. It is read by players deciding whether to install Celtium, so it states what is
+The README is the product page. It is read by players deciding whether to install Facet, so it states what is
 measured, in the units a player uses, and nothing more. These rules apply to every README change.
 
 ## Units and numbers
@@ -17,7 +17,7 @@ measured, in the units a player uses, and nothing more. These rules apply to eve
 ## Modpacks
 
 - **Name the modpack, its version and its mod count** (for example "Supersymmetry 0.2.0.2, 188 mods"). Never call a
-  measurement "the modpack" or use an instance directory name (`celtium-world-accept`) as if it were a pack name.
+  measurement "the modpack" or use an instance directory name (`facet-world-accept`) as if it were a pack name.
 - A non-modpack instance (for example the small acceptance instance behind the 0.1.1-alpha numbers) is labelled as
   such and kept apart from modpack numbers.
 - Compatibility rows say what passed (world reached, validation count, GPUs) and name the runs; correctness legs are

@@ -42,7 +42,7 @@ Runs without a GPU:
 or with explicit inputs:
 
     python3 scripts/cpu-contract/tooltip-motion-check.py \
-        --report <run>/logs/celtium-validation.json \
+        --report <run>/logs/facet-validation.json \
         --pictures <run>/screenshots --leg r25d-tooltipmotion
 """
 import argparse
@@ -93,13 +93,13 @@ def arm_of(stage):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", type=pathlib.Path, default=None, help="the leg's run directory")
-    parser.add_argument("--report", type=pathlib.Path, default=None, help="celtium-validation.json")
+    parser.add_argument("--report", type=pathlib.Path, default=None, help="facet-validation.json")
     parser.add_argument("--pictures", type=pathlib.Path, default=None, help="the run's screenshots directory")
     parser.add_argument("--leg", default="", help="the leg name, for the output")
     parser.add_argument("--json", type=pathlib.Path, default=None, help="write the measurement as JSON here")
     args = parser.parse_args(argv)
     if args.run is not None:
-        args.report = args.report or (args.run / "logs" / "celtium-validation.json")
+        args.report = args.report or (args.run / "logs" / "facet-validation.json")
         args.pictures = args.pictures or (args.run / "screenshots")
     if not args.report or not args.pictures:
         parser.error("give --run, or both --report and --pictures")

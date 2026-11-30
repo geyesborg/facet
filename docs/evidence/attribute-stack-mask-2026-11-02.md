@@ -25,32 +25,32 @@ Two things followed from that for this renderer:
 ## The change
 
 `LegacyAttribSnapshot` (new, GL/Vulkan-independent) holds one push: the mask, the capability bits and every value
-listed above. `CeltiumGlStub.celtium$pushAttrib(mask)` fills it from the **live** authority for each group (the raster
+listed above. `FacetGlStub.facet$pushAttrib(mask)` fills it from the **live** authority for each group (the raster
 mirror for blending/mask/culling/scissor/offset, the backend's state mirror for the depth and alpha comparisons, the
 stub for the colour, the sizes, the list base and the texture binding), the stack is bounded (64 entries, overflow
-counted), and `celtium$popAttrib()` restores **only the groups the pushed mask selected** (`restores(int group)`), in
+counted), and `facet$popAttrib()` restores **only the groups the pushed mask selected** (`restores(int group)`), in
 GL's group order.
 
-`-Dceltium.glstub.attribMasks=false` restores every modelled group whatever the mask said - the old behaviour, kept as
+`-Dfacet.glstub.attribMasks=false` restores every modelled group whatever the mask said - the old behaviour, kept as
 the A/B arm for this rule rather than as a supported mode.
 
 Two supporting fixes were needed to make the depth and alpha groups restorable at all:
 
-* `celtium$noteDepthMask/noteDepthFunc/noteAlphaFunc` record the values on the stub as well, and the raw and managed
-  routes (`CeltiumGllessHint.glDepthMask/glDepthFunc/glAlphaFunc`, `GlStateManagerMixin`) call them. The backend mirror
+* `facet$noteDepthMask/noteDepthFunc/noteAlphaFunc` record the values on the stub as well, and the raw and managed
+  routes (`FacetGllessHint.glDepthMask/glDepthFunc/glAlphaFunc`, `GlStateManagerMixin`) call them. The backend mirror
   remains the read authority while one exists; the record is what a push that outlives a backend swap restores, and
   what the queries answer with no backend;
 * `glGetFloatv(GL_DEPTH_WRITEMASK)` had no case and answered the generic zero, and `GL_DEPTH_WRITEMASK`'s initial
   value in the enable record was false instead of GL's true. Both are fixed: a save/restore that reads the depth mask
   through the float query now gets the depth mask.
 
-`celtium/attrib[masks= pushes= pops= unmatchedPops= overflow= restoredGroups= selectedUnrestoredGroups= last=/ 
+`facet/attrib[masks= pushes= pops= unmatchedPops= overflow= restoredGroups= selectedUnrestoredGroups= last=/ 
 histogram=[mask:count ...]]` is the census, in the same verify line as the display-list one.
 
 ## The measurement
 
-One paired set, one fixture JAR (`25df5c89…`), one scene (`-Dceltium.validation.screen=displaylist`), AMD RX 6400
-(RADV NAVI24 for Celtium, radeonsi navi24/ACO for the reference), 1280x720, guiScale3, 300 s budget.
+One paired set, one fixture JAR (`25df5c89…`), one scene (`-Dfacet.validation.screen=displaylist`), AMD RX 6400
+(RADV NAVI24 for Facet, radeonsi navi24/ACO for the reference), 1280x720, guiScale3, 300 s budget.
 
 The scene gained **arm D** and **arm E**, two 20x20 quads on the bottom row that differ only in the mask they push:
 
@@ -63,7 +63,7 @@ The scene gained **arm D** and **arm E**, two 20x20 quads on the bottom row that
   arm restores the mask by hand afterwards - the caller's own restore, which is what a mod has to do too, and what
   keeps the rest of the frame whole.
 
-| reading | Celtium (`r30b-attribmasks`, renderer `a7d100dc…`) | Celeritas 2.5.0-dev (`r30c-attribmasks-ref`, `567dcf8a…`) |
+| reading | Facet (`r30b-attribmasks`, renderer `a7d100dc…`) | Celeritas 2.5.0-dev (`r30c-attribmasks-ref`, `567dcf8a…`) |
 |---|---|---|
 | `attribBefore` | `cm=1111 dm=1 bs=770 bd=771 dt=1 cf=1 sb=0,0,1280,720 po=0.0` | `cm=1111 dm=1 bs=770 bd=771 dt=1 cf=1029 sb=0,0,1280,720 po=0.0` |
 | `attribInside` | `cm=0000 dm=0 bs=1 bd=0 dt=0 cf=1028 sb=1,2,3,4 po=7.0` | identical |
@@ -74,7 +74,7 @@ The scene gained **arm D** and **arm E**, two 20x20 quads on the bottom row that
 | health | `validationMessageCount=0`, 0 VUID, `vulkan-check passes=1728 errors=0`, 0 device lost, `attrib[pushes=172 pops=172 unmatchedPops=0 overflow=0 restoredGroups=336 selectedUnrestoredGroups=60]` | — (GL) |
 
 The reference answers the same questions the same way, which is what makes the scene's expectation a measurement
-rather than an assertion `([image](attribute-stack-mask-2026-11-02.png): left Celtium presented dump, right Celeritas
+rather than an assertion `([image](attribute-stack-mask-2026-11-02.png): left Facet presented dump, right Celeritas
 screenshot, bottom the four zooms - arm D visible on both, arm E absent on both)`.
 
 The census also says what the pack actually pushes: `0x86108` and `0x2000` are this scene's arms, and `0x40`
@@ -97,29 +97,29 @@ The census also says what the pack actually pushes: `0x86108` and `0x2000` are t
 
 `glGetBooleanv(GL_COLOR_WRITEMASK)` answered **zero** in the game run while `glGetFloatv(GL_COLOR_WRITEMASK)` answered
 `1,1,1,1` in the same frame, and the pipeline's own `colorMaskHistogram` said `0xf` for every group. The in-process
-dispatch (`CeltiumGlStub`'s table, no context) answers the boolean form correctly, so the difference is in the
+dispatch (`FacetGlStub`'s table, no context) answers the boolean form correctly, so the difference is in the
 in-run route, not in the query implementation. Real GL answers both widths (`cmB=1111` in the reference), so this is a
-Celtium-only hole: a mod that saves state with the boolean query reads zeros and "restores" the wrong state. The
+Facet-only hole: a mod that saves state with the boolean query reads zeros and "restores" the wrong state. The
 fixture now reports both widths side by side (`cm=` from `glGetFloatv`, `cmB=` from `glGetBooleanv`) and the checker
 judges the float form; the boolean route is the next round's first instrument.
 
 ## Re-running
 
 ```sh
-JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 scripts/build.sh :celtium-vulkan:test :forge122:packageJar :forge122:validationRemapJar
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 scripts/build.sh :facet-vulkan:test :forge122:packageJar :forge122:validationRemapJar
 # stage = the packaged renderer + the remapped fixture
-CELTIUM_INSTANCE_COHORT=$HOME/.local/share/PrismLauncher/instances/Supersymmetry \
-CELTIUM_LEG_SEED_OPTIONS=$PWD/.celtium-work/options/guiScale3.txt \
+FACET_INSTANCE_COHORT=$HOME/.local/share/PrismLauncher/instances/Supersymmetry \
+FACET_LEG_SEED_OPTIONS=$PWD/.facet-work/options/guiScale3.txt \
   scripts/gv-leg.sh <fresh> .gv-verify/jars/<stage> plain amd 300 \
-    -Dceltium.validation.screen=displaylist -Dceltium.validation.screenshotAtTick=120
+    -Dfacet.validation.screen=displaylist -Dfacet.validation.screenshotAtTick=120
 python3 scripts/cpu-contract/display-list-legacy-check.py --run .gv-verify/run-<fresh>
 # the same scene under real GL
-CELTIUM_LEG_REFERENCE_RENDERER=$HOME/ダウンロード/01-celeritas-forge-mc12.2-2.5.0-dev.jar \
-CELTIUM_INSTANCE_COHORT=$HOME/.local/share/PrismLauncher/instances/Supersymmetry \
-CELTIUM_LEG_SEED_OPTIONS=$PWD/.celtium-work/options/guiScale3.txt \
+FACET_LEG_REFERENCE_RENDERER=$HOME/ダウンロード/01-celeritas-forge-mc12.2-2.5.0-dev.jar \
+FACET_INSTANCE_COHORT=$HOME/.local/share/PrismLauncher/instances/Supersymmetry \
+FACET_LEG_SEED_OPTIONS=$PWD/.facet-work/options/guiScale3.txt \
   scripts/gv-leg.sh <fresh-ref> .gv-verify/jars/<stage> plain amd 300 \
-    -Dceltium.validation.screen=displaylist -Dceltium.validation.screenshotAtTick=120
+    -Dfacet.validation.screen=displaylist -Dfacet.validation.screenshotAtTick=120
 python3 scripts/cpu-contract/display-list-legacy-check.py \
-  --report .gv-verify/run-<fresh-ref>/logs/celtium-validation.json \
-  --picture .gv-verify/run-<fresh-ref>/screenshots/celtium-validation.png
+  --report .gv-verify/run-<fresh-ref>/logs/facet-validation.json \
+  --picture .gv-verify/run-<fresh-ref>/screenshots/facet-validation.png
 ```

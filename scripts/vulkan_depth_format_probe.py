@@ -124,8 +124,8 @@ def main():
         ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint32, ctypes.c_uint32,
         ctypes.POINTER(VkImageFormatProperties)]
 
-    app = VkApplicationInfo(VK_STRUCTURE_TYPE_APPLICATION_INFO, None, b"celtium-depth-probe", 1,
-                            b"celtium-depth-probe", 1, (1 << 22))
+    app = VkApplicationInfo(VK_STRUCTURE_TYPE_APPLICATION_INFO, None, b"facet-depth-probe", 1,
+                            b"facet-depth-probe", 1, (1 << 22))
     create = VkInstanceCreateInfo(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, None, 0,
                                   ctypes.cast(ctypes.byref(app), ctypes.c_void_p), 0, None, 0, None)
     instance = ctypes.c_void_p()

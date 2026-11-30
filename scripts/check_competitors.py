@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that every startup refusal in CeltiumCompetitors.KNOWN is documented in both compat docs.
+"""Check that every startup refusal in FacetCompetitors.KNOWN is documented in both compat docs.
 
 Extracted from the retired `scripts/check_addon_surface.py` (stage 0 addon-surface abolition,
 decision D-87): Ledger II/III addon-surface checks were removed, while startup-refusal drift
@@ -14,7 +14,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPETITORS = Path("forge122/src/main/java/org/soutalab/celtium/core/CeltiumCompetitors.java")
+COMPETITORS = Path("forge122/src/main/java/org/soutalab/facet/core/FacetCompetitors.java")
 REFUSAL_DOCS = (Path("docs/mod-compatibility.md"), Path("notworkingmods.md"))
 
 
@@ -47,7 +47,7 @@ def main():
         print(f"FAIL: {problem}", file=sys.stderr)
     if problems:
         return 1
-    print("Competitor refusals: the startup-refusal list in CeltiumCompetitors.KNOWN matches both docs.")
+    print("Competitor refusals: the startup-refusal list in FacetCompetitors.KNOWN matches both docs.")
     return 0
 
 

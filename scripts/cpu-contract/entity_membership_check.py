@@ -27,19 +27,19 @@ public class ClassInheritanceMultiMap<T> extends java.util.ArrayList<T>{}""",
 import net.minecraft.entity.Entity;import net.minecraft.util.ClassInheritanceMultiMap;
 // In production the membership mixin is applied into Chunk, so the fixture Chunk extends it: the
 // probe then runs the real hooks and the real per-chunk cache, not a reimplementation of them.
-public class Chunk extends org.soutalab.celtium.forge.mixin.core.terrain.ChunkEntityMembershipMixin
- implements org.soutalab.celtium.forge.mixin.core.terrain.ChunkAccessor {
+public class Chunk extends org.soutalab.facet.forge.mixin.core.terrain.ChunkEntityMembershipMixin
+ implements org.soutalab.facet.forge.mixin.core.terrain.ChunkAccessor {
  public ClassInheritanceMultiMap<Entity> entities=new ClassInheritanceMultiMap<>();
  public boolean celeritas$getHasEntities(){return !entities.isEmpty();}
  @SuppressWarnings("unchecked") public ClassInheritanceMultiMap<Entity>[] getEntityLists(){return new ClassInheritanceMultiMap[]{entities};}
 }""",
-        "org/soutalab/celtium/forge/mixin/core/terrain/ChunkAccessor.java": """package org.soutalab.celtium.forge.mixin.core.terrain;
+        "org/soutalab/facet/forge/mixin/core/terrain/ChunkAccessor.java": """package org.soutalab.facet.forge.mixin.core.terrain;
 public interface ChunkAccessor{boolean celeritas$getHasEntities();}""",
-        "org/soutalab/celtium/forge/mixin/core/terrain/ChunkProviderClientAccessor.java": """package org.soutalab.celtium.forge.mixin.core.terrain;
+        "org/soutalab/facet/forge/mixin/core/terrain/ChunkProviderClientAccessor.java": """package org.soutalab.facet.forge.mixin.core.terrain;
 public interface ChunkProviderClientAccessor{java.util.Map<Long,net.minecraft.world.chunk.Chunk> celeritas$getLoadedChunks();}""",
         # The census reads its arm switch through the shared DebugProps parse; the stand-in keeps
-        # this check off celtium-core's classpath and leaves the census disarmed, as an unset -D does.
-        "org/soutalab/celtium/core/DebugProps.java": """package org.soutalab.celtium.core;
+        # this check off facet-core's classpath and leaves the census disarmed, as an unset -D does.
+        "org/soutalab/facet/core/DebugProps.java": """package org.soutalab.facet.core;
 public final class DebugProps{private DebugProps(){}
  public static boolean bool(String name){return false;}
  public static boolean bool(String name,boolean defaultValue){return defaultValue;}
@@ -48,7 +48,7 @@ public final class DebugProps{private DebugProps(){}
 public @interface Mixin{Class<?>[] value();}""",
         "org/spongepowered/asm/mixin/Unique.java": """package org.spongepowered.asm.mixin;
 public @interface Unique{}""",
-        "org/soutalab/celtium/vulkan/FramePassTimings.java": """package org.soutalab.celtium.vulkan;
+        "org/soutalab/facet/vulkan/FramePassTimings.java": """package org.soutalab.facet.vulkan;
 public final class FramePassTimings{public static void begin(String pass){}public static void end(String pass){}}""",
         "org/spongepowered/asm/mixin/Shadow.java": """package org.spongepowered.asm.mixin;public @interface Shadow{}""",
         "org/spongepowered/asm/mixin/Final.java": """package org.spongepowered.asm.mixin;public @interface Final{}""",
@@ -60,7 +60,7 @@ public @interface Inject{String[] method();At at();}""",
         "EntityCacheProbe.java": """import java.util.*;import java.lang.reflect.*;
 import net.minecraft.client.multiplayer.WorldClient;import net.minecraft.world.chunk.Chunk;import net.minecraft.entity.Entity;
 import net.minecraft.util.ClassInheritanceMultiMap;
-import org.soutalab.celtium.impl.render.entity.*;import org.soutalab.celtium.forge.mixin.core.terrain.*;
+import org.soutalab.facet.impl.render.entity.*;import org.soutalab.facet.forge.mixin.core.terrain.*;
 public class EntityCacheProbe {
  static class Provider implements ChunkProviderClientAccessor {
   Map<Long,Chunk> chunks=new LinkedHashMap<>();int walks;
@@ -77,12 +77,12 @@ public class EntityCacheProbe {
   Field f=ChunkEntityMembershipMixin.class.getDeclaredField("world");f.setAccessible(true);f.set(chunk,world);
  }
  static void changed(Chunk chunk)throws Exception {
-  Method m=ChunkEntityMembershipMixin.class.getDeclaredMethod("celtium$entityMembershipChanged",
+  Method m=ChunkEntityMembershipMixin.class.getDeclaredMethod("facet$entityMembershipChanged",
    org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class);m.setAccessible(true);
   m.invoke(chunk,new org.spongepowered.asm.mixin.injection.callback.CallbackInfo());
  }
  static void unloaded(Chunk chunk)throws Exception {
-  Method m=ChunkEntityMembershipMixin.class.getDeclaredMethod("celtium$entityMembershipUnloaded",
+  Method m=ChunkEntityMembershipMixin.class.getDeclaredMethod("facet$entityMembershipUnloaded",
    org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class);m.setAccessible(true);
   m.invoke(chunk,new org.spongepowered.asm.mixin.injection.callback.CallbackInfo());
  }
@@ -91,12 +91,12 @@ public class EntityCacheProbe {
  }
  static void expect(String label,int got,int want){if(got!=want)throw new AssertionError(label+": "+got+" != "+want);}
  public static void main(String[] args)throws Exception {
-  Method hook=ChunkEntityMembershipMixin.class.getDeclaredMethod("celtium$entityMembershipChanged",
+  Method hook=ChunkEntityMembershipMixin.class.getDeclaredMethod("facet$entityMembershipChanged",
    org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class);
   String[] targets=hook.getAnnotation(org.spongepowered.asm.mixin.injection.Inject.class).method();
   if(!new HashSet<>(Arrays.asList(targets)).equals(Set.of("func_76612_a","func_76622_b","func_76608_a","func_76631_c")))
    throw new AssertionError("membership hook target changed");
-  Method unload=ChunkEntityMembershipMixin.class.getDeclaredMethod("celtium$entityMembershipUnloaded",
+  Method unload=ChunkEntityMembershipMixin.class.getDeclaredMethod("facet$entityMembershipUnloaded",
    org.spongepowered.asm.mixin.injection.callback.CallbackInfo.class);
   String[] unloadTargets=unload.getAnnotation(org.spongepowered.asm.mixin.injection.Inject.class).method();
   if(!new HashSet<>(Arrays.asList(unloadTargets)).equals(Set.of("func_76623_d")))
@@ -140,12 +140,12 @@ public class EntityCacheProbe {
         # census). When a production file in this set grows a new dependency inside the entity
         # package, add the file here; a dependency outside it gets a stub above instead. This list
         # rotted once already - the check was wired nowhere, so nothing noticed (bughunt 09-04).
-        for name in ["org/soutalab/celtium/impl/render/entity/EntityGatherer.java",
-                     "org/soutalab/celtium/impl/render/entity/EntityMembershipEpoch.java",
-                     "org/soutalab/celtium/impl/render/entity/ChunkEntityCache.java",
-                     "org/soutalab/celtium/impl/render/entity/EntityBearingChunks.java",
-                     "org/soutalab/celtium/impl/render/entity/EntityGatherCensus.java",
-                     "org/soutalab/celtium/forge/mixin/core/terrain/ChunkEntityMembershipMixin.java"]:
+        for name in ["org/soutalab/facet/impl/render/entity/EntityGatherer.java",
+                     "org/soutalab/facet/impl/render/entity/EntityMembershipEpoch.java",
+                     "org/soutalab/facet/impl/render/entity/ChunkEntityCache.java",
+                     "org/soutalab/facet/impl/render/entity/EntityBearingChunks.java",
+                     "org/soutalab/facet/impl/render/entity/EntityGatherCensus.java",
+                     "org/soutalab/facet/forge/mixin/core/terrain/ChunkEntityMembershipMixin.java"]:
             stubs[name] = (FORGE / name).read_text()
         for name, text in stubs.items():
             out = path / name

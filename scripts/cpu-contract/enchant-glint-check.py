@@ -17,9 +17,9 @@ chestplate in all three, so the armour's own pixels are the control):
 * **the skin invariance** - inside the armour's region but outside the brightened mask, the middle frame
   has to equal the first: if the armour's own pixels moved, the triple is measuring the armour changing
   (a swapped stack, a re-rendered model), not a pass drawn over it;
-* **the instruments** - the run's final ``CELTIUM_VERIFY`` line has to show the texture-matrix groups the
+* **the instruments** - the run's final ``FACET_VERIFY`` line has to show the texture-matrix groups the
   two passes are (``texMatrixGroups`` at least twice the glint targets in frame) with no model draw
-  refused and no ``CELTIUM_MODEL_MISSING`` line anywhere: celtium has no fallback renderer, so a refused
+  refused and no ``FACET_MODEL_MISSING`` line anywhere: facet has no fallback renderer, so a refused
   draw is a hole in the picture, not a detail.
 """
 from __future__ import annotations
@@ -53,8 +53,8 @@ def load_rgb(path: str) -> "Image.Image":
 def find_presented(run_dir: str, stage: str) -> str:
     """Finds the presented dump a run kept for ``stage``; the -kept copy is the one the identity file describes."""
     patterns = [
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*-kept.png"),
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*-kept.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*.png"),
     ]
     for pattern in patterns:
         found = sorted(glob.glob(pattern))
@@ -140,7 +140,7 @@ def analyse(off_a, on, off_c, dilate: int = 8) -> dict:
 
 
 def read_instruments(run_dir: str) -> dict | None:
-    """The run's final CELTIUM_VERIFY counters and its CELTIUM_MODEL_MISSING count, from its console logs.
+    """The run's final FACET_VERIFY counters and its FACET_MODEL_MISSING count, from its console logs.
 
     Returns None when the run carries no console log at all: the picture tests still stand, but the
     instrument conditions (C2-6/C2-7) are then unproven and the caller has to say so rather than pass them
@@ -156,9 +156,9 @@ def read_instruments(run_dir: str) -> dict | None:
     for path in logs:
         with open(path, encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                if "CELTIUM_MODEL_MISSING" in line:
+                if "FACET_MODEL_MISSING" in line:
                     missing += 1
-                if "CELTIUM_VERIFY" in line:
+                if "FACET_VERIFY" in line:
                     verify_lines.append(line)
     if verify_lines:
         last = verify_lines[-1]
@@ -215,9 +215,9 @@ def verdict(result: dict, instruments: dict | None = None, min_brightened: int =
                             "targets): the glint's two texture-matrix passes did not draw")
         if instruments["modelDrawRefusals"] is None or instruments["modelDrawRefusals"] != 0:
             problems.append(f"modelDrawRefusals is {instruments['modelDrawRefusals']} (need 0): a refused "
-                            "model draw is a hole in the picture - celtium has no fallback renderer")
+                            "model draw is a hole in the picture - facet has no fallback renderer")
         if instruments["modelMissingLines"] != 0:
-            problems.append(f"{instruments['modelMissingLines']} CELTIUM_MODEL_MISSING lines: a model list "
+            problems.append(f"{instruments['modelMissingLines']} FACET_MODEL_MISSING lines: a model list "
                             "did not resolve")
     return problems
 
@@ -239,7 +239,7 @@ def main(argv: list[str]) -> int:
                        glint_targets=args.glint_targets)
     if instruments is None:
         problems.append("no console log in this run: texMatrixGroups / modelDrawRefusals / "
-                        "CELTIUM_MODEL_MISSING (C2-6/C2-7) are unproven")
+                        "FACET_MODEL_MISSING (C2-6/C2-7) are unproven")
     printable = dict(result)
     printable["instruments"] = instruments
     printable["problems"] = problems

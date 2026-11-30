@@ -3,11 +3,11 @@
 import json, pathlib, re, sys
 if len(sys.argv) != 2:
     raise SystemExit('usage: bench_validity_gate.py <run-directory>')
-root = pathlib.Path(sys.argv[1]); report = root/'logs/celtium-validation.json'; log = root/'validation-console.log'
+root = pathlib.Path(sys.argv[1]); report = root/'logs/facet-validation.json'; log = root/'validation-console.log'
 if not report.is_file() or not log.is_file():
     raise SystemExit('INVALID: missing fixture report or console log')
 data = json.loads(report.read_text()); text = log.read_text(errors='replace')
-counts = [int(x) for x in re.findall(r'CELTIUM_PRESENT hookCalls=\d+ attempts=\d+ presented=(\d+)', text)]
+counts = [int(x) for x in re.findall(r'FACET_PRESENT hookCalls=\d+ attempts=\d+ presented=(\d+)', text)]
 frames = max(counts, default=0)
 world = data.get('worldFrames', 0)
 image = data.get('pictureFile_world')

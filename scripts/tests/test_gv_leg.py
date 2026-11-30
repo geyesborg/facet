@@ -44,7 +44,7 @@ game.mkdir()
 scenario = os.environ.get('FAKE_SCENARIO', 'passed')
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 for source in a.mod:
-    if scenario == 'missing_renderer' and source.name.startswith('celtium-forge-'):
+    if scenario == 'missing_renderer' and source.name.startswith('facet-forge-'):
         continue
     shutil.copy2(source, game / 'mods' / source.name)
 for source in a.library:
@@ -71,11 +71,11 @@ if scenario == 'wrong_lock_hash': lock['testMods'][0]['sha256'] = '0' * 64
 if scenario != 'missing_lock': a.output.write_text(json.dumps(lock))
 for role in ('renderer', 'fixture'):
     if scenario == role + '_hash_mismatch':
-        pattern = 'celtium-forge-*.jar' if role == 'renderer' else 'celtium-validation-client-*.jar'
+        pattern = 'facet-forge-*.jar' if role == 'renderer' else 'facet-validation-client-*.jar'
         target = next((game / 'mods').glob(pattern))
         target.write_bytes(target.read_bytes() + b'wrong')
     if scenario == role + '_count_mismatch':
-        name = 'celtium-forge-mc1.12.2-old.jar' if role == 'renderer' else 'celtium-validation-client-old.jar'
+        name = 'facet-forge-mc1.12.2-old.jar' if role == 'renderer' else 'facet-validation-client-old.jar'
         (game / 'mods' / name).write_bytes(b'duplicate')
 if scenario in ('hang', 'orphan'):
     child = subprocess.Popen([sys.executable, '-c',
@@ -96,10 +96,10 @@ name = 'Intel(R) UHD Graphics 630 (CFL GT2)' if 'UHD' in a.require_gpu else 'AMD
 if scenario == 'wrong_gpu': name = 'AMD Radeon RX 6400' if 'UHD' in a.require_gpu else 'Intel(R) UHD Graphics 630 (CFL GT2)'
 native_uuid = 'a' * 32
 reference = scenario.startswith('gl_reference')
-native = '[Celtium] CELTIUM_NATIVE_DEVICE name="' + name + '" uuid=' + native_uuid + ' matchedOpenGl=false\n'
+native = '[Facet] FACET_NATIVE_DEVICE name="' + name + '" uuid=' + native_uuid + ' matchedOpenGl=false\n'
 # A completed native run's console carries the verification line with its loss aggregate; the
 # loss-counter gate in postcheck reads it, so the fake harness prints a clean one like a real run.
-verify = ('[Celtium] CELTIUM_VERIFY via=shutdown celtium/device[passes=1] gpuStalled=false '
+verify = ('[Facet] FACET_VERIFY via=shutdown facet/device[passes=1] gpuStalled=false '
           'lossAggregate=[postAcceptDroppedGroups=0,orderingFlushFailures=0,orderingFlushDroppedBatches=0,'
           'stalledGeometryDrops=0,stalledGeometryDroppedBatches=0,unflushedTargetGroupsDropped=0,'
           'windowFlushFailures=0,staleGroupRefusals=0,total=0] logLimitSuppressed=0 '
@@ -118,7 +118,7 @@ if scenario == 'false_gate': fixture['sceneCalibrationKeyMatches'] = False
 if scenario == 'missing_verdict': fixture.pop('presentedImageVerdict')
 if scenario == 'escaped_picture': fixture['pictureFile_world'] = '../outside.png'
 if scenario != 'missing_fixture':
-    (game / 'logs/celtium-validation.json').write_text('{' if scenario == 'malformed_fixture' else json.dumps(fixture))
+    (game / 'logs/facet-validation.json').write_text('{' if scenario == 'malformed_fixture' else json.dumps(fixture))
 code = 2 if scenario == 'uncalibrated_2' else 0
 process = {'exitCode': 0, 'endedBy': 'process-exit', 'validationExitCode': code, 'fixtureStatus': status,
     'fixtureUncalibrated': status == 'UNCALIBRATED_PRESENTED_IMAGE', 'validationClean': True, 'validationMessageCount': 0, 'nativeDeviceName': name,
@@ -166,19 +166,19 @@ class LegRunnerTests(unittest.TestCase):
         (self.root / ".gv-verify/lib/lwjgl-vulkan-3.4.3.jar").write_bytes(b"test-library")
         self.jars = self.root / "jars with spaces"
         self.jars.mkdir()
-        (self.jars / "celtium-forge-mc1.12.2-test.jar").write_bytes(b"test-renderer")
-        (self.jars / "celtium-validation-client-test.jar").write_bytes(b"test-fixture")
+        (self.jars / "facet-forge-mc1.12.2-test.jar").write_bytes(b"test-renderer")
+        (self.jars / "facet-validation-client-test.jar").write_bytes(b"test-fixture")
         self.instance = self.root / "instance"
         (self.instance / "minecraft/mods").mkdir(parents=True)
         (self.instance / "mmc-pack.json").write_text("{}")
         (self.instance / "instance.cfg").write_text("[General]\nJavaPath=/not-used\n")
-        self.environment = {"CELTIUM_ROOT": str(self.root), "CELTIUM_INSTANCE_COHORT": str(self.instance),
-                            "CELTIUM_INSTANCE_E2E": str(self.instance), "CELTIUM_INSTANCE_RECIPE": str(self.instance),
+        self.environment = {"FACET_ROOT": str(self.root), "FACET_INSTANCE_COHORT": str(self.instance),
+                            "FACET_INSTANCE_E2E": str(self.instance), "FACET_INSTANCE_RECIPE": str(self.instance),
                             "FAKE_SCENARIO": "passed", "E2E_EXCLUDE": "", "CLASH_DIR": "",
-                            "CELTIUM_LEG_REFERENCE_RENDERER": "", "CELTIUM_LEG_EXCLUDE_INSTANCE_MODS": ""}
-        self.environment["CELTIUM_LEG_WINDOW_SYSTEM"] = "x11"
-        self.environment["CELTIUM_LEG_SEED_OPTIONS"] = ""
-        self.environment["CELTIUM_LEG_COPY_PACK_DIRS"] = ""
+                            "FACET_LEG_REFERENCE_RENDERER": "", "FACET_LEG_EXCLUDE_INSTANCE_MODS": ""}
+        self.environment["FACET_LEG_WINDOW_SYSTEM"] = "x11"
+        self.environment["FACET_LEG_SEED_OPTIONS"] = ""
+        self.environment["FACET_LEG_COPY_PACK_DIRS"] = ""
         self.env_patch = patch.dict(os.environ, self.environment)
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
@@ -194,19 +194,19 @@ class LegRunnerTests(unittest.TestCase):
         plan = self.plan()
         self.assertIn("--force-x11", plan.command)
         self.assertEqual(plan.environment["SDL_VIDEODRIVER"], "x11")
-        os.environ["CELTIUM_LEG_WINDOW_SYSTEM"] = "wayland"
+        os.environ["FACET_LEG_WINDOW_SYSTEM"] = "wayland"
         plan = self.plan()
         self.assertNotIn("--force-x11", plan.command)
         self.assertEqual(plan.environment["SDL_VIDEODRIVER"], "wayland")
         self.assertEqual(plan.manifest["windowSystemRequested"], "wayland")
-        os.environ["CELTIUM_LEG_WINDOW_SYSTEM"] = "typo"
+        os.environ["FACET_LEG_WINDOW_SYSTEM"] = "typo"
         with self.assertRaises(runner.LegError):
             self.plan()
 
     def test_seeded_user_options_are_explicit_and_hash_pinned(self):
         options = self.root / "Japanese options.txt"
         options.write_text("lang:ja_jp\nrenderDistance:18\n")
-        os.environ["CELTIUM_LEG_SEED_OPTIONS"] = str(options)
+        os.environ["FACET_LEG_SEED_OPTIONS"] = str(options)
         plan = self.plan()
         position = plan.command.index("--seed-options")
         self.assertEqual(plan.command[position + 1], str(options))
@@ -215,7 +215,7 @@ class LegRunnerTests(unittest.TestCase):
     def test_explicit_gl_reference_uses_its_real_gpu_and_screenshot_evidence(self):
         reference = self.root / "celeritas-reference.jar"
         reference.write_bytes(b"GL reference")
-        os.environ["CELTIUM_LEG_REFERENCE_RENDERER"] = str(reference)
+        os.environ["FACET_LEG_REFERENCE_RENDERER"] = str(reference)
         result = self.execute("gl_reference")
         self.assertTrue(result["accepted"], result)
         self.assertEqual(result["rendererKind"], "opengl-reference")
@@ -229,7 +229,7 @@ class LegRunnerTests(unittest.TestCase):
     def test_wrong_gpu_reference_is_not_accepted(self):
         reference = self.root / "celeritas-reference.jar"
         reference.write_bytes(b"GL reference")
-        os.environ["CELTIUM_LEG_REFERENCE_RENDERER"] = str(reference)
+        os.environ["FACET_LEG_REFERENCE_RENDERER"] = str(reference)
         result = self.execute("gl_reference_wrong_gpu")
         self.assertFalse(result["accepted"], result)
 
@@ -248,7 +248,7 @@ class LegRunnerTests(unittest.TestCase):
         # and the launcher exits last and overwrites the game's file (measured on leg r45a-accept: 1031 samples, all
         # AWT-XAWT/process reaper, zero jdk.ExecutionSample). A malformed spec must fail before any artifact exists.
         target = self.root / "profile.jfr"
-        os.environ["CELTIUM_LEG_JFR"] = f"delay=120,duration=45,path={target}"
+        os.environ["FACET_LEG_JFR"] = f"delay=120,duration=45,path={target}"
         plan = self.plan()
         self.assertEqual(plan.jfr, {"delay": 120, "duration": 45, "path": str(target)})
         self.assertEqual(plan.manifest["jfrAttach"], plan.jfr)
@@ -262,10 +262,10 @@ class LegRunnerTests(unittest.TestCase):
                     "delay=120,duration=45,path=relative.jfr", "delay=x,duration=45,path=/tmp/x.jfr",
                     "delay=120,duration=45,path=/tmp/x.jfr,extra=1", "delay=120,delay=1,duration=45,path=/tmp/x.jfr"):
             with self.subTest(bad=bad):
-                os.environ["CELTIUM_LEG_JFR"] = bad
+                os.environ["FACET_LEG_JFR"] = bad
                 with self.assertRaises(runner.LegError):
                     self.plan(leg="third")
-        os.environ.pop("CELTIUM_LEG_JFR", None)
+        os.environ.pop("FACET_LEG_JFR", None)
         self.assertIsNone(self.plan(leg="fourth").jfr)
 
     def test_leg_and_duration_rejected_before_output_creation(self):
@@ -278,7 +278,7 @@ class LegRunnerTests(unittest.TestCase):
         self.assertEqual(list((self.root / ".gv-verify").glob("*.out")), [])
 
     def test_missing_and_ambiguous_packaged_jars(self):
-        extra = self.jars / "celtium-forge-mc1.12.2-old.jar"
+        extra = self.jars / "facet-forge-mc1.12.2-old.jar"
         extra.write_bytes(b"stale")
         with self.assertRaisesRegex(runner.LegError, "exactly one"):
             self.plan()
@@ -292,7 +292,7 @@ class LegRunnerTests(unittest.TestCase):
         for mode in ("cohort", "e2e", "recipe"):
             with self.subTest(mode=mode), self.assertRaisesRegex(runner.LegError, "missing directory"):
                 self.plan(mode=mode)
-        with patch.dict(os.environ, CELTIUM_INSTANCE_COHORT=str(self.root / "absent")):
+        with patch.dict(os.environ, FACET_INSTANCE_COHORT=str(self.root / "absent")):
             with self.assertRaisesRegex(runner.LegError, "missing directory"):
                 self.plan()
         # Real incomplete fixtures, not a mock that bypasses all file checks.
@@ -329,7 +329,7 @@ class LegRunnerTests(unittest.TestCase):
         self.assertEqual(plan.paths["output"].read_text(), "other owner's output")
 
     def test_jvm_arguments_are_whole_and_device_environment_is_explicit(self):
-        extras = ["-Dceltium.validation.screen=hello world * [literal]", "-Xmx3g", "-Dcustom=a=b"]
+        extras = ["-Dfacet.validation.screen=hello world * [literal]", "-Xmx3g", "-Dcustom=a=b"]
         with patch.dict(os.environ, PYTHONPATH="/untrusted/.gv-verify", DRI_PRIME="wrong", MESA_VK_DEVICE_SELECT="wrong"):
             result = self.execute(extras=extras, gpu="intel")
         self.assertTrue(result["accepted"], result)
@@ -342,7 +342,7 @@ class LegRunnerTests(unittest.TestCase):
         self.assertEqual(argv["DRI_PRIME"], "pci-0000_00_02_0!")
         self.assertIsNone(argv["MESA_VK_DEVICE_SELECT"])
         self.assertIsNone(argv["PYTHONPATH"])
-        self.assertFalse((self.root / ".celtium-work/gpu.lock").exists())
+        self.assertFalse((self.root / ".facet-work/gpu.lock").exists())
 
     def test_cli_thin_shell_forwards_spaces_and_optional_duration(self):
         shell = Path(runner.__file__).with_name("gv-leg.sh")
@@ -357,50 +357,50 @@ class LegRunnerTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_reject_unusable_extra_and_known_wrong_control(self):
-        for extra in ("--game-dir=/escape", "argument", "-D", "-Dceltium.validation.presentedDumpEvery=0",
-                      "-Dceltium.validation.dumpPresentedImage=false"):
+        for extra in ("--game-dir=/escape", "argument", "-D", "-Dfacet.validation.presentedDumpEvery=0",
+                      "-Dfacet.validation.dumpPresentedImage=false"):
             with self.subTest(extra=extra), self.assertRaises(runner.LegError):
                 self.plan(extras=[extra])
         # The one control that may be turned off: the validation layer is the correctness arm's switch, and the
         # shipping configuration runs without it - measured at 6.6 ms of an 11.0 ms frame on the standard scene, so
         # a performance arm has to be able to say so. The plan keeps the two numbers apart: the opt-out is
         # recorded as a harness-file entry, not as a JVM argument the consolidated code no longer reads.
-        for extra, entry in (("-Dceltium.vulkan.validation=false", "vulkanValidation=false"),
-                             ("-Dceltium.vulkan.presentReadback=false", "presentReadback=false")):
+        for extra, entry in (("-Dfacet.vulkan.validation=false", "vulkanValidation=false"),
+                             ("-Dfacet.vulkan.presentReadback=false", "presentReadback=false")):
             with self.subTest(extra=extra):
                 plan = self.plan(extras=[extra])
                 self.assertNotIn(f"--jvm-arg={extra}", plan.command)
                 self.assertIn(entry, plan.harness_properties)
-        with self.assertRaisesRegex(runner.LegError, "celtium.vulkan.presentedDumpEvery"):
-            self.plan(extras=["-Dceltium.validation.presentedDumpEvery=0"])
+        with self.assertRaisesRegex(runner.LegError, "facet.vulkan.presentedDumpEvery"):
+            self.plan(extras=["-Dfacet.validation.presentedDumpEvery=0"])
 
     def test_e2ee_pack_selects_its_staged_jars_and_exclusions_together(self):
-        staged = self.root / ".celtium-work/modpack-e2ee/staged/mods"
+        staged = self.root / ".facet-work/modpack-e2ee/staged/mods"
         staged.mkdir(parents=True)
         refused = ("SmoothFont-mc1.12.2-2.1.4.jar", "gnetum-1.4.3.jar", "`FermiumBooter-1.2.0.jar",
                    "!cleanroom-relauncher-1.1.4.jar", "CustomLoadingScreen-1.12.2-1.5.9.jar")
         for name in (*refused, "zenutils-1.28.8.jar"):
             (staged / name).write_bytes(name.encode())
-        os.environ["CELTIUM_E2E_PACK"] = "e2ee"
-        self.addCleanup(os.environ.pop, "CELTIUM_E2E_PACK", None)
+        os.environ["FACET_E2E_PACK"] = "e2ee"
+        self.addCleanup(os.environ.pop, "FACET_E2E_PACK", None)
         plan = self.plan(mode="e2e")
         supplied = {Path(dep["source"]).name for dep in plan.manifest["dependencies"]}
         self.assertIn("zenutils-1.28.8.jar", supplied)
         self.assertFalse(supplied & set(refused), supplied)
         self.assertIn("`FermiumBooter-*", plan.manifest["instanceModExclusions"])
-        os.environ["CELTIUM_E2E_PACK"] = "e2e-e"
-        with self.assertRaisesRegex(runner.LegError, "CELTIUM_E2E_PACK"):
+        os.environ["FACET_E2E_PACK"] = "e2e-e"
+        with self.assertRaisesRegex(runner.LegError, "FACET_E2E_PACK"):
             self.plan(mode="e2e")
 
     def test_susy_pack_excludes_the_refused_custom_loading_screen(self):
-        # The susy staged pack still ships Custom Loading Screen 1.5.9, which Celtium refuses at startup;
+        # The susy staged pack still ships Custom Loading Screen 1.5.9, which Facet refuses at startup;
         # without the preset exclusion every susy leg dies on the refusal before reaching the world (item 634).
-        staged = self.root / ".celtium-work/modpack-susy/staged/mods"
+        staged = self.root / ".facet-work/modpack-susy/staged/mods"
         staged.mkdir(parents=True)
         for name in ("CustomLoadingScreen-1.12.2-1.5.9.jar", "content-mod.jar"):
             (staged / name).write_bytes(name.encode())
-        os.environ["CELTIUM_E2E_PACK"] = "susy"
-        self.addCleanup(os.environ.pop, "CELTIUM_E2E_PACK", None)
+        os.environ["FACET_E2E_PACK"] = "susy"
+        self.addCleanup(os.environ.pop, "FACET_E2E_PACK", None)
         plan = self.plan(mode="e2e")
         supplied = {Path(dep["source"]).name for dep in plan.manifest["dependencies"]}
         self.assertIn("content-mod.jar", supplied)
@@ -409,7 +409,7 @@ class LegRunnerTests(unittest.TestCase):
 
     def test_every_preset_names_its_three_parts(self):
         # A typo'd key is not a cosmetic defect: `exclude` misspelt makes gv_leg raise KeyError at plan time,
-        # while `staged` misspelt silently reads a different .celtium-work directory. Pin the key set of every
+        # while `staged` misspelt silently reads a different .facet-work directory. Pin the key set of every
         # preset so a new pack cannot drift from the three-part shape (ITEM362-PLAN-2026-11-18.md §4.3).
         for name, pack in runner.E2E_PACKS.items():
             with self.subTest(preset=name):
@@ -417,7 +417,7 @@ class LegRunnerTests(unittest.TestCase):
 
     def test_e2e_replaced_renderers_are_excluded_from_both_pack_inputs(self):
         from prism_validation import copy_pack_into_game_dir
-        staged = self.root / ".celtium-work/modpack-p0/e2e-staged/mods"
+        staged = self.root / ".facet-work/modpack-p0/e2e-staged/mods"
         staged.mkdir(parents=True)
         replaced = ("Nothirium-test.jar", "nothirium-old.jar", "Naughthirium-test.jar", "naughthirium-old.jar")
         for name in (*replaced, "content-mod.jar"):
@@ -450,7 +450,7 @@ class LegRunnerTests(unittest.TestCase):
         replacement = "TipTheScales-1.12.2-1.0.4.jar"
         (self.instance / "minecraft/mods" / replacement).write_bytes(b"screen replacement")
         (self.instance / "minecraft/mods" / "content-mod.jar").write_bytes(b"content")
-        os.environ["CELTIUM_LEG_EXCLUDE_INSTANCE_MODS"] = "'TipTheScales-*' 'tipthescales-*.jar'"
+        os.environ["FACET_LEG_EXCLUDE_INSTANCE_MODS"] = "'TipTheScales-*' 'tipthescales-*.jar'"
         plan = self.plan()
         exclusions = [plan.command[i + 1] for i, arg in enumerate(plan.command[:-1])
                       if arg == "--exclude-instance-mod"]
@@ -473,7 +473,7 @@ class LegRunnerTests(unittest.TestCase):
         background = self.instance / "minecraft/resources/supersymmetry/menu_background"
         background.mkdir(parents=True)
         (background / "gui.png").write_bytes(b"pack background")
-        os.environ["CELTIUM_LEG_COPY_PACK_DIRS"] = "resources"
+        os.environ["FACET_LEG_COPY_PACK_DIRS"] = "resources"
         plan = self.plan()
         copies = [plan.command[i + 1] for i, arg in enumerate(plan.command[:-1]) if arg == "--copy-pack-dir"]
         self.assertEqual(copies, ["resources"])
@@ -486,17 +486,17 @@ class LegRunnerTests(unittest.TestCase):
                          b"pack background")
         # A directory the request names but the source profile does not have, and a name the harness does not
         # accept, are refused before a run directory exists rather than silently left out.
-        os.environ["CELTIUM_LEG_COPY_PACK_DIRS"] = "scripts"
+        os.environ["FACET_LEG_COPY_PACK_DIRS"] = "scripts"
         with self.assertRaises(runner.LegError):
             self.plan(leg="missing-content")
-        os.environ["CELTIUM_LEG_COPY_PACK_DIRS"] = "assets"
+        os.environ["FACET_LEG_COPY_PACK_DIRS"] = "assets"
         with self.assertRaises(runner.LegError):
             self.plan(leg="unknown-content")
 
     def test_a_requested_pack_directory_the_run_did_not_carry_fails_the_leg(self):
         (self.instance / "minecraft/resources").mkdir()
         (self.instance / "minecraft/resources/pack.mcmeta").write_text("{}")
-        os.environ["CELTIUM_LEG_COPY_PACK_DIRS"] = "resources"
+        os.environ["FACET_LEG_COPY_PACK_DIRS"] = "resources"
         os.environ["FAKE_SCENARIO"] = "pack_dirs_ignored"
         plan = self.plan()
         result = runner.execute(plan, timeout=5, terminate_grace=.1)

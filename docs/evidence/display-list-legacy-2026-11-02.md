@@ -26,7 +26,7 @@ mods in the pack use the same route (`li/cil/oc/.../BufferRenderer`, `RobotRende
 `LegacyImmediateCapture.begin(..., compilingList=true, ...)` refused the run:
 
 ```
-CELTIUM_LEGACY_REFUSED mode=... reason=a display list is being compiled (list N)
+FACET_LEGACY_REFUSED mode=... reason=a display list is being compiled (list N)
 ```
 
 The stub also does not record `glBegin`/`glVertex` into the list's command array (those calls arrive through the legacy
@@ -42,17 +42,17 @@ reported symptom and the code path agree, and the refusal was the only trace.
   capture's buffer is overwritten by the next `glBegin`). It carries vertices, layout and primitive only: no matrix, no
   texture binding, no blend state - a list does not bake those in, and the recorded commands change them in order at
   replay.
-- `CeltiumGlStub` inserts the run as an entry **in the list's own command array, in position**, so `glCallList` replays
+- `FacetGlStub` inserts the run as an entry **in the list's own command array, in position**, so `glCallList` replays
   the recorded calls before and after it and the run draws under exactly the state GL would give it. The copy is
   registered as a list payload, so replacing or deleting the list frees it through the one lifecycle that already owns
   every other compile-time buffer. 64 MiB of live copies is the ceiling; past it a run is dropped and counted.
-- Switch: `-Dceltium.glstub.legacyListCompile=false` restores the old refusal for A/B. Default on, because the old
+- Switch: `-Dfacet.glstub.legacyListCompile=false` restores the old refusal for A/B. Default on, because the old
   behaviour draws nothing.
 
 New counters in the verification line:
 
 ```
-celtium/legacyListRuns[enabled=true recorded=2/7 replayed=96/336 lists=2 bytes=112 droppedBytes=0 replayRefusals=0]
+facet/legacyListRuns[enabled=true recorded=2/7 replayed=96/336 lists=2 bytes=112 droppedBytes=0 replayRefusals=0]
 ```
 
 `recorded` counts runs filed with a list, `replayed` the ones a `glCallList` actually drew - GregTech's marker is
@@ -65,7 +65,7 @@ refused by name) and `CompiledLegacyRunTest` (the copy survives the capture buff
 
 ## The scene that measures it
 
-`-Dceltium.validation.screen=displaylist` (`DisplayListLegacyScreen`, fixture only). One frame contains:
+`-Dfacet.validation.screen=displaylist` (`DisplayListLegacyScreen`, fixture only). One frame contains:
 
 | element | how it is drawn | what it proves |
 |---|---|---|
@@ -98,7 +98,7 @@ screen asks for two consecutive presented dumps itself.
 Leg `r26c-displaylist`: `plain`/terrain, AMD RX 6400 (RADV NAVI24), 1280x720, guiScale 3, validation ON,
 seed options `guiScale3.txt`, renderer JAR `ebcb9edd298af5c8f26937ad72a31a244f2c5f23a137ec197160980285779a7d`,
 fixture `1574abdfa8a191e1bc7a2f5cfe80f11a28e850fe7fa5cbd628feed23537c03ba`,
-scene `-Dceltium.validation.screen=displaylist`, leg verdict `UNCALIBRATED_PRESENTED_IMAGE` (exit 2).
+scene `-Dfacet.validation.screen=displaylist`, leg verdict `UNCALIBRATED_PRESENTED_IMAGE` (exit 2).
 
 Layout from the report: `gui=427x240 panel=0,0,427,240 square=30 slots=60,180 triangle=341,120,24 direct=85,120,20
 colour=0,255,0 frames=48 compiles=1 dumps=2`.
@@ -122,7 +122,7 @@ Picture: [display-list-legacy-2026-11-02.png](display-list-legacy-2026-11-02.png
 
 Run facts: `displayListDrawnFrames=48`, `displayListCompiles=1`, `displayListDumpCount=2` with both dumps
 `completed=true` at presented frames 44 and 45; `presentedDistinctColours=78`, `presentedNonBackgroundFraction=0.9647`,
-`presentedBlackFraction=0.0`; `celtium/vulkan-check passes=453 errors=0` at the last report; 0 VUID lines, 0 Celtium
+`presentedBlackFraction=0.0`; `facet/vulkan-check passes=453 errors=0` at the last report; 0 VUID lines, 0 Facet
 exceptions, `validationMessageCount=0`, `validationClean=true`.
 
 `sceneCalibrationKeyMatches=false` and `sceneGateFloorsEnforced=false` are the probe's shape, not a defect: opening a

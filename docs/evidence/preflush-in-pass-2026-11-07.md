@@ -2,7 +2,7 @@
 
 Round 9 of phase 4. Round 8 removed the entity gather walk and left the p99 at parity on AMD. This round asked a
 different question - *what does this renderer cost every frame* - and found that the report which was supposed to
-answer it could not: `CELTIUM_FRAME_TICK_PERCENTILES` prints only the brackets whose p99 rank differs from the plain
+answer it could not: `FACET_FRAME_TICK_PERCENTILES` prints only the brackets whose p99 rank differs from the plain
 p79, so a bracket that costs the same on both frame kinds is invisible however large it is. The offer path, the window
 machinery and the terrain prepare are all in that blind spot. The new line prints them, and the first thing it showed
 was a whole window spent on the sky.
@@ -11,9 +11,9 @@ was a whole window spent on the sky.
 
 | switch | what it prints |
 |---|---|
-| `-Dceltium.vulkan.tickPercentiles=true` (existing) | `CELTIUM_FRAME_TICK_PERCENTILES`, unchanged |
-| the same switch | **`CELTIUM_FRAME_TICK_CONSTANTS`**: every bracket whose tick p50 is at least 10 us, as tick p50 / plain p50. The absolute cost, not the difference. |
-| `-Dceltium.vulkan.preflushInPass` (default `true`) | where the pre-terrain flush is recorded: inside the terrain pass's own render pass, or (off) in a window of its own at the head of the pass |
+| `-Dfacet.vulkan.tickPercentiles=true` (existing) | `FACET_FRAME_TICK_PERCENTILES`, unchanged |
+| the same switch | **`FACET_FRAME_TICK_CONSTANTS`**: every bracket whose tick p50 is at least 10 us, as tick p50 / plain p50. The absolute cost, not the difference. |
+| `-Dfacet.vulkan.preflushInPass` (default `true`) | where the pre-terrain flush is recorded: inside the terrain pass's own render pass, or (off) in a window of its own at the head of the pass |
 
 ## The settled frame, by absolute cost
 
@@ -109,7 +109,7 @@ this scene has shown all along (the same build read 1 992 and 1 954 on two earli
 
 ## The picture is the A/B's positive control
 
-The same jar, the same scene, `-Dceltium.vulkan.preflushInPass=false` against `true`:
+The same jar, the same scene, `-Dfacet.vulkan.preflushInPass=false` against `true`:
 
 | comparison | mean abs diff | pixels over 24 levels |
 |---|---|---|
@@ -131,7 +131,7 @@ Official paired set, AMD RX 6400, Supersymmetry 0.2.0.2, validation off, warm ti
 3 repetitions (`r9kpi-amd`). Renderer `19d68cfb…`, fixture `97685d8d…`, reference Celeritas 2.5.0-dev `567dcf8a…`.
 The load guard passed and was not bypassed (initial busy 0.135 cores, external 0.162; limits 2.0 / 0.5).
 
-| rep | Celtium p50 / p95 / p99 (ms) | Celeritas p50 / p95 / p99 (ms) |
+| rep | Facet p50 / p95 / p99 (ms) | Celeritas p50 / p95 / p99 (ms) |
 |---|---|---|
 | 1 | 2.131 / 4.076 / 5.300 | 2.358 / 4.519 / 5.114 |
 | 2 | 2.089 / 3.939 / 5.543 | 2.466 / 4.576 / 5.516 |
@@ -144,15 +144,15 @@ The load guard passed and was not bypassed (initial busy 0.135 cores, external 0
 | p99 | 1.037 / 1.005 / 0.831 | **1.005** | 0.979 |
 
 `goalCondition=NOT_MET`: p50 and p95 pass on all three pairs, p99 fails on reps 1 and 2. **The p50 and p95 margins
-roughly doubled** (0.944 → 0.847, 0.929 → 0.861) and **Celtium's own p99 spread tightened** from 5.443/5.786/6.150
+roughly doubled** (0.944 → 0.847, 0.929 → 0.861) and **Facet's own p99 spread tightened** from 5.443/5.786/6.150
 (13 %) to 5.300/5.543/5.464 (4.6 %), while Celeritas's p99 spread is 5.114/5.516/6.577 (28 %) - so the p99 is now
-parity against a noisier reference, not a Celtium regression. The remaining p99 gap is the world-load wave, whose p99
+parity against a noisier reference, not a Facet regression. The remaining p99 gap is the world-load wave, whose p99
 frame is the game's chunk loading and `updateLightmap`, not the renderer: this round's -125 us is a settled-frame
 change and the settled percentiles are exactly where it shows.
 
 ## What this says to do next
 
-1. **The window machinery is now the largest Celtium-owned item after the group loop**: `winBarrier` 15 + `winRecord`
+1. **The window machinery is now the largest Facet-owned item after the group loop**: `winBarrier` 15 + `winRecord`
    162 + `wfpMiddle` 33 + `winHead`/`winPrefix`/`winPublish`/`winPassEnd` (each under 10) over the frame's remaining
    windows. The next window to question is the GUI's: `guiFlush` is 69 us and the HUD's groups are recorded in a
    window of their own at the end of the frame.
@@ -169,13 +169,13 @@ change and the settled percentiles are exactly where it shows.
 
 ```sh
 scripts/gv-leg.sh r9preflush2-amd .gv-verify/jars/r9-preflush world amd 240 \
-  -Dceltium.vulkan.validation=false -Dceltium.vulkan.presentReadback=false \
-  -Dceltium.vulkan.presentedDumpEvery=0 -Dceltium.validation.warmFromTick=400 \
-  -Dceltium.validation.warmToTick=600 -Dceltium.validation.holdUntilTick=620 \
-  -Dceltium.validation.guiScale=3 -Dceltium.vulkan.frameStats=true \
-  -Dceltium.debug.logLinesPerTag=1000000 -Dceltium.vulkan.passSplit=true \
-  -Dceltium.vulkan.tickPercentiles=true -Dceltium.vulkan.tickPercentileFrames=1024
+  -Dfacet.vulkan.validation=false -Dfacet.vulkan.presentReadback=false \
+  -Dfacet.vulkan.presentedDumpEvery=0 -Dfacet.validation.warmFromTick=400 \
+  -Dfacet.validation.warmToTick=600 -Dfacet.validation.holdUntilTick=620 \
+  -Dfacet.validation.guiScale=3 -Dfacet.vulkan.frameStats=true \
+  -Dfacet.debug.logLinesPerTag=1000000 -Dfacet.vulkan.passSplit=true \
+  -Dfacet.vulkan.tickPercentiles=true -Dfacet.vulkan.tickPercentileFrames=1024
 ```
 
 The before leg is the same command with `.gv-verify/jars/r9-const`; the A/B control adds
-`-Dceltium.vulkan.preflushInPass=false` to the after jar.
+`-Dfacet.vulkan.preflushInPass=false` to the after jar.

@@ -18,7 +18,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="$ROOT/.celtium-work/mc-sources"
+OUT="$ROOT/.facet-work/mc-sources"
 RFG="$ROOT/forge122/build/rfg"
 JAR="$RFG/mcp_patched_minecraft-sources.jar"
 FORGE_UNPACKED="${HOME}/.gradle/caches/minecraft/net/minecraftforge/forge/1.12.2-14.23.5.2847/unpacked"
@@ -37,7 +37,7 @@ mc-sources: the decompiled sources are not built yet.
   expected: $JAR
   produce it with:
     JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 ./gradlew -p build-1122 :forge122:decompileSrgJar --console=plain --no-daemon \\
-      "-Porg.gradle.java.installations.paths=\$JAVA_HOME,\$PWD/.celtium-work/jdks/21/jdk-21.0.12.1+1,\$PWD/.celtium-work/jdks/8/jdk8u504-b01"
+      "-Porg.gradle.java.installations.paths=\$JAVA_HOME,\$PWD/.facet-work/jdks/21/jdk-21.0.12.1+1,\$PWD/.facet-work/jdks/8/jdk8u504-b01"
   (RFG writes that jar as part of an ordinary :forge122:packageJar as well, so a normal
    build usually leaves it in place.)
 EOF
@@ -56,8 +56,8 @@ EOF
 # offers by default, and the unpatched tree is the fallback for what Cleanroom leaves
 # alone.
 CLEANROOM_REPO="https://github.com/CleanroomMC/Cleanroom.git"
-CLEANROOM_PATCHES="$ROOT/.celtium-work/cleanroom-patches"
-CLEANROOM_SRC="$ROOT/.celtium-work/mc-sources-cleanroom"
+CLEANROOM_PATCHES="$ROOT/.facet-work/cleanroom-patches"
+CLEANROOM_SRC="$ROOT/.facet-work/mc-sources-cleanroom"
 
 fetch_cleanroom_patches() {
     if [ -d "$CLEANROOM_PATCHES/module/minecraft/patches" ]; then

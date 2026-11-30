@@ -124,7 +124,7 @@ def library_descriptor(lib):
 def fetch_library(url, destination, expected_sha1=None):
     """Download one library into the launcher's cache and verify the profile's own SHA-1."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(url, headers={"User-Agent": "celtium-validation"})
+    request = urllib.request.Request(url, headers={"User-Agent": "facet-validation"})
     with urllib.request.urlopen(request, timeout=180) as response:
         with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=destination.name + ".",
                                          delete=False) as handle:
@@ -308,15 +308,15 @@ def shared_game_slot(root):
     except (OSError, subprocess.TimeoutExpired) as error:
         if (root / ".git").exists():
             raise RuntimeError("cannot locate the shared repository game slot") from error
-        return root / ".celtium-work" / "game-slot"
+        return root / ".facet-work" / "game-slot"
     if done.returncode != 0 or not done.stdout.strip():
         if (root / ".git").exists():
             raise RuntimeError("git did not identify the shared repository game slot")
-        return root / ".celtium-work" / "game-slot"
+        return root / ".facet-work" / "game-slot"
     common = Path(done.stdout.strip())
     if not common.is_absolute():
         common = root / common
-    return common.resolve().parent / ".celtium-work" / "game-slot"
+    return common.resolve().parent / ".facet-work" / "game-slot"
 
 
 def claim_pid_file(lock):
@@ -381,7 +381,7 @@ def release_game_slot(lock):
 RELAUNCHER_MOD_GLOB = "*cleanroom-relauncher*.jar"
 
 
-# Fields the retired capability report (`logs/celtium-capabilities.json`, item 341/C9) carried and the device
+# Fields the retired capability report (`logs/facet-capabilities.json`, item 341/C9) carried and the device
 # bootstrap does not measure. Named rather than left silently missing, so nobody reads the absence as a lost reader.
 NOT_IN_DEVICE_BOOTSTRAP_REPORT = {
     "driverVersion": "the bootstrap report carries driverUuid, not a driver version string",
@@ -390,7 +390,7 @@ NOT_IN_DEVICE_BOOTSTRAP_REPORT = {
 
 
 def device_bootstrap_record(bootstrap):
-    """{@return} the per-leg device record, from the run's own `logs/celtium-vulkan-device.json`.
+    """{@return} the per-leg device record, from the run's own `logs/facet-vulkan-device.json`.
 
     The values are copied under the names the bootstrap report uses (`matched.*`, `openGl.*`, `loaderVersion`), never
     under a name borrowed from the retired capability file: that file spelled the device UUID `deviceUuid` while the
@@ -488,7 +488,7 @@ def java_supports_native_access(version_or_major):
 def cleanroom_generation(version_text):
     """{@return} (major, minor) for a Cleanroom version string, or None.
 
-    0.7 is the SDL3 / LWJGL 3.4.3 generation, which is the one Celtium is built for; 0.6 and older cannot host a
+    0.7 is the SDL3 / LWJGL 3.4.3 generation, which is the one Facet is built for; 0.6 and older cannot host a
     gl-less Vulkan window at all, so a run pinned to them is worth naming before it starts rather than after it fails.
     """
     match = re.search(r"(\d+)\.(\d+)", version_text or "")
@@ -528,7 +528,7 @@ def relauncher_summary(instance):
     }
 
 
-VALIDATION_FLAG = "-Dceltium.validation=true"
+VALIDATION_FLAG = "-Dfacet.validation=true"
 
 
 def relauncher_arguments(jvm_arg, validate):
@@ -580,7 +580,7 @@ def main():
     parser.add_argument("--exclude-instance-mod", action="append", default=[],
                         help="Glob of instance mods not to copy into the test game dir (e.g. 'StorageDrawers-*'); the instance itself is untouched")
     parser.add_argument("--harness-file", type=Path,
-                        help="Copy this celtium-harness.properties into the isolated game directory")
+                        help="Copy this facet-harness.properties into the isolated game directory")
     parser.add_argument("--seed-options", type=Path, action="append", default=[],
                         help="Copy this file into the isolated game directory as options.txt (repeatable; last wins)."
                              " It is how a launch condition the game reads from options - fullscreen, GUI scale,"
@@ -612,7 +612,7 @@ def main():
     parser.add_argument("--validate", action="store_true", help="Enable and require the separately installed validation fixture")
     parser.add_argument("--duration", type=int, default=60, help="Maximum runtime in seconds; a timeout is not success")
     parser.add_argument("--slot-wait", type=int, default=900,
-                        help="Seconds to wait for the single-game slot; the slot is a lock file in .celtium-work/game-slot")
+                        help="Seconds to wait for the single-game slot; the slot is a lock file in .facet-work/game-slot")
     parser.add_argument("--headless", action="store_true", help="Use an isolated GPU-rendered Sway/Xwayland display")
     parser.add_argument("--render-node", type=Path, help="Explicit DRM render node for the headless compositor")
     parser.add_argument("--window-size", default="1280x720",
@@ -658,11 +658,11 @@ def main():
               + "m to the relaunched game")
         if relauncher.get("enableRelauncher") is False:
             parser.error("the instance carries the Cleanroom Relauncher but config/relauncher.json disables it; "
-                         "Celtium needs the Cleanroom runtime, not the Forge profile")
+                         "Facet needs the Cleanroom runtime, not the Forge profile")
         generation = cleanroom_generation(relauncher.get("cleanroomVersion"))
         if generation is not None and generation < (0, 7):
             print("warning: the relauncher is pinned to Cleanroom " + str(relauncher.get("cleanroomVersion"))
-                  + "; Celtium requires the 0.7 line (SDL3, LWJGL 3.4.3) and will refuse the older generation")
+                  + "; Facet requires the 0.7 line (SDL3, LWJGL 3.4.3) and will refuse the older generation")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Locked {len(report['libraries'])} library jars and {len(report['mods'])} mods")
@@ -696,7 +696,7 @@ def main():
     # its frozen copies. Excluding only the exact supplied names was not enough: a worker who freezes the build under a
     # different file name (to keep two legs on one hash) then gets the instance's jar copied alongside it, and the game
     # dies on a duplicate mod id - which cost fog-path a leg before this line existed.
-    ignored_mods = ("celtium-forge-*.jar", "celtium-validation-client-*.jar") + tuple(supplied) + tuple(args.exclude_instance_mod)
+    ignored_mods = ("facet-forge-*.jar", "facet-validation-client-*.jar") + tuple(supplied) + tuple(args.exclude_instance_mod)
     supplemental = copy_pack_into_game_dir(source_game, game, args.copy_pack_dir, ignored_mods)
     if supplemental:
         report["supplementalPackDirs"] = supplemental
@@ -705,8 +705,8 @@ def main():
     if args.harness_file:
         if not args.harness_file.is_file():
             parser.error(f"--harness-file does not exist: {args.harness_file}")
-        shutil.copyfile(args.harness_file, game / "celtium-harness.properties")
-        print(f"Seeded {game / 'celtium-harness.properties'} from {args.harness_file}")
+        shutil.copyfile(args.harness_file, game / "facet-harness.properties")
+        print(f"Seeded {game / 'facet-harness.properties'} from {args.harness_file}")
     # After the profile is copied: the copy already carries the instance's own saves/, so seeding first made the copy
     # fail on an existing directory (measured, first in-world Supersymmetry attempt).
     for save in args.seed_save:
@@ -748,7 +748,7 @@ def main():
             report["extraTestLibraries"].append({"file": target.name, "sha256": digest(target)})
     report["testMods"] = [{"file": p.name, "sha256": digest(p)} for p in sorted((game / "mods").glob("*.jar"))]
     # The device record is read after the run, from the report the run itself wrote (see the device-bootstrap block in
-    # run_locked). It used to be read here as well, from the retired `logs/celtium-capabilities.json`, which could only
+    # run_locked). It used to be read here as well, from the retired `logs/facet-capabilities.json`, which could only
     # ever find a previous run's file: this report is written before `create_isolated_game_directory` below, and that
     # directory is required not to exist beforehand. Dead when nothing wrote the file any more, and stale provenance if
     # anything had, so the branch is gone rather than migrated.
@@ -793,7 +793,7 @@ def main():
 
 def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, asset_index, parser, memory_mib=2048,
                java_major=None):
-    player = "CeltiumValidation"
+    player = "FacetValidation"
     player_uuid = uuid.UUID(bytes=hashlib.md5(("OfflinePlayer:" + player).encode("utf-8")).digest(), version=3).hex
     validation_args = [VALIDATION_FLAG] if args.validate else []
     # The window the game is asked for. It used to be hard-coded 1280x720, which is the headless compositor's output
@@ -833,8 +833,8 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
             environment.pop("WAYLAND_SOCKET", None)
         # Keep the test client's OpenAL audio off the desktop speakers. Not only for --headless: a headless-compositor
         # run still plays its music through the system mixer, which the user hears as "music only, and it is loud"
-        # from a run they cannot even see. A run that genuinely wants audio back sets CELTIUM_ALLOW_AUDIO=1.
-        if not os.environ.get("CELTIUM_ALLOW_AUDIO"):
+        # from a run they cannot even see. A run that genuinely wants audio back sets FACET_ALLOW_AUDIO=1.
+        if not os.environ.get("FACET_ALLOW_AUDIO"):
             environment["ALSOFT_DRIVERS"] = "null"
         # Every caller used to export VK_LAYER_PATH by hand, and the ones that forgot produced a device-creation
         # failure whose downstream shape is a World.getSkyColorBody NPE (EntityRenderer.func_78466_h) - read for hours
@@ -842,10 +842,10 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
         # The harness now supplies the repo's extracted layers when they exist, so a leg cannot fail for a missing
         # export; an explicit export in the environment still wins.
         repo_root = Path(__file__).resolve().parent.parent
-        layer_dir = repo_root / ".celtium-work/gpu-tools/extracted/usr/share/vulkan/explicit_layer.d"
+        layer_dir = repo_root / ".facet-work/gpu-tools/extracted/usr/share/vulkan/explicit_layer.d"
         if layer_dir.is_dir():
             environment.setdefault("VK_LAYER_PATH", str(layer_dir))
-            lib_dir = repo_root / ".celtium-work/gpu-tools/extracted/usr/lib/x86_64-linux-gnu"
+            lib_dir = repo_root / ".facet-work/gpu-tools/extracted/usr/lib/x86_64-linux-gnu"
             if lib_dir.is_dir():
                 existing = environment.get("LD_LIBRARY_PATH", "")
                 if str(lib_dir) not in existing.split(":"):
@@ -871,7 +871,7 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
     if args.headless:
         outcome["headlessSession"] = str(game / "headless/session.json")
     if args.validate:
-        result = game / "logs/celtium-validation.json"
+        result = game / "logs/facet-validation.json"
         # A report that exists but does not parse is a run that ended while the fixture was writing it (measured:
         # l10flush-control-r5, a 0-byte file after the game stopped mid-load). It is a missing report, named as such,
         # not a harness traceback that loses every other fact about the run.
@@ -884,7 +884,7 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
         if not isinstance(fixture, dict):
             fixture = {}
         outcome["fixtureStatus"] = fixture.get("status", "MISSING_REPORT")
-        screenshot = game / "screenshots/celtium-validation.png"
+        screenshot = game / "screenshots/facet-validation.png"
         # A PNG signature is not evidence of a picture. Under the GL-less stub the game-level screenshot is black by
         # construction - there is no GL default framebuffer to read - yet it passes a signature-and-size check, so the
         # field read as evidence while proving nothing (measured: 1 distinct colour, 0 bands, reported as saved). The
@@ -931,7 +931,7 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
         native_matched = None
         try:
             text = console.read_text(errors="replace") if console.is_file() else ""
-            match = re.search(r'CELTIUM_NATIVE_DEVICE name="([^"]*)" uuid=([0-9a-fA-F]*) matchedOpenGl=(\w+)', text)
+            match = re.search(r'FACET_NATIVE_DEVICE name="([^"]*)" uuid=([0-9a-fA-F]*) matchedOpenGl=(\w+)', text)
             if match:
                 native_name, native_uuid, native_matched = match.group(1), match.group(2), match.group(3) == "true"
         except OSError:
@@ -974,7 +974,7 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
         # are read; a console line that latest.log also carries is the same message and counted once (a multiset
         # difference by the message text, so N real repeats in the console still count N times).
         process_console = game / "validation-console.log"
-        marker = "Celtium Vulkan validation: "
+        marker = "Facet Vulkan validation: "
         logged = collections.Counter()
         lines = []
         if console.exists():
@@ -1056,10 +1056,10 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
             outcome["validationExitCode"] = 1
     # The device the run itself recorded. The retired capability file used to be read here; its writer went with the
     # probe module (item 341/C9), and the replacement the same run writes is the device bootstrap's report:
-    # `ValidationClient` executes `/celtium vulkan` at worldTicks 100 and the fixture refuses a run whose report
+    # `ValidationClient` executes `/facet vulkan` at worldTicks 100 and the fixture refuses a run whose report
     # disagrees with the live terrain backend, so this is a file the run produced and judged, not one that may be left
     # over from before. It is read after the run because that is when it exists.
-    device_report = game / "logs" / "celtium-vulkan-device.json"
+    device_report = game / "logs" / "facet-vulkan-device.json"
     if device_report.is_file():
         source = str(device_report.relative_to(game))
         try:
@@ -1068,9 +1068,9 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
             outcome["driver"] = {"source": source, "error": type(error).__name__ + ": " + str(error)}
     else:
         # Absence is a fact about the run, not an empty field: a run killed before tick 100, a process without the
-        # Celtium command, or a bootstrap that failed before writing all leave no file, and the verdict readers should
+        # Facet command, or a bootstrap that failed before writing all leave no file, and the verdict readers should
         # be able to tell that from a harness that no longer asks for it.
-        outcome["driverUnavailable"] = "no logs/celtium-vulkan-device.json: this run recorded no device bootstrap report"
+        outcome["driverUnavailable"] = "no logs/facet-vulkan-device.json: this run recorded no device bootstrap report"
     (game / "validation-process.json").write_text(json.dumps(outcome, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(outcome))
     return code if ended_by == "process-exit" else 124
