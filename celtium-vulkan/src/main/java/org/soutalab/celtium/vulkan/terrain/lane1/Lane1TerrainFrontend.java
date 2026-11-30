@@ -37,6 +37,7 @@ import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.core.frame.ActiveRenderTargets;
+import org.soutalab.celtium.vulkan.SelectionMatrixDump;
 import org.soutalab.celtium.core.frame.CameraPose;
 import org.soutalab.celtium.core.frame.FrustumPlanes;
 import org.soutalab.celtium.core.frame.VulkanCommandStream;
@@ -1504,6 +1505,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         VK10.VK_SHADER_STAGE_VERTEX_BIT, 0, push);
             }
         }
+    }
+
+    /** Snapshot the values supplied to the native terrain vertex shader. */
+    public synchronized SelectionMatrixDump.Terrain selectionMatrixSnapshot(SelectionMatrixDump.Viewport viewport) {
+        return new SelectionMatrixDump.Terrain(viewProj, cameraSection.x(), cameraSection.y(), cameraSection.z(),
+                cameraSection.fracX(), cameraSection.fracY(), cameraSection.fracZ(), viewport);
     }
 
     private void writePushConstants(ByteBuffer push) {
