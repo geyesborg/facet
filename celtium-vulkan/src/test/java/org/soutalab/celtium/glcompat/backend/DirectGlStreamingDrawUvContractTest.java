@@ -85,10 +85,11 @@ final class DirectGlStreamingDrawUvContractTest {
     private OrphanStreamingBuffer orphan;
 
     @BeforeEach
-    void connectSink() {
+    void connectSink() throws Exception {
         sink = new DirectGlExecutorTest.FakeSink();
         executor = DirectGlExecutor.EXECUTOR;
         executor.setSink(sink);
+        resetStreamSinkIds();
         linkProgram();
         droppedBefore = executor.droppedDraws();
     }
@@ -96,6 +97,7 @@ final class DirectGlStreamingDrawUvContractTest {
     @AfterEach
     void disconnectSink() throws Exception {
         setDrawUvEnabled(false);
+        resetStreamSinkIds();
         if (orphan != null) {
             orphan.destroy();
             orphan = null;
@@ -194,6 +196,29 @@ final class DirectGlStreamingDrawUvContractTest {
     }
 
     // -- helpers ----------------------------------------------------------------
+
+    /**
+     * The assembler's streaming sink handles are issued by whichever sink was
+     * connected when the previous streamed draw ran, and they outlive that
+     * sink: the next streamed draw destroys the remembered handle in the NEW
+     * sink, whose counter may have reissued the same number to the fresh
+     * stream buffer itself - silently eating the write (this is what turned
+     * DirectGlTexcoordStreamingContractTest red when this class first ran
+     * before it). Production connects one sink for the process lifetime, so
+     * the stale handles only ever bite across test-class sink swaps; this
+     * class hands them back at zero, the state a fresh executor starts in.
+     */
+    private void resetStreamSinkIds() throws Exception {
+        Field runtimeField = DirectGlExecutor.class.getDeclaredField("runtime");
+        runtimeField.setAccessible(true);
+        DirectGlRuntime runtime = (DirectGlRuntime) runtimeField.get(executor);
+        Field vertex = DirectGlDrawAssembler.class.getDeclaredField("streamVertexSinkId");
+        vertex.setAccessible(true);
+        vertex.setLong(runtime.drawAssembler, 0L);
+        Field index = DirectGlDrawAssembler.class.getDeclaredField("streamIndexSinkId");
+        index.setAccessible(true);
+        index.setLong(runtime.drawAssembler, 0L);
+    }
 
     private static void setDrawUvEnabled(boolean value) throws Exception {
         Field enabled = GlProbeDrawUvLog.class.getDeclaredField("enabled");
