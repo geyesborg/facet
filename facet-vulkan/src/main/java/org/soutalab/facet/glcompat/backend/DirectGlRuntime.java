@@ -93,6 +93,8 @@ final class DirectGlRuntime {
     static final int GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
     static final int GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT = 0x8CD7;
     static final int GL_LINK_STATUS = 0x8B82;
+    static final int GL_VALIDATE_STATUS = 0x8B83;
+    static final int GL_ATTACHED_SHADERS = 0x8B85;
     static final int GL_COMPILE_STATUS = 0x8B81;
     static final int GL_ACTIVE_UNIFORMS = 0x8B86;
     static final int GL_ACTIVE_ATTRIBUTES = 0x8B89;
