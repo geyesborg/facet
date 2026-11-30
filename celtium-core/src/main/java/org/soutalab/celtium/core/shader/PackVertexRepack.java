@@ -30,6 +30,16 @@ import java.util.List;
  * names nothing here is written as zeros and reported through
  * {@link Result#unknownAttributes()} - a named gap in the census, never a silent guess.
  *
+ * <p>Names do not survive the production compile: shaderc's performance optimisation
+ * strips every {@code OpName}, so a reflected attribute list arrives with empty names
+ * (T0-3). Identity therefore falls back to the converter's fixed location contract -
+ * the locations the transformers themselves inject: 0 position, 1 colour, 2 primary UV,
+ * 3 lightmap UV, 4 normal, 5 {@code mc_midTexCoord}, 10 the {@code iris_Entity} info
+ * vector, 13 tangent. The {@code Location} decoration is not stripped, so the fallback
+ * resolves exactly the seats the converter pinned; a location outside the contract
+ * stays {@code UNKNOWN} and is counted, never guessed. Name resolution runs first, so
+ * a caller that still carries names (tests, tooling) sees no behaviour change.
+ *
  * <p>Value conventions, each the reading the fixed path already works in:
  * colour bytes are normalised ({@code /255}); normals are signed bytes ({@code /127},
  * clamped); the light map shorts are read as unsigned and normalised ({@code /65535}) -
@@ -52,8 +62,18 @@ public final class PackVertexRepack {
         FLOAT, UINT, SINT
     }
 
-    /** One reflected attribute of the target program, in pipeline packing order. */
-    public record Attribute(String name, int components, Scalar scalar) {
+    /**
+     * One reflected attribute of the target program, in pipeline packing order.
+     * {@code location} is the attribute's Vulkan location, or -1 when the caller
+     * does not know it (name-only callers); it is the identity fallback for the
+     * name-stripped modules the production compile produces.
+     */
+    public record Attribute(String name, int components, Scalar scalar, int location) {
+
+        /** A name-only attribute (no known location). */
+        public Attribute(String name, int components, Scalar scalar) {
+            this(name, components, scalar, -1);
+        }
     }
 
     /**
@@ -88,7 +108,8 @@ public final class PackVertexRepack {
     public static final int GL_POLYGON = 9;
 
     private enum Semantic {
-        POSITION, COLOR, TEXCOORD, LIGHTMAP, NORMAL, MID_TEXCOORD, ENTITY_ID, TANGENT, UNKNOWN
+        POSITION, COLOR, TEXCOORD, LIGHTMAP, NORMAL, MID_TEXCOORD, ENTITY_ID, ENTITY_INFO,
+        TANGENT, UNKNOWN
     }
 
     private static Semantic semanticOf(String name) {
@@ -103,9 +124,38 @@ public final class PackVertexRepack {
             case "iris_Normal", "gl_Normal", "vaNormal" -> Semantic.NORMAL;
             case "mc_midTexCoord" -> Semantic.MID_TEXCOORD;
             case "mc_Entity" -> Semantic.ENTITY_ID;
+            case "iris_Entity", "iris_InstEntity" -> Semantic.ENTITY_INFO;
             case "at_tangent", "iris_Tangent" -> Semantic.TANGENT;
             default -> Semantic.UNKNOWN;
         };
+    }
+
+    /**
+     * The converter's fixed location contract: the identity of a name-stripped
+     * attribute, resolved from its surviving {@code Location} decoration. The
+     * seats are held by construction - the transformers inject 0-4 and 10 with
+     * explicit locations, and the pack lowering pins the attributes packs
+     * declare themselves (5 mc_midTexCoord, 13 at_tangent) by name before any
+     * free assignment. Locations outside the contract stay UNKNOWN.
+     */
+    private static Semantic semanticOfLocation(int location) {
+        return switch (location) {
+            case 0 -> Semantic.POSITION;
+            case 1 -> Semantic.COLOR;
+            case 2 -> Semantic.TEXCOORD;
+            case 3 -> Semantic.LIGHTMAP;
+            case 4 -> Semantic.NORMAL;
+            case 5 -> Semantic.MID_TEXCOORD;
+            case 10 -> Semantic.ENTITY_INFO;
+            case 13 -> Semantic.TANGENT;
+            default -> Semantic.UNKNOWN;
+        };
+    }
+
+    /** Name first; the location contract only for a name that names nothing. */
+    private static Semantic semanticOf(Attribute attribute) {
+        Semantic byName = semanticOf(attribute.name());
+        return byName != Semantic.UNKNOWN ? byName : semanticOfLocation(attribute.location());
     }
 
     /**
@@ -215,7 +265,7 @@ public final class PackVertexRepack {
         int unknown = 0;
         Semantic[] semantics = new Semantic[attributes.size()];
         for (int i = 0; i < attributes.size(); i++) {
-            semantics[i] = semanticOf(attributes.get(i).name());
+            semantics[i] = semanticOf(attributes.get(i));
             if (semantics[i] == Semantic.UNKNOWN) {
                 unknown++;
             } else if (sourceAvailable(semantics[i], layout, constants)) {
@@ -265,7 +315,7 @@ public final class PackVertexRepack {
             case MID_TEXCOORD -> layout.field(GlVertexLayout.Field.TEXCOORD) != null
                     || constants.texCoord() != null;
             case TANGENT -> layout.field(GlVertexLayout.Field.TEXCOORD) != null;
-            case ENTITY_ID -> true;
+            case ENTITY_ID, ENTITY_INFO -> true;
             case UNKNOWN -> false;
         };
     }
@@ -353,6 +403,16 @@ public final class PackVertexRepack {
                 // the caller, so ids above 2^24 keep their bits there.
                 out[0] = entityId;
             }
+            case ENTITY_INFO -> {
+                // The converter's iris_Entity vector: the vertex stage decodes
+                // round(component * 65535) with 65535 itself meaning "no id", so the
+                // entity id travels normalised and the two ids the repack does not
+                // carry (block entity, rendered item) are written as the none seat.
+                out[0] = entityId < 0 ? 1.0f : entityId / 65535.0f;
+                out[1] = 1.0f;
+                out[2] = 1.0f;
+                out[3] = 1.0f;
+            }
             case TANGENT -> {
                 // A per-quad tangent from positions and UVs where both exist; the
                 // axis default otherwise (the attribute is a direction, and a wrong
@@ -375,6 +435,10 @@ public final class PackVertexRepack {
             out[0] = constants.texCoord()[0];
             out[1] = constants.texCoord().length > 1 ? constants.texCoord()[1] : 0.0f;
         }
+        // A texture coordinate's w is 1 (the GL default and the value the fixed path
+        // works in); leaving the zero-initialised 0 here would collapse every
+        // projective or w-divided lookup the pack performs on this attribute.
+        out[3] = 1.0f;
     }
 
     private static float[] computeTangent(ByteBuffer in, GlVertexLayout.Layout layout,
