@@ -52,7 +52,7 @@ public final class Lane2CaptureSession {
         }
     }
 
-    private final long frameId;
+    private long frameId;
     private final Lane2CaptureLedger ledger = new Lane2CaptureLedger(256);
     private final List<Payload> payloads = new ArrayList<>();
     private long shadowGatheredBlockEntities;
@@ -63,6 +63,18 @@ public final class Lane2CaptureSession {
 
     public long frameId() {
         return frameId;
+    }
+
+    /**
+     * Re-stamps this session to its frame's post-snapshot identity (diagnosis
+     * T0-1): the session opens at the world pass' head under the pre-advance
+     * frame id, the camera boundary advances the counter inside the same
+     * frame, and the settlement at the pass' return names the frame by the
+     * post-advance id the seat was re-stamped to. Only the frame owner calls
+     * this, at the advance itself; the payloads and the ledger are untouched.
+     */
+    public void restampFrameId(long frameId) {
+        this.frameId = frameId;
     }
 
     public Lane2CaptureLedger ledger() {
