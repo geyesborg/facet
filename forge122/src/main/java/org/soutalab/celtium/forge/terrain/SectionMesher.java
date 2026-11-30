@@ -260,7 +260,7 @@ public final class SectionMesher {
                     mask[w] = layerFull[layer][w] & ~shifted[w];
                 }
                 correctEscapedFaces(data, states, dir);
-                correctSameState(snapshot, states, dir);
+                correctSameState(snapshot, data, states, dir);
                 correctLeafSuppression(snapshot, data, options, dir);
                 if (options.packInUse()) {
                     for (int w = 0; w < WORDS; w++) {
@@ -303,8 +303,13 @@ public final class SectionMesher {
         }
     }
 
-    /** Same-state merging: a mergeable cell's face dies when the neighbour is the same state. */
-    private void correctSameState(WorldSectionSnapshot snapshot, int[] states, int dir) {
+    /**
+     * Same-culling correction: a mergeable cell's face dies when the neighbour thins
+     * against it under {@link #sameCullThins} (the identical state, or another state of
+     * the same block for a non-glass breakable).
+     */
+    private void correctSameState(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                  int[] states, int dir) {
         int offset = WorldSectionSnapshot.offset(dir);
         for (int w = 0; w < WORDS; w++) {
             long candidates = mask[w] & mergeable[w];
@@ -326,11 +331,28 @@ public final class SectionMesher {
                 int neighbor = i + offset;
                 if (i < WorldSectionSnapshot.VOLUME && neighbor >= 0
                         && neighbor < WorldSectionSnapshot.VOLUME
-                        && states[neighbor] == states[i]) {
+                        && sameCullThins(data, states[i], states[neighbor])) {
                     mask[w] &= ~(1L << bit);
                 }
             }
         }
+    }
+
+    /**
+     * Whether the shared face between a cell of {@code state} and a cell of
+     * {@code neighbor} thins under the same-culling rules: identical states always thin
+     * each other, and states of one same-block cull group (the variants of a non-glass
+     * breakable) thin each other across states - vanilla
+     * {@code BlockBreakable.shouldSideBeRendered} drops the face against the same block
+     * whatever the state, while the glass family keeps it when the state differs
+     * (glass-family states carry no group, so they thin only identically).
+     */
+    private static boolean sameCullThins(BlockFaceData data, int state, int neighbor) {
+        if (neighbor == state) {
+            return true;
+        }
+        int group = data.sameBlockCullGroup(state);
+        return group != 0 && data.sameBlockCullGroup(neighbor) == group;
     }
 
     /** D-57 face suppression over the leaf cells present in the current mask. */
@@ -813,8 +835,9 @@ public final class SectionMesher {
      *       and level variants share one material group), at any facing including up;</li>
      *   <li>a liquid's up face otherwise always renders - the surface sits below the cell
      *       top, so it stays visible even under an opaque block;</li>
-     *   <li>a non-liquid face between two cells of a same-state-culling state (glass, ice
-     *       and the like that escaped the axis path) is dropped;</li>
+     *   <li>a non-liquid face between two cells that thin each other under
+     *       {@link #sameCullThins} (identical states, or variants of one non-glass
+     *       breakable that escaped the axis path) is dropped;</li>
      *   <li>everything else falls to the A-2 occlusion test.</li>
      * </ul>
      */
@@ -827,7 +850,7 @@ public final class SectionMesher {
             if (cullFace == TerrainDirs.UP) {
                 return false;
             }
-        } else if (data.cullsSameState(state) && neighbor == state) {
+        } else if (data.cullsSameState(state) && sameCullThins(data, state, neighbor)) {
             return true;
         }
         return data.occludes(neighbor, TerrainDirs.opposite(cullFace));

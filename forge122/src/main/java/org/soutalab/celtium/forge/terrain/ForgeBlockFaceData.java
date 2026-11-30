@@ -89,6 +89,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] occludes;      // [state * 6 + dir]
     private final boolean[] sideSolid;     // [state * 6 + dir]
     private final boolean[] cullsSame;
+    private final int[] sameBlockGroup;    // per state: 0 = thins only identically, else per-block cull group
     private final byte[] liquidGroup;      // per state: 0 = not a liquid, else material group
     private final byte[] layer;
     private final boolean[] leaves;
@@ -121,6 +122,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.occludes = tables.occludes;
         this.sideSolid = tables.sideSolid;
         this.cullsSame = tables.cullsSame;
+        this.sameBlockGroup = tables.sameBlockGroup;
         this.liquidGroup = tables.liquidGroup;
         this.layer = tables.layer;
         this.leaves = tables.leaves;
@@ -429,6 +431,36 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return group;
     }
 
+    /**
+     * Whether this block's states cull against each other across states (they join a
+     * same-block cull group): vanilla {@code BlockBreakable.shouldSideBeRendered} drops
+     * the face against the same block whatever the state, except the glass family -
+     * {@code Blocks.GLASS} and {@code Blocks.STAINED_GLASS} themselves, by identity -
+     * which keeps the face when the state differs. A modded breakable that is not one
+     * of those two blocks follows the generic same-block rule, exactly as in vanilla
+     * (its own {@code shouldSideBeRendered} override, if any, is outside this table's
+     * decomposition, as before). Liquids are not breakables and never join a group:
+     * their thinning is the material-group rule.
+     */
+    static boolean joinsSameBlockCullGroup(Block block) {
+        return block instanceof BlockBreakable
+                && block != net.minecraft.init.Blocks.GLASS
+                && block != net.minecraft.init.Blocks.STAINED_GLASS;
+    }
+
+    /** The {@link BlockFaceData#sameBlockCullGroup} of a block: one id per joining block. */
+    private static int sameBlockGroupOf(Tables t, Block block) {
+        if (!joinsSameBlockCullGroup(block)) {
+            return 0;
+        }
+        Integer group = t.sameBlockGroups.get(block);
+        if (group == null) {
+            group = t.nextSameBlockGroup++;
+            t.sameBlockGroups.put(block, group);
+        }
+        return group;
+    }
+
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
                                 List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                 List<Float> atlasUvs, List<Integer> needsCorrection,
@@ -455,6 +487,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         t.mcEntity[id] = (short) Block.getIdFromBlock(block);
         t.layer[id] = (byte) layerOf(state);
         t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid;
+        t.sameBlockGroup[id] = sameBlockGroupOf(t, block);
         t.liquidGroup[id] = (byte) liquidGroupOf(t, material);
         t.noGreedy[id] = material == Material.LEAVES || material == Material.PLANTS
                 || material == Material.VINE || block instanceof BlockLiquid;
@@ -1098,6 +1131,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public int sameBlockCullGroup(int state) {
+        return state >= 0 && state < stateCount ? sameBlockGroup[state] : 0;
+    }
+
+    @Override
     public int liquidMaterialGroup(int state) {
         return state >= 0 && state < stateCount ? liquidGroup[state] : 0;
     }
@@ -1235,6 +1273,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] occludes;
         boolean[] sideSolid;
         boolean[] cullsSame;
+        int[] sameBlockGroup;
+        final Map<Block, Integer> sameBlockGroups = new IdentityHashMap<>();
+        int nextSameBlockGroup = 1;
         byte[] liquidGroup;
         final Map<Material, Integer> liquidGroups = new IdentityHashMap<>();
         int nextLiquidGroup = 3;
@@ -1267,6 +1308,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             occludes = new boolean[size * 6];
             sideSolid = new boolean[size * 6];
             cullsSame = new boolean[size];
+            sameBlockGroup = new int[size];
             liquidGroup = new byte[size];
             layer = new byte[size];
             leaves = new boolean[size];
