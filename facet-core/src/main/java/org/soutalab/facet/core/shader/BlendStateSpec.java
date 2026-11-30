@@ -77,6 +77,64 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
         return uniform(attachments.get(0), attachments.size());
     }
 
+    /**
+     * This spec re-indexed into a wider attachment space: entry {@code k} of this
+     * spec lands at {@code slots[k]} of the result, and every slot no entry lands
+     * on is {@link AttachmentBlendSpec#noWrite()}. This is the composition a
+     * program drawn into a shared stage scope needs (diagnosis T0-6): the scope
+     * attaches the union of every program's draw buffers, so a program's
+     * per-buffer states must sit at the union positions of its own buffers, not
+     * at its program-local indices - the same remap the fragment outputs take.
+     */
+    public BlendStateSpec scattered(int[] slots, int attachmentCount) {
+        Objects.requireNonNull(slots, "slots");
+        if (slots.length != attachments.size()) {
+            throw new IllegalArgumentException("slot map covers " + slots.length
+                    + " entries but the spec covers " + attachments.size());
+        }
+        if (attachmentCount < attachments.size()) {
+            throw new IllegalArgumentException("attachmentCount " + attachmentCount
+                    + " is smaller than the spec's " + attachments.size() + " entries");
+        }
+        AttachmentBlendSpec[] out = new AttachmentBlendSpec[attachmentCount];
+        java.util.Arrays.fill(out, AttachmentBlendSpec.noWrite());
+        boolean[] filled = new boolean[attachmentCount];
+        for (int k = 0; k < slots.length; k++) {
+            int slot = slots[k];
+            if (slot < 0 || slot >= attachmentCount) {
+                throw new IllegalArgumentException("slot " + slot + " is outside 0.."
+                        + (attachmentCount - 1));
+            }
+            if (filled[slot]) {
+                throw new IllegalArgumentException("two entries land on slot " + slot);
+            }
+            filled[slot] = true;
+            out[slot] = attachments.get(k);
+        }
+        return new BlendStateSpec(List.of(out));
+    }
+
+    /**
+     * This spec flattened to one shared state, taken from the first DECLARED
+     * entry: the first attachment whose write mask is non-empty, in attachment
+     * order. Scope padding ({@link AttachmentBlendSpec#noWrite()}) is not a state
+     * the program declared - it only marks attachments the program does not draw
+     * into - so a shared-state fallback built from it would silence the program
+     * on exactly the scopes the padding exists for. A spec whose every entry is
+     * padding is already uniform and is returned unchanged.
+     */
+    public BlendStateSpec flattenedToFirstDeclared() {
+        if (uniformAcrossAttachments()) {
+            return this;
+        }
+        for (AttachmentBlendSpec spec : attachments) {
+            if (spec.colorWriteMask() != 0) {
+                return uniform(spec, attachments.size());
+            }
+        }
+        return this;
+    }
+
     public BlendStateSpec covering(int attachmentCount) {
         if (attachmentCount < 0) {
             throw new IllegalArgumentException("attachmentCount must not be negative");
