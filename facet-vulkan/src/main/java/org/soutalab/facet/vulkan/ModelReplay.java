@@ -399,7 +399,7 @@ final class ModelReplay {
                 color, new float[]{0.0f, 0.0f}, lightmap);
         session.capture(
                 org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL,
-                b.rasterState.blendEnabled(), texture != 0,
+                b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, VulkanImmediateFormats.ITEM, 7,
                         modelView.clone(), projection.clone(),

@@ -89,9 +89,11 @@ public final class Lane2CaptureSession {
      *         (the ledger counts the late capture; the payload is not stored)
      */
     public long capture(Lane2CaptureLedger.InputKind kind, boolean translucent,
-                        boolean samplesTexture, Payload payload) {
+                        boolean samplesTexture, int boundTextureName,
+                        boolean texture2dEnabled, Payload payload) {
         long id = ledger.capture(kind, translucent, samplesTexture,
-                payload.formatId(), payload.vertexCount(), payload.drawMode());
+                payload.formatId(), payload.vertexCount(), payload.drawMode(),
+                boundTextureName, texture2dEnabled);
         if (id < 0L) {
             return -1L;
         }

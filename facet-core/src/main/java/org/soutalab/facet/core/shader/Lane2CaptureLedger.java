@@ -58,9 +58,16 @@ public final class Lane2CaptureLedger {
         STAGING_OVERFLOW
     }
 
-    /** One captured input's identity: its sequential id and its classification facts. */
+    /**
+     * One captured input's identity: its sequential id and its classification facts.
+     * The last two components are the draw's raw texture state at the capture seat
+     * (the bound texture name and whether texturing was enabled), carried uninterpreted
+     * so a leg can read the classification's inputs beside its result: the sky split
+     * turns on them, and a bound name alone does not mean the draw sampled.
+     */
     public record Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
-                        int formatId, int vertexCount, int drawMode) {
+                        int formatId, int vertexCount, int drawMode,
+                        int boundTextureName, boolean texture2dEnabled) {
 
         /** The window of the main view this input is consumed by. */
         public Window window() {
@@ -120,6 +127,7 @@ public final class Lane2CaptureLedger {
     public record Counters(
             long captured,
             Map<InputKind, Long> capturedByKind,
+            Map<String, Long> capturedByProgram,
             long drawnMain,
             long drawnShadow,
             Map<SkipReason, Long> skippedMain,
@@ -181,7 +189,8 @@ public final class Lane2CaptureLedger {
      * a capture landing after the seal belongs to no frame and must not join this one.
      */
     public long capture(InputKind kind, boolean translucent, boolean samplesTexture,
-                        int formatId, int vertexCount, int drawMode) {
+                        int formatId, int vertexCount, int drawMode,
+                        int boundTextureName, boolean texture2dEnabled) {
         if (state != State.OPEN) {
             captureAfterSeal++;
             return -1L;
@@ -189,7 +198,7 @@ public final class Lane2CaptureLedger {
         long id = nextId++;
         ensureMarkCapacity((int) (id - 1L));
         inputs.add(new Input(id, kind, translucent, samplesTexture,
-                formatId, vertexCount, drawMode));
+                formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled));
         return id;
     }
 
@@ -273,10 +282,14 @@ public final class Lane2CaptureLedger {
     /** The session's counters, copied. */
     public Counters counters() {
         EnumMap<InputKind, Long> byKind = new EnumMap<>(InputKind.class);
+        Map<String, Long> byProgram = new java.util.LinkedHashMap<>();
         for (Input input : inputs) {
             byKind.merge(input.kind(), 1L, Long::sum);
+            String program = input.programName();
+            byProgram.merge(program == null ? "unclassified" : program, 1L, Long::sum);
         }
-        return new Counters(inputs.size(), Map.copyOf(byKind), drawnMain, drawnShadow,
+        return new Counters(inputs.size(), Map.copyOf(byKind), Map.copyOf(byProgram),
+                drawnMain, drawnShadow,
                 Map.copyOf(skippedMain), Map.copyOf(skippedShadow),
                 duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal);
     }

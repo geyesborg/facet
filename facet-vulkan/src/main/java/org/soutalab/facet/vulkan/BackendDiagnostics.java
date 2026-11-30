@@ -79,6 +79,7 @@ final class BackendDiagnostics {
                 .mapToLong(Long::longValue).sum();
         return "[captured=" + counters.captured()
                 + ",byKind=" + counters.capturedByKind()
+                + ",byProgram=" + counters.capturedByProgram()
                 + ",drawnMain=" + counters.drawnMain()
                 + ",drawnShadow=" + counters.drawnShadow()
                 + ",skippedMain=" + skippedMain + counters.skippedMain()
