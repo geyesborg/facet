@@ -330,13 +330,32 @@ final class DirectGlStateTracker {
                 this.viewport[0], this.viewport[1], this.viewport[2], this.viewport[3],
                 this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3],
                 this.lineWidth);
-        long signature = state.hash()
-                ^ ((long) this.viewport[2] << 40) ^ ((long) this.viewport[3] << 24)
-                ^ ((long) this.scissor[2] << 12) ^ Float.floatToIntBits(this.lineWidth);
+        // The record's hash folds only the pipeline fields; the dynamic values
+        // (viewport, scissor, line width) are folded in here, by the caller's
+        // convention. Every component must take part: the sink reads the full
+        // rectangles from the last pushed state, so a change the signature
+        // cannot see - an origin-only viewport move, a scissor origin or
+        // height change - would leave the sink drawing with the stale rect.
+        long signature = state.hash();
+        signature = foldDynamic(signature, this.viewport[0]);
+        signature = foldDynamic(signature, this.viewport[1]);
+        signature = foldDynamic(signature, this.viewport[2]);
+        signature = foldDynamic(signature, this.viewport[3]);
+        signature = foldDynamic(signature, this.scissor[0]);
+        signature = foldDynamic(signature, this.scissor[1]);
+        signature = foldDynamic(signature, this.scissor[2]);
+        signature = foldDynamic(signature, this.scissor[3]);
+        signature = foldDynamic(signature, Float.floatToIntBits(this.lineWidth));
         if (signature != this.lastPushedExtendedHash) {
             this.lastPushedExtendedHash = signature;
             this.shell.sink().setExtendedFixedState(state);
         }
+    }
+
+    /** One dynamic value folded into the change signature, in the record hash's own mixing form. */
+    private static long foldDynamic(long hash, int value) {
+        hash = (hash ^ value) * 0xBF58476D1CE4E5B9L;
+        return hash ^ (hash >>> 27);
     }
 
     // GL -> Vulkan enum translations.

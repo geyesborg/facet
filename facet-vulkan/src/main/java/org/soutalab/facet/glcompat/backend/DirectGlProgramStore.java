@@ -296,13 +296,43 @@ final class DirectGlProgramStore {
             compiled = DirectGlShaderCompiler.compileProgram(vertexSource, fragmentSource);
         }
         if (compiled.ok() && this.shell.sink() != null) {
+            long created = 0L;
             try {
-                rec.sinkHandle = this.shell.sink().shaderOps().createProgram(compiled.bundle());
-                if (rec.sinkHandle == 0) throw new IllegalStateException("invalid converter program handle");
-                this.shell.sink().shaderOps().registerProgramAttribs(rec.sinkHandle, attribDescs(compiled));
-                this.shell.sink().shaderOps().registerProgramResources(rec.sinkHandle, compiled.samplers().size(), compiled.fragmentOutputs());
-                this.shell.sink().shaderOps().registerProgramBlocks(rec.sinkHandle, blockDescs(compiled));
+                created = this.shell.sink().shaderOps().createProgram(compiled.bundle());
+                if (created == 0) throw new IllegalStateException("invalid converter program handle");
+                this.shell.sink().shaderOps().registerProgramAttribs(created, attribDescs(compiled));
+                this.shell.sink().shaderOps().registerProgramResources(created, compiled.samplers().size(), compiled.fragmentOutputs());
+                this.shell.sink().shaderOps().registerProgramBlocks(created, blockDescs(compiled));
+                // The newcomer is fully registered: it takes the seat, and the
+                // previous link's sink program is retired. A relink replaces
+                // the old program - leaving its handle behind orphans its
+                // shader modules in the sink until shutdown, one orphaned
+                // program per relink.
+                long replaced = rec.sinkHandle;
+                rec.sinkHandle = created;
+                created = 0L;
+                if (replaced != 0L) {
+                    try {
+                        this.shell.sink().shaderOps().destroyProgram(replaced);
+                    } catch (RuntimeException | LinkageError ignored) {
+                        // Retiring the replaced program must not fail a link
+                        // that already succeeded; the sink's shutdown sweep
+                        // still owns whatever it could not retire here.
+                    }
+                }
             } catch (RuntimeException | LinkageError failure) {
+                // The link failed after the sink program was created: destroy
+                // the half-registered newcomer and keep the previous link's
+                // handle, so a failed relink neither orphans the new program
+                // nor loses the old one.
+                if (created != 0L && created != rec.sinkHandle) {
+                    try {
+                        this.shell.sink().shaderOps().destroyProgram(created);
+                    } catch (RuntimeException | LinkageError ignored) {
+                        // The refusal below is the reportable outcome; a sink
+                        // that also fails the destroy must not mask it.
+                    }
+                }
                 compiled = DirectGlShaderCompiler.refuse(PIPELINE_FAILED, failure.toString());
             }
         }
