@@ -87,6 +87,32 @@ public final class AtlasSpriteIndex {
         return table;
     }
 
+    /**
+     * Whether the sprite's cell origin lies outside the 256x256 cell grid the packed
+     * axis form can address (BH14-1). {@link #cellFor} masks each component to 8 bits,
+     * so an origin at cell 256 or beyond silently wraps onto a cell 256 columns/rows
+     * away and the axis consumers sample a different sprite with no signal anywhere.
+     * The judgment is on the ORIGIN - the only value the packed field carries: both
+     * axis consumers (the built-in Lane1 shaders and the pack fetch header) read the
+     * packed cell as the sampling origin and compute everything past it in float from
+     * the quad's block extents, so a sprite whose origin is inside the grid samples
+     * correctly however many cells it spans, and one whose origin is outside wraps no
+     * matter how small it is. The components are computed in the same units
+     * {@code cellFor} packs - including the width-based V scaling of BH14-2, whose
+     * cancellation is exact only below this bound - so this check must not be
+     * "corrected" to a real-height basis on this side alone. False when the sprite is
+     * unknown or no atlas size has been set (the world where {@code cellFor} returns
+     * 0 and nothing wraps).
+     */
+    public synchronized boolean cellOutOfGrid(TextureAtlasSprite sprite) {
+        if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {
+            return false;
+        }
+        int cellU = Math.round(sprite.getMinU() * atlasWidthPx / 16.0f);
+        int cellV = Math.round(sprite.getMinV() * atlasHeightPx / 16.0f);
+        return cellU >= 256 || cellV >= 256;
+    }
+
     /** The sprite's atlas cell, packed {@code cellU | (cellV << 8)}; 0 when unknown. */
     public synchronized int cellFor(TextureAtlasSprite sprite) {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {

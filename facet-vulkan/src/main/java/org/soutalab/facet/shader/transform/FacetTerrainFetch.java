@@ -214,6 +214,12 @@ public final class FacetTerrainFetch {
                 bool flipV = (axis != 1u) || negativeFacing;
                 vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
                         flipV ? (1.0 - corner.y) : corner.y);
+                // BH14-2 width-basis invariant: cellsAcross comes from the atlas WIDTH
+                // and divides both cell components, even though atlasSize carries the
+                // real height in .y - cellV is produced on the width basis (the face
+                // table's sprite index is seeded with the width in both slots), so the
+                // scaling cancels and V is correct on non-square atlases. Do not "fix"
+                // the V divisor to atlasSize.y here alone (see AtlasWidthBasisPinTest).
                 float cellsAcross = float(max(atlasSize.x / 16, 1));
                 facet_TexCoord = (vec2(cellU, cellV)
                         + uvCorner * vec2(float(extentU), float(extentV))) / cellsAcross;

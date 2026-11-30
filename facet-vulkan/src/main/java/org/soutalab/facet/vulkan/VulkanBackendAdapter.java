@@ -569,6 +569,13 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                                 registry == null || this.funnel.atlasGlId <= 0 ? null
                                         : registry.existing(this.funnel.atlasGlId));
                     }
+                    // BH14-2 width-basis invariant: atlasCellsAcross is the atlas WIDTH
+                    // in cells and divides BOTH packed cell components in the terrain
+                    // shaders. cellV is produced on this same width basis (the driver
+                    // seeds AtlasSpriteIndex with the width in both size slots), so the
+                    // scaling cancels and V is correct on non-square atlases. Do not
+                    // change this argument - or the producer - to a height basis on one
+                    // side only; pinned by AtlasWidthBasisPinTest (BUG-HUNT-14 BH14-2).
                     frontend.recordPass(
                             kind,
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,

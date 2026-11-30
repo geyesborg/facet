@@ -730,6 +730,15 @@ public final class FacetTerrainDriver {
         if (faceData == null) {
             spriteIndex = new AtlasSpriteIndex();
             int atlasPx = atlasWidthPx();
+            // BH14-2 width-basis invariant: the height slot deliberately receives the
+            // WIDTH. cellV is produced scaled by this value and consumed divided by
+            // the atlas width in cells on both consumer paths (the built-in shaders'
+            // atlasCellsAcross, fed from the texture width in VulkanBackendAdapter,
+            // and the pack fetch header's cellsAcross in FacetTerrainFetch), so the
+            // scaling cancels and V is correct on non-square atlases. Passing the
+            // real height here ALONE - or changing either consumer's divisor to a
+            // height basis alone - breaks V on every non-square atlas. Pinned by
+            // AtlasWidthBasisPinTest; see BUG-HUNT-14 BH14-2.
             spriteIndex.setAtlasSize(atlasPx, atlasPx);
             faceData = ForgeBlockFaceData.build(spriteIndex, configuredPackBlockSettings);
             faceDataPackSettings = configuredPackBlockSettings;

@@ -341,6 +341,10 @@ public final class Lane1Shaders {
             void main() {
                 // Per-block tiling: the cell selects the sprite, the face-local coordinate wraps
                 // inside it (a greedy-merged face repeats its sprite once per block).
+                // BH14-2: the single atlasCellsAcross (the atlas WIDTH in cells) divides
+                // both components on purpose - cellV is produced on the width basis, so
+                // the scaling cancels. A height-based V divisor here alone would break V
+                // on every non-square atlas (see AtlasWidthBasisPinTest).
                 vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCellsAcross, 1.0);
                 vec4 texel = texture(atlas, uv);
                 if (texel.a < fog.alphaCutoff) discard;
