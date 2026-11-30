@@ -98,9 +98,11 @@ class AtlasWidthBasisPinTest {
                 "String AXIS_HEADER", "String GENERAL_HEADER");
         assertTrue(axisHeader.contains("float cellsAcross = float(max(atlasSize.x / 16, 1));"),
                 "the pack axis header's cellsAcross is no longer the atlas width in cells");
-        assertFalse(axisHeader.contains("atlasSize.y"),
-                "the pack axis header now reads the atlas height: a one-sided height "
-                        + "basis on the consumer side breaks V on non-square atlases (BH14-2)");
+        assertFalse(axisHeader.contains("atlasSize.y / 16"),
+                "the pack axis header now divides by the atlas height: a one-sided "
+                        + "height basis on the consumer side breaks V on non-square "
+                        + "atlases (BH14-2). The header's own warning comment names "
+                        + "atlasSize.y in prose, so the pin matches the divisor form.");
     }
 
     /**
