@@ -14,12 +14,37 @@ import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
  * 16 B PackedAxisQuad / 64 B GeneralQuad + 2 B mc_Entity vertex layout.
  */
 public class CeltiumTerrainParameters extends Parameters {
+
+    /**
+     * Which quad stream the transformed vertex shader pulls from (Method A, diagnosis
+     * T0-2): one draw call carries one stream, so each terrain kind is transformed twice,
+     * once per stream, and the draw stage binds the variant matching each run.
+     */
+    public enum Stream {
+        AXIS,
+        GENERAL
+    }
+
+    private final Stream stream;
+
     public CeltiumTerrainParameters(Patch patch) {
-        super(patch, null);
+        this(patch, null, Stream.AXIS);
     }
 
     public CeltiumTerrainParameters(Patch patch, Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
+        this(patch, textureMap, Stream.AXIS);
+    }
+
+    public CeltiumTerrainParameters(Patch patch,
+                                    Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+                                    Stream stream) {
         super(patch, textureMap);
+        this.stream = stream == null ? Stream.AXIS : stream;
+    }
+
+    /** The quad stream the vertex transformation targets. */
+    public Stream stream() {
+        return stream;
     }
 
     @Override

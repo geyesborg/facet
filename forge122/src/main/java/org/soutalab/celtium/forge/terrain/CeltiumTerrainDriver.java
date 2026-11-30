@@ -74,6 +74,21 @@ public final class CeltiumTerrainDriver {
         configuredBuildOptions = buildOptions;
     }
 
+    // ---- the pack block-settings seat (diagnosis T1-2f) -----------------------------------------
+    // Pushed by ShaderPackAccess when a pack activates and cleared when it deactivates:
+    // the pack's block.properties settings decide how the face table's mc_Entity column
+    // is packed. Until the first push the column keeps the raw registry id.
+    private static volatile org.soutalab.celtium.shader.block_rendering.BlockRenderingSettings
+            configuredPackBlockSettings;
+    /** The settings the current face table was built with (identity-compared). */
+    private org.soutalab.celtium.shader.block_rendering.BlockRenderingSettings faceDataPackSettings;
+
+    /** Records the active pack's block rendering settings (null when no pack is active). */
+    public static void setPackBlockSettings(
+            org.soutalab.celtium.shader.block_rendering.BlockRenderingSettings settings) {
+        configuredPackBlockSettings = settings;
+    }
+
     /** The build options for the next mesh: the settings' ask, with the K2 leg arm's last word. */
     private MesherOptions buildOptions() {
         MesherOptions configured = configuredBuildOptions;
@@ -644,11 +659,22 @@ public final class CeltiumTerrainDriver {
                     : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
         }
+        if (faceData != null && faceDataPackSettings != configuredPackBlockSettings) {
+            // The pack changed under a built table (diagnosis T1-2f): the mc_Entity
+            // column was packed against the previous settings. Drop the table - it is
+            // rebuilt below against the current settings - and requeue every present
+            // section so its slab rows are rewritten with the new ids.
+            faceData = null;
+            for (long k : present) {
+                markDirty(k);
+            }
+        }
         if (faceData == null) {
             spriteIndex = new AtlasSpriteIndex();
             int atlasPx = atlasWidthPx();
             spriteIndex.setAtlasSize(atlasPx, atlasPx);
-            faceData = ForgeBlockFaceData.build(spriteIndex);
+            faceData = ForgeBlockFaceData.build(spriteIndex, configuredPackBlockSettings);
+            faceDataPackSettings = configuredPackBlockSettings;
             faceDataGeneration++;
             // The new index renumbers every sprite: the animation ledger's entries name
             // indices of the previous numbering and are dropped, to be re-registered as

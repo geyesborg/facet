@@ -362,6 +362,29 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         TerrainCullStage cullStage = new TerrainCullStage(world);
         this.drawStage = new TerrainDrawStage(world, cullStage, this::sinkDraw);
         this.drawStage.setIndirectDrawSink(this);
+        this.drawStage.setFetchBuffersProvider(this::terrainFetchBuffers);
+    }
+
+    /**
+     * The fetch buffers a pack terrain program's vertex pull reads (Method A, diagnosis
+     * T0-2), for one seat frame slot: this slot's descriptor snapshot plus the resident
+     * slabs and the texture-rectangle table, with the same ranges this class's own
+     * descriptor writes use. The slabs are slot-independent; the descriptor snapshot is
+     * the per-slot copy {@link #uploadFrameDescriptors} maintains.
+     */
+    public org.soutalab.celtium.core.shader.TerrainFetchBuffers terrainFetchBuffers(int seatSlot) {
+        int slot = Math.floorMod(seatSlot, FRAME_SLOTS);
+        return new org.soutalab.celtium.core.shader.TerrainFetchBuffers(
+                new org.soutalab.celtium.core.shader.TerrainFetchBuffers.BufferRange(
+                        frameDescs[slot].buffer(), DESC_BYTES),
+                new org.soutalab.celtium.core.shader.TerrainFetchBuffers.BufferRange(
+                        axisSpace.bufferHandle(), AXIS_SLAB_BYTES),
+                new org.soutalab.celtium.core.shader.TerrainFetchBuffers.BufferRange(
+                        generalSpace.bufferHandle(), GENERAL_SLAB_BYTES),
+                new org.soutalab.celtium.core.shader.TerrainFetchBuffers.BufferRange(
+                        auxSpace.bufferHandle(), AUX_SLAB_BYTES),
+                new org.soutalab.celtium.core.shader.TerrainFetchBuffers.BufferRange(
+                        textureRectBuffer.buffer(), TEXTURE_RECT_BYTES));
     }
 
     // ------------------------------------------------------------------
@@ -743,7 +766,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * side owns the flow's {@code bindTerrainProgram}).
      */
     private void sinkDraw(VulkanCommandStream stream, TerrainPassKind kind,
-                          int[] packed, int commandCount) {
+                          int[] packed, int offset, int commandCount) {
         ShellStream shell = stream instanceof ShellStream s ? s : null;
         VkCommandBuffer cmd = shell != null
                 ? shell.commandBuffer()
@@ -785,11 +808,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
             }
         }
-        int index = 0;
-        while (index < commandCount) {
+        int index = offset;
+        int limit = offset + commandCount;
+        while (index < limit) {
             boolean general = packed[index * 4 + 3] != 0;
             int end = index + 1;
-            while (end < commandCount && (packed[end * 4 + 3] != 0) == general) {
+            while (end < limit && (packed[end * 4 + 3] != 0) == general) {
                 end++;
             }
             if (shell != null) {

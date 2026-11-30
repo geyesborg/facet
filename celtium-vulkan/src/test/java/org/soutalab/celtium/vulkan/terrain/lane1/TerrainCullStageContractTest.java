@@ -152,7 +152,7 @@ class TerrainCullStageContractTest {
     void invalidMatricesFailOpenAndTheNextValidFrameRecovers() {
         CameraPose origin = pose(29_999_900.125, 70.25, -29_999_900.375);
         TerrainWorld world = new TerrainWorld(null);
-        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), (cmd, kind, packed, count) -> {});
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), (cmd, kind, packed, offset, count) -> {});
         List<SectionDesc> sections = List.of(section(0, 0, 0), section(1_874_993, 4, -1_874_993),
                 section(-1_874_993, 4, 1_874_993));
         float[] identity = flat(new Matrix4f());
@@ -187,7 +187,7 @@ class TerrainCullStageContractTest {
         float[] modelView = flat(new Matrix4f().translate(0, -1.62f, 0.05f));
         FrustumExtractor.View first = FrustumExtractor.extract(ZERO, projection, modelView, VULKAN_ZERO_TO_ONE);
         TerrainWorld world = new TerrainWorld(null);
-        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), (cmd, kind, packed, count) -> {});
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), (cmd, kind, packed, offset, count) -> {});
         stage.prepareMainView(first.origin(), first.planes(), 1L);
         FrustumPlanes snapshot = world.mainFrustum();
         float[] beforePlanes = snapshot.coefficients();

@@ -69,7 +69,7 @@ class TerrainDrawStageTest {
 
         @Override
         public void bindTerrainProgram(TerrainStageProgram program) {
-            calls.add("bind");
+            calls.add(program.generalStream() ? "bind:general" : "bind");
         }
 
         @Override
@@ -108,14 +108,28 @@ class TerrainDrawStageTest {
         int[] packed;
         int[] copy;
         int count;
+        final List<int[]> groups = new ArrayList<>();
 
         @Override
-        public void draw(VulkanCommandStream stream, TerrainPassKind kind, int[] packed, int commandCount) {
+        public void draw(VulkanCommandStream stream, TerrainPassKind kind, int[] packed,
+                         int offset, int commandCount) {
             this.kind = kind;
             this.packed = packed;
-            this.copy = Arrays.copyOf(packed, commandCount * 4);
+            this.copy = Arrays.copyOfRange(packed, offset * 4, (offset + commandCount) * 4);
             this.count = commandCount;
+            this.groups.add(new int[]{offset, commandCount});
         }
+    }
+
+    private static TerrainStageProgram programWithGeneralVariant() {
+        SpirvModuleBundle bundle = SpirvModuleBundle.of(new int[]{0x07230203}, new int[]{0x07230203});
+        TerrainStageProgram general = new TerrainStageProgram(TerrainPassKind.MAIN_SOLID,
+                bundle, AttachmentFormatKey.of(new int[]{44}, 0, 0),
+                BlendStateSpec.opaque(1), 0.0f, true, true, DescriptorBindingPlan.empty(), true);
+        return new TerrainStageProgram(TerrainPassKind.MAIN_SOLID,
+                bundle, AttachmentFormatKey.of(new int[]{44}, 0, 0),
+                BlendStateSpec.opaque(1), 0.0f, true, true, DescriptorBindingPlan.empty(),
+                false, general);
     }
 
     @Test
@@ -135,6 +149,36 @@ class TerrainDrawStageTest {
         assertEquals(1, drawn.count, "only the x >= 0 section survives the frustum");
         assertEquals(12, drawn.copy[0], "two quads, six vertices each");
         assertEquals(0, TerrainDrawStage.layerOf(drawn.kind));
+    }
+
+    /**
+     * Method A (diagnosis T0-2): a program pair binds the axis program for the axis
+     * run group and the general variant for the general group, and the sink draws
+     * each group at its own offset - the two streams' fetch programs never share a
+     * binding within one pass.
+     */
+    @Test
+    void variantProgramBindsPerStreamGroup() {
+        PackedAxisQuad axis = PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 0, 0, 0,
+                15, 15, 255, 0, 0, 0, 0);
+        GeneralQuad general = new GeneralQuad(new float[12], 1, 0, 0, 0);
+        SectionGeometry geometry = new SectionGeometry(List.of(axis), List.of(), List.of(),
+                List.of(general), List.of(), List.of(), new short[0]);
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        store.upload(0, 0, 0, geometry, 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.prepareMainView(new CameraPose(8, 70, 8, 0, 0), allInside(), 1L);
+        FakeStream stream = new FakeStream();
+        ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
+        stage.recordTerrainPass(stream, TerrainPassKind.MAIN_SOLID,
+                programWithGeneralVariant(), targets);
+        assertEquals(List.of("begin", "bind", "bind:general", "end"), stream.calls);
+        assertEquals(2, drawn.groups.size());
+        assertArrayEquals(new int[]{0, 1}, drawn.groups.get(0));
+        assertArrayEquals(new int[]{1, 1}, drawn.groups.get(1));
     }
 
     /**
@@ -173,7 +217,7 @@ class TerrainDrawStageTest {
     void recordBeforePrepareThrows() {
         TerrainWorld world = worldWithTwoSections();
         TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world),
-                (cmd, kind, packed, count) -> { });
+                (cmd, kind, packed, offset, count) -> { });
         ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
         assertThrows(IllegalStateException.class,
                 () -> stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID,
@@ -186,7 +230,7 @@ class TerrainDrawStageTest {
         world.putBlockEntity(4, 64, 4, 99);
         world.putBlockEntity(-500, 64, -500, 98);
         TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world),
-                (cmd, kind, packed, count) -> { });
+                (cmd, kind, packed, offset, count) -> { });
         FrustumPlanes frustum = xPositive();
         stage.prepareShadowView(new CameraPose(0, 64, 0, 0, 0), frustum, 160.0f, 1L);
         AtomicInteger gathered = new AtomicInteger();
@@ -264,7 +308,7 @@ class TerrainDrawStageTest {
     void indirectPassUsesTheSinkWithoutPreparingACpuView() {
         TerrainWorld world = worldWithTwoSections();
         TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world),
-                (stream, kind, packed, count) -> { throw new AssertionError("CPU draw"); });
+                (stream, kind, packed, offset, count) -> { throw new AssertionError("CPU draw"); });
         FakeStream commands = new FakeStream();
         ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
         assertFalse(stage.indirectArmed(0));

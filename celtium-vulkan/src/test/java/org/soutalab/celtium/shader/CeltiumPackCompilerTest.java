@@ -186,6 +186,45 @@ class CeltiumPackCompilerTest {
             assertEquals(0.1f, terrain.programFor(TerrainPassKind.MAIN_CUTOUT).orElseThrow().alphaDiscardThreshold(), 1e-6f);
             assertEquals(0.0001f, terrain.programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow().alphaDiscardThreshold(), 1e-6f);
 
+            // Method A (diagnosis T0-2, Wave 1 exit conditions): every kind links a
+            // general-stream variant; both variants' plans carry the fetch bindings
+            // (48 descs, 49 quads, 50 aux, plus 51 rects for the general variant);
+            // the real-compiled vertex stages declare no inputs at all - every value
+            // is pulled from the fetch buffers; and no u_RegionOffset uniform exists
+            // for the harvest to zero-write.
+            assertTrue(plan.uniformLayout().fieldNamed("u_RegionOffset").isEmpty(),
+                    "u_RegionOffset must not exist as a pack uniform");
+            for (TerrainPassKind kind : TerrainPassKind.values()) {
+                TerrainStageProgram axisProgram = terrain.programFor(kind).orElseThrow();
+                TerrainStageProgram generalProgram = terrain.generalProgramFor(kind).orElseThrow(
+                        () -> new AssertionError("Missing general-stream variant: " + kind));
+                assertFalse(axisProgram.generalStream());
+                assertTrue(generalProgram.generalStream());
+                assertFalse(java.util.Arrays.equals(
+                                axisProgram.spirv().vertexWords(), generalProgram.spirv().vertexWords()),
+                        "the two stream variants must compile to different vertex modules");
+                for (TerrainStageProgram program : List.of(axisProgram, generalProgram)) {
+                    var bindings = program.bindings().bindings();
+                    for (int fetchBinding : new int[]{48, 49, 50}) {
+                        assertTrue(bindings.stream().anyMatch(b -> b.binding() == fetchBinding
+                                        && b.kind() == org.soutalab.celtium.core.shader.DescriptorBindingPlan.Kind.STORAGE_BUFFER),
+                                kind + " plan must carry fetch binding " + fetchBinding);
+                    }
+                    assertEquals(program.generalStream(), bindings.stream()
+                                    .anyMatch(b -> b.binding() == 51),
+                            kind + " rect binding must exist exactly for the general variant");
+                    var vertexInfo = org.soutalab.celtium.vulkan.pack.SpirvReflection.reflect(
+                            program.spirv().vertexWords());
+                    assertTrue(vertexInfo.inputs().isEmpty(),
+                            kind + " vertex stage must declare no inputs, got " + vertexInfo.inputs());
+                    assertTrue(compiled.namedBindingsFor("terrain:" + kind.name()
+                                    + (program.generalStream() ? ":general" : "")).stream()
+                                    .anyMatch(n -> n.binding() == 48
+                                            && "CeltiumTerrainDescs".equals(n.name())),
+                            kind + " named bindings must name the fetch descriptors");
+                }
+            }
+
             // 3. Single-block std140 UBO update via FFM MemorySegment
             compiled.frameState().sunAngle = 0.35f;
             PackExecutionPlan.PackUniformLayout.UniformField dayField =

@@ -170,6 +170,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /** Builds the table from the live registries and the client's baked models. */
     public static ForgeBlockFaceData build(AtlasSpriteIndex sprites) {
+        return build(sprites, null);
+    }
+
+    /**
+     * As {@link #build(AtlasSpriteIndex)}, packing the mc_Entity column through the
+     * active pack's block rendering settings (diagnosis T1-2f): a state whose block the
+     * pack renames resolves to the pack's id space instead of the raw registry id.
+     * With no settings (no active pack) the column keeps the raw registry id.
+     */
+    public static ForgeBlockFaceData build(AtlasSpriteIndex sprites,
+            @org.jetbrains.annotations.Nullable
+            org.soutalab.celtium.shader.block_rendering.BlockRenderingSettings packSettings) {
         Tables tables = new Tables();
         List<IBlockState> states = statesById();
         tables.size = states.size();
@@ -186,7 +198,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 tables.air[id] = true;
                 continue;
             }
-            fillRow(tables, sprites, id, state, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces);
+            fillRow(tables, sprites, id, state, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces,
+                    packSettings);
         }
         correctMisdeclaredSprites(sprites, meta, uvs, atlasUvs, needsCorrection);
         tables.quadPositions = new float[positions.size()];
@@ -535,10 +548,34 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return group;
     }
 
+    /**
+     * The mc_Entity value of one state (diagnosis T1-2f): with an active pack, the
+     * value the pack's own id space assigns this block (renames and layer properties
+     * resolved by the pack's block.properties), in the same packed form the terrain
+     * vertex fetch decodes; without a pack - or for a block with no registry name -
+     * the raw registry id, exactly what the column held before the connection existed.
+     */
+    private static short packMcEntity(Block block, IBlockState state, boolean liquid,
+            @org.jetbrains.annotations.Nullable
+            org.soutalab.celtium.shader.block_rendering.BlockRenderingSettings packSettings) {
+        if (packSettings != null) {
+            net.minecraft.util.ResourceLocation name = block.getRegistryName();
+            if (name != null) {
+                return packSettings.packMcEntityShort(
+                        new org.soutalab.celtium.core.shader.NamespacedId(
+                                name.getNamespace(), name.getPath()),
+                        Block.getMetaFromState(state), liquid);
+            }
+        }
+        return (short) Block.getIdFromBlock(block);
+    }
+
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
                                 List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                 List<Float> atlasUvs, List<Integer> needsCorrection,
-                                List<Byte> cullFaces) {
+                                List<Byte> cullFaces,
+                                @org.jetbrains.annotations.Nullable
+                                org.soutalab.celtium.shader.block_rendering.BlockRenderingSettings packSettings) {
         Block block = state.getBlock();
         Material material = state.getMaterial();
         t.air[id] = material == Material.AIR;
@@ -558,7 +595,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return;
         }
         t.leaves[id] = block instanceof BlockLeaves;
-        t.mcEntity[id] = (short) Block.getIdFromBlock(block);
+        t.mcEntity[id] = packMcEntity(block, state, t.liquid[id], packSettings);
         t.layer[id] = (byte) layerOf(state);
         t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid;
         t.sameBlockGroup[id] = sameBlockGroupOf(t, block);
