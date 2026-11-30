@@ -70,6 +70,11 @@ class InstanceDataStoreTest {
         }
 
         @Override
+        public long descriptorBase(int slot) {
+            return 0L;
+        }
+
+        @Override
         public String kind() {
             return "test";
         }
@@ -107,6 +112,88 @@ class InstanceDataStoreTest {
         }
     }
 
+    /**
+     * An in-memory model of the dedicated records pool: one buffer shared by all slots, one
+     * fixed region per slot. Allocations return buffer-absolute offsets (region base
+     * included), and the frame boundary rewinds the slot's region.
+     */
+    private static final class SharedRegionRing implements InstanceDataStore.RingSource {
+        private ByteBuffer memory;
+        private final long[] cursors;
+        private final long capacity;
+
+        SharedRegionRing(int slots, long regionBytes) {
+            this.memory = MemoryUtil.memAlloc((int) (slots * regionBytes));
+            this.cursors = new long[slots];
+            this.capacity = regionBytes;
+        }
+
+        @Override
+        public int slots() {
+            return this.cursors.length;
+        }
+
+        @Override
+        public long slotCapacity(int slot) {
+            return this.capacity;
+        }
+
+        @Override
+        public long alloc(int slot, long size, long alignment) {
+            long mask = alignment - 1L;
+            long local = (this.cursors[slot] + mask) & ~mask;
+            if (local + size > this.capacity) {
+                return -1L;
+            }
+            this.cursors[slot] = local + size;
+            return slot * this.capacity + local;
+        }
+
+        @Override
+        public long mappedAddress(int slot, long offset) {
+            return MemoryUtil.memAddress(this.memory) + offset;
+        }
+
+        @Override
+        public long buffer(int slot) {
+            return 99L;
+        }
+
+        @Override
+        public long descriptorBase(int slot) {
+            return slot * this.capacity;
+        }
+
+        @Override
+        public String kind() {
+            return "test-shared";
+        }
+
+        @Override
+        public long usedBytes(int slot) {
+            return this.cursors[slot];
+        }
+
+        @Override
+        public void beginSlot(int slot) {
+            this.cursors[slot] = 0L;
+        }
+
+        @Override
+        public void delete() {
+            // Idempotent, like the production sources: the store's delete reaches here too.
+            if (this.memory != null) {
+                MemoryUtil.memFree(this.memory);
+                this.memory = null;
+            }
+        }
+
+        /** Simulates bytes earlier ring tenants already took in the slot's region. */
+        void consume(int slot, long bytes) {
+            this.cursors[slot] += bytes;
+        }
+    }
+
     /** A direct push block of the given size, filled with a marker byte. */
     private static ByteBuffer pushBlock(int bytes, int marker) {
         ByteBuffer block = ByteBuffer.allocateDirect(bytes);
@@ -117,6 +204,10 @@ class InstanceDataStoreTest {
     }
 
     private static InstanceDataStore store(TestRing ring) {
+        return new InstanceDataStore(ring, 1L);
+    }
+
+    private static InstanceDataStore store(SharedRegionRing ring) {
         return new InstanceDataStore(ring, 1L);
     }
 
@@ -192,6 +283,36 @@ class InstanceDataStoreTest {
         assertEquals(9, Float.floatToRawIntBits(MemoryUtil.memGetFloat(second + 216)));
         store.delete();
         ring.delete();
+    }
+
+    @Test
+    void dynamicOffsetIsWindowRelativeOnASharedBufferSource() {
+        SharedRegionRing ring = new SharedRegionRing(2, 1L << 20);
+        InstanceDataStore store = store(ring);
+        // Slot 1's descriptor window begins a full region into the shared buffer, and an
+        // earlier tenant pushes the slice 4096 bytes further in. The slice's absolute offset
+        // is base + 4096, but the dynamic offset a bind supplies is relative to the window:
+        // descriptor base + dynamic offset must name the same slice the host read uses, or
+        // every record of a non-first slot is read a full region early.
+        ring.consume(1, 4096L);
+        store.selectSlot(1);
+        assertEquals(0, store.record(pushBlock(256, 0x2A), -1));
+        assertEquals(4096L, store.descriptorDynamicOffset());
+        assertEquals(ring.mappedAddress(1, ring.descriptorBase(1) + store.descriptorDynamicOffset()),
+                store.recordAddress(0));
+        assertEquals(0x2A, MemoryUtil.memGetByte(store.recordAddress(0)) & 0xFF);
+        store.delete();
+        ring.delete();
+    }
+
+    @Test
+    void dynamicOffsetKeepsTheNoSliceSentinelOnASharedBufferSource() {
+        SharedRegionRing small = new SharedRegionRing(2, 32L << 10);
+        InstanceDataStore store = store(small);
+        store.selectSlot(1);
+        assertEquals(-1L, store.descriptorDynamicOffset());
+        store.delete();
+        small.delete();
     }
 
     @Test

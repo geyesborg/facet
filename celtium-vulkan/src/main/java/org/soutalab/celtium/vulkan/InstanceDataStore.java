@@ -29,7 +29,6 @@ import static org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INF
 import static org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
 import static org.lwjgl.vulkan.VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
 import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
-import static org.lwjgl.vulkan.VK10.VK_WHOLE_SIZE;
 import static org.lwjgl.vulkan.VK10.vkAllocateDescriptorSets;
 import static org.lwjgl.vulkan.VK10.vkCreateDescriptorPool;
 import static org.lwjgl.vulkan.VK10.vkCreateDescriptorSetLayout;
@@ -71,8 +70,10 @@ import static org.lwjgl.vulkan.VK10.vkUpdateDescriptorSets;
  * slot region is rewound only at {@link #beginFrame}, where the slot's previous submission is
  * known complete.
  *
- * <p>Binding 0 is {@code STORAGE_BUFFER_DYNAMIC}, written once per slot against the slot's whole
- * ring buffer; each bind supplies the current slice's offset as the dynamic offset. That is what
+ * <p>Binding 0 is {@code STORAGE_BUFFER_DYNAMIC}, written once per slot against the slot's own
+ * window of the source's buffer (its base and capacity - a VK_WHOLE_SIZE range would forbid the
+ * non-zero dynamic offsets below, VUID-vkCmdBindDescriptorSets-pDescriptorSets-06715); each bind
+ * supplies the current slice's offset within that window as the dynamic offset. That is what
  * lets a second window in the same frame take its own slice without rewriting the descriptor under
  * the first window's recorded-but-unsubmitted commands. Slices are requested at the device's
  * {@code minStorageBufferOffsetAlignment}, which is what makes their offsets legal dynamic
@@ -129,6 +130,14 @@ final class InstanceDataStore {
 
         long buffer(int slot);
 
+        /**
+         * {@return the offset within {@code buffer(slot)} at which this slot's descriptor
+         * window begins: the base the binding 0 descriptor is written against, and the base
+         * a bind's dynamic offset is relative to. Zero when the source gives every slot its
+         * own buffer; the slot's region base when the slots share one buffer}
+         */
+        long descriptorBase(int slot);
+
         /** {@return a short name for the source's home, for the diagnostics line} */
         String kind();
 
@@ -178,6 +187,11 @@ final class InstanceDataStore {
         @Override
         public long buffer(int slot) {
             return this.ring.buffer(slot);
+        }
+
+        @Override
+        public long descriptorBase(int slot) {
+            return 0L;
         }
 
         @Override
@@ -233,6 +247,11 @@ final class InstanceDataStore {
         @Override
         public long buffer(int slot) {
             return this.pool.buffer();
+        }
+
+        @Override
+        public long descriptorBase(int slot) {
+            return slot * this.pool.slotCapacity(slot);
         }
 
         @Override
@@ -420,13 +439,19 @@ final class InstanceDataStore {
     }
 
     /**
-     * Binding 0 is written once per slot: the slot's whole ring buffer at offset 0. The range
-     * WHOLE_SIZE resolves against the dynamic offset at bind time, so this one write serves every
-     * slice the slot ever hands out.
+     * Binding 0 is written once per slot against the slot's own window of the source's
+     * buffer: the window's base as the offset and the slot's capacity as the range. The
+     * range must be explicit - VUID-vkCmdBindDescriptorSets-pDescriptorSets-06715 forbids
+     * a non-zero dynamic offset on a VK_WHOLE_SIZE range, and a bind's dynamic offset is
+     * the slice's offset within this window, which is non-zero for every slice past the
+     * window's first. The window is the whole of what any bind of this slot can address,
+     * so this one write still serves every slice the slot ever hands out.
      */
     private void writeRecordsDescriptor(MemoryStack stack, int slot) {
         VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack);
-        info.get(0).buffer(this.ring.buffer(slot)).offset(0L).range(VK_WHOLE_SIZE);
+        info.get(0).buffer(this.ring.buffer(slot))
+                .offset(this.ring.descriptorBase(slot))
+                .range(this.ring.slotCapacity(slot));
         VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(1, stack);
         write.get(0).sType$Default()
                 .dstSet(this.descriptorSets[slot])
@@ -757,10 +782,13 @@ final class InstanceDataStore {
 
     /**
      * {@return the dynamic offset a bind of the current slot's set must supply for binding 0: the
-     *         current selection's slice offset}
+     *         current selection's slice offset relative to the descriptor's window base, so
+     *         descriptor base + dynamic offset names the same slice {@link #recordAddress}
+     *         reads on the host. A selection with no slice keeps its -1}
      */
     long descriptorDynamicOffset() {
-        return this.offsets[this.currentSlot];
+        long offset = this.offsets[this.currentSlot];
+        return offset < 0L ? offset : offset - this.ring.descriptorBase(this.currentSlot);
     }
 
     /**
