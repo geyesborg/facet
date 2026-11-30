@@ -417,6 +417,16 @@ final class DirectGlDrawAssembler {
         }
     }
 
+    /** Whether the bound vertex array carries an enabled instanced (divisor &gt; 0) attribute. */
+    private boolean hasDivisorAttrib() {
+        for (DirectGlRecords.Attrib attrib : currentVertexArray().attribs.values()) {
+            if (attrib.enabled && attrib.divisor > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private java.util.List<ResolvedAttrib> resolvedAttribs() {
         DirectGlRecords.VertexArray vao = currentVertexArray();
         java.util.List<ResolvedAttrib> out = new java.util.ArrayList<>();
@@ -425,7 +435,8 @@ final class DirectGlDrawAssembler {
         for (int index : indices) {
             DirectGlRecords.Attrib attrib = vao.attribs.get(index);
             if (!attrib.enabled || attrib.divisor > 0) {
-                continue; // instanced attributes are a recorded limitation (class doc)
+                continue; // divisor attributes fall out of the layout; an instanced draw
+                // carrying one is refused at the head gate in assembleDraw
             }
             int buffer = attrib.buffer;
             long offset = attrib.offset;
@@ -637,6 +648,17 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.NONPOSITIVE_COUNT);
             return;
         }
+        if (instanceCount > 1 && hasDivisorAttrib()) {
+            // The sink's vertex input is per-vertex only, so an enabled divisor
+            // attribute falls out of the layout resolvedAttribs builds and the shader
+            // would read an undefined value for it on every instance - silent
+            // corruption, not a degraded draw. The arrays side refuses instanced
+            // draws wholesale for the same root cause (DirectGlExecutor); here the
+            // servable subset (no divisor attributes) still draws, and only the
+            // corrupting shape is refused - counted under the same reason.
+            noteDrop(DirectGlDropCensus.Reason.INSTANCED_DRAW_REFUSED);
+            return;
+        }
         java.util.List<ResolvedAttrib> attribs = resolvedAttribs();
         if (attribs.isEmpty()) {
             noteDrop(DirectGlDropCensus.Reason.NO_ATTRIBS);
@@ -751,10 +773,13 @@ final class DirectGlDrawAssembler {
                 submit(program, PrimitiveTopology.TRIANGLES, span, indexSpan, command);
                 return;
             }
-            if (!canonical || clientIndices != null) {
+            if (!canonical || clientIndices != null || indexType == GL_UNSIGNED_BYTE) {
                 // On the repack path the indices are rebased (range start folded in); on the
                 // canonical path client indices upload as they are. Either way they ride the
-                // streaming index buffer.
+                // streaming index buffer. A UBYTE element buffer takes this path too: the
+                // span has no 8-bit index type, so riding the element buffer as-is would
+                // make the sink read the byte indices back as uint16 pairs - the widened
+                // stream keeps the values exact (a byte index always fits uint16).
                 indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
             } else {
                 // No record pre-check here: ensureBufferInSink itself materialises the

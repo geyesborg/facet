@@ -80,6 +80,15 @@ final class DirectGlResourceStore {
     private static final int GL_ALPHA = 0x1906;
     private static final int GL_UNSIGNED_INT_8_8_8_8_REV = 0x8367;
     private static final int GL_UNSIGNED_INT_8_8_8_8 = 0x8035;
+    private static final int GL_DEPTH_COMPONENT = 0x1902;
+    private static final int GL_STENCIL_INDEX = 0x1901;
+    private static final int GL_DEPTH_STENCIL = 0x84F9;
+    private static final int GL_GREEN = 0x1904;
+    private static final int GL_BLUE = 0x1905;
+    private static final int GL_UNPACK_ROW_LENGTH = 0x0CF2;
+    private static final int GL_UNPACK_SKIP_ROWS = 0x0CF3;
+    private static final int GL_UNPACK_SKIP_PIXELS = 0x0CF4;
+    private static final int GL_UNPACK_ALIGNMENT = 0x0CF5;
 
     public int genTextures() {
         int id = this.nextTexture++;
@@ -136,12 +145,95 @@ final class DirectGlResourceStore {
         return id == null || id == 0 ? null : this.textures.get(id);
     }
 
+    /**
+     * Bytes one client-memory pixel group occupies for the (format, type) pair, or -1
+     * when the shape is not one this store converts. Packed types report their total
+     * size; component types report components * type size.
+     */
+    static int pixelGroupSize(int format, int type) {
+        switch (type) {
+            case GL_UNSIGNED_INT_8_8_8_8, GL_UNSIGNED_INT_8_8_8_8_REV,
+                 0x8033 /* GL_UNSIGNED_INT_10_10_10_2 */, 0x8368 /* GL_UNSIGNED_INT_10_10_10_2_REV */,
+                 0x84FA /* GL_UNSIGNED_INT_24_8 */ -> {
+                return 4;
+            }
+            case 0x8DAD /* GL_FLOAT_32_UNSIGNED_INT_24_8_REV */ -> {
+                return 8;
+            }
+            default -> {
+            }
+        }
+        int components = switch (format) {
+            case GL_RED, GL_LUMINANCE, GL_ALPHA, GL_GREEN, GL_BLUE, GL_DEPTH_COMPONENT,
+                 GL_STENCIL_INDEX -> 1;
+            case GL_RG, GL_LUMINANCE_ALPHA -> 2;
+            case GL_RGB, GL_BGR -> 3;
+            case GL_RGBA, GL_BGRA -> 4;
+            default -> -1;
+        };
+        if (components < 0) {
+            return -1;
+        }
+        int typeSize = switch (type) {
+            case GL_UNSIGNED_BYTE, 0x1400 /* GL_BYTE */ -> 1;
+            case GL_UNSIGNED_SHORT, 0x1402 /* GL_SHORT */, 0x140B /* GL_HALF_FLOAT */ -> 2;
+            case GL_UNSIGNED_INT, 0x1404 /* GL_INT */, GL_FLOAT -> 4;
+            case 0x140A /* GL_DOUBLE */ -> 8;
+            default -> -1;
+        };
+        return typeSize < 0 ? -1 : components * typeSize;
+    }
+
+    /**
+     * Applies the UNPACK pixel-store state (row length, alignment, row/pixel skips) to a
+     * client pixel buffer, returning a tightly packed view of the width * height image.
+     * The state was recorded by {@code pixelStorei} but never read, so every upload was
+     * interpreted as tightly packed - and because UNPACK_ALIGNMENT defaults to 4, even a
+     * default-state upload whose row byte length is not a multiple of 4 (an RGB image of
+     * odd width, say) was read skewed. Returns the source unchanged when the layout is
+     * already tight or the (format, type) shape is not one this store converts.
+     */
+    private ByteBuffer unpackRows(ByteBuffer src, int width, int height, int format, int type) {
+        int group = pixelGroupSize(format, type);
+        if (group <= 0) {
+            return src;
+        }
+        Map<Integer, Integer> store = this.shell.stateTracker.pixelStore;
+        int rowLength = store.getOrDefault(GL_UNPACK_ROW_LENGTH, 0);
+        int skipRows = Math.max(0, store.getOrDefault(GL_UNPACK_SKIP_ROWS, 0));
+        int skipPixels = Math.max(0, store.getOrDefault(GL_UNPACK_SKIP_PIXELS, 0));
+        int alignment = store.getOrDefault(GL_UNPACK_ALIGNMENT, 4);
+        if (alignment != 1 && alignment != 2 && alignment != 4 && alignment != 8) {
+            alignment = 4; // GL admits only 1/2/4/8; anything else is the default's seat
+        }
+        int groupsPerRow = rowLength > 0 ? rowLength : width;
+        long rowBytes = (long) groupsPerRow * group;
+        long stride = (rowBytes + alignment - 1) / alignment * alignment;
+        long tightRow = (long) width * group;
+        if (skipRows == 0 && skipPixels == 0 && stride == tightRow) {
+            return src;
+        }
+        ByteBuffer out = ByteBuffer.allocateDirect((int) (tightRow * height))
+                .order(ByteOrder.nativeOrder());
+        int base = src.position();
+        int limit = src.limit();
+        for (int row = 0; row < height; row++) {
+            long rowStart = base + ((long) skipRows + row) * stride + (long) skipPixels * group;
+            for (long i = 0; i < tightRow; i++) {
+                long at = rowStart + i;
+                out.put(at >= base && at < limit ? src.get((int) at) : (byte) 0);
+            }
+        }
+        out.flip();
+        return out;
+    }
+
     /** Converts one level's pixels to the RGBA8 shape the sink's texture table carries. */
     ByteBuffer toRgba(int width, int height, int format, int type, ByteBuffer pixels) {
         if (pixels == null) {
             return null;
         }
-        ByteBuffer src = pixels.duplicate();
+        ByteBuffer src = unpackRows(pixels.duplicate(), width, height, format, type);
         int count = width * height;
         ByteBuffer out = ByteBuffer.allocateDirect(count * 4).order(ByteOrder.nativeOrder());
         if (format == GL_RGBA && type == GL_UNSIGNED_BYTE) {
@@ -504,6 +596,8 @@ final class DirectGlResourceStore {
             rec.height = height;
             rec.internalFormat = internalFormat;
         }
+        copyTexelsFromReadBuffer(rec, boundTextureId(target), level, 0, 0, x, y, width, height,
+                internalFormat);
     }
 
     public void copyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
@@ -511,6 +605,9 @@ final class DirectGlResourceStore {
 
     public void copyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y,
                                   int width, int height) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        copyTexelsFromReadBuffer(rec, boundTextureId(target), level, xoffset, yoffset, x, y,
+                width, height, rec == null ? 0 : rec.internalFormat);
     }
 
     public void copyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset,
@@ -519,6 +616,70 @@ final class DirectGlResourceStore {
 
     public void copyTextureSubImage2D(int texture, int target, int level, int xoffset, int yoffset,
                                       int x, int y, int width, int height) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        copyTexelsFromReadBuffer(rec, texture, level, xoffset, yoffset, x, y, width, height,
+                rec == null ? 0 : rec.internalFormat);
+    }
+
+    private int boundTextureId(int target) {
+        Integer id = this.boundTextures.get(
+                DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
+        return id == null ? 0 : id;
+    }
+
+    /**
+     * The shared seat of glCopyTexImage2D / glCopyTexSubImage2D (and the DSA sub-image
+     * form): the read framebuffer's color content lands in the destination texture
+     * through the sink's framebuffer blit, with a transient framebuffer wrapping the
+     * texture - the same image a guest framebuffer attachment writes into, so the copy
+     * is visible to later sampling exactly as a rendered attachment is. Shapes the
+     * machinery cannot express are refused into the refusal census instead of the
+     * silent no-op this replaced: a mip level above 0 (sink textures carry a single
+     * level) and a depth/stencil internal format (the blit seat here is the color
+     * attachment; the texture record's sink image is a color image).
+     */
+    private void copyTexelsFromReadBuffer(DirectGlRecords.Texture rec, int textureId, int level,
+                                          int xoffset, int yoffset, int x, int y, int width,
+                                          int height, int internalFormat) {
+        if (rec == null || this.shell.sink() == null || width <= 0 || height <= 0) {
+            return;
+        }
+        if (level != 0) {
+            DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE,
+                    "copyTexImage into mip level " + level + " (sink textures carry one level)");
+            return;
+        }
+        if (internalFormat == GL_DEPTH_COMPONENT || internalFormat == GL_DEPTH_STENCIL
+                || internalFormat == GL_STENCIL_INDEX) {
+            DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE,
+                    "copyTexImage of depth/stencil content is not served by the color blit seat");
+            return;
+        }
+        long sinkTexture = this.shell.framebufferController.sinkTextureId(textureId);
+        if (sinkTexture == 0L) {
+            return; // the destination image is not defined yet; GL errors the same call
+        }
+        int readFramebuffer = this.shell.framebufferController.boundFramebufferId(GL_READ_FRAMEBUFFER);
+        long source = this.shell.framebufferController.ensureSinkFramebuffer(readFramebuffer);
+        if (readFramebuffer != 0 && source == 0L) {
+            DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE,
+                    "copyTexImage read framebuffer " + readFramebuffer + " could not be realized");
+            return;
+        }
+        long wrap = this.shell.sink().framebufferOps().createFramebuffer(
+                new long[] {sinkTexture}, 0L, rec.width, rec.height);
+        if (wrap == 0L) {
+            DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE,
+                    "copyTexImage destination framebuffer could not be created");
+            return;
+        }
+        try {
+            this.shell.sink().framebufferOps().blitFramebuffer(source, wrap, new BlitRegion(
+                    x, y, x + width, y + height, xoffset, yoffset, xoffset + width,
+                    yoffset + height, DirectGlVulkanSink.COLOR_ASPECT, false));
+        } finally {
+            this.shell.sink().framebufferOps().destroyFramebuffer(wrap);
+        }
     }
 
     public void copyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset,
@@ -1344,13 +1505,38 @@ final class DirectGlResourceStore {
         bufferSubDataImpl(dst, writeOffset, view.slice());
     }
 
+    /**
+     * The fill pattern glClearBufferData / glClearBufferSubData repeat over the cleared
+     * range: the single (format, type) value {@code data} points at, in client memory
+     * order. A null data pointer is the spec's zero fill, and a shape this store cannot
+     * size also falls back to zeros rather than guessing a stride.
+     */
+    private static byte[] clearPattern(int format, int type, ByteBuffer data) {
+        int size = pixelGroupSize(format, type);
+        if (size <= 0 || data == null) {
+            return new byte[] {0};
+        }
+        ByteBuffer view = data.duplicate();
+        byte[] pattern = new byte[size];
+        for (int i = 0; i < size && view.hasRemaining(); i++) {
+            pattern[i] = view.get();
+        }
+        return pattern;
+    }
+
+    private static void fillPattern(ByteBuffer view, byte[] pattern) {
+        int i = 0;
+        while (view.hasRemaining()) {
+            view.put(pattern[i % pattern.length]);
+            i++;
+        }
+    }
+
     public void clearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) {
         DirectGlRecords.Buffer rec = boundBuffer(target);
         if (rec != null && rec.shadow != null) {
             ByteBuffer view = rec.shadow.duplicate();
-            while (view.hasRemaining()) {
-                view.put((byte) 0);
-            }
+            fillPattern(view, clearPattern(format, type, data));
             syncBufferToSink(rec);
         }
     }
@@ -1362,9 +1548,7 @@ final class DirectGlResourceStore {
             ByteBuffer view = rec.shadow.duplicate();
             view.position((int) Math.min(offset, view.capacity()));
             view.limit((int) Math.min(view.capacity(), offset + size));
-            while (view.hasRemaining()) {
-                view.put((byte) 0);
-            }
+            fillPattern(view, clearPattern(format, type, data));
             if (rec.sinkCreated && this.shell.sink() != null) {
                 ByteBuffer slice = rec.shadow.duplicate();
                 slice.position((int) offset);

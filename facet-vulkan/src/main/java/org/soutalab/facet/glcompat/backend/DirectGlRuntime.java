@@ -46,8 +46,9 @@ import org.soutalab.facet.vulkan.FramebufferBindings;
  * buffer. Either way the sink sees exactly one span per draw, as its contract fixes.
  * <p>
  * Known limits: {@code readPixels}/{@code getTexImage} answer zeros for content only the GPU holds, instanced
- * attributes (divisor &gt; 0) are fetched per-vertex, and compute programs are refused by the
- * inherited shader compiler.
+ * attributes (divisor &gt; 0) are not carried in the vertex layout - an instanced draw that
+ * uses one is refused and counted in the drop census - and compute programs are refused by
+ * the inherited shader compiler.
  */
 final class DirectGlRuntime {
 
