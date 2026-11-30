@@ -29,6 +29,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>The service needs a live Vulkan host, so neither half can be driven without a
  * device; both are pinned in the source shape this codebase uses for host-bound
  * seats (the S1 validation-fallback pin of audit bundle 2 is the same form).
+ *
+ * <p>Bundle 4 adds the Z2/Z8 half (pre-0.2 audit): the title panorama's copies.
+ * Z8 (0.0.3) keyed copy reuse on {@code frameId}, but a screen does not advance
+ * {@code frameId}, so the panorama never moved; Z2 (0.0.16) grabbed a copy whose
+ * frame's draws had not landed, amplifying the previous frame's GUI text. The
+ * descendant rules are: the served-copy set belongs to the <em>present</em>
+ * (cleared when the present serial changes, never keyed on the frame id), and a
+ * cached copy is reused only while its content marker - drawn epoch, drawn
+ * frame and the immediate-window count - still matches, so a copy is re-served
+ * after the content moves.
  */
 class TextureCopyOrderAndRefusalContractTest {
 
@@ -61,6 +71,41 @@ class TextureCopyOrderAndRefusalContractTest {
                 "the pre-copy flush is unconditional: gating it on pending work is the"
                         + " measured panorama regression (the queue can read empty while the"
                         + " frame sits recorded-but-unsubmitted)");
+    }
+
+    @Test
+    void theServedCopySetBelongsToThePresentNotTheFrame() throws IOException {
+        String method = serveTextureCopyBody(source());
+        assertTrue(method.contains("if (this.textureCopyPresent != this.host.presentSerial()) {"),
+                "the served-copy set is re-keyed when the present changes");
+        assertTrue(method.contains("this.textureCopyPresent = this.host.presentSerial();"),
+                "the set's owner is the present serial");
+        assertTrue(method.contains("this.copyCacheSize = 0;"),
+                "a new present starts from an empty served-copy set");
+        assertFalse(method.contains("textureCopyPresent = this.host.frameId()"),
+                "Z8's regression form: the set keyed on the frame id, which a screen"
+                        + " does not advance, so the menu panorama was served from the"
+                        + " first frame's content forever");
+        assertFalse(method.contains("textureCopyPresent != this.host.frameId()"),
+                "the set's change test never compares against the frame id either");
+        assertFalse(method.contains("textureCopyPresent == this.host.frameId()"),
+                "no frame-id comparison keys the served-copy set");
+    }
+
+    @Test
+    void aCachedCopyIsReusedOnlyWhileItsContentMarkerStands() throws IOException {
+        String method = serveTextureCopyBody(source());
+        int markerAt = method.indexOf("long copyMarker = (this.host.lastDrawnEpoch()");
+        int lookupAt = method.indexOf("findCopyCacheIndex(");
+        assertTrue(markerAt >= 0, "the content marker is computed for every copy request");
+        assertTrue(method.contains("+ this.host.immediateWindowsThisFrame();"),
+                "the marker counts the frame's immediate windows, so a copy taken after"
+                        + " new draws cannot be answered by the pre-draw cache entry (Z2)");
+        assertTrue(lookupAt > markerAt, "the cache is consulted only after the marker exists");
+        assertTrue(method.contains("this.copyCacheMarker[copyCacheIndex] == copyMarker"),
+                "reuse is gated on the marker still matching");
+        assertTrue(method.contains("this.textureCopiesReServedAfterContentChange++"),
+                "a re-serve after the content moved is counted, not silent");
     }
 
     /** The native-copy method's own text: from its signature to the host-route section. */
