@@ -115,7 +115,7 @@ class PackComputePlanShapeContractTest {
         Files.writeString(shaders.resolve(name), content, StandardCharsets.UTF_8);
     }
 
-    private static CompiledShaderPack compile(Path shaders) {
+    private static CompiledShaderPack compile(Path shaders) throws IOException {
         return new FacetPackCompiler().compile(
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13);
     }
