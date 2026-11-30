@@ -38,6 +38,7 @@ import org.soutalab.facet.shader.shaderpack.PackDirectives;
 import org.soutalab.facet.shader.shaderpack.PackRenderTargetDirectives;
 import org.soutalab.facet.shader.shaderpack.PackShadowDirectives;
 import org.soutalab.facet.shader.shaderpack.ProgramDirectives;
+import org.soutalab.facet.shader.shaderpack.ProgramEnablement;
 import org.soutalab.facet.shader.shaderpack.ProgramFallbackResolver;
 import org.soutalab.facet.shader.shaderpack.ProgramSet;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
@@ -986,16 +987,18 @@ public final class FacetPackCompiler {
     /**
      * The pack's evaluated program enablement for one dimension folder: the
      * disabled set ShaderPack resolved from profiles and
-     * {@code program.*.enabled} expressions, keyed by folder-qualified program
-     * name. A program in the set never enters the plan, whichever route would
-     * have compiled it.
+     * {@code program.*.enabled} expressions. Entries keep the spelling the
+     * pack wrote — folder-qualified or bare — and
+     * {@link ProgramEnablement#isDisabled} matches both against the
+     * folder-qualified name formed here. A program in the set never enters
+     * the plan, whichever route would have compiled it.
      */
     private record EnablementFilter(Set<String> disabledPrograms, String folderName) {
         boolean disabled(String programName) {
-            if (programName == null || disabledPrograms.isEmpty()) {
+            if (programName == null) {
                 return false;
             }
-            return disabledPrograms.contains(
+            return ProgramEnablement.isDisabled(disabledPrograms,
                     folderName.isEmpty() ? programName : folderName + "/" + programName);
         }
     }
@@ -1777,10 +1780,33 @@ public final class FacetPackCompiler {
      * variants, clouds and weather (the engine's own stage taxonomy, the one
      * {@code Lane2CaptureLedger} windows by). Shadow-stage programs are never
      * translucent here: the shadow water program writes the shadow map's depth
-     * like every other caster.
+     * like every other caster. The sky programs are the one unconditional
+     * exception, ahead of the translucent derivation: see {@link #isSkyStage}.
      */
     private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, ProgramId id) {
+        if (isSkyStage(id)) {
+            return false;
+        }
         return isTranslucentStage(id) ? writeStainedGlassDepth : true;
+    }
+
+    /**
+     * The sky programs replay the vanilla dome, which the game itself draws
+     * with depth writes masked off ({@code GlStateManager.depthMask(false)}
+     * in {@code RenderGlobal.renderSky}): the dome is the frame's backdrop,
+     * never an occluder. Letting it write depth stamps its ceiling (the
+     * horizontal sky quad at y=+16) into depthtex0/1, and the deferred and
+     * composite passes then read the whole sky above that ceiling as
+     * occluded (CLOUD-01: volumetric clouds survived only in the horizon
+     * band outside the dome quad). The rule is unconditional - it is NOT
+     * the translucent derivation: {@code writeStainedGlassDepth} answers a
+     * translucent-stage question (may see-through draws write depth so
+     * stained glass occludes correctly), and a pack that forces water
+     * blending off flips it to true, which must not resurrect the dome's
+     * depth write.
+     */
+    private static boolean isSkyStage(ProgramId id) {
+        return id == ProgramId.SkyBasic || id == ProgramId.SkyTextured;
     }
 
     private static boolean isTranslucentStage(ProgramId id) {

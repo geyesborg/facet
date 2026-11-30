@@ -11350,7 +11350,14 @@ this.frame.frameBufferOpen = false;
             org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
         }
         org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind kind;
-        boolean samplesTexture = this.immediateState.boundTextureName() != 0;
+        int boundTextureName = this.immediateState.boundTextureName();
+        boolean texture2dEnabled = this.immediateState.texture2dEnabled();
+        // GL semantics: a draw samples only while texturing is enabled - a texture
+        // name merely left bound is not sampling. Vanilla draws the sky dome with
+        // texturing disabled, so a bound-name-only signal routed it to
+        // gbuffers_skytextured, whose fragment stage samples texel (0,0) at the
+        // dome's constant texCoord and paints the whole dome that one colour.
+        boolean samplesTexture = texture2dEnabled && boundTextureName != 0;
         if (org.soutalab.facet.vulkan.FramePassTimings.skySectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SKY;
         } else if (formatId == 5
@@ -11374,7 +11381,7 @@ this.frame.frameBufferOpen = false;
         }
         long textureView = 0L;
         long textureSampler = 0L;
-        int boundTexture = this.immediateState.boundTextureName();
+        int boundTexture = boundTextureName;
         if (boundTexture != 0) {
             if (this.textureRegistry == null) {
                 this.textureRegistry = this.owner.facet$registry();
@@ -11395,6 +11402,7 @@ this.frame.frameBufferOpen = false;
                 // full bright is 240, the funnel's own FULL_BRIGHT_LIGHTMAP.
                 new float[]{240.0f, 240.0f});
         session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
+                boundTextureName, texture2dEnabled,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),

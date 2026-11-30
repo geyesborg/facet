@@ -226,6 +226,29 @@ class FacetPackCompilerTest {
                                     .anyMatch(n -> n.binding() == 48
                                             && "FacetTerrainDescs".equals(n.name())),
                             kind + " named bindings must name the fetch descriptors");
+                    // The VUID-07988 contract: every descriptor binding the compiled
+                    // SPIR-V actually uses must be declared by the program's plan -
+                    // the executor builds pipeline layouts from the plan, so a used
+                    // binding outside it exists in no layout. The GLSTATE landing
+                    // (a518a597e) broke exactly this pairing for the fetch blocks:
+                    // the lowering renumbered their spelled seats 48-51 to the first
+                    // free low seats while the plan kept declaring the spelled ones,
+                    // and UHD pack scenes died at pipeline creation (VUID-07988 x3,
+                    // then a Mesa Intel SIGFPE) on tip c3d218f9f.
+                    java.util.Set<Integer> declaredBindings = new java.util.TreeSet<>();
+                    for (var binding : bindings) {
+                        declaredBindings.add(binding.binding());
+                    }
+                    for (int[] words : new int[][]{
+                            program.spirv().vertexWords(), program.spirv().fragmentWords()}) {
+                        for (var variable : org.soutalab.facet.vulkan.pack.SpirvReflection
+                                .reflect(words).descriptors()) {
+                            assertTrue(declaredBindings.contains(variable.binding()),
+                                    () -> kind + " SPIR-V uses set 0 binding " + variable.binding()
+                                            + " (" + variable.name() + ") which the plan does not"
+                                            + " declare: " + declaredBindings);
+                        }
+                    }
                 }
             }
 

@@ -417,6 +417,67 @@ class PackDrawBufferSlotContractTest {
     }
 
     @Test
+    void skyProgramsNeverWriteDepth(@TempDir Path tempDir)
+            throws IOException {
+        // CLOUD-01 (NEON-APP-COMPLEMENTARY-AUDIT-2026-12-01): the sky
+        // programs resolved to depthWrite=true, so the vanilla dome (a
+        // horizontal quad at y=+16) stamped a ceiling into depthtex0/1 and
+        // the deferred/composite cloud passes read the whole sky above it
+        // as occluded - volumetric clouds survived only in the horizon band
+        // outside the dome quad. Vanilla draws the dome with depth writes
+        // masked off, unconditionally, so the sky rule must hold under BOTH
+        // stained-glass derivations: with the water program's blending
+        // forced off the translucent derivation flips to true, and a sky
+        // routed through that derivation would write depth again.
+        for (boolean waterBlendOff : new boolean[]{false, true}) {
+            Path shaders = rasterStateFixture(
+                    tempDir.resolve(waterBlendOff ? "off" : "on"), waterBlendOff);
+            Files.writeString(shaders.resolve("gbuffers_skybasic.vsh"),
+                    SIMPLE_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("gbuffers_skybasic.fsh"),
+                    SINGLE_FSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("gbuffers_skytextured.vsh"),
+                    SIMPLE_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("gbuffers_skytextured.fsh"),
+                    SINGLE_FSH, StandardCharsets.UTF_8);
+            FacetPackCompiler compiler = new FacetPackCompiler();
+            try (CompiledShaderPack compiled = compiler.compile(
+                    shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+                for (String name : new String[]{
+                        "gbuffers_skybasic", "gbuffers_skytextured"}) {
+                    NonTerrainProgramCatalog.ProgramSpec spec = compiled
+                            .nonTerrainPrograms().program(name).orElseThrow();
+                    assertEquals(false, spec.depthWrite(),
+                            name + " never writes depth (waterBlendOff="
+                                    + waterBlendOff + ")");
+                    assertEquals(true, spec.faceCullEnabled(),
+                            name + " keeps the main-stage cull rule");
+                }
+
+                // The neighbouring rules are untouched by the sky exception:
+                // opaque-stage programs still write depth, the translucent
+                // derivation still follows the stained-glass flag, and the
+                // shadow stage still writes the shadow depth.
+                NonTerrainProgramCatalog.ProgramSpec entities = compiled
+                        .nonTerrainPrograms().program("gbuffers_entities").orElseThrow();
+                assertEquals(true, entities.depthWrite(),
+                        "opaque-stage programs write depth");
+                TerrainStageProgram terrainWater = compiled.terrainPrograms()
+                        .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
+                assertEquals(waterBlendOff, terrainWater.depthWrite(),
+                        "translucent terrain follows the stained-glass derivation");
+                NonTerrainProgramCatalog.ProgramSpec water = compiled
+                        .nonTerrainPrograms().program("gbuffers_water").orElseThrow();
+                assertEquals(terrainWater.depthWrite(), water.depthWrite(),
+                        "translucent catalog programs share the derivation");
+                NonTerrainProgramCatalog.ProgramSpec shadow = compiled
+                        .nonTerrainPrograms().program("shadow").orElseThrow();
+                assertEquals(true, shadow.depthWrite(), "shadow writes the shadow depth");
+            }
+        }
+    }
+
+    @Test
     void scatteredBlendSpecPlacesEntriesAndPadsWithNoWrite() {
         BlendStateSpec local = new BlendStateSpec(List.of(
                 AttachmentBlendSpec.opaque(), AttachmentBlendSpec.alphaBlend()));
