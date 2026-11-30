@@ -1,6 +1,7 @@
 package org.soutalab.facet.shader.transform;
 
 import org.junit.jupiter.api.Test;
+import org.taumc.glsl.ShaderParser;
 import org.taumc.glsl.Transformer;
 
 import java.util.EnumMap;
@@ -13,7 +14,8 @@ class SamplerAliasDeduplicatorTest {
 
     private static String transformFragment(String glsl) {
         Map<PatchShaderType, Transformer> trees = new EnumMap<>(PatchShaderType.class);
-        trees.put(PatchShaderType.FRAGMENT, new Transformer(glsl));
+        trees.put(PatchShaderType.FRAGMENT,
+                new Transformer(ShaderParser.parseShader(glsl).full()));
         // The Parameters argument is unused by the alias deduplicator.
         SamplerAliasDeduplicator.transformGrouped(trees, null);
         StringBuilder out = new StringBuilder();
