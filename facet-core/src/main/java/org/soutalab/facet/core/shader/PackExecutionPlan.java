@@ -136,7 +136,7 @@ public record PackExecutionPlan(
 
     /**
      * One pass of the plan, fully resolved: its program (absent for pure copy/clear passes), the
-     * target names it reads and writes, and the barrier that must precede it. The eight record
+     * target names it reads and writes, and the barrier that must precede it. The nine record
      * kinds are the closed pass vocabulary of the design's D+ executor template (P0..P5).
      */
     public sealed interface OrderedPass {
@@ -223,9 +223,19 @@ public record PackExecutionPlan(
             }
         }
 
-        /** The G-buffer stage: terrain kinds in order, interleaved with the non-terrain programs. */
+        /**
+         * One half of the G-buffer stage. The Iris/OptiFine canonical order splits the stage
+         * in two at the deferred passes: the opaque half ({@code translucent == false}, the
+         * solid/cutout terrain kinds, the sky and the entity windows) runs first, then the
+         * {@code depthtex0 -> depthtex1} copy and the deferred passes, then the translucent
+         * half ({@code translucent == true}, the translucent terrain kind and the
+         * hand/weather/particle tail window) draws over the lit opaque scene. Both halves
+         * declare the same input/output target lists - the stage's attachment scope is one
+         * contract; only the terrain kinds and the window set differ per half.
+         */
         record GBufferPass(String name, List<TerrainPassKind> terrainKinds, List<String> inputTargets,
-                           List<String> outputTargets, BarrierSpec barrier) implements OrderedPass {
+                           List<String> outputTargets, BarrierSpec barrier,
+                           boolean translucent) implements OrderedPass {
             public GBufferPass {
                 name = requireName(name);
                 terrainKinds = List.copyOf(terrainKinds);
@@ -237,6 +247,38 @@ public record PackExecutionPlan(
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.empty();
+            }
+        }
+
+        /**
+         * A whole-image copy of one target into another (the {@code depthtex0 -> depthtex1}
+         * snapshot ahead of the deferred passes and the {@code depthtex0 -> depthtex2}
+         * snapshot ahead of the composite passes). Carries no program; the executor performs
+         * the copy through the attachment tracker's own transitions, so the barrier is
+         * ordinarily {@link BarrierSpec#NONE}.
+         */
+        record DepthCopyPass(String name, String sourceTarget, String destinationTarget,
+                             BarrierSpec barrier) implements OrderedPass {
+            public DepthCopyPass {
+                name = requireName(name);
+                Objects.requireNonNull(sourceTarget, "sourceTarget");
+                Objects.requireNonNull(destinationTarget, "destinationTarget");
+                Objects.requireNonNull(barrier, "barrier");
+            }
+
+            @Override
+            public Optional<SpirvModuleBundle> program() {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> inputTargets() {
+                return List.of(sourceTarget);
+            }
+
+            @Override
+            public List<String> outputTargets() {
+                return List.of(destinationTarget);
             }
         }
 
