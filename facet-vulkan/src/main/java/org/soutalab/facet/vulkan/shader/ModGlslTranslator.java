@@ -38,6 +38,14 @@ import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
  * already carries is kept - the mod's own vertex setup binds by it - and one stage's number binds the other; a
  * declaration with no number is given the next free location, so no user input/output reaches shaderc without
  * one (SPIR-V refuses it otherwise). Interpolation qualifiers ({@code flat} and peers) are carried through.</li>
+ * <li>A named interface block ({@code out VS_OUT { ... } vs_out;}) is flattened onto one varying per member,
+ * named for the block ({@code VS_OUT_pos}) - the block name is the identity the two stages share, where the
+ * instance names are stage-local (fp2's heightmap writes {@code vs_out} and reads {@code fs_in}). Member
+ * accesses are rewritten onto the flattened names, a {@code location} on the block is the members' base
+ * location and one on a member is that member's own, and the flattened members ride the same cross-stage
+ * checks and location claims as scalar varyings. An instance used as a whole value, an explicit location on
+ * an arrayed instance, an array member inside an arrayed instance, and an unsized instance array are
+ * refusals, not guesses.</li>
  * <li>Every non-sampler {@code uniform} -> one std140 block, with the byte offset of each member, so the values
  * {@code glUniform*} recorded can be packed. A uniform declared with a constant initializer keeps that value
  * until first written (it is in {@link Result#uniformDefaults}); an initializer that is not a constant this
@@ -148,6 +156,34 @@ public final class ModGlslTranslator {
             "(?<![\\w.])(?:layout\\s*\\([^)]*?location\\s*=\\s*(\\d+)[^)]*?\\)\\s*)?"
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?(in|out)\\s+"
                     + "(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;{}()]+);");
+    /**
+     * A named interface block's head: an optional layout (a {@code location = N} inside it is the block's
+     * base location, group 1), an optional interpolation qualifier that applies to every member (group 2),
+     * {@code in}/{@code out} (group 3), the block name (group 4) and the opening brace. Uniform and buffer
+     * blocks are a different family (see {@code BLOCK_HEAD}) and do not match: their storage word is not in
+     * this pattern's vocabulary. The two declaration patterns above cannot see this shape either - a block's
+     * span is braces, which both declarator parts exclude by construction - so an unflattened block reached
+     * shaderc with no location on any member and SPIR-V refused the program (fp2's heightmap, re-run #7).
+     */
+    private static final Pattern INTERFACE_BLOCK_HEAD = Pattern.compile(
+            "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
+                    + "(?:(flat|smooth|noperspective|centroid)\\s+)?(in|out)\\s+(\\w+)\\s*\\{");
+    /**
+     * What follows an interface block's closing brace: an optional instance name (group 1), an optional
+     * array bracket (group 2, its size in group 3 - empty for the unsized form) and the semicolon.
+     */
+    private static final Pattern INTERFACE_BLOCK_TAIL = Pattern.compile(
+            "\\s*(\\w+)?\\s*(\\[\\s*(\\d*)\\s*\\])?\\s*;");
+    /**
+     * One member of an interface block: an optional layout (its {@code location = N} in group 1), an
+     * optional interpolation qualifier (group 2), an optional precision qualifier, the type (group 3) and
+     * the declarators (group 4). The declarator part excludes braces, so a nested definition cannot parse
+     * as a member.
+     */
+    private static final Pattern INTERFACE_BLOCK_MEMBER = Pattern.compile(
+            "\\s*(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
+                    + "(?:(flat|smooth|noperspective|centroid)\\s+)?(?:(?:lowp|mediump|highp)\\s+)?"
+                    + "(\\w+)\\s+([^;{}]+);");
     private static final Pattern MAIN = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void)?\\s*\\)");
     private static final Pattern LAID_OUT_IMAGE = Pattern.compile(
             "layout\\s*\\(([^)]*)\\)\\s*uniform\\s+(?:[iu]?image\\w+)\\s+(\\w+)");
@@ -250,6 +286,13 @@ public final class ModGlslTranslator {
             this(qualifier, type, name, arrayLength, -1, "", null);
         }
     }
+
+    /** One member of an interface block as the source declares it, before flattening assigns it a name. */
+    private record InterfaceMember(String type, String name, int arrayLength, int explicitLocation,
+                                   String interpolation) { }
+
+    /** A named interface block instance whose member accesses the flattening rewrites onto member names. */
+    private record InterfaceInstance(String name, Map<String, String> flatNameByMember) { }
 
     /**
      * Lowers one program; a null vertex source means the program has no vertex shader and gets the fixed-function
@@ -2487,7 +2530,188 @@ public final class ModGlslTranslator {
             }
         }
         io.appendTail(modern);
-        return modern.toString();
+        // The third spelling of the same interface: named interface blocks, flattened onto member
+        // varyings (see flattenInterfaceBlocks). The conditional structure still survives in this text,
+        // so the pass classifies its own matches the same way the two above do.
+        return flattenInterfaceBlocks(modern.toString(), out, vertexStage);
+    }
+
+    /**
+     * Flattens a stage's named interface blocks onto one declaration per member and returns the body text
+     * with the block declarations removed and the member accesses rewritten onto the flattened names.
+     * <p>
+     * The flattened name is built from the BLOCK name ({@code VS_OUT_pos}), not the instance name: the
+     * block name is the identity the two stages share, where instance names are stage-local - fp2's
+     * heightmap writes {@code vs_out} in the vertex stage and reads {@code fs_in} in the fragment stage,
+     * and the varying match downstream is by name, so an instance-named member would arrive as a
+     * fragment-only varying and be synthesized zero-filled while the vertex stage's real output went
+     * unread. A block with no instance name flattens onto the member names themselves, which is what
+     * GLSL's own scoping does with them. A {@code location} on the block is the members' base location
+     * (each member's own, when it declares one, wins), and the flattened members ride the same
+     * cross-stage type/array/interpolation checks and location claims as scalar varyings, so a block
+     * program links exactly when its scalar spelling would. The shapes with no honest flattening are
+     * refusals, not guesses: an instance used as a whole value (only its members cross the boundary),
+     * an explicit location anywhere on an arrayed instance (a block array's members stride by the
+     * whole block, a flattened array varying's elements do not), an array member inside an arrayed
+     * instance, and an unsized instance array.
+     */
+    private static String flattenInterfaceBlocks(String source, List<Declaration> out, boolean vertexStage) {
+        byte[] activity = conditionalActivity(source);
+        Matcher m = INTERFACE_BLOCK_HEAD.matcher(source);
+        StringBuilder rest = new StringBuilder();
+        List<InterfaceInstance> instances = new ArrayList<>();
+        java.util.Set<String> blockNames = new java.util.HashSet<>();
+        int copied = 0;
+        while (m.find()) {
+            if (onPreprocessorLine(source, m.start()) || activity[m.start()] == REGION_INACTIVE) {
+                continue;
+            }
+            String blockName = m.group(4);
+            if (!blockNames.add(blockName)) {
+                throw new IllegalArgumentException("interface block " + blockName
+                        + " is declared more than once in one stage");
+            }
+            int close = matchingBrace(source, m.end() - 1);
+            if (close < 0) {
+                throw new IllegalArgumentException("interface block " + blockName + " has no closing brace");
+            }
+            Matcher tail = INTERFACE_BLOCK_TAIL.matcher(source).region(close + 1, source.length());
+            if (!tail.lookingAt()) {
+                throw new IllegalArgumentException("unparsed interface block declaration of " + blockName);
+            }
+            String instance = tail.group(1);
+            int instanceLength = 0;
+            if (tail.group(2) != null) {
+                if (tail.group(3).isEmpty()) {
+                    throw new IllegalArgumentException("interface block " + blockName
+                            + " declares an instance array with no size, which is not lowered");
+                }
+                instanceLength = Integer.parseInt(tail.group(3));
+            }
+            int base = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
+            if (base >= 0 && instanceLength > 0) {
+                throw new IllegalArgumentException("interface block " + blockName
+                        + " carries a location on an arrayed instance, which is not lowered");
+            }
+            String blockInterpolation = m.group(2) == null ? "" : m.group(2);
+            List<InterfaceMember> members = parseInterfaceBlockMembers(blockName,
+                    source.substring(m.end(), close));
+            String qualifier = vertexStage
+                    ? ("in".equals(m.group(3)) ? "attribute" : "varying")
+                    : ("in".equals(m.group(3)) ? "varying" : "fragout");
+            Map<String, String> flatNameByMember = new LinkedHashMap<>();
+            int running = 0;
+            for (InterfaceMember member : members) {
+                if (member.explicitLocation() >= 0 && instanceLength > 0) {
+                    throw new IllegalArgumentException("interface block member " + blockName + "."
+                            + member.name() + " carries a location on an arrayed instance, which is not lowered");
+                }
+                if (member.arrayLength() > 0 && instanceLength > 0) {
+                    throw new IllegalArgumentException("interface block member " + blockName + "."
+                            + member.name() + " is an array inside an arrayed instance, which is not lowered");
+                }
+                int explicit = member.explicitLocation();
+                if (explicit < 0 && base >= 0) {
+                    explicit = base + running;
+                }
+                running += locationsFor(member.type()) * Math.max(1, member.arrayLength());
+                String flat = instance == null ? member.name() : blockName + "_" + member.name();
+                flatNameByMember.put(member.name(), flat);
+                out.add(new Declaration(qualifier, member.type(), flat,
+                        Math.max(member.arrayLength(), instanceLength), explicit,
+                        member.interpolation().isEmpty() ? blockInterpolation : member.interpolation(), null));
+            }
+            if (instance != null) {
+                instances.add(new InterfaceInstance(instance, flatNameByMember));
+            }
+            rest.append(source, copied, m.start());
+            copied = tail.end();
+        }
+        rest.append(source, copied, source.length());
+        String text = rest.toString();
+        for (InterfaceInstance instance : instances) {
+            text = rewriteInterfaceAccesses(text, instance);
+        }
+        return text;
+    }
+
+    /** Parses the member declarations between an interface block's braces, in declaration order. */
+    private static List<InterfaceMember> parseInterfaceBlockMembers(String blockName, String text) {
+        List<InterfaceMember> members = new ArrayList<>();
+        int cursor = 0;
+        while (cursor < text.length()) {
+            Matcher mm = INTERFACE_BLOCK_MEMBER.matcher(text).region(cursor, text.length());
+            if (!mm.lookingAt()) {
+                break;
+            }
+            int explicit = mm.group(1) == null ? -1 : Integer.parseInt(mm.group(1));
+            String interpolation = mm.group(2) == null ? "" : mm.group(2);
+            for (String declarator : splitDeclarators(mm.group(4))) {
+                Matcher d = DECLARATOR.matcher(declarator);
+                if (!d.matches()) {
+                    throw new IllegalArgumentException("unparsed member of interface block " + blockName
+                            + ": " + declarator.strip());
+                }
+                if (d.group(3) != null) {
+                    throw new IllegalArgumentException("interface block member " + d.group(1)
+                            + " carries an initializer, which is not lowered");
+                }
+                int length = d.group(2) == null ? 0 : Integer.parseInt(d.group(2));
+                members.add(new InterfaceMember(mm.group(3), d.group(1), length, explicit, interpolation));
+            }
+            cursor = mm.end();
+        }
+        if (!text.substring(cursor).isBlank()) {
+            throw new IllegalArgumentException("unparsed member of interface block " + blockName
+                    + ": " + text.substring(cursor).strip());
+        }
+        if (members.isEmpty()) {
+            throw new IllegalArgumentException("interface block " + blockName + " declares no members");
+        }
+        return members;
+    }
+
+    /**
+     * Rewrites one instance's member accesses ({@code vs_out.pos}, {@code vs_out[1].pos}) onto the
+     * flattened member names, the array index riding along after the name. Any use of the instance name
+     * the rewrite leaves behind is a whole-value use - an assignment of the block, a call argument - and
+     * is a refusal naming the instance: only the members cross the stage boundary, so there is no value
+     * the flattened interface could hand it.
+     */
+    private static String rewriteInterfaceAccesses(String text, InterfaceInstance instance) {
+        String alternation = instance.flatNameByMember().keySet().stream()
+                .map(Pattern::quote).collect(java.util.stream.Collectors.joining("|"));
+        Pattern access = Pattern.compile("\\b" + Pattern.quote(instance.name())
+                + "\\s*(\\[[^\\]]*\\])?\\s*\\.\\s*(" + alternation + ")\\b");
+        Matcher am = access.matcher(text);
+        StringBuilder rewritten = new StringBuilder();
+        while (am.find()) {
+            String flat = instance.flatNameByMember().get(am.group(2));
+            am.appendReplacement(rewritten, Matcher.quoteReplacement(
+                    flat + (am.group(1) == null ? "" : am.group(1))));
+        }
+        am.appendTail(rewritten);
+        String result = rewritten.toString();
+        if (Pattern.compile("\\b" + Pattern.quote(instance.name()) + "\\b").matcher(result).find()) {
+            throw new IllegalArgumentException("interface block instance " + instance.name()
+                    + " is used as a whole value, which is not lowered: only its members cross"
+                    + " the stage boundary");
+        }
+        return result;
+    }
+
+    /** {@return the index of the brace closing the one at {@code open}}, or -1 when the text never closes it. */
+    private static int matchingBrace(String text, int open) {
+        int depth = 0;
+        for (int i = open; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}' && --depth == 0) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static String lowerBuiltins(String source, List<Declaration> decls, boolean vertexStage) {
