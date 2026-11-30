@@ -260,9 +260,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private long packWindowLane3Overlays;
 
     /**
-     * Colour clears of the frame target recorded after a promoted frame's final -
-     * a defect signal (the gate fails on any): the final's output was erased after
-     * the window closed, inside the same frame.
+     * Colour clears of the frame target attempted after a promoted frame's final
+     * and suppressed by the gate - a defect signal (the gate fails on any): the
+     * clear would have erased the final's output after the window closed, inside
+     * the same frame. The gate counts the attempt here and drops the clear, so
+     * the counter rising is the defect; the image itself survives.
      */
     private long packPostFinalClears;
 
@@ -361,18 +363,19 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     enum PackClearGate {
         /** Record the clear: no pack frame is involved. */
         PROCEED,
-        /** Drop the clear: the pack window is open and the final must survive. */
-        SUPPRESS,
-        /** Record the clear, counted as a defect: it lands after a promoted final. */
-        POST_FINAL
+        /** Drop the clear: it would erase the pack's final image. */
+        SUPPRESS
     }
 
     /**
      * The one gate every frame-target clear seat consults. While the window is open a
      * clear is suppressed (counted in {@code packWindowSuppressed}); after a promoted
      * frame's window has closed, a colour clear in the same frame is a post-final
-     * clear (counted, and the loss gate fails on it). A depth-only clear after the
-     * final is not counted: the ruling names colour clears as the defect signal.
+     * clear: it is counted in {@code packPostFinalClears} - the census the loss
+     * gate reads - and suppressed, because recording it would erase the final the
+     * frame is about to present, which is the loss itself, not a signal of it.
+     * A depth-only clear after the final is not counted and proceeds: the ruling
+     * names colour clears as the defect signal, and the depth image is not presented.
      * The counting is done here so no seat can consult without counting.
      */
     PackClearGate facet$packClearGate(boolean colorClear) {
@@ -382,7 +385,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
         if (colorClear && this.frameTemplate == FrameTemplate.PACK_EXECUTOR) {
             this.packPostFinalClears++;
-            return PackClearGate.POST_FINAL;
+            return PackClearGate.SUPPRESS;
         }
         return PackClearGate.PROCEED;
     }

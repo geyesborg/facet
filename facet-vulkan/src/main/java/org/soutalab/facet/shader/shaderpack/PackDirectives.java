@@ -234,6 +234,20 @@ public class PackDirectives {
 		return explicitFlips.build();
 	}
 
+	/** The raw {@code size.buffer.*} override declared for one colour buffer, if any. */
+	public Optional<TextureScaleOverride> getTextureScaleOverride(int index) {
+		if (index < PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.size()) {
+			TextureScaleOverride legacy = scaleOverrides.get(
+					PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.get(index));
+
+			if (legacy != null) {
+				return Optional.of(legacy);
+			}
+		}
+
+		return Optional.ofNullable(scaleOverrides.get("colortex" + index));
+	}
+
 	public Vector2i getTextureScaleOverride(int index, int dimensionX, int dimensionY) {
 		final String name = "colortex" + index;
 

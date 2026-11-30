@@ -64,6 +64,18 @@ final class PackDescriptorManager implements AutoCloseable {
                     0L, 0L, 0L, imageView, 0L, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
 
+        /** A sampled write of an image that lives in GENERAL (the pack's custom images). */
+        static Write sampledImageGeneral(int binding, long imageView) {
+            return new Write(binding, DescriptorBindingPlan.Kind.SAMPLED_IMAGE,
+                    0L, 0L, 0L, imageView, 0L, VK_IMAGE_LAYOUT_GENERAL);
+        }
+
+        /** A combined write of an image that lives in GENERAL (the pack's custom images). */
+        static Write combinedImageGeneral(int binding, long imageView, long sampler) {
+            return new Write(binding, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                    0L, 0L, 0L, imageView, sampler, VK_IMAGE_LAYOUT_GENERAL);
+        }
+
         static Write storageImage(int binding, long imageView) {
             return new Write(binding, DescriptorBindingPlan.Kind.STORAGE_IMAGE,
                     0L, 0L, 0L, imageView, 0L, VK_IMAGE_LAYOUT_GENERAL);

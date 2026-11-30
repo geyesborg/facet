@@ -81,6 +81,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final PackPipelineFactory pipelines;
     private final PackSsboArena ssboArena;
     private final PackTextures textures;
+    private final PackCustomImages customImages;
+    private PackGpuBuffer dummyStorageBuffer;
     private final PackCenterDepthSampler centerDepthSampler;
 
     private final Map<String, ProgramInfo> programs = new LinkedHashMap<>();
@@ -143,6 +145,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.pipelines = new PackPipelineFactory(context);
         this.ssboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
         this.textures = new PackTextures(context, submitter);
+        this.customImages = new PackCustomImages(context, plan.customImages());
         this.centerDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
         for (Map<String, org.soutalab.facet.shader.shaderpack.texture.CustomTextureData> byStage
                 : pack.sourcePack().getCustomTextureDataMap().values()) {
@@ -217,8 +220,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 });
                 programs.put(key, info);
                 descriptors.registerProgram(key, info.layoutBindings);
-            } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginComputePass
-                    || pass instanceof PackExecutionPlan.OrderedPass.ShadowComputePass) {
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
                 String key = computeKey(pass.name());
                 if (programs.containsKey(key)) {
                     continue;
@@ -368,6 +370,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets swapchain = env.swapchainTargets();
         if (swapchain != null) {
             attachments.resize(swapchain.width(), swapchain.height());
+            customImages.resize(cmd, swapchain.width(), swapchain.height());
             lastViewWidth = swapchain.width();
             lastViewHeight = swapchain.height();
             if (!sized) {
@@ -377,6 +380,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         } else if (!sized) {
             return false; // no extent known yet: nothing can be recorded honestly
         }
+        attachments.beginFrame();
         // Reuse only the resources whose command-buffer slot the frame owner has waited.
         int slot = seatFrameSlot >= 0 ? java.util.Objects.checkIndex(seatFrameSlot, framesInFlight)
                 : Math.floorMod(ctx.frameId(), framesInFlight);
@@ -439,18 +443,18 @@ public final class PackFrameExecutor implements AutoCloseable {
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
-            if (pass instanceof PackExecutionPlan.OrderedPass.BeginComputePass begin) {
-                runComputePass(cmd, begin.name(), begin.barrier(), begin.outputTargets(),
-                        slot, env, PackStageSlice.FULLSCREEN);
-            } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowComputePass shadowCompute) {
-                runComputePass(cmd, shadowCompute.name(), shadowCompute.barrier(),
-                        shadowCompute.outputTargets(), slot, env, PackStageSlice.SHADOW);
+            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
+                runComputePass(cmd, compute.name(), compute.barrier(),
+                        compute.inputTargets(), compute.outputTargets(),
+                        slot, env, compute.stage()
+                                == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW
+                                ? PackStageSlice.SHADOW : PackStageSlice.FULLSCREEN);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                 runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
-                        slot, env, null, prepare.flipTargets());
+                        slot, env, null, prepare.flipTargets(), prepare.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
@@ -459,7 +463,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
-                        slot, env, null, deferred.flipTargets());
+                        slot, env, null, deferred.flipTargets(), deferred.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                 if (!centerDepthSampleRecorded) {
                     // The centre-depth sample (ledger R-171): the composite
@@ -471,7 +475,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
-                        slot, env, null, composite.flipTargets());
+                        slot, env, null, composite.flipTargets(), composite.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
                 if (!centerDepthSampleRecorded) {
                     // A plan whose first post-gbuffer stage is the final (no
@@ -484,7 +488,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
                         finalPass.program().orElse(null),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
-                        slot, env, swapchain, List.of())) {
+                        slot, env, swapchain, List.of(), finalPass.viewport())) {
                     finalDrawn = true;
                 } else {
                     // The stage was reached but its program is absent: the final write
@@ -580,11 +584,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {
-        if (pass instanceof PackExecutionPlan.OrderedPass.BeginComputePass) {
-            return "begin";
+        if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
+            return switch (compute.stage()) {
+                case BEGIN -> "begin";
+                case SHADOW -> "shadow";
+                case PREPARE -> "prepare";
+                case DEFERRED -> "deferred";
+                case COMPOSITE -> "composite";
+                case FINAL -> "final";
+            };
         }
-        if (pass instanceof PackExecutionPlan.OrderedPass.ShadowComputePass
-                || pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+        if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
             return "shadow";
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass) {
@@ -611,6 +621,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         applyBarrier(cmd, pass.barrier());
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
+        }
+        // Every attachment the stage's programs bind is transitioned here, ahead
+        // of any rendering scope: descriptor resolution itself records no
+        // transitions, so a storage-bound target reaches its GENERAL layout
+        // here or nowhere (the renderpass-barrier seat).
+        for (TerrainPassKind kind : pass.terrainKinds()) {
+            transitionProgramInputs(cmd, terrainKey(kind));
+            transitionProgramInputs(cmd, terrainGeneralKey(kind));
         }
         for (String output : pass.outputTargets()) {
             attachments.transitionWriteToAttachment(cmd, output);
@@ -674,6 +692,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         applyBarrier(cmd, pass.barrier());
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
+        }
+        // Binding-driven transitions for the stage's programs, ahead of any
+        // rendering scope (see runShadowStage).
+        for (TerrainPassKind kind : pass.terrainKinds()) {
+            transitionProgramInputs(cmd, terrainKey(kind));
+            transitionProgramInputs(cmd, terrainGeneralKey(kind));
         }
         // Gbuffers ordinarily write the current image. Isolate explicit feedback
         // from a sampler in this scope on the alternate image.
@@ -909,27 +933,31 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    List<String> inputs, List<String> outputs,
                                    PackExecutionPlan.BarrierSpec barrier,
                                    int slot, PackFrameEnvironment env,
-                                   ActiveRenderTargets swapchain, List<String> flipTargets) {
+                                   ActiveRenderTargets swapchain, List<String> flipTargets,
+                                   PackExecutionPlan.PassViewport viewport) {
         if (program == null) {
             return false;
         }
         applyBarrier(cmd, barrier);
-        ProgramInfo info = programs.get(key);
-        for (String input : inputs) {
-            if (info != null && bindsAsStorage(info, input)) {
-                attachments.transitionReadToGeneral(cmd, input);
-            } else {
-                attachments.transitionReadToSampled(cmd, input);
-            }
-        }
+        // Every attachment this program binds reaches its read layout here,
+        // before the rendering scope opens; descriptor resolution inside the
+        // scope records no transitions (the renderpass-barrier seat). The
+        // plan's input list stays as the graph record; the bindings are the
+        // operative truth, including storage-bound inputs the list's sampled
+        // reading would have missed.
+        transitionProgramInputs(cmd, key);
         ActiveRenderTargets targets;
         if (swapchain != null) {
             targets = swapchain;
         } else {
+            // A flipped output renders into the alternate (write) image and is
+            // published by the flip after the pass; an unflipped output renders
+            // into the image later passes read - writing it to the alternate
+            // image would bury it where no reader looks.
             for (String output : outputs) {
-                attachments.transitionWriteToAttachment(cmd, output);
+                attachments.transitionToAttachment(cmd, output, flipTargets.contains(output));
             }
-            targets = attachments.activeTargets(outputs, true);
+            targets = attachments.activeTargets(outputs, true, flipTargets);
         }
         List<Integer> colorFormats = new ArrayList<>();
         for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
@@ -956,6 +984,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             try {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
+                if (viewport != null && !viewport.isFull()) {
+                    // The pass' scale.* directive: the draw covers only the
+                    // scaled sub-rectangle of its targets.
+                    org.lwjgl.vulkan.VkViewport.Buffer scaled =
+                            org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+                    scaled.get(0)
+                            .x(viewport.offsetX() * targets.width())
+                            .y(viewport.offsetY() * targets.height())
+                            .width(viewport.scale() * targets.width())
+                            .height(viewport.scale() * targets.height())
+                            .minDepth(0f).maxDepth(1f);
+                    vkCmdSetViewport(cmd, 0, scaled);
+                }
                 vkCmdBindVertexBuffers(cmd, 0,
                         stack.longs(pipelines.quadBuffer()), stack.longs(0L));
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
@@ -982,7 +1023,8 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private void runComputePass(VkCommandBuffer cmd, String passName,
                                 PackExecutionPlan.BarrierSpec barrier,
-                                List<String> outputs, int slot, PackFrameEnvironment env,
+                                List<String> inputs, List<String> outputs,
+                                int slot, PackFrameEnvironment env,
                                 PackStageSlice slice) {
         applyBarrier(cmd, barrier);
         int[] words = pack.computeModules().get(passName);
@@ -993,7 +1035,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         String key = computeKey(passName);
         long pipeline = pipelines.computePipeline(key, words, descriptors.pipelineLayout(key));
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        // The inputs' layout transitions the graphics passes get from their
+        // stage code: a compute pass that samples a target still sitting in an
+        // attachment layout is the VUID-00344 seat, so every bound attachment
+        // is transitioned here, ahead of the dispatch.
+        transitionProgramInputs(cmd, key);
         bindSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, key, slot, env, slice);
+        for (String output : outputs) {
+            attachments.noteStorageWrite(output);
+        }
 
         IndirectPointer pointer = pack.computeIndirectPointers().get(passName);
         if (pointer != null) {
@@ -1019,15 +1069,33 @@ public final class PackFrameExecutor implements AutoCloseable {
                 1);
     }
 
-    private boolean bindsAsStorage(ProgramInfo info, String targetName) {
-        for (Map.Entry<Integer, String> entry : info.nameByBinding.entrySet()) {
-            if (entry.getValue().equals(targetName)
-                    && info.kindByBinding.get(entry.getKey())
-                            == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
-                return true;
+    /**
+     * Transitions every render target one program binds into the layout its
+     * binding kind reads: sampled kinds to shader-read, storage images to
+     * GENERAL. Called at pass and stage heads, always outside any rendering
+     * scope, because descriptor resolution itself records no transitions -
+     * a transition recorded from inside a scope is the renderpass-barrier
+     * violation, and one never recorded is the VUID-00344 family. Custom
+     * images live in GENERAL permanently and need no transition.
+     */
+    private void transitionProgramInputs(VkCommandBuffer cmd, String programKey) {
+        ProgramInfo info = programs.get(programKey);
+        if (info == null) {
+            return;
+        }
+        for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+            String name = info.nameByBinding.get(binding.binding());
+            if (name == null || !attachments.has(name)) {
+                continue;
+            }
+            switch (binding.kind()) {
+                case STORAGE_IMAGE -> attachments.transitionReadToGeneral(cmd, name);
+                case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER ->
+                        attachments.transitionReadToSampled(cmd, name);
+                default -> {
+                }
             }
         }
-        return false;
     }
 
     private void applyBarrier(VkCommandBuffer cmd, PackExecutionPlan.BarrierSpec barrier) {
@@ -1046,7 +1114,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         String writeKey = programKey + "@" + slot + "/" + slice;
         long set = descriptors.set(programKey, slot);
         if (writtenSets.add(writeKey)) {
-            descriptors.writeSet(set, resolveWrites(programKey, slot, env, cmd, null, slice));
+            descriptors.writeSet(set, resolveWrites(programKey, slot, env, null, slice));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
@@ -1060,7 +1128,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * lightmap), and the SSBO arena in declared-index order for storage buffers.
      */
     private List<PackDescriptorManager.Write> resolveWrites(
-            String programKey, int slot, PackFrameEnvironment env, VkCommandBuffer cmd,
+            String programKey, int slot, PackFrameEnvironment env,
             WindowDrawOverrides overrides, PackStageSlice slice) {
         ProgramInfo info = programs.get(programKey);
         List<PackDescriptorManager.Write> writes = new ArrayList<>();
@@ -1103,14 +1171,20 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 binding.binding(), uniforms.bufferHandle(),
                                 uniforms.stageOffset(slot, slice), uniforms.blockSizeBytes()));
                 case STORAGE_BUFFER -> {
+                    long buffer = 0L;
                     if (!ssboIndices.isEmpty()) {
                         int index = ssboIndices.get(Math.min(ssboOrder, ssboIndices.size() - 1));
-                        long buffer = ssboArena.bufferHandle(index);
-                        if (buffer != 0L) {
-                            writes.add(PackDescriptorManager.Write.storageBuffer(
-                                    binding.binding(), buffer, 0L, VK_WHOLE_SIZE));
-                        }
+                        buffer = ssboArena.bufferHandle(index);
                     }
+                    if (buffer == 0L) {
+                        // Every declared storage binding is written: an arena
+                        // with no buffer for the index (or no arena at all)
+                        // falls back to the executor's dummy, never to an
+                        // unwritten descriptor.
+                        buffer = dummyStorageBuffer();
+                    }
+                    writes.add(PackDescriptorManager.Write.storageBuffer(
+                            binding.binding(), buffer, 0L, VK_WHOLE_SIZE));
                     ssboOrder++;
                 }
                 case SAMPLER -> writes.add(PackDescriptorManager.Write.samplerOnly(
@@ -1119,7 +1193,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 case COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE ->
                         writes.add(imageWrite(binding, name,
                                 info.shadowByBinding.getOrDefault(binding.binding(), false),
-                                env, cmd, overrides));
+                                env, overrides));
             }
         }
         return writes;
@@ -1141,19 +1215,75 @@ public final class PackFrameExecutor implements AutoCloseable {
         return buffers.textureRects();
     }
 
+    /**
+     * Resolves one image binding to a descriptor write OF THE BINDING'S OWN
+     * KIND. The resolution is kind-first: a STORAGE_IMAGE binding is answered
+     * by a storage image (a render target, a custom image, or the storage
+     * placeholder), a SAMPLED_IMAGE binding by a sampled image, and only a
+     * COMBINED_IMAGE_SAMPLER binding by a combined write. The previous shape
+     * fell through to a combined write for every kind, which wrote a
+     * COMBINED_IMAGE_SAMPLER descriptor into STORAGE_IMAGE and SAMPLED_IMAGE
+     * layouts - VUID-VkWriteDescriptorSet-descriptorType-00337 - whenever a
+     * name resolved to a custom texture, an environment texture, or nothing.
+     * No layout transition is recorded here: the passes and stages transition
+     * every bound target ahead of their scopes (see transitionProgramInputs).
+     */
     private PackDescriptorManager.Write imageWrite(
             PackDescriptorManager.LayoutBinding binding, String name, boolean shadowSampler,
-            PackFrameEnvironment env, VkCommandBuffer cmd, WindowDrawOverrides overrides) {
+            PackFrameEnvironment env, WindowDrawOverrides overrides) {
+        DescriptorBindingPlan.Kind kind = binding.kind();
+        if (kind == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+            if (name != null && attachments.has(name)) {
+                return PackDescriptorManager.Write.storageImage(binding.binding(),
+                        attachments.readView(name));
+            }
+            if (name != null && customImages.has(name)) {
+                return PackDescriptorManager.Write.storageImage(binding.binding(),
+                        customImages.view(name));
+            }
+            return PackDescriptorManager.Write.storageImage(binding.binding(),
+                    textures.storagePlaceholder().imageView());
+        }
+        if (kind == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+            if (overrides != null && overrides.texture() != null && name != null
+                    && PackFrameEnvironment.isAtlasTextureName(name)) {
+                return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                        overrides.texture().imageView());
+            }
+            if ("iris_centerDepthSmooth".equals(name)) {
+                return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                        textures.centerDepthSmooth().imageView());
+            }
+            if (name != null && attachments.has(name)) {
+                return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                        attachments.readView(name));
+            }
+            if (name != null && customImages.has(name)) {
+                return PackDescriptorManager.Write.sampledImageGeneral(binding.binding(),
+                        customImages.view(name));
+            }
+            if (name != null) {
+                PackTextures.TextureImage custom = textures.custom(name);
+                if (custom != null) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            custom.imageView());
+                }
+                var resolved = env.texture(name);
+                if (resolved.isPresent()) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            resolved.get().imageView());
+                }
+            }
+            return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                    textures.fallback().imageView());
+        }
         // A window draw's own texture: the diffuse binding of a non-terrain program
         // samples the draw's captured texture, not the frame's resolution of the name.
         // The diffuse is whichever atlas spelling the program kept (diagnosis T0-5b).
         if (overrides != null && overrides.texture() != null && name != null
                 && PackFrameEnvironment.isAtlasTextureName(name)) {
-            return binding.kind() == DescriptorBindingPlan.Kind.SAMPLED_IMAGE
-                    ? PackDescriptorManager.Write.sampledImage(binding.binding(),
-                            overrides.texture().imageView())
-                    : PackDescriptorManager.Write.combinedImage(binding.binding(),
-                            overrides.texture().imageView(), overrides.texture().sampler());
+            return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                    overrides.texture().imageView(), overrides.texture().sampler());
         }
         // The injected centre-depth sampler (diagnosis T0-5d): fed from the frame
         // state's value at the head of executeFrame, never a render target.
@@ -1163,11 +1293,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                     centerDepth.imageView(), centerDepth.sampler());
         }
         if (name != null && attachments.has(name)) {
-            if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
-                attachments.transitionReadToGeneral(cmd, name);
-                return PackDescriptorManager.Write.storageImage(binding.binding(),
-                        attachments.readView(name));
-            }
             // The comparison sampler follows the GLSL declaration type the compiler
             // recorded (sampler*Shadow), never the name prefix: shadowcolor* are
             // colour images and a prefix test bound them compare samplers, while
@@ -1177,11 +1302,15 @@ public final class PackFrameExecutor implements AutoCloseable {
             long sampler = textures.sampler(
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true),
                     shadowSampler);
-            return binding.kind() == DescriptorBindingPlan.Kind.SAMPLED_IMAGE
-                    ? PackDescriptorManager.Write.sampledImage(binding.binding(),
-                            attachments.readView(name))
-                    : PackDescriptorManager.Write.combinedImage(binding.binding(),
-                            attachments.readView(name), sampler);
+            return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                    attachments.readView(name), sampler);
+        }
+        if (name != null && customImages.has(name)) {
+            long sampler = textures.sampler(
+                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true),
+                    shadowSampler);
+            return PackDescriptorManager.Write.combinedImageGeneral(binding.binding(),
+                    customImages.view(name), sampler);
         }
         if (name != null) {
             PackTextures.TextureImage custom = textures.custom(name);
@@ -1203,6 +1332,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 : fallback.sampler();
         return PackDescriptorManager.Write.combinedImage(binding.binding(),
                 fallback.imageView(), fallbackSampler);
+    }
+
+    /** The executor's dummy storage buffer: the always-written SSBO fallback. */
+    private long dummyStorageBuffer() {
+        if (dummyStorageBuffer == null) {
+            dummyStorageBuffer = new PackGpuBuffer(context.physicalDevice(), context.device(),
+                    256L, PackGpuBuffer.USAGE_STORAGE);
+        }
+        return dummyStorageBuffer.bufferHandle();
     }
 
     /** The descriptor set of a non-terrain program for a frame slot (Lane 2 integration seat). */
@@ -1381,7 +1519,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         // Window draws always resolve through the overrides, whose uniform binding
         // redirects to the draw's own UBO slice; the stage slice is unused on that path.
-        descriptors.writeSet(set, resolveWrites(programName, slot, env, cmd,
+        descriptors.writeSet(set, resolveWrites(programName, slot, env,
                 new WindowDrawOverrides(ubo.buffer(), ubo.offset(), drawTexture),
                 PackStageSlice.GBUFFER));
         return set;
@@ -1501,9 +1639,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         pipelines.close();
         centerDepthSampler.close();
         attachments.close();
+        customImages.close();
         uniforms.close();
         ssboArena.close();
         textures.close();
+        if (dummyStorageBuffer != null) {
+            dummyStorageBuffer.close();
+            dummyStorageBuffer = null;
+        }
         if (windowStaging != null) {
             for (PackGpuBuffer staging : windowStaging) {
                 if (staging != null) {

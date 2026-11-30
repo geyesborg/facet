@@ -130,9 +130,10 @@ class FrameTemplateContractTest {
         assertEquals(2L, coordinator.packWindowSuppressedClear());
 
         coordinator.closePackWindow();
-        // After the final, a colour clear is the defect the gate fails on; a
-        // depth-only clear is not (the ruling names colour clears).
-        assertEquals(FrameCoordinator.PackClearGate.POST_FINAL, coordinator.facet$packClearGate(true));
+        // After the final, a colour clear is the defect the gate fails on: it is
+        // counted and suppressed, so the presented final survives; a depth-only
+        // clear is not counted (the ruling names colour clears).
+        assertEquals(FrameCoordinator.PackClearGate.SUPPRESS, coordinator.facet$packClearGate(true));
         assertEquals(1L, coordinator.packPostFinalClears());
         assertEquals(FrameCoordinator.PackClearGate.PROCEED, coordinator.facet$packClearGate(false));
         assertEquals(1L, coordinator.packPostFinalClears());

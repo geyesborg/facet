@@ -14,6 +14,7 @@ import java.util.function.Function;
 
 public class ProgramSet {
 	private final PackDirectives packDirectives;
+	private final String folderName;
 
 	private final ProgramSource shadow;
 	private final ProgramSource shadowWater;
@@ -70,6 +71,8 @@ public class ProgramSet {
 					  ShaderProperties shaderProperties, ShaderPack pack) {
 		this.packDirectives = new PackDirectives(PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS, shaderProperties);
 		this.pack = pack;
+		String path = directory.getPathString();
+		this.folderName = path.replaceAll("^/+", "").replaceAll("/+$", "");
 
 		// Note: Ensure that blending is properly overridden during the shadow pass. By default, blending is disabled
 		//       in the shadow pass. Shader packs expect this for colored shadows from stained glass and nether portals
@@ -508,6 +511,15 @@ public class ProgramSet {
 
 	public ComputeSource[] getFinalCompute() {
 		return finalCompute;
+	}
+
+	/**
+	 * The pack folder this set was loaded from ({@code world0}, {@code world-1},
+	 * ...), or the empty string for the base folder. Program enablement keys in
+	 * {@code shaders.properties} are dimension-qualified with this name.
+	 */
+	public String getFolderName() {
+		return folderName;
 	}
 
 	public PackDirectives getPackDirectives() {

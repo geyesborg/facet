@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -885,5 +886,274 @@ class FacetPackCompilerTest {
         Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
         return shaders;
+    }
+
+    /**
+     * The enablement contract (NEON-PACK-DIAGNOSIS T1-3): a
+     * {@code program.<dim>/<name>.enabled} gate keeps its program out of the
+     * plan when it evaluates false - the literal {@code false} of BSL's
+     * default-off passes, and an option expression whose option the pack never
+     * turns on (the old evaluation defaulted unknown options to true, so
+     * option-gated passes always ran). A gate that evaluates true, and
+     * ungated programs, compile as before.
+     */
+    @Test
+    void disabledProgramsStayOutOfThePlan(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Path world0 = shaders.resolve("world0");
+        Files.createDirectories(world0);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                program.world0/composite2.enabled = false
+                program.world0/composite3.enabled = MOTION_BLUR
+                program.world0/composite1.enabled = true
+                """, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        for (String name : List.of("composite", "composite1", "composite2", "composite3", "final")) {
+            Files.writeString(world0.resolve(name + ".vsh"), POST_VSH, StandardCharsets.UTF_8);
+            Files.writeString(world0.resolve(name + ".fsh"), POST_FSH, StandardCharsets.UTF_8);
+        }
+        // The gated program's option is a declared pack option (a commented
+        // #define, the BSL settings shape): declared, default off, and
+        // referenced by an #ifdef like every real option - an unreferenced
+        // define never enters the pack's option set. The first compile below
+        // leaves it off; the second turns it on by override.
+        Files.writeString(world0.resolve("composite3.fsh"), """
+                //#define MOTION_BLUR
+                #version 120
+                uniform sampler2D colortex0;
+                varying vec2 texcoord;
+                void main() {
+                #ifdef MOTION_BLUR
+                    gl_FragData[0] = texture2D(colortex0, texcoord);
+                #else
+                    gl_FragData[0] = texture2D(colortex0, texcoord);
+                #endif
+                }
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertEquals(Set.of("world0/composite2", "world0/composite3"),
+                    Set.copyOf(compiled.sourcePack().getDisabledPrograms()),
+                    "both the literal gate and the undeclared-option gate resolve disabled");
+            List<String> compositeNames = compiled.executionPlan().passes().stream()
+                    .filter(p -> p instanceof OrderedPass.CompositePass)
+                    .map(p -> ((OrderedPass.CompositePass) p).name())
+                    .toList();
+            assertEquals(List.of("composite", "composite1"), compositeNames,
+                    "disabled composite passes never enter the plan");
+            assertFalse(compiled.computeModules().containsKey("composite2"));
+        }
+
+        // The same gate opens when the pack's option is actually on.
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of("MOTION_BLUR", "true"), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<String> compositeNames = compiled.executionPlan().passes().stream()
+                    .filter(p -> p instanceof OrderedPass.CompositePass)
+                    .map(p -> ((OrderedPass.CompositePass) p).name())
+                    .toList();
+            assertEquals(List.of("composite", "composite1", "composite3"), compositeNames,
+                    "an enabled option gate lets its program into the plan");
+        }
+    }
+
+    /**
+     * The render-target directive contract (NEON-PACK-DIAGNOSIS T1-3): the
+     * plan's target specs carry the pack's own per-target directives -
+     * {@code colortexNClear=false} (the history targets the executor must
+     * LOAD, not clear), {@code colortexNMipmapEnabled} (the mip chain),
+     * {@code size.buffer.*} per-axis sizing (relative scales and absolute
+     * extents) - and a pass' {@code scale.*} directive becomes its plan
+     * viewport. Before this wave the compiler hardcoded scale 1.0, clear
+     * always, no mipmaps, and no viewport.
+     */
+    @Test
+    void renderTargetSpecsCarryThePacksDirectives(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                size.buffer.colortex1 = 0.5 0.25
+                size.buffer.colortex2 = 512 256
+                scale.composite = 0.5 0.25 0.125
+                """, StandardCharsets.UTF_8);
+        String compositeFsh = """
+                #version 120
+                /*
+                const bool colortex1Clear = false;
+                const bool colortex1MipmapEnabled = true;
+                */
+                uniform sampler2D colortex0;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(colortex0, texcoord);
+                }
+                """;
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), compositeFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackExecutionPlan plan = compiled.executionPlan();
+            var colortex0 = plan.targetNamed("colortex0").orElseThrow();
+            assertTrue(colortex0.clear(), "an undirected target keeps the clearing default");
+            assertFalse(colortex0.mipmapEnabled());
+            assertEquals(1.0f, colortex0.sizeScale());
+
+            var colortex1 = plan.targetNamed("colortex1").orElseThrow();
+            assertFalse(colortex1.clear(), "colortex1Clear=false reaches the spec");
+            assertTrue(colortex1.mipmapEnabled(), "colortex1MipmapEnabled reaches the spec");
+            assertEquals(0.5f, colortex1.sizeScale(), "relative size.buffer scales X");
+            assertEquals(0.25f, colortex1.sizeScaleY(), "relative size.buffer scales Y");
+
+            var colortex2 = plan.targetNamed("colortex2").orElseThrow();
+            assertEquals(512, colortex2.fixedWidth(), "absolute size.buffer fixes the width");
+            assertEquals(256, colortex2.fixedHeight(), "absolute size.buffer fixes the height");
+
+            OrderedPass.CompositePass composite = plan.passes().stream()
+                    .filter(p -> p instanceof OrderedPass.CompositePass)
+                    .map(p -> (OrderedPass.CompositePass) p)
+                    .findFirst().orElseThrow();
+            assertEquals(0.5f, composite.viewport().scale(), "scale.* becomes the pass viewport");
+            assertEquals(0.25f, composite.viewport().offsetX());
+            assertEquals(0.125f, composite.viewport().offsetY());
+        }
+    }
+
+    /**
+     * The custom-image contract (NEON-PACK-DIAGNOSIS T1-4b): {@code image.*}
+     * directives become the plan's custom image specs - name, sampler name,
+     * Vulkan format, extent, depth, clear flag and relative sizing - which
+     * the executor allocates as GENERAL-layout images. Before this wave the
+     * parsed directives had no consumer at all.
+     */
+    @Test
+    void customImagesRideIntoThePlan(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                image.voxel_img = voxel_img RED_INTEGER R16UI UNSIGNED_SHORT false false 128 128 64
+                image.puddle_img = puddle_img RED_INTEGER R8UI UNSIGNED_BYTE true false 128 128
+                image.rel_img = rel_img RGBA RGBA16F FLOAT false true 0.5 0.25
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<PackExecutionPlan.CustomImageSpec> images = compiled.executionPlan().customImages();
+            assertEquals(3, images.size(), "every image.* directive reaches the plan: " + images);
+            Map<String, PackExecutionPlan.CustomImageSpec> byName = images.stream()
+                    .collect(java.util.stream.Collectors.toMap(
+                            PackExecutionPlan.CustomImageSpec::name, java.util.function.Function.identity()));
+            var voxel = byName.get("voxel_img");
+            assertEquals("voxel_img", voxel.samplerName());
+            assertEquals(org.lwjgl.vulkan.VK10.VK_FORMAT_R16_UINT, voxel.format());
+            assertEquals(128, voxel.width());
+            assertEquals(128, voxel.height());
+            assertEquals(64, voxel.depth(), "a three-extent image is a 3D image");
+            assertFalse(voxel.clear());
+            var puddle = byName.get("puddle_img");
+            assertEquals(org.lwjgl.vulkan.VK10.VK_FORMAT_R8_UINT, puddle.format());
+            assertEquals(1, puddle.depth());
+            assertTrue(puddle.clear(), "the clear flag rides into the spec");
+            var rel = byName.get("rel_img");
+            assertEquals(org.lwjgl.vulkan.VK10.VK_FORMAT_R16G16B16A16_SFLOAT, rel.format());
+            assertEquals(0.5f, rel.relativeWidth());
+            assertEquals(0.25f, rel.relativeHeight());
+        }
+    }
+
+    private static final String COMPUTE_SAMPLE_WRITE = """
+            #version 120
+            layout(local_size_x = 1, local_size_y = 1) in;
+            uniform sampler2D %s;
+            layout(rgba8) uniform image2D %s;
+            void main() {
+                imageStore(%s, ivec2(0, 0), texture2D(%s, vec2(0.5)));
+            }
+            """;
+
+    /**
+     * The compute placement contract (NEON-PACK-DIAGNOSIS T1-4b): begin
+     * compute opens the frame; the shadow companions and shadowcomp run
+     * AFTER the shadow pass whose targets they consume (the previous shape
+     * never admitted shadowcomp at all, and ran shadow compute ahead of the
+     * pass); a pass' compute companions follow their own graphics pass. The
+     * pass edges come from the compiled bindings: sampled targets are
+     * inputs, storage targets outputs.
+     */
+    @Test
+    void computePassesArePlacedAndEdgedFromTheirBindings(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("shadowcolor0", "colortex0", "colortex0", "shadowcolor0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            List<OrderedPass.ComputePass> compute = passes.stream()
+                    .filter(p -> p instanceof OrderedPass.ComputePass)
+                    .map(p -> (OrderedPass.ComputePass) p)
+                    .toList();
+            assertEquals(List.of("begin", "shadowcomp", "composite"),
+                    compute.stream().map(OrderedPass.ComputePass::name).toList(),
+                    "every compute program of the pack enters the plan exactly once");
+            assertEquals(OrderedPass.ComputeStage.BEGIN, compute.get(0).stage());
+            assertEquals(0, passes.indexOf(compute.get(0)), "begin compute opens the frame");
+            assertEquals(OrderedPass.ComputeStage.SHADOW, compute.get(1).stage());
+            int shadowPass = indexOfFirst(passes, p -> p instanceof OrderedPass.ShadowPass);
+            assertTrue(shadowPass >= 0 && shadowPass < passes.indexOf(compute.get(1)),
+                    "shadowcomp runs after the shadow pass whose colours it reads");
+            assertEquals(List.of("shadowcolor0"), compute.get(1).inputTargets(),
+                    "a sampled target is a compute input");
+            assertEquals(List.of("colortex0"), compute.get(1).outputTargets(),
+                    "a storage target is a compute output");
+            assertEquals(OrderedPass.ComputeStage.COMPOSITE, compute.get(2).stage());
+            int compositePass = indexOfFirst(passes, p -> p instanceof OrderedPass.CompositePass);
+            assertTrue(compositePass >= 0 && compositePass < passes.indexOf(compute.get(2)),
+                    "a pass' compute companions follow their graphics pass");
+            assertEquals(List.of("colortex0"), compute.get(2).inputTargets());
+            assertEquals(List.of("colortex1"), compute.get(2).outputTargets());
+            assertTrue(compiled.computeModules().keySet()
+                            .containsAll(List.of("begin", "shadowcomp", "composite")),
+                    "the executor's compute module table carries every compute pass");
+        }
     }
 }
