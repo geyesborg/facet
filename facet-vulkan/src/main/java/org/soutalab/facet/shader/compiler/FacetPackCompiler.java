@@ -577,10 +577,9 @@ public final class FacetPackCompiler {
             int vkFormat = fmt.getColorRenderableFallback().getVkFormat();
             float[] clear = new float[]{0, 0, 0, 0};
             boolean clearFromFog = false;
-            var declaredClear = setting != null ? setting.getClearColor() : Optional.empty();
-            if (declaredClear.isPresent()) {
-                var c = declaredClear.get();
-                clear = new float[]{c.x, c.y, c.z, c.w};
+            var declaredClear = setting != null ? setting.getClearColor().orElse(null) : null;
+            if (declaredClear != null) {
+                clear = new float[]{declaredClear.x, declaredClear.y, declaredClear.z, declaredClear.w};
             } else if (i == 0) {
                 // The Iris defaults for a buffer with no clear-colour directive
                 // of its own (ClearPassCreator): colortex0 clears to the frame's
