@@ -94,6 +94,10 @@ public final class ShaderFrameStateFeeder {
         state.sunAngle = packAngle;
         state.shadowAngle = packAngle;
         state.skyAngle = packAngle;
+        // The raw angle rides on the state beside its pack form: the
+        // environment's shadow camera math contracts on the raw angle (see
+        // shadowCameraOf), and only the state survives from here to there.
+        state.celestialAngle = celestial;
         state.frameTime = frameTime;
         state.frameTimeCounter = frameTimeCounter;
         state.frameCounter = SystemTimeUniforms.COUNTER.getAsInt();
@@ -349,6 +353,45 @@ public final class ShaderFrameStateFeeder {
     }
 
     /**
+     * The environment's shadow camera over the fed state: the casting body's
+     * direction, the pose and the culling frustum. Built from the frame's RAW
+     * celestial angle - the angle {@link #fillCelestialAndShadow} built the
+     * shader-side shadow matrices from. The state's {@code sunAngle} is the
+     * pack scalar, a quarter cycle ahead of the raw angle; building the
+     * culling volume from it rotated the volume a quarter day-cycle away from
+     * the volume the shaders use and shifted the day/night caster flip
+     * boundary with it (BH22-1).
+     */
+    static ShadowCamera shadowCameraOf(ShaderFrameState state) {
+        Vector3f lightDir = shadowLightDirectionWorld(state.celestialAngle, state.sunPathRotation);
+        // The view rotation is built from the same angle the light direction
+        // above was derived from, so the frustum's frame is the view's frame.
+        Matrix4f shadowRotation = shadowViewRotation(state.celestialAngle, state.sunPathRotation);
+        // The pose's centre is the snapped camera position - the same delta the
+        // feeder folded into the shadow model view - so the culling frustum
+        // below (projection * rotation, pose-relative) and the shader-side view
+        // describe the same shadow camera.
+        Vector3d snapDelta = shadowSnapDeltaWorld(
+                shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
+                state.shadowIntervalSize);
+        CameraPose pose = shadowCameraPose(
+                new Vector3d(state.cameraPosition).add(snapDelta), lightDir, state.shadowDistance);
+        // The frustum is built from the projection and the view ROTATION only: its
+        // planes are relative to the shadow pose above, the convention the culling
+        // stage pairs them under (it shifts section AABBs by -pose). Folding the
+        // view's translation into the planes as well - as projection * the full
+        // model view did - displaced the frustum by the light offset a second time
+        // (diagnosis T0-4c).
+        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
+                .mul(shadowRotation);
+        return new ShadowCamera(lightDir, pose, frustumFromMatrix(shadowCombined));
+    }
+
+    /** The shadow camera's pieces: the casting body's direction, the pose and the frustum. */
+    record ShadowCamera(Vector3f lightDirection, CameraPose pose, FrustumPlanes frustum) {
+    }
+
+    /**
      * Fills the celestial positions (view space) and the shadow matrix pair from the
      * frame's gbuffer model view, its celestial angle and the pack constants on the
      * state ({@code sunPathRotation}, {@code shadowDistance}).
@@ -460,28 +503,9 @@ public final class ShaderFrameStateFeeder {
         FrustumPlanes mainFrustum = frustumFromMatrix(combined);
 
         float shadowDistance = state.shadowDistance;
-        Vector3f lightDir = shadowLightDirectionWorld(state.sunAngle, state.sunPathRotation);
-        // The pose's centre is the snapped camera position - the same delta the
-        // feeder folded into the shadow model view - so the culling frustum
-        // below (projection * rotation, pose-relative) and the shader-side view
-        // describe the same shadow camera.
-        // The view rotation is built from the same angle the light direction
-        // above was derived from, so the frustum's frame is the view's frame.
-        Matrix4f shadowRotation = shadowViewRotation(state.sunAngle, state.sunPathRotation);
-        Vector3d snapDelta = shadowSnapDeltaWorld(
-                shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
-                state.shadowIntervalSize);
-        CameraPose shadowCamera = shadowCameraPose(
-                new Vector3d(state.cameraPosition).add(snapDelta), lightDir, shadowDistance);
-        // The frustum is built from the projection and the view ROTATION only: its
-        // planes are relative to the shadow pose above, the convention the culling
-        // stage pairs them under (it shifts section AABBs by -pose). Folding the
-        // view's translation into the planes as well - as projection * the full
-        // model view did - displaced the frustum by the light offset a second time
-        // (diagnosis T0-4c).
-        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
-                .mul(shadowRotation);
-        FrustumPlanes shadowFrustum = frustumFromMatrix(shadowCombined);
+        ShadowCamera shadow = shadowCameraOf(state);
+        CameraPose shadowCamera = shadow.pose();
+        FrustumPlanes shadowFrustum = shadow.frustum();
 
         PackWeatherFeed.WeatherState weather = new PackWeatherFeed.WeatherState(
                 state.weatherParams0.x, state.weatherParams0.y, state.weatherParams0.z,
