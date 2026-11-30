@@ -199,6 +199,58 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
     }
 
     /**
+     * The CeltiumGllessHint kind-constant field an array generator routes with, or
+     * null when the generator has no ledger kind and keeps the plain name route.
+     * The table mirrors the name ledger's own generate table
+     * ({@code kindForGenerateName}) name for name, and the correspondence is pinned
+     * by contract test, as the query table's is. The scalar generators are absent
+     * on purpose: {@code glGenLists} names live in the GLSM allocator's space and
+     * never enter the ledger, {@code glCreateShader} / {@code glCreateProgram} are
+     * routed, not generated (see celtium$routeModProgram - the hint registers
+     * those two itself), and {@code glCreateShaderProgramv}'s capture seat draws
+     * from the program machine's own id space rather than the shared window, so
+     * the generic route's stub-space name must not be dressed as a program in the
+     * ledger either.
+     */
+    private static String generateKindField(String name) {
+        String base = name.startsWith("ngl") ? name.substring(1) : name;
+        if (base.endsWith("ARB") || base.endsWith("EXT") || base.endsWith("OES")) {
+            base = base.substring(0, base.length() - 3);
+        }
+        switch (base) {
+            case "glGenTextures":
+            case "glCreateTextures":
+                return "KIND_TEXTURE";
+            case "glGenBuffers":
+            case "glCreateBuffers":
+                return "KIND_BUFFER";
+            case "glGenFramebuffers":
+            case "glCreateFramebuffers":
+                return "KIND_FRAMEBUFFER";
+            case "glGenRenderbuffers":
+            case "glCreateRenderbuffers":
+                return "KIND_RENDERBUFFER";
+            case "glGenVertexArrays":
+            case "glCreateVertexArrays":
+                return "KIND_VERTEX_ARRAY";
+            case "glGenQueries":
+            case "glCreateQueries":
+                return "KIND_QUERY";
+            case "glGenSamplers":
+            case "glCreateSamplers":
+                return "KIND_SAMPLER";
+            case "glGenProgramPipelines":
+            case "glCreateProgramPipelines":
+                return "KIND_PROGRAM_PIPELINE";
+            case "glGenTransformFeedbacks":
+            case "glCreateTransformFeedbacks":
+                return "KIND_TRANSFORM_FEEDBACK";
+            default:
+                return null;
+        }
+    }
+
+    /**
      * The raw GL11 matrix natives, forwarded to CeltiumGllessHint's mirror routes (which skip calls made inside a vanilla
      * GlStateManager method). Floats are widened to the double routes so each operation has one entry point.
      * glMultMatrix is deliberately not routed: vanilla's camera calls it raw through Project.gluPerspective, which
@@ -1515,13 +1567,26 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
         }
         // The array forms of the generators: nglGenTextures(int n, long out) and friends write their names into the
         // caller's buffer, and the count is in the signature, so the whole buffer can be filled safely.
+        // A classified generator routes to the kind-aware hint entry carrying its kind
+        // constant - the rewrite is the one place the original function name survives -
+        // so the names it hands out enter the name ledger with their kind and this
+        // surface's glIs* answers stop answering false for them (seam census C-2). An
+        // unclassified generator keeps the plain entry.
         if (returnType.equals("V") && descriptor.startsWith("(IJ)")
                 && (name.startsWith("nglGen") || name.startsWith("glGen")
                         || name.startsWith("nglCreate") || name.startsWith("glCreate"))) {
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.LLOAD, 1);
-            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
-                    "glGenNames", "(IJ)V", false);
+            String kindField = generateKindField(name);
+            if (kindField != null) {
+                method.visitFieldInsn(Opcodes.GETSTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
+                        kindField, "I");
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
+                        "glGenNames", "(IJI)V", false);
+            } else {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
+                        "glGenNames", "(IJ)V", false);
+            }
             method.visitInsn(Opcodes.RETURN);
             return;
         }
