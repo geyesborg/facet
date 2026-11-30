@@ -3338,14 +3338,16 @@ public final class FacetGllessHint {
     }
 
     /**
-     * {@return a uniform location for a NUL-terminated name}: never -1, and the same for the same name, so vanilla's
-     * {@code ShaderManager} keeps the uniform. Read straight from the native string; called at shader setup and once
-     * per sampler per {@code useShader}. The value is the shared name hash
-     * ({@code GllessLocationHash}): the program store builds the same hash for every declared
-     * name at link, so when a routed mod program writes through a location answered here, the write resolves
-     * to that name's member instead of missing the store's canonical numbering and being dropped.
+     * {@return a uniform location for a program and a NUL-terminated name}: for a program the program store has
+     * linked, the canonical location of the named member, so two names whose GL-less hashes collide still receive
+     * distinct locations and a live member's hash can never alias another member's canonical index (R-169). For an
+     * unknown program or a name the program does not carry, a stable non-negative fallback - the shared name hash
+     * ({@code GllessLocationHash}) with bit 30 set - which sits above both the canonical range and the store's
+     * hash-table key range, so a write through it resolves to no member and drops. Never -1 except for a null name
+     * pointer, and the same for the same name, so vanilla's {@code ShaderManager} keeps the uniform. Read straight
+     * from the native string; called at shader setup and once per sampler per {@code useShader}.
      */
-    public static int glUniformLocation(long name) {
+    public static int glUniformLocation(int program, long name) {
         if (name == 0L) {
             return -1;
         }
@@ -3357,8 +3359,12 @@ public final class FacetGllessHint {
         for (int i = 0; i < length; i++) {
             bytes[i] = org.lwjgl.system.MemoryUtil.memGetByte(name + i);
         }
-        return org.soutalab.facet.glcompat.GllessLocationHash.hash(
-                new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+        String utf8 = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        int canonical = org.soutalab.facet.glcompat.GLSMPrograms.glGetUniformLocation(program, utf8);
+        if (canonical >= 0) {
+            return canonical;
+        }
+        return org.soutalab.facet.glcompat.GllessLocationHash.hash(utf8) | 0x40000000;
     }
 
     /** {@return the integer answer for the single-value shader and program queries} */

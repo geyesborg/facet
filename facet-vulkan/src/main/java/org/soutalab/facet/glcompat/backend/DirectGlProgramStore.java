@@ -319,8 +319,11 @@ final class DirectGlProgramStore {
             }
             rec.gllessHashLocations.clear();
             for (Map.Entry<String, Integer> entry : rec.uniformLocations.entrySet()) {
-                // Two names can share a hash; the hash query side cannot tell them apart either,
-                // so the first name in the canonical table keeps the hash.
+                // Two names can share a hash; the first name in the canonical table keeps it.
+                // The GL-less query path (FacetGllessHint.glUniformLocation(int, long)) answers
+                // canonical indices directly for a linked program's live members, so colliding
+                // names never resolve through here; this table is the defensive fallback for
+                // writes that still arrive addressed by a bare name hash (R-169).
                 rec.gllessHashLocations.putIfAbsent(
                         org.soutalab.facet.glcompat.GllessLocationHash.hash(entry.getKey()), entry.getValue());
             }
@@ -726,13 +729,14 @@ final class DirectGlProgramStore {
     /**
      * {@return the canonical location a write speaks}: a location inside the program's canonical
      * range (uniforms, then samplers - the link-time numbering {@link #getUniformLocation}
-     * answers) speaks for itself. Anything else is tried as the GL-less name hash: on that path
-     * {@code glGetUniformLocation} answers the hash for every program, while the writes a routed
-     * mod program issues carry that answer back here, so without this resolution they missed
-     * every member and were silently dropped (or, when the hash happened to fall inside the
-     * canonical range, landed on the wrong uniform - the two readings of a small value cannot
-     * be told apart, and the canonical reading wins because name-based callers depend on it).
-     * -1 when neither reading names a member.
+     * answers) speaks for itself. Anything else is tried as the GL-less name hash: the GL-less
+     * query ({@code FacetGllessHint.glUniformLocation(int, long)}) answers canonical indices
+     * directly for a linked program's live members, so this reading is now only the defensive
+     * fallback for a write that still arrives addressed by a bare hash - without it such a write
+     * missed every member and was silently dropped (or, when the hash happened to fall inside
+     * the canonical range, landed on the wrong uniform - the two readings of a small value
+     * cannot be told apart, and the canonical reading wins because name-based callers depend
+     * on it). -1 when neither reading names a member.
      */
     private int resolveLocation(DirectGlRecords.Program rec, int location) {
         if (location < 0) {
