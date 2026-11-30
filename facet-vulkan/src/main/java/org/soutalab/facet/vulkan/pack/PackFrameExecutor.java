@@ -115,6 +115,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * after a frame that recorded nothing or skipped its final.
      */
     private boolean lastFinalCompleted;
+    /** The frame id of the executeFrame call in flight: the fallback census' frame stamp. */
+    private long currentFrameId = -1L;
     private boolean sized;
     private int lastViewWidth;
     private int lastViewHeight;
@@ -367,6 +369,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     public boolean executeFrame(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
                                 long seatFrameId, int seatFrameSlot) {
         lastFinalCompleted = false;
+        currentFrameId = ctx.frameId();
         ActiveRenderTargets swapchain = env.swapchainTargets();
         if (swapchain != null) {
             attachments.resize(swapchain.width(), swapchain.height());
@@ -1246,6 +1249,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return PackDescriptorManager.Write.storageImage(binding.binding(),
                         customImages.view(name));
             }
+            noteImageFallback(name, true);
             return PackDescriptorManager.Write.storageImage(binding.binding(),
                     textures.storagePlaceholder().imageView());
         }
@@ -1279,6 +1283,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                             resolved.get().imageView());
                 }
             }
+            noteImageFallback(name, false);
             return PackDescriptorManager.Write.sampledImage(binding.binding(),
                     textures.fallback().imageView());
         }
@@ -1329,6 +1334,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         resolved.get().imageView(), resolved.get().sampler());
             }
         }
+        noteImageFallback(name, false);
         PackTextures.TextureImage fallback = textures.fallback();
         // A shadow-declared binding that still reaches the fallback keeps a
         // comparison sampler: the shader's sampling form requires one at the draw.
@@ -1337,6 +1343,28 @@ public final class PackFrameExecutor implements AutoCloseable {
                 : fallback.sampler();
         return PackDescriptorManager.Write.combinedImage(binding.binding(),
                 fallback.imageView(), fallbackSampler);
+    }
+
+    /**
+     * Classifies and records one terminal fall of image resolution into the
+     * {@link PackTextures} fallback census. An environment-owned spelling
+     * (atlas, lightmap) the environment answered empty is a null supply - the
+     * live hypothesis for the terrain gtexture reading flat - while a recorded
+     * name nothing answers is unresolved, and a binding with no recorded name
+     * is neither. A storage binding never consults the environment, so its
+     * falls are never a null supply.
+     */
+    private void noteImageFallback(String name, boolean storageBinding) {
+        PackTextures.FallbackReason reason;
+        if (name == null) {
+            reason = PackTextures.FallbackReason.OTHER;
+        } else if (!storageBinding && (PackFrameEnvironment.isAtlasTextureName(name)
+                || PackFrameEnvironment.isLightmapTextureName(name))) {
+            reason = PackTextures.FallbackReason.NULL_SUPPLY;
+        } else {
+            reason = PackTextures.FallbackReason.NAME_UNRESOLVED;
+        }
+        PackTextures.noteFallback(reason, currentFrameId);
     }
 
     /** The executor's dummy storage buffer: the always-written SSBO fallback. */
