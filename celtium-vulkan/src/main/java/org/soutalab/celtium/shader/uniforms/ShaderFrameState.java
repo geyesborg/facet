@@ -67,6 +67,23 @@ public final class ShaderFrameState {
     public float nearPlane = 0.05f;
     public float farPlane = 192.0f;
 
+    /**
+     * The active pack's sun path rotation in degrees (its {@code sunPathRotation}
+     * directive), refreshed by the host access seat each frame the pack is active.
+     * The feeder tilts the celestial vectors and the shadow camera by it. Zero -
+     * the directive's own default - while no pack supplies one.
+     */
+    public float sunPathRotation = 0.0f;
+
+    /**
+     * The active pack's shadow map extent in blocks (its shadow directives'
+     * distance), refreshed by the host access seat each frame the pack is active;
+     * the feeder builds the shadow camera pair and the environment's shadow pose
+     * and frustum from it. 160 - the pre-directive hardcoded extent - while no
+     * pack supplies one.
+     */
+    public float shadowDistance = 160.0f;
+
     public final Vector3d cameraPosition = new Vector3d(0.0, 64.0, 0.0);
     public final Vector3d previousCameraPosition = new Vector3d(0.0, 64.0, 0.0);
     public final Vector3f skyColor = new Vector3f(0.47f, 0.65f, 1.0f);

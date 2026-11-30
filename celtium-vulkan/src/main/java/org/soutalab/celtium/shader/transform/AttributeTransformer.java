@@ -106,6 +106,11 @@ class AttributeTransformer {
 				transformer.rename("gl_MultiTexCoord3", "mc_midTexCoord");
 				transformer.injectVariable("in vec4 mc_midTexCoord;");
 			}
+			// mc_midTexCoord deliberately keeps no location here: a declaration's
+			// qualifier cannot be rewritten through this transformer (removeVariable
+			// only deletes typeless declarations, and re-injecting after a removal
+			// loses the insertion anchor). The seat is pinned where locations are
+			// assigned - ModGlslTranslator's pack-route attribute contract (T0-3).
 
 			if (instancedVertex) {
 				foldConstantAttribute(transformer, "mc_Entity", "-1.0", "vec2(-1.0, -1.0)", "vec3(-1.0, -1.0, 0.0)", "vec4(-1.0, -1.0, 0.0, 1.0)");
