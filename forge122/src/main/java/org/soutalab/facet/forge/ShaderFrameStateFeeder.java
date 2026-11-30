@@ -77,6 +77,10 @@ public final class ShaderFrameStateFeeder {
         state.worldTime = world.getWorldTime();
         state.worldDay = (int) (state.worldTime / 24000L);
         state.moonPhase = world.provider.getMoonPhase(state.worldTime);
+        // The dimension's own cloud-plane Y, for the packs' cloudHeight:
+        // the provider is the host's source of that fact (the surface
+        // provider answers its world type's 128, the End provider 8).
+        state.cloudHeight = world.provider.getCloudHeight();
         float celestial = world.getCelestialAngle(partialTicks);
         // The scalar angles the packs consume run a quarter cycle ahead of the
         // game's celestial angle (see packScalarAngle): feeding the raw angle

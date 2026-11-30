@@ -84,6 +84,15 @@ public final class ShaderFrameState {
      */
     public float shadowDistance = 160.0f;
 
+    /**
+     * The Y the current dimension's own cloud plane renders at - the value
+     * the packs' {@code cloudHeight} reads as the base of their volumetric
+     * cloud slab - filled by the host feeder each frame from the world
+     * provider's cloud height. 128 - the surface provider's own value in
+     * this game - while no feeder has read a frame.
+     */
+    public float cloudHeight = 128.0f;
+
     public final Vector3d cameraPosition = new Vector3d(0.0, 64.0, 0.0);
     public final Vector3d previousCameraPosition = new Vector3d(0.0, 64.0, 0.0);
     public final Vector3f skyColor = new Vector3f(0.47f, 0.65f, 1.0f);

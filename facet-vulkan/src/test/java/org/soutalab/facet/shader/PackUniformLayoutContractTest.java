@@ -199,13 +199,13 @@ class PackUniformLayoutContractTest {
     private static final String INITIALIZED_TERRAIN_FSH = """
             #version 120
             uniform sampler2D gtexture;
-            uniform float cloudHeight = 192.0;
+            uniform float declaredHeight = 192.0;
             uniform bool nightFlag = true;
             uniform float plainLevel;
             varying vec2 texcoord;
             void main() {
                 gl_FragData[0] = texture2D(gtexture, texcoord)
-                        + vec4((cloudHeight + plainLevel) * 0.0000001)
+                        + vec4((declaredHeight + plainLevel) * 0.0000001)
                         + vec4((nightFlag ? 1.0 : 0.0) * 0.0000001);
             }
             """;
@@ -236,14 +236,14 @@ class PackUniformLayoutContractTest {
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             PackUniformLayout layout = compiled.executionPlan().uniformLayout();
             assertEquals(PackUniformLayout.UniformType.FLOAT,
-                    layout.fieldNamed("cloudHeight").orElseThrow().type());
+                    layout.fieldNamed("declaredHeight").orElseThrow().type());
             assertEquals(PackUniformLayout.UniformType.INT,
                     layout.fieldNamed("nightFlag").orElseThrow().type(),
                     "a GLSL bool member lowers onto an INT plan field");
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
                 compiled.terrainPrograms().updateFrameUniforms(ubo, new FrameContext(5L, 120, 0.5f));
-                assertEquals(192.0f, floatAt(ubo, layout, "cloudHeight"),
+                assertEquals(192.0f, floatAt(ubo, layout, "declaredHeight"),
                         "the declared initializer is the member's value");
                 assertEquals(1, intAt(ubo, layout, "nightFlag"),
                         "a bool initializer of true reads as the integer 1");
@@ -340,7 +340,7 @@ class PackUniformLayoutContractTest {
     //     per name. A refusal name must stay OUT of the standard layout
     //     until a real writer lands, at which point it moves classes here.
     //   INITIALIZER_DEFINED - the pack itself declares the member with a
-    //     constant initializer (uniform float cloudHeight = 192.0;), and
+    //     constant initializer (uniform bool heavyFog = false;), and
     //     the harvest carries that value into the layout as the member's
     //     constant writer (PACK-UBO-FOLLOWUP-2026-11-30). Not a standard
     //     layout field: it arrives with the harvest's extras, like the
@@ -472,12 +472,15 @@ class PackUniformLayoutContractTest {
         state.atlasHeight = 512;
         state.eyeBrightnessSmoothBlock = 37.0f;
         state.eyeBrightnessSmoothSky = 240.0f;
+        state.cloudHeight = 176.0f;
         Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
         PackUniformLayout layout = packer.layout();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
             packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
             assertEquals(0.375f, floatAt(ubo, layout, "darknessLightFactor"));
+            assertEquals(176.0f, floatAt(ubo, layout, "cloudHeight"),
+                    "the fed cloud-plane Y reaches the block (not the harvest's zero)");
             assertVec3(ubo, layout, "cameraPositionFract", 0.25f, 0.5f, 0.25f);
             assertIVec3(ubo, layout, "cameraPositionInt", 10, 64, -4);
             assertVec3(ubo, layout, "previousCameraPositionFract", 0.5f, 0.25f, 0.0f);
@@ -537,7 +540,7 @@ class PackUniformLayoutContractTest {
     @Test
     void constantExtrasWriteTheirDeclaredValues() {
         List<Std140UniformPacker.ExtraUniform> extras = List.of(
-                new Std140UniformPacker.ExtraUniform("cloudHeight",
+                new Std140UniformPacker.ExtraUniform("declaredHeight",
                         PackUniformLayout.UniformType.FLOAT, 4, 4, 0, new float[]{192.0f}),
                 new Std140UniformPacker.ExtraUniform("nightGain",
                         PackUniformLayout.UniformType.INT, 4, 4, 0, new float[]{7.0f}),
@@ -565,7 +568,7 @@ class PackUniformLayoutContractTest {
                 ubo.set(ValueLayout.JAVA_BYTE, i, (byte) 0x7F);
             }
             packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
-            assertEquals(192.0f, floatAt(ubo, layout, "cloudHeight"));
+            assertEquals(192.0f, floatAt(ubo, layout, "declaredHeight"));
             assertEquals(7, intAt(ubo, layout, "nightGain"));
             assertEquals(1, intAt(ubo, layout, "nightFlag"));
             assertVec3(ubo, layout, "tint", 0.25f, 0.5f, 0.75f);
@@ -583,7 +586,7 @@ class PackUniformLayoutContractTest {
         }
     }
 
-    // bsl: census=78 writer=44 custom=17 refusal=17 initializer=0
+    // bsl: census=78 writer=45 custom=17 refusal=16 initializer=0
     private static final Set<String> BSL_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -671,6 +674,7 @@ class PackUniformLayoutContractTest {
             Map.entry("cameraPosition", 12),
             Map.entry("cameraPositionFract", 12),
             Map.entry("centerDepthSmooth", 4),
+            Map.entry("cloudHeight", 4),
             Map.entry("darknessFactor", 4),
             Map.entry("darknessLightFactor", 4),
             Map.entry("entityColor", 16),
@@ -732,8 +736,6 @@ class PackUniformLayoutContractTest {
     private static final Map<String, String> BSL_NAMED_REFUSALS = Map.ofEntries(
             Map.entry("bedrockLevel",
                     "no source in the frame state; a member of the pack's Voxy uniform set"),
-            Map.entry("cloudHeight",
-                    "BSL declares it without an initializer and no frame-state source carries a cloud height, so the harvest's zero writer defines it at 0.0; Complementary declares the same name with = 192.0 and reads that value there (initializer-defined class)"),
             Map.entry("dhFarPlane",
                     "Distant Horizons supply; DH is not integrated, so no writer exists"),
             Map.entry("dhNearPlane",
@@ -769,7 +771,7 @@ class PackUniformLayoutContractTest {
     // (deterministic scan of the extracted pack, PACK-UBO-FOLLOWUP-2026-11-30).
     private static final Map<String, InitializerDecl> BSL_INITIALIZER_DEFINED = Map.of();
 
-    // comp: census=95 writer=53 custom=22 refusal=17 initializer=3
+    // comp: census=95 writer=54 custom=22 refusal=17 initializer=2
     private static final Set<String> COMP_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -876,6 +878,7 @@ class PackUniformLayoutContractTest {
             Map.entry("cameraPositionFract", 12),
             Map.entry("cameraPositionInt", 12),
             Map.entry("centerDepthSmooth", 4),
+            Map.entry("cloudHeight", 4),
             Map.entry("currentRenderedItemId", 4),
             Map.entry("darknessFactor", 4),
             Map.entry("darknessLightFactor", 4),
@@ -982,11 +985,14 @@ class PackUniformLayoutContractTest {
             Map.entry("vxRenderDistance",
                     "Voxy supply; Voxy is not integrated, so no writer exists")
     );
-    // Every initializer Complementary declares, from the same deterministic
-    // scan (all three live in its central lib/uniforms.glsl; BSL declares
-    // none). A bool's value is the evaluated 1.0 / 0.0 the lowering reports.
+    // Every initializer Complementary declares that still arrives through
+    // the harvest, from the same deterministic scan (both live in its
+    // central lib/uniforms.glsl; BSL declares none). cloudHeight used to
+    // sit here with its declared 192.0; it is writer-backed now - the fed
+    // dimension value wins over the declaration's initializer, as a host
+    // write does in GL - so it classifies with the writer-backed set.
+    // A bool's value is the evaluated 1.0 / 0.0 the lowering reports.
     private static final Map<String, InitializerDecl> COMP_INITIALIZER_DEFINED = Map.of(
-            "cloudHeight", new InitializerDecl("float", new float[]{192.0f}),
             "heavyFog", new InitializerDecl("bool", new float[]{0.0f}),
             "isElytraFlying", new InitializerDecl("bool", new float[]{0.0f}));
 }
