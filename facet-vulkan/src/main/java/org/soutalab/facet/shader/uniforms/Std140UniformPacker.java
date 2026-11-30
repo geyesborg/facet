@@ -119,7 +119,7 @@ public final class Std140UniformPacker {
      * express.
      * <p>
      * A member whose declaration carries a constant initializer
-     * ({@code uniform float cloudHeight = 192.0;}) is the one exception: GL presents
+     * ({@code uniform float declaredLevel = 192.0;}) is the one exception: GL presents
      * the initializer's value until a host write replaces it, and the host never
      * writes these members, so the initializer IS the member's defined value. Such a
      * member carries it in {@code defaultValue} - the lowering's evaluated components
@@ -236,6 +236,7 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "near", () -> s.nearPlane);
         h.uniform1f(perFrame, "far", () -> s.farPlane);
         h.uniform1f(perFrame, "centerDepthSmooth", () -> s.centerDepthSmooth);
+        h.uniform1f(perFrame, "cloudHeight", () -> s.cloudHeight);
         h.uniform1f(perFrame, "eyeAltitude", () -> (float) s.cameraPosition.y);
         h.uniform3d(perFrame, "cameraPosition", () -> new Vector3d(s.cameraPosition));
         h.uniform3d(perFrame, "previousCameraPosition", () -> new Vector3d(s.previousCameraPosition));
@@ -497,6 +498,20 @@ public final class Std140UniformPacker {
         b.addFloat("maxPlayerHunger", (c, s) -> s.maxPlayerHunger);
         b.addFloat("currentPlayerAir", (c, s) -> s.currentPlayerAir);
         b.addFloat("maxPlayerAir", (c, s) -> s.maxPlayerAir);
+        // The cloud plane's Y (PACK-LOOK-STATIC-FOLLOWUP-2026-11-30): the
+        // compiler defines IS_IRIS for every program, and under IS_IRIS the
+        // yardstick packs take their volumetric cloud slab's base from this
+        // uniform - BSL declares it with no initializer, so while no writer
+        // was registered the harvest's zero writer defined it and the slab
+        // sat at y in [0, 60], under a camera at 100: the pack clouds showed
+        // only as a ring at the horizon. Iris supplies the dimension's own
+        // cloud-plane Y per frame; the frame state's source is the world
+        // provider's cloud height, fed by the host feeder. A pack that
+        // declares the name with an initializer (Complementary's = 192.0)
+        // now reads the fed value instead of the constant: the registered
+        // writer wins over the harvest's extra, as a host write wins over
+        // a declaration's initializer in GL.
+        b.addFloat("cloudHeight", (c, s) -> s.cloudHeight);
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */
