@@ -1,10 +1,10 @@
 package org.soutalab.facet.vulkan;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
 
 /**
  * R-125 instruments 2, 4 and 5: the per-section readings for the watched sections, printed
@@ -81,8 +81,10 @@ public final class SectionQuadCensus {
     /** How many aggregation entries the summary prints per section (the rest is counted). */
     private static final int TOP_ENTRIES = 16;
 
-    private static final TreeSet<Long> WATCHED = new TreeSet<>(parseWatched(
-            System.getProperty("facet.debug.quadCensusSections", "14,3,12;13,2,13")));
+    /** The watched section keys, sorted for binary search: the gate runs per section event, so it stays allocation-free. */
+    private static final long[] WATCHED = parseWatched(
+            System.getProperty("facet.debug.quadCensusSections", "14,3,12;13,2,13"))
+            .stream().mapToLong(Long::longValue).sorted().toArray();
 
     /** Slab aggregation per section key: aggKey -> quad count. */
     private static final Map<Long, Map<Long, Integer>> SLABS = new HashMap<>();
@@ -163,7 +165,7 @@ public final class SectionQuadCensus {
     }
 
     public static boolean isWatched(int x, int y, int z) {
-        return WATCHED.contains(key(x, y, z));
+        return Arrays.binarySearch(WATCHED, key(x, y, z)) >= 0;
     }
 
     /** The aggregation key for one quad: texture in the high bits, then the packed cell. */

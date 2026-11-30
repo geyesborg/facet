@@ -89,6 +89,7 @@ public final class TerrainSectionStore {
      */
     private long[] sortedKeys = new long[64];
     private SectionDesc[] sortedDescs = new SectionDesc[64];
+    private Resident[] sortedResidents = new Resident[64];
     private int sortedCount;
 
     private static final class Resident {
@@ -479,7 +480,7 @@ public final class TerrainSectionStore {
         }
         cachedDescriptors = null;
         Resident previous = sections.put(key, resident);
-        sortedPut(key, resident.desc);
+        sortedPut(resident);
         if (previous != null) {
             releaseRanges(previous, timelineValue);
         }
@@ -536,7 +537,7 @@ public final class TerrainSectionStore {
                             }
                             resident.auxBytes = auxBytes;
                             resident.desc = withAux(resident.desc, (int) (auxOffset / 2L));
-                            sortedPut(resident.key, resident.desc);
+                            sortedPut(resident);
                         }
                         // slab pressure: stays unarmed rather than failing the pack switch
                     }
@@ -546,7 +547,7 @@ public final class TerrainSectionStore {
                             timelineValue);
                     resident.auxBytes = 0L;
                     resident.desc = withAux(resident.desc, SectionDesc.NO_AUXILIARY);
-                    sortedPut(resident.key, resident.desc);
+                    sortedPut(resident);
                 }
             }
             if (wasMid != wantsMid) {
@@ -563,7 +564,7 @@ public final class TerrainSectionStore {
                             }
                             resident.midBytes = midBytes;
                             resident.desc = withMid(resident.desc, (int) (midOffset / 8L));
-                            sortedPut(resident.key, resident.desc);
+                            sortedPut(resident);
                         }
                         // slab pressure: stays unarmed rather than failing the pack switch
                     }
@@ -573,7 +574,7 @@ public final class TerrainSectionStore {
                             resident.midBytes, timelineValue);
                     resident.midBytes = 0L;
                     resident.desc = withMid(resident.desc, SectionDesc.NO_MID_TEXCOORD);
-                    sortedPut(resident.key, resident.desc);
+                    sortedPut(resident);
                 }
             }
         }
@@ -598,10 +599,9 @@ public final class TerrainSectionStore {
 
     /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot). */
     public synchronized void writeLayerRanges(MemorySegment segment) {
-        List<Long> keys = sections.keySet().stream().sorted().toList();
         long offset = 0L;
-        for (Long key : keys) {
-            LayerRange[] ranges = sections.get(key).layers;
+        for (int i = 0; i < sortedCount; i++) {
+            LayerRange[] ranges = sortedResidents[i].layers;
             for (int layer = 0; layer < LAYER_COUNT; layer++) {
                 LayerRange range = ranges[layer];
                 if (range == null) {
@@ -624,22 +624,27 @@ public final class TerrainSectionStore {
         return cachedDescriptors;
     }
 
-    /** Inserts or replaces one descriptor in the key-ordered parallel arrays. */
-    private void sortedPut(long key, SectionDesc desc) {
+    /** Inserts or replaces one resident in the key-ordered parallel arrays. */
+    private void sortedPut(Resident resident) {
+        long key = resident.key;
         int index = Arrays.binarySearch(sortedKeys, 0, sortedCount, key);
         if (index >= 0) {
-            sortedDescs[index] = desc;
+            sortedDescs[index] = resident.desc;
+            sortedResidents[index] = resident;
             return;
         }
         int insertion = -index - 1;
         if (sortedCount == sortedKeys.length) {
             sortedKeys = Arrays.copyOf(sortedKeys, sortedKeys.length * 2);
             sortedDescs = Arrays.copyOf(sortedDescs, sortedDescs.length * 2);
+            sortedResidents = Arrays.copyOf(sortedResidents, sortedResidents.length * 2);
         }
         System.arraycopy(sortedKeys, insertion, sortedKeys, insertion + 1, sortedCount - insertion);
         System.arraycopy(sortedDescs, insertion, sortedDescs, insertion + 1, sortedCount - insertion);
+        System.arraycopy(sortedResidents, insertion, sortedResidents, insertion + 1, sortedCount - insertion);
         sortedKeys[insertion] = key;
-        sortedDescs[insertion] = desc;
+        sortedDescs[insertion] = resident.desc;
+        sortedResidents[insertion] = resident;
         sortedCount++;
     }
 
@@ -652,8 +657,10 @@ public final class TerrainSectionStore {
         int tail = sortedCount - index - 1;
         System.arraycopy(sortedKeys, index + 1, sortedKeys, index, tail);
         System.arraycopy(sortedDescs, index + 1, sortedDescs, index, tail);
+        System.arraycopy(sortedResidents, index + 1, sortedResidents, index, tail);
         sortedCount--;
         sortedDescs[sortedCount] = null;
+        sortedResidents[sortedCount] = null;
     }
 
 
@@ -684,6 +691,16 @@ public final class TerrainSectionStore {
     public synchronized LayerRange[] layerRangesRef(int sectionX, int sectionY, int sectionZ) {
         Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));
         return resident == null ? null : resident.layers;
+    }
+
+    /**
+     * The same live ranges as {@link #layerRangesRef(int, int, int)}, addressed by the packed
+     * section key: the cull rebuild already holds each descriptor's key, so it binary-searches
+     * the key-ordered arrays instead of hashing a boxed key through the residency map.
+     */
+    public synchronized LayerRange[] layerRangesRef(long key) {
+        int index = Arrays.binarySearch(sortedKeys, 0, sortedCount, key);
+        return index >= 0 ? sortedResidents[index].layers : null;
     }
 
     public long axisUsedBytes() {

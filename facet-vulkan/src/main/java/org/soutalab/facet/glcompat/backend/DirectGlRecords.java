@@ -129,5 +129,7 @@ final class DirectGlRecords {
         final Map<Integer, Attrib> attribs = new HashMap<>();
         final Map<Integer, Binding> bindings = new HashMap<>();
         int elementBuffer;
+        /** Bumped by the assembler on every attribute/binding mutation; keys its resolved-layout cache. */
+        long attribsVersion;
     }
 }

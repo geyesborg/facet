@@ -160,7 +160,11 @@ final class DirectGlDrawAssembler {
     }
 
     private DirectGlRecords.Attrib attrib(int index) {
-        return currentVertexArray().attribs.computeIfAbsent(index, key -> new DirectGlRecords.Attrib());
+        DirectGlRecords.VertexArray vao = currentVertexArray();
+        // Every attribute mutator funnels through here before writing fields, so the
+        // bump invalidates the resolved-layout cache ahead of the mutation it precedes.
+        vao.attribsVersion++;
+        return vao.attribs.computeIfAbsent(index, key -> new DirectGlRecords.Attrib());
     }
 
     public void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride,
@@ -213,7 +217,9 @@ final class DirectGlDrawAssembler {
     }
 
     public void bindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
-        DirectGlRecords.Binding binding = currentVertexArray().bindings
+        DirectGlRecords.VertexArray vao = currentVertexArray();
+        vao.attribsVersion++;
+        DirectGlRecords.Binding binding = vao.bindings
                 .computeIfAbsent(bindingindex, key -> new DirectGlRecords.Binding());
         binding.buffer = buffer;
         binding.offset = offset;
@@ -417,8 +423,23 @@ final class DirectGlDrawAssembler {
         }
     }
 
+    // The resolved-attribute cache: a draw's resolution depends only on the bound
+    // array's attributes and bindings, which change solely through attrib(int) and
+    // bindVertexBuffer (both bump the array's attribsVersion). Mods typically set a
+    // VAO up once and draw it many times, so the rebuild - list, sort, records - is
+    // paid once per state change instead of once per draw. Callers never mutate the
+    // returned list.
+    private DirectGlRecords.VertexArray cachedAttribsVao;
+    private long cachedAttribsVersion = -1L;
+    private java.util.List<ResolvedAttrib> cachedAttribs;
+    private DirectGlVulkanSink.AttribDesc[] cachedLayout;
+
     private java.util.List<ResolvedAttrib> resolvedAttribs() {
         DirectGlRecords.VertexArray vao = currentVertexArray();
+        if (vao == this.cachedAttribsVao && vao.attribsVersion == this.cachedAttribsVersion
+                && this.cachedAttribs != null) {
+            return this.cachedAttribs;
+        }
         java.util.List<ResolvedAttrib> out = new java.util.ArrayList<>();
         java.util.List<Integer> indices = new java.util.ArrayList<>(vao.attribs.keySet());
         java.util.Collections.sort(indices);
@@ -443,7 +464,23 @@ final class DirectGlDrawAssembler {
             out.add(new ResolvedAttrib(index, buffer, attrib.size, attrib.type, attrib.normalized,
                     attrib.integer, stride, offset));
         }
+        this.cachedAttribsVao = vao;
+        this.cachedAttribsVersion = vao.attribsVersion;
+        this.cachedAttribs = out;
+        this.cachedLayout = null;
         return out;
+    }
+
+    /** {@link #layoutOf} through the resolved-attribute cache: the layout is a pure function of the resolved list. */
+    private DirectGlVulkanSink.AttribDesc[] layoutFor(java.util.List<ResolvedAttrib> attribs) {
+        if (attribs == this.cachedAttribs && this.cachedLayout != null) {
+            return this.cachedLayout;
+        }
+        DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs);
+        if (attribs == this.cachedAttribs) {
+            this.cachedLayout = layout;
+        }
+        return layout;
     }
 
     public void drawArrays(int mode, int first, int count) {
@@ -679,23 +716,21 @@ final class DirectGlDrawAssembler {
         }
         // The layout both arrangements below produce, handed to the sink with the span so
         // the pipeline's vertex input describes the data, not the shader's declarations.
-        DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs);
+        DirectGlVulkanSink.AttribDesc[] layout = layoutFor(attribs);
 
         // The vertex range the draw touches.
         int rangeStart;
         int rangeCount;
         int[] indexValues = null;
+        int indexCount = 0;
         if (indexed) {
-            indexValues = readIndices(indexType, indexOffset, clientIndices, count);
-            if (indexValues == null) {
+            indexCount = readIndices(indexType, indexOffset, clientIndices, count);
+            if (indexCount < 0) {
                 noteDrop(DirectGlDropCensus.Reason.INDICES_UNREADABLE);
                 return;
             }
-            int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-            for (int value : indexValues) {
-                min = Math.min(min, value);
-                max = Math.max(max, value);
-            }
+            indexValues = this.indexScratch;
+            int min = this.indexScratchMin, max = this.indexScratchMax;
             rangeStart = min == Integer.MAX_VALUE ? 0 : min;
             rangeCount = max == Integer.MIN_VALUE ? 0 : max - min + 1;
         } else {
@@ -741,7 +776,7 @@ final class DirectGlDrawAssembler {
         DrawCommand command;
         if (indexed) {
             if (mode == GL_QUADS) {
-                indexSpan = quadIndices(indexValues, canonical ? 0 : rangeStart);
+                indexSpan = quadIndices(indexValues, indexCount, canonical ? 0 : rangeStart);
                 if (indexSpan == null) {
                     noteDrop(DirectGlDropCensus.Reason.QUAD_INDICES_FAILED);
                     return;
@@ -755,7 +790,7 @@ final class DirectGlDrawAssembler {
                 // On the repack path the indices are rebased (range start folded in); on the
                 // canonical path client indices upload as they are. Either way they ride the
                 // streaming index buffer.
-                indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
+                indexSpan = streamIndices(indexValues, indexCount, canonical ? 0 : rangeStart, indexType);
             } else {
                 // No record pre-check here: ensureBufferInSink itself materialises the
                 // record for a mirror-only buffer (glprobe seat A), so a null record is
@@ -1046,11 +1081,12 @@ final class DirectGlDrawAssembler {
     }
 
     /** Writes rebased indices into a fresh streaming index buffer and returns their span. */
-    private IndexSpan streamIndices(int[] values, int subtract, int glType) {
+    private IndexSpan streamIndices(int[] values, int length, int subtract, int glType) {
         boolean wide = glType == GL_UNSIGNED_INT;
-        long bytes = (long) values.length * (wide ? 4 : 2);
+        long bytes = (long) length * (wide ? 4 : 2);
         ByteBuffer shadow = ByteBuffer.allocateDirect((int) bytes).order(ByteOrder.nativeOrder());
-        for (int value : values) {
+        for (int i = 0; i < length; i++) {
+            int value = values[i];
             if (wide) {
                 shadow.putInt(value - subtract);
             } else {
@@ -1061,13 +1097,13 @@ final class DirectGlDrawAssembler {
         long fresh = freshStreamBuffer(this.streamIndexSinkId, bytes);
         this.streamIndexSinkId = fresh;
         this.shell.sink().bufferOps().writeBuffer(fresh, 0L, MemorySegment.ofBuffer(shadow));
-        return new IndexSpan(fresh, 0L, values.length,
+        return new IndexSpan(fresh, 0L, length,
                 wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
     }
 
     /** Expands quad indices (four per quad) into triangle indices (six per quad). */
-    private IndexSpan quadIndices(int[] quadVertices, int subtract) {
-        int quads = quadVertices.length / 4;
+    private IndexSpan quadIndices(int[] quadVertices, int length, int subtract) {
+        int quads = length / 4;
         if (quads == 0) {
             return null;
         }
@@ -1082,11 +1118,24 @@ final class DirectGlDrawAssembler {
             triangles[q * 6 + 4] = c;
             triangles[q * 6 + 5] = d;
         }
-        return streamIndices(triangles, subtract, GL_UNSIGNED_INT);
+        return streamIndices(triangles, triangles.length, subtract, GL_UNSIGNED_INT);
     }
 
-    private int[] readIndices(int type, long offset, ByteBuffer clientIndices, int count) {
-        int[] out = new int[count];
+    // The decoded-index scratch: one indexed draw's values, reused across draws (the
+    // assembler already keeps per-draw mutable state and assembly is single-threaded).
+    // readIndices fills the first count slots and fuses the min/max scan into the load
+    // loop; the results are in indexScratchMin/indexScratchMax after a successful call.
+    private int[] indexScratch = new int[0];
+    private int indexScratchMin;
+    private int indexScratchMax;
+
+    /** @return the number of indices decoded into {@link #indexScratch}, or -1 when unreadable. */
+    private int readIndices(int type, long offset, ByteBuffer clientIndices, int count) {
+        if (this.indexScratch.length < count) {
+            this.indexScratch = new int[count];
+        }
+        int[] out = this.indexScratch;
+        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
         if (clientIndices != null) {
             ByteBuffer view = clientIndices.duplicate();
             // duplicate() resets the byte order to BIG_ENDIAN on current JDKs (the same
@@ -1098,29 +1147,37 @@ final class DirectGlDrawAssembler {
             for (int i = 0; i < count; i++) {
                 if (type == GL_UNSIGNED_INT) {
                     if (view.remaining() < 4) {
-                        return null;
+                        return -1;
                     }
                     out[i] = view.getInt();
                 } else if (type == GL_UNSIGNED_SHORT) {
                     if (view.remaining() < 2) {
-                        return null;
+                        return -1;
                     }
                     out[i] = view.getShort() & 0xFFFF;
                 } else {
                     if (!view.hasRemaining()) {
-                        return null;
+                        return -1;
                     }
                     out[i] = view.get() & 0xFF;
                 }
+                if (out[i] < min) {
+                    min = out[i];
+                }
+                if (out[i] > max) {
+                    max = out[i];
+                }
             }
-            return out;
+            this.indexScratchMin = min;
+            this.indexScratchMax = max;
+            return count;
         }
         // recordWithShadow, not a raw map read: a mirror-only element buffer has no
         // shadow yet at this point (glprobe seat A), and this reader runs before the
         // draw gate on every indexed draw, so the materialisation is owed here too.
         DirectGlRecords.Buffer element = this.shell.resourceStore.recordWithShadow(currentVertexArray().elementBuffer);
         if (element == null || element.shadow == null) {
-            return null;
+            return -1;
         }
         ByteBuffer shadow = element.shadow.duplicate();
         // Same duplicate() order reset as the client path above: the shadow's bytes
@@ -1130,7 +1187,7 @@ final class DirectGlDrawAssembler {
         for (int i = 0; i < count; i++) {
             long at = offset + (long) i * typeSize(type);
             if (at + typeSize(type) > shadow.capacity()) {
-                return null;
+                return -1;
             }
             if (type == GL_UNSIGNED_INT) {
                 out[i] = shadow.getInt((int) at);
@@ -1139,7 +1196,15 @@ final class DirectGlDrawAssembler {
             } else {
                 out[i] = shadow.get((int) at) & 0xFF;
             }
+            if (out[i] < min) {
+                min = out[i];
+            }
+            if (out[i] > max) {
+                max = out[i];
+            }
         }
-        return out;
+        this.indexScratchMin = min;
+        this.indexScratchMax = max;
+        return count;
     }
 }
