@@ -771,7 +771,7 @@ public final class FacetTerrainDriver {
                         spec, -1, null, null));
                 continue;
             }
-            int stateId = net.minecraft.block.Block.BLOCK_STATE_IDS.get(block.getStateFromMeta(meta));
+            int stateId = faceData.idOfState(block.getStateFromMeta(meta));
             int[] textures = new int[6];
             int[] cells = new int[6];
             for (int dir = 0; dir < 6; dir++) {
