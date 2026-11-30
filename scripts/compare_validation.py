@@ -2,12 +2,12 @@
 """Compare two validation game directories and report renderer-visible differences.
 
 This is the P2 acceptance check: the same validation fixture is run against the
-pinned upstream Celeritas jar and against the Celtium jar on the same GPU, and
+pinned upstream Celeritas jar and against the Facet jar on the same GPU, and
 the two runs must agree on the framebuffer contract, the camera, the visible
 section counts per render pass and the rendered scene itself.
 
-The reports always come from ``logs/celtium-validation.json`` and the scene from
-``screenshots/celtium-validation.png``. Both are produced by the fixture that
+The reports always come from ``logs/facet-validation.json`` and the scene from
+``screenshots/facet-validation.png``. Both are produced by the fixture that
 lives in ``validation/client``; nothing here re-renders or edits an image.
 """
 
@@ -89,8 +89,8 @@ def buffer_stats(debug_strings):
 
 def load(directory):
     directory = Path(directory)
-    report_path = directory / "logs" / "celtium-validation.json"
-    image_path = directory / "screenshots" / "celtium-validation.png"
+    report_path = directory / "logs" / "facet-validation.json"
+    image_path = directory / "screenshots" / "facet-validation.png"
     for path in (report_path, image_path):
         if not path.is_file():
             raise SystemExit(f"missing {path}")

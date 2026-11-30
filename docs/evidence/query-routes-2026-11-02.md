@@ -31,7 +31,7 @@ route は既に `startsWith` に直されており、そのコメントが「`(I
 ## 修正
 
 * `descriptor.startsWith("(IIJ)")` / `descriptor.startsWith("(IJ)")`。これで `nglGetBooleanv` は
-  `CeltiumGllessHint.glGetBooleanv`、`nglGetTexParameteriv/fv/Iiv/Iuiv` はそれぞれの専用ハンドラに入る。
+  `FacetGllessHint.glGetBooleanv`、`nglGetTexParameteriv/fv/Iiv/Iuiv` はそれぞれの専用ハンドラに入る。
 * `glGetIntegerv(GL_CULL_FACE_MODE)` の `cf=1` も同じ「状態モデルに2つの符号化」だった: `NativeRasterState.cullFace`
   の初期値だけが内部 enum（`CULL_BACK=1`）で、書き手（raw adapter / managed setter / stub）は GL enum を入れていた。
   `VulkanGlState.CULL_FRONT/BACK/BOTH` を GL の enum（0x0404/0x0405/0x0408）にし、初期値も GL_BACK にした。
@@ -50,7 +50,7 @@ CPU（`scripts/cpu-contract/transformer-route-verify.sh`）:
 
 実機 AMD（同一 fixture JAR・同一 scene・`guiScale3`・validation ON・300 s）:
 
-* Celtium `r31a-queryroutes`（renderer `c06cf023…`、fixture `3d4ae395…`、AMD RX 6400 RADV NAVI24、plain、
+* Facet `r31a-queryroutes`（renderer `c06cf023…`、fixture `3d4ae395…`、AMD RX 6400 RADV NAVI24、plain、
   1280x720、guiScale3、validation ON、300 s）: exit 2 `UNCALIBRATED_PRESENTED_IMAGE`（named screen なので正しい）、
   problems 0。`displayListDrawnFrames=62`、dumps は presentedFrame 10/11 で completed=true。
   `attribBefore=cm=1111,cmB=1111,dm=1,bs=770,bd=771,dt=1,cf=1029,sb=0,0,1280,720,po=0.0`、
@@ -61,11 +61,11 @@ CPU（`scripts/cpu-contract/transformer-route-verify.sh`）:
 * Celeritas 参照 `r31b-queryroutes-ref`（`567dcf8a…`、fixture 同一 `3d4ae395…`、同じ scene/flags/300 s、
   radeonsi navi24）: exit 2 `UNCALIBRATED_PRESENTED_IMAGE`、**同じ readback**（before/inside/after/outside、
   `cmB`、`cf=1029`、`textureFilter=9729` まで一致）、`--picture` で checker **PASSED**（4陽性対照すべて拒否）。
-  実 GL が同じ値を返すので、この round の修正は Celtium 固有の言い訳ではない。
+  実 GL が同じ値を返すので、この round の修正は Facet 固有の言い訳ではない。
 * 再現性: leg が使った stage の JAR（renderer `c06cf023…`、fixture `3d4ae395…`）と、commit する tree からの再ビルドを
   entry 単位で比較すると **両 JAR とも全 entry が byte 一致**（renderer 5252 entry / fixture 33 entry、差分 0）。
   renderer JAR の全体 hash も `c06cf023…` で一致し、fixture は zip metadata だけが違う（`57f13ed6…`）。
-* 画像: `docs/evidence/query-routes-2026-11-02.png`（上: Celtium の presented dump `displaylist-f8-a`、
+* 画像: `docs/evidence/query-routes-2026-11-02.png`（上: Facet の presented dump `displaylist-f8-a`、
   下: Celeritas の同 scene screenshot）。状態文字列はこの frame のもの。
 
 ## 残り

@@ -1,11 +1,11 @@
 # GLStub 戦略（2026-10-29 利用者方針）
 
-**位置づけ**: vanilla の性能・不具合なしを達成した後、Celtium の成否を左右する中核技術は GLStub。
+**位置づけ**: vanilla の性能・不具合なしを達成した後、Facet の成否を左右する中核技術は GLStub。
 目的は「OpenGL を Vulkan でエミュレートする」ことではなく、**OpenGL の命令を解析し、最適化された Vulkan 描画へ
 コンパイルする**こと。互換性を広げるほど共通の高速描画経路（batch/cache/送信最適化）を使い回せる設計を目指す。
 
 この文書は**方針と受入**の正典。実装状況・優先順は [plan.md](<plan.md>)、手順は [development.md](<development.md>)。
-GL-less は唯一のモードであり、切替プロパティ（旧 `celtium.vulkan.glless`）と実 OpenGL の bridge 経路は
+GL-less は唯一のモードであり、切替プロパティ（旧 `facet.vulkan.glless`）と実 OpenGL の bridge 経路は
 2026-10-30 に削除した。以下の interception・GL 意味論の話はすべてこの単一モードの内側の話である。
 
 ## 現行コードの事実（2026-10-29 時点で確認）
@@ -15,7 +15,7 @@ GL-less は唯一のモードであり、切替プロパティ（旧 `celtium.vu
 | `glBegin`/`glEnd` | **既定で** `LegacyImmediateCapture` が区間を開閉し、頂点を
   `POSITION_TEX_COLOR`(24B)/`POSITION_COLOR`(16B) に詰めて既存の即時描画経路へ渡す。完結する primitive が1つ以上ある
   run は**末尾の不完全primitiveを落として**渡す（GLと同じ。落とした頂点は `trailingVertices` で数える）。
-  `-Dceltium.gless.legacyImmediate=false` で従来どおり記録のみ |
+  `-Dfacet.gless.legacyImmediate=false` で従来どおり記録のみ |
 | `glVertex*` | 2f/2d/3f/3d/4f/4d/2i/3i/4i/2s/3s を capture が受ける（4成分は w で除算、w=0 は理由付き拒否）。switch offでは no-op |
 | `glTexCoord*` / `glMultiTexCoord*` | **1/2/3/4成分 × f/d/i/s の全scalar形式**と、**全buffer形式**（`nglTexCoord*v`・
   `nglMultiTexCoord*v`）を capture が受ける。即時layoutが持つ (s,t) 1組へ収束し、1成分は t=0、3/4成分の r/q は
@@ -34,20 +34,20 @@ GL-less は唯一のモードであり、切替プロパティ（旧 `celtium.vu
   多段 FBO（GregTech Bloom）・Raw FBO の整合は RC7/RC8 で前進、Windows 実測は未完 |
 | Display List | `glNewList`/`glCallList` は描画内容の再実行/コンパイル経路が限定的。**list compile中のlegacy geometryは
   捕捉してlistのコマンド列に位置どおり差し込み、`glCallList`でreplay時に即時描画経路へ提出する**（2026-11-02、
-  `CompiledLegacyRun`、`-Dceltium.glstub.legacyListCompile=false` で旧拒否に戻せる）。行列・texture・blendは
+  `CompiledLegacyRun`、`-Dfacet.glstub.legacyListCompile=false` で旧拒否に戻せる）。行列・texture・blendは
   replay時の状態を使う（GL仕様どおり）。**色とUVも同じ規則**（2026-11-02）: listが設定していない属性は
   `glCallList`時の現在値で頂点コピーを書き換える（`applyCallState`）。list自身が`glColor`/`glTexCoord`を持つ場合は
   焼いたバイトが正しく、頂点間で変わる場合は焼いたまま（`midRun`で数える）。
-  `-Dceltium.glstub.legacyCallState=false` で焼き込みに戻せる。**頂点レイアウトも同じ規則**（2026-11-02）:
+  `-Dfacet.glstub.legacyCallState=false` で焼き込みに戻せる。**頂点レイアウトも同じ規則**（2026-11-02）:
   replay時の `GL_TEXTURE_2D` の有効状態で layout を選び、compile時と違えば色/UVの位置を移して詰め替える
   （textured→untextured は焼いた色、untextured→textured は call時の UV で sampler が読む）。
-  `-Dceltium.glstub.legacyCallLayout=false` で compile時の layout に戻せる。**compile は caller の色/UVを変えない**（2026-11-02）:
+  `-Dfacet.glstub.legacyCallLayout=false` で compile時の layout に戻せる。**compile は caller の色/UVを変えない**（2026-11-02）:
   `GL_COMPILE` の `glColor`/`glTexCoord` は `glCallList` まで実行されないので、`glNewList` で色4成分とUVを
   スナップショットし `glEndList` で戻す（`GL_COMPILE_AND_EXECUTE` は実行済みなので戻さない）。直呼びの色ルートは
   stub の「compile中は実行しない」ガードを通らないため、これが無いとlistの最後の色が次の`glBegin`へ漏れる。
   stub側の`GL_CURRENT_COLOR`とbackendの色mirror（format 6/7/9とmodel replayのgroup tintが読む）も同じsnapshotで戻す。
   2層（stub dispatchとtransformer hint）が同じcompileを報告するのでsnapshotは冪等。コピーはlistのpayloadと同じ寿命で、
-  同時保持は 64 MiB上限。計器は検証行の `celtium/legacyListRuns[recorded/replayed/bytes/droppedBytes/
+  同時保持は 64 MiB上限。計器は検証行の `facet/legacyListRuns[recorded/replayed/bytes/droppedBytes/
   replayRefusals/callState/layout/provenance[colour tex midRun rollbacks]]`。根拠:
   [list compile](evidence/display-list-legacy-2026-11-02.md)・
   [call-time属性](evidence/display-list-call-state-2026-11-02.md)・
@@ -61,16 +61,16 @@ GL-less は唯一のモードであり、切替プロパティ（旧 `celtium.vu
   **blend係数/式・色writeマスク・alpha test**・cull mode/front face・polygon offset・scissor box・list base・
   **bound texture**）を保持し、pop は **push時のmaskが選んだ集団だけ** を戻す。値は各集団の生きた権威
   （raster mirror／backend の depth・alpha mirror／stub）から読み、スタックは64段で上限・溢れは数える。
-  depth/alpha を戻せるように `celtium$noteDepthMask/noteDepthFunc/noteAlphaFunc` を raw/managed 両経路から記録し、
+  depth/alpha を戻せるように `facet$noteDepthMask/noteDepthFunc/noteAlphaFunc` を raw/managed 両経路から記録し、
   `glGetFloatv(GL_DEPTH_WRITEMASK)` の欠落caseと初期値（GLはtrue）も直した。計器は
-  `celtium/attrib[masks= pushes= pops= unmatchedPops= overflow= restoredGroups= selectedUnrestoredGroups=
+  `facet/attrib[masks= pushes= pops= unmatchedPops= overflow= restoredGroups= selectedUnrestoredGroups=
   selectedPartialGroups= lightingRestores= lightingRestoresChanged= last= histogram=[mask:count]]`。
-  `-Dceltium.glstub.attribMasks=false` は旧「全部戻す」動作で、この規則のA/B対照。
+  `-Dfacet.glstub.attribMasks=false` は旧「全部戻す」動作で、この規則のA/B対照。
   **未対応集団は数える**: `GL_TRANSFORM_BIT`（行列は mirror 側。modは `glPushMatrix` を使う。パック全数走査で
   block 内の行列書きは自分の push/pop で釣り合うと確認済み＝生きた provider なし）・`GL_FOG_BIT`・
   `GL_STENCIL_BUFFER_BIT`。**部分的にしか戻せない集団**は `selectedPartialGroups` として別枠で数える
   （`GL_LIGHTING_BIT`、下記）。根拠: [attribute stack](evidence/attribute-stack-mask-2026-11-02.md)
-  （fixture の arm D/E が same-scene で Celtium と Celeritas 実GLの両方で一致、validation 0） |
+  （fixture の arm D/E が same-scene で Facet と Celeritas 実GLの両方で一致、validation 0） |
 | `glViewport` と `GL_VIEWPORT_BIT` | **viewport は状態であり、push した集団が戻す**（2026-11-03 修正）。`glViewport` の
   記録自体は既にあった（`GL_VIEWPORT` クエリと、offer ごとに読む packed 値）が、attribute stack の `GL_VIEWPORT_BIT`
   は未対応のままだった。パック193 JARの `glPushAttrib` 呼び出しを `javap -c` で全数読み、mask を取った実測:
@@ -121,7 +121,7 @@ GL-less は唯一のモードであり、切替プロパティ（旧 `celtium.vu
   `state[5]` に載り、5つの immediate pipeline と `VulkanModelInstances`（間接描画の twin も）が
   `VK_CULL_MODE_FRONT*`/`VK_FRONT_FACE_*` を選ぶ。`NativeRasterState.cullFace/frontFace` は version を上げる
   （model replay の値 guard が見える）。根拠: [cull face](evidence/cull-face-2026-11-03.md)
-  （fixture の arm F/G が same-scene で Celtium と Celeritas 実 GL の両方 `armF=3600 armG=0`、validation 0） |
+  （fixture の arm F/G が same-scene で Facet と Celeritas 実 GL の両方 `armF=3600 armG=0`、validation 0） |
 | ミラー（GL名→画像） | 供給元が無い名前には**空のミラーを作らない**（2026-11-02）。作っても sampling 側が
   「全内容が来ていないミラー」として拒否するので描けず、しかも entry が存在するせいで以後の lookup が plain hit に
   なり、後から届いた upload を二度と拾えなかった。いまは null を返し、その判断を**level の write serial ごとに記憶**
@@ -133,10 +133,10 @@ GL-less は唯一のモードであり、切替プロパティ（旧 `celtium.vu
   「allocated with no data」で拒否する）ため readback は**必ず**空振りする。確立経路は所有者の画素
   （`LightmapIdSource.lightmapPixels`）1本に統一し、extent は配列の平方辺（`LightmapExtent`、stub の記録が
   無い時のみ記録に fallback）、content の無いフィールドは再供給する。供給の再試行は level の write serial で
-  bound（`MirrorDeferralGate`）。計器は `CELTIUM_ANIM` の `lightmapExtentFromOwner`・`lightmapSupplyRetrySkips`
+  bound（`MirrorDeferralGate`）。計器は `FACET_ANIM` の `lightmapExtentFromOwner`・`lightmapSupplyRetrySkips`
   と `lightmapSupplyFailure`（CPUテストのみ、GPU leg 未実施） |
 | ブロックアトラスのミラー | **「フィールドに入れた」＝「供給が走った」ではない**（2026-11-02）。`refreshAtlasMirror` は
-  `imageFor` の像を供給（`celtium$establishAtlasImage`）の**前に**フィールドへ代入していたため、供給が例外で終わると
+  `imageFor` の像を供給（`facet$establishAtlasImage`）の**前に**フィールドへ代入していたため、供給が例外で終わると
   「何も書かれていない像」がフィールドに残り、terrain pass の skip 判定（フィールドの null を見る）がそれを
   atlas として描いていた。代入は供給の後に移した（再供給が失敗した時は同じ GL 名の既存ミラーがフィールドに残る
   ので、確立済みの像は失われない）。ライトマップと同じ規則。**部分的にしか塗られていないアトラスは正常状態**
@@ -149,19 +149,19 @@ GL-less は唯一のモードであり、切替プロパティ（旧 `celtium.vu
   `applyAnnouncedTo` の告知分岐が **entry の extent 記録を全面書き込み後に追従**させる（A07。`fromImage`・
   `fillFromCapture` が既に守っていた規則で、ここだけ欠けていた。告知サイズが違えば `uploadFromImage` は像を
   作り直すので、古い extent は以後の patch 境界と whole-texture 判定を誤らせる）。
-  計器は `CELTIUM_DIRECT_SUPPLY` の `arm` と `full`、`pass skipped` の理由行 |
-| object 名の非再利用 | **`glGen*`/`glCreate*` の名前はプロセス生存期間で再発行されない**（2026-11-18、項目367 の監査で確認・明文化）。名前は `RenderObjectIds` の単一 `AtomicInteger` から取り、**削除しても返却しない**（free list 無し。上限到達は throw で、wrap しない）。stub の dispatch と transformer の hint は同じカウンタを共有する（`CeltiumGlStub.celtium$reserveNames` / `CeltiumGllessHint.glGenNames`）。したがって
+  計器は `FACET_DIRECT_SUPPLY` の `arm` と `full`、`pass skipped` の理由行 |
+| object 名の非再利用 | **`glGen*`/`glCreate*` の名前はプロセス生存期間で再発行されない**（2026-11-18、項目367 の監査で確認・明文化）。名前は `RenderObjectIds` の単一 `AtomicInteger` から取り、**削除しても返却しない**（free list 無し。上限到達は throw で、wrap しない）。stub の dispatch と transformer の hint は同じカウンタを共有する（`FacetGlStub.facet$reserveNames` / `FacetGllessHint.glGenNames`）。したがって
   `RenderTargetRegistry.rawFramebufferIdentity` / `rawColorTextureIdentity` は名前の単射関数で、1つの identity が
   2つのオブジェクトを指すことはない。**これは複数の記録の寿命が依存する不変条件**である: `GllessFrameTarget.chainPairs`
   と `rawOrphanedTargets`（FBO 削除後、colour texture の削除まで pair を駐留させる設計）、stub の
   `framebufferColorTextures` 系 attachment map（テクスチャ削除で scrub しない）、backend の `rawRegisteredTargets`。
   いずれも「名前が再利用されたら古い状態を引き継ぐ」形をしており、**再利用を導入する変更はこの群の再監査を伴う**
   （受容した残差と再入条件は下の「受容した残差」）。なお実 GL ドライバは名前を再利用するので、
-  `celtium$gameIdentityForRawColorTexture` の「GL 名ではなく colour texture を比較する」判断のような防御はそのまま残す |
+  `facet$gameIdentityForRawColorTexture` の「GL 名ではなく colour texture を比較する」判断のような防御はそのまま残す |
 
 ⇒ 2026-10-29 時点の「`SEM_BEGIN` は記録のみ、`glVertex3f` は no-op」は**当時の事実**であり、2026-11-02 以降は**既定ON**
 （下の「現在地（2026-11-02、既定ON）」参照）。AMD RX 6400 と Intel UHD 630 の world+menu leg（`r13f`/`r13g`）で
-validation clean・device lost 0 を確認済みで、`-Dceltium.gless.legacyImmediate=false` で従来の記録のみ/no-op に戻せる。
+validation clean・device lost 0 を確認済みで、`-Dfacet.gless.legacyImmediate=false` で従来の記録のみ/no-op に戻せる。
 
 ### 受容した残差（2026-11-18、項目328 V-04 の4群／項目367 の処分）
 
@@ -175,12 +175,12 @@ validation clean・device lost 0 を確認済みで、`-Dceltium.gless.legacyImm
 |---|---|---|---|
 | chain-pair 群（`RenderTargetRegistry` の alias/name 記録、`GllessFrameTarget.chainPairs`/`chainPairOwners`、`FramebufferCache` の世代） | FBO だけ削除すると pair（自前 VkImage/VkFramebuffer と owners 記録）は `rawOrphanedTargets` に**設計として**駐留し、colour texture の削除か teardown まで残る（333 leg 16 の exit 時 ~90 pair。増加は Framebuffer 生成数に比例し、フレーム数には比例しない）。加えて `forgetSharedDepth` 経由の `retireChainPair` は `FramebufferCache`/registry の `chainPairFramebuffer` を更新しないので、teardown まで死んだ image view を名指す handle が registry に残る（読み手は `FramebufferCache` だけで、使用前に必ず世代比較で retire される） | 受容。名前が再発行されなければ駐留 pair に同じ identity が再導出されない／残るのは上限付きリークと使用前 retire される handle で誤描画に至らない／pair 機構の再キーは 314・333 が作りたての機構を触る割に、観測された欠陥が無い | 名前の再発行を導入したとき（free list・別 allocator・ドライバ供給の名前・`RenderObjectIds` の reset） |
 | stub の FBO attachment maps（`framebufferColorTextures` と逆引き/depth maps） | テクスチャ削除で scrub しないので、順引き map は死んだ texture 名を保持しうる。FBO が生きたまま再 bind されると、その死んだ名前が published attachment / depth 記録に書かれる（解像側は「この GL id の mirror は無い」という拒否に落ちる）。extent 門（削除で `texLevels` が落ちて 0x0）により pair の ensure/borrow は走らない。MRT slot>0 のテクスチャ削除は通知されないので、その pair は退去せず駐留する（上限は slot 0 の削除か teardown） | 受容。alias の前提は chain-pair 群と同じ「名前の再発行」1条件に還元される／テクスチャ削除での scrub は駐留 pair の鍵を先に消す側に動くので strand を増やしうる（害は増えないが得も無い）／逆引きは lazy validate + rescan で自己修復し、順引きの古さは extent 門で無害化される | 同上 |
-| (1b) vanilla `System.identityHashCode` 経路（chain-pair 群の一部だが鍵が別） | 鍵が GL 名ではなく JVM の `identityHashCode`（`FramebufferMixin`）なので、**GC 後の再利用は名前の非再利用では閉じない**。穴の条件は1つ: vanilla `Framebuffer` が `deleteFramebuffer()` を呼ばずに捨てられ、その値が新しい `Framebuffer` に再利用される（新 object の extent が一致したときだけ pair が silent 再利用される）。この経路の状態は delete フック（`celtium$forgetDeletedFramebuffer`）が一括で忘れる | 受容＋**未測定仮説**（実行で観測していない）。反証計器は提案のみ・未実装: backend 生存中に一度でも bind された identity の集合を持ち、`bindFramebuffer` 入口で「その identity の初 bind より前に `chainPairExists` が真」なら bounded 1行を出す。世界再入場を含む leg で 0 行なら「測っていない」から「その leg の範囲で観測されず」に格上げできる | vanilla `Framebuffer` が delete されずに捨てられる経路が実測されたとき（反証計器を実装してから、経路の所有者を特定する） |
-| 333 が増やした `rawRegisteredTargets`（raw framebuffer 名 → colour/depth/extents/shared の `long[7]`） | 削除 funnel（`celtium$rawFramebufferDeleted` / `celtium$rawTextureDeleted` / `celtium$forgetDeletedFramebuffer`）のどれも落とさない。名前ごとに1個で、名前は再発行されないので単調増加の上限付きリーク（同じ FBO の attach が変われば tuple が変わり再登録される） | 受容。壊れ方が上の2群と違う（alias ではなく、tuple 一致時の**無言の登録スキップ**）が、前提は同じ「名前の再発行」 | 同上 |
+| (1b) vanilla `System.identityHashCode` 経路（chain-pair 群の一部だが鍵が別） | 鍵が GL 名ではなく JVM の `identityHashCode`（`FramebufferMixin`）なので、**GC 後の再利用は名前の非再利用では閉じない**。穴の条件は1つ: vanilla `Framebuffer` が `deleteFramebuffer()` を呼ばずに捨てられ、その値が新しい `Framebuffer` に再利用される（新 object の extent が一致したときだけ pair が silent 再利用される）。この経路の状態は delete フック（`facet$forgetDeletedFramebuffer`）が一括で忘れる | 受容＋**未測定仮説**（実行で観測していない）。反証計器は提案のみ・未実装: backend 生存中に一度でも bind された identity の集合を持ち、`bindFramebuffer` 入口で「その identity の初 bind より前に `chainPairExists` が真」なら bounded 1行を出す。世界再入場を含む leg で 0 行なら「測っていない」から「その leg の範囲で観測されず」に格上げできる | vanilla `Framebuffer` が delete されずに捨てられる経路が実測されたとき（反証計器を実装してから、経路の所有者を特定する） |
+| 333 が増やした `rawRegisteredTargets`（raw framebuffer 名 → colour/depth/extents/shared の `long[7]`） | 削除 funnel（`facet$rawFramebufferDeleted` / `facet$rawTextureDeleted` / `facet$forgetDeletedFramebuffer`）のどれも落とさない。名前ごとに1個で、名前は再発行されないので単調増加の上限付きリーク（同じ FBO の attach が変われば tuple が変わり再登録される） | 受容。壊れ方が上の2群と違う（alias ではなく、tuple 一致時の**無言の登録スキップ**）が、前提は同じ「名前の再発行」 | 同上 |
 
 **この不変条件が崩れる条件**: 名前の再発行を導入したとき（free list・別 allocator・ドライバ供給の名前・
-`RenderObjectIds` の reset）は上4群を再監査し、最小の変換（`celtium$registerRawFramebuffer` の入口で観測した
-colour texture が駐留鍵と違えば先に `celtium$forgetDeletedFramebuffer(identity)` で退去させ、bounded 1行を出す、約15行）を
+`RenderObjectIds` の reset）は上4群を再監査し、最小の変換（`facet$registerRawFramebuffer` の入口で観測した
+colour texture が駐留鍵と違えば先に `facet$forgetDeletedFramebuffer(identity)` で退去させ、bounded 1行を出す、約15行）を
 入れる。ほかに、名前非再利用が崩れた leg が出たとき（同一 identity が別の絵を指した）、MRT slot>0 のテクスチャ削除が
 駐留リークを伸ばしているのが計測されたとき（`deleteTexture` の通知ループを全 slot へ広げる）、332 が identity の
 **導出**に触る設計に変わったとき。恒久案は allocator 側で名前に発行世代を付け、identity を `(name, issueSerial)` にする。
@@ -197,21 +197,21 @@ colour texture が駐留鍵と違えば先に `celtium$forgetDeletedFramebuffer(
 
 **採らない方針**: VulkanMod の GL 互換実装をそのまま輸入する（対象範囲が違う: 同実装は `glEnable` 空実装・
 `glGetInteger` 0 など、Minecraft 本体が必要とする範囲に限定）。Zink/ANGLE を別 Vulkan コンテキストとして
-丸ごと動かす（Celtium の Image/同期と共有できない）。
+丸ごと動かす（Facet の Image/同期と共有できない）。
 
 ## 目標アーキテクチャ
 
 ```
 Minecraft / Forge mods
   GL11 / GL15 / GL20 / GL30 / EXT / ARB
-        │  (CeltiumGlStub + LWJGL transformer。既存の interception を維持)
+        │  (FacetGlStub + LWJGL transformer。既存の interception を維持)
         ▼
-Celtium GL Frontend
+Facet GL Frontend
   GL State Shadow / Legacy geometry (gl4es 由来) / Display List compiler
   Fixed-function shader / GLSL program state / FBO resource tracking
         │  (C 高速部は batch 境界のみ JNI。1 頂点 1 JNI は禁止)
         ▼
-Celtium Render IR
+Facet Render IR
   Draw / Clear / Copy / Barrier / Resource handle
         ▼
 既存 VulkanTerrainGpuBackend（唯一の VkDevice・リソース所有）
@@ -241,12 +241,12 @@ native 経路と共有する（同一 batch・同一 cache・同一 submit 最�
 | Forge Splash | `glBegin/glEnd` 描画が欠落しない（ロード画面） |
 | GregTech Unreal Bloom | 多段 FBO の合成結果が正しい（画素比較） |
 | Display List | 再実行時の再変換が削減される（カウンタで示す） |
-| GLStub CPU 時間 | 旧実装比で短縮（`CELTIUM_FRAME_BUDGET` の record/batch と専用計器） |
+| GLStub CPU 時間 | 旧実装比で短縮（`FACET_FRAME_BUDGET` の record/batch と専用計器） |
 | GPU リソース寿命 | Validation Error ゼロ |
 | 大規模 Modpack | **SuperSymmetry / ATM3 で同一条件の Celeritas を FPS で上回る**（KPI） |
 
 **数字を測らずに最適化しない**。「Linux では速いが Windows の Modpack で 10 FPS」を再発させないため、
-フレーム時間は必ず分解して追う（`-Dceltium.vulkan.frameBudget=true` の record/batch/submit/fence/gpu/other）。
+フレーム時間は必ず分解して追う（`-Dfacet.vulkan.frameBudget=true` の record/batch/submit/fence/gpu/other）。
 
 ## 最初の PR 範囲: `feat/glstub-native-legacy-geometry`
 
@@ -277,8 +277,8 @@ layout・stride・UV/色のバイト・`w` 除算・末尾primitiveの切捨て�
 **既定ONの根拠**: 既定OFFの理由だった black screen は rc.24 で retire キューが記録中のコマンドバッファを
 破棄する競合（`VUID-vkEndCommandBuffer-00059` → RADV GPUVM fault）と判明し、修正済み。2026-11-02 に AMD RX 6400 と
 Intel UHD 630 で world+menu を含む leg（`r13f`/`r13g`、同一jar）を回し、validation clean・device lost 0・
-`CELTIUM_LEGACY_REFUSED` の理由が説明可能（内容を持たない 256x256 の viewport canvas で、GL でも alpha 0 で
-何も出ない）なことを確認した。`-Dceltium.gless.legacyImmediate=false` で従来の no-op 構成に戻せる。
+`FACET_LEGACY_REFUSED` の理由が説明可能（内容を持たない 256x256 の viewport canvas で、GL でも alpha 0 で
+何も出ない）なことを確認した。`-Dfacet.gless.legacyImmediate=false` で従来の no-op 構成に戻せる。
 根因・実測・残りは [証拠](evidence/legacy-immediate-default-2026-11-02.md)。
 
 ## 未決・リスク

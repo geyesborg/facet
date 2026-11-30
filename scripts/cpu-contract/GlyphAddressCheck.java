@@ -19,7 +19,7 @@ import org.lwjgl.system.MemoryUtil;
  * <p>
  * Run: javac -cp &lt;lwjgl-core.jar&gt; -d /tmp scripts/cpu-contract/GlyphAddressCheck.java
  *      java -Dorg.lwjgl.librarypath=&lt;dir with liblwjgl.so&gt; -cp /tmp:&lt;lwjgl-core.jar&gt; GlyphAddressCheck
- * Prints {@code CELTIUM_CPU_CONTRACT PASS} and exits 0 when every recovered field equals the captured one, and exits
+ * Prints {@code FACET_CPU_CONTRACT PASS} and exits 0 when every recovered field equals the captured one, and exits
  * non-zero with the mismatches otherwise.
  */
 public class GlyphAddressCheck {
@@ -46,10 +46,10 @@ public class GlyphAddressCheck {
         checkUnflippedReadsOtherBytes();
 
         if (failures == 0) {
-            System.out.println("CELTIUM_CPU_CONTRACT PASS");
+            System.out.println("FACET_CPU_CONTRACT PASS");
             return;
         }
-        System.out.println("CELTIUM_CPU_CONTRACT FAIL: " + failures + " mismatch(es)");
+        System.out.println("FACET_CPU_CONTRACT FAIL: " + failures + " mismatch(es)");
         System.exit(1);
     }
 

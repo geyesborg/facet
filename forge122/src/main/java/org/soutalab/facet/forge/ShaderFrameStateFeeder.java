@@ -1,0 +1,413 @@
+package org.soutalab.facet.forge;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.entity.Entity;
+import net.minecraft.init.MobEffects;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
+import org.joml.Matrix4f;
+import org.joml.Vector3dc;
+import org.joml.Vector3f;
+import org.joml.Vector3fc;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.core.frame.CameraPose;
+import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.shader.uniforms.ShaderFrameState;
+import org.soutalab.facet.vulkan.LightmapIdSource;
+import org.soutalab.facet.vulkan.VulkanTextureRegistry;
+import org.soutalab.facet.vulkan.pack.PackFrameEnvironment;
+import org.soutalab.facet.vulkan.pack.PackWeatherFeed;
+
+import java.nio.FloatBuffer;
+import java.util.Optional;
+
+/**
+ * Fills a compiled pack's {@link ShaderFrameState} from the live Minecraft world each frame
+ * and builds the {@link PackFrameEnvironment} the executor consumes: the world facts a pack
+ * may read (time, weather, eye state, held items, sky/fog colours, camera), the gbuffer and
+ * shadow matrices, and the culling frustums derived from them. Textures that live outside
+ * the plan (block atlas, lightmap) are not resolved here - they belong to the backend that
+ * owns them; the executor falls back cleanly until that seat is wired. The one atlas fact
+ * that is filled here is its extent (atlasSize): a plain integer pair read off the atlas's
+ * recorded allocation, not the texture itself.
+ */
+public final class ShaderFrameStateFeeder {
+
+    private static final FloatBuffer MATRIX_BUFFER = BufferUtils.createFloatBuffer(16);
+    private static final FloatBuffer COLOR_BUFFER = BufferUtils.createFloatBuffer(4);
+    private static final Matrix4f PREVIOUS_MODEL_VIEW = new Matrix4f();
+    private static final Matrix4f PREVIOUS_PROJECTION = new Matrix4f();
+    private static boolean havePrevious;
+    private static long lastFrameNanos;
+    private static float frameTimeCounter;
+    private static int frameCounter;
+
+    private ShaderFrameStateFeeder() {
+    }
+
+    public static void fill(Minecraft mc, ShaderFrameState state, float partialTicks) {
+        World world = mc.world;
+        Entity view = mc.getRenderViewEntity();
+        if (world == null || view == null) {
+            return;
+        }
+        long now = System.nanoTime();
+        float frameTime = lastFrameNanos == 0L ? 1.0f / 60.0f
+                : Math.min((now - lastFrameNanos) / 1_000_000_000.0f, 0.5f);
+        lastFrameNanos = now;
+        frameTimeCounter += frameTime;
+        frameCounter++;
+
+        state.viewWidth = mc.displayWidth;
+        state.viewHeight = mc.displayHeight;
+        state.worldTime = world.getWorldTime();
+        state.worldDay = (int) (state.worldTime / 24000L);
+        state.moonPhase = world.provider.getMoonPhase(state.worldTime);
+        float celestial = world.getCelestialAngle(partialTicks);
+        state.sunAngle = celestial;
+        state.shadowAngle = celestial;
+        state.skyAngle = celestial;
+        state.frameTime = frameTime;
+        state.frameTimeCounter = frameTimeCounter;
+        state.frameCounter = frameCounter;
+        state.rainStrength = world.getRainStrength(partialTicks);
+        state.thunderStrength = world.getThunderStrength(partialTicks);
+        state.wetness = Math.max(state.wetness * 0.99f, state.rainStrength);
+
+        double camX = view.prevPosX + (view.posX - view.prevPosX) * partialTicks;
+        double camY = view.prevPosY + (view.posY - view.prevPosY) * partialTicks;
+        double camZ = view.prevPosZ + (view.posZ - view.prevPosZ) * partialTicks;
+        state.previousCameraPosition.set(state.cameraPosition);
+        state.cameraPosition.set(camX, camY, camZ);
+
+        // The weather feed's per-frame vectors (weather contract): translation is
+        // floor(view) - view per axis with y negated; the radius follows the vanilla
+        // rain/snow render distance (Fast 5, Fancy 10).
+        float invRadius = mc.gameSettings.fancyGraphics ? 0.1f : 0.2f;
+        state.weatherParams0.set(
+                (float) (Math.floor(camX) - camX), (float) -camY, (float) (Math.floor(camZ) - camZ),
+                invRadius);
+        state.weatherParams1.set(
+                (float) (camX - Math.floor(camX)), (float) (camZ - Math.floor(camZ)),
+                partialTicks, (float) (state.worldTime + partialTicks));
+        state.weatherParams2.set(
+                state.worldTime % 1024L, state.worldTime % 1024L,
+                state.rainStrength, (float) (state.worldTime + partialTicks));
+        state.weatherParams3.set(0.0f, 0.0f, 0.0f, 0.0f);
+
+        int combinedLight = world.getCombinedLight(new BlockPos(view), 0);
+        state.eyeBrightnessBlock = ((combinedLight >> 4) & 0xF) * 16;
+        state.eyeBrightnessSky = ((combinedLight >> 20) & 0xF) * 16;
+        state.eyeBrightnessSmoothBlock = state.eyeBrightnessBlock;
+        state.eyeBrightnessSmoothSky = state.eyeBrightnessSky;
+        state.isEyeInWater = view.isInsideOfMaterial(net.minecraft.block.material.Material.WATER) ? 1
+                : view.isInsideOfMaterial(net.minecraft.block.material.Material.LAVA) ? 2 : 0;
+        if (mc.player != null) {
+            state.nightVision = mc.player.isPotionActive(MobEffects.NIGHT_VISION) ? 1.0f : 0.0f;
+            state.blindness = mc.player.isPotionActive(MobEffects.BLINDNESS) ? 1.0f : 0.0f;
+            ItemStack main = mc.player.getHeldItemMainhand();
+            state.heldItemId = main.isEmpty() ? -1 : Item.getIdFromItem(main.getItem());
+            state.heldItemId2 = -1;
+            ItemStack off = mc.player.getHeldItemOffhand();
+            if (!off.isEmpty()) {
+                state.heldItemId2 = Item.getIdFromItem(off.getItem());
+            }
+        }
+
+        Vec3d sky = world.getSkyColor(view, partialTicks);
+        state.skyColor.set((float) sky.x, (float) sky.y, (float) sky.z);
+        COLOR_BUFFER.clear();
+        GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
+        state.fogColor.set(COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2));
+
+        // Matrices: the gbuffer pair is the live GL state of the world pass; the previous
+        // pair is last frame's. The celestial positions and the shadow pair are filled
+        // right after the read (fillCelestialAndShadow): the positions are view-space
+        // vectors carried by the gbuffer model view just read, and the shadow camera is
+        // built from the same sun direction and the pack's own shadow distance.
+        if (havePrevious) {
+            state.gbufferPreviousModelView.set(PREVIOUS_MODEL_VIEW);
+            state.gbufferPreviousProjection.set(PREVIOUS_PROJECTION);
+        }
+        readGlMatrix(GL11.GL_MODELVIEW_MATRIX, state.gbufferModelView);
+        readGlMatrix(GL11.GL_PROJECTION_MATRIX, state.gbufferProjection);
+        state.gbufferModelViewInverse.set(state.gbufferModelView).invert();
+        state.gbufferProjectionInverse.set(state.gbufferProjection).invert();
+        PREVIOUS_MODEL_VIEW.set(state.gbufferModelView);
+        PREVIOUS_PROJECTION.set(state.gbufferProjection);
+        havePrevious = true;
+
+        fillCelestialAndShadow(state, celestial);
+        state.farPlane = mc.gameSettings.renderDistanceChunks * 16.0f;
+
+        // The block atlas's extent, for the packs' atlasSize. The atlas is the
+        // game's block TextureMap; its GL name comes from the installed id
+        // source - the name is asked every frame because a resource reload
+        // re-stitches the atlas under a new name, possibly at a new size - and
+        // the extent is that allocation's recorded level-0 size, read from the
+        // capture store without a GL call. That is the same answer the terrain
+        // backend sizes the atlas's Vulkan mirror from, so the value a pack
+        // reads is the extent of the atlas the same frame's terrain samples.
+        // Until an allocation is recorded the store answers 0: no atlas yet.
+        int atlasId = LightmapIdSource.atlasTextureId();
+        if (atlasId > 0) {
+            state.atlasWidth = VulkanTextureRegistry.captureStore()
+                    .textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_WIDTH);
+            state.atlasHeight = VulkanTextureRegistry.captureStore()
+                    .textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_HEIGHT);
+        } else {
+            state.atlasWidth = 0;
+            state.atlasHeight = 0;
+        }
+    }
+
+    // ------------------------------------------------------- celestial + shadow math
+    // Pure functions of the frame's angles and the pack constants on the state: no GL
+    // or Minecraft state, so the celestial and shadow seats are unit-testable
+    // (diagnosis T0-4c/4d).
+
+    /**
+     * The world-space unit direction toward the sun, in the Iris convention
+     * (CelestialUniforms): the base vector (0, 1, 0) carried by RotX(celestial *
+     * 360°) - the sun's daily circle - tilted by the pack's sun path rotation about
+     * the Z axis, then swung by RotY(-90°) into the world's frame. Celestial 0 is
+     * noon, the sun at the zenith; 0.25 sets it in the west, 0.75 raises it in the
+     * east.
+     */
+    static Vector3f sunDirectionWorld(float celestialAngle, float sunPathRotationDegrees) {
+        Matrix4f rotation = new Matrix4f()
+                .rotateY((float) Math.toRadians(-90.0))
+                .rotateZ((float) Math.toRadians(sunPathRotationDegrees))
+                .rotateX(celestialAngle * (float) (Math.PI * 2.0));
+        return rotation.transformDirection(new Vector3f(0.0f, 1.0f, 0.0f));
+    }
+
+    /** The world-space direction toward the shadow-casting body: the sun by day, the moon by night. */
+    static Vector3f shadowLightDirectionWorld(float celestialAngle, float sunPathRotationDegrees) {
+        Vector3f sun = sunDirectionWorld(celestialAngle, sunPathRotationDegrees);
+        return sun.y >= 0.0f ? sun : sun.negate();
+    }
+
+    /**
+     * A lookAt up vector that never degenerates against the light direction: world
+     * up, unless the light runs near-parallel to it (the sun near the zenith, where
+     * the plain (0, 1, 0) up made the shadow view NaN), in which case the X axis
+     * takes over.
+     */
+    static Vector3f shadowUp(Vector3fc lightDir) {
+        return Math.abs(lightDir.y()) >= 0.999f
+                ? new Vector3f(1.0f, 0.0f, 0.0f)
+                : new Vector3f(0.0f, 1.0f, 0.0f);
+    }
+
+    /**
+     * The rotation part of the shadow view: the same lookAt as the full view with
+     * eye and target collapsed onto the light axis through the origin. Frustum
+     * planes built from projection * this rotation are relative to the shadow pose,
+     * the convention the culling stage pairs them under.
+     */
+    static Matrix4f shadowViewRotation(Vector3fc lightDir) {
+        Vector3f up = shadowUp(lightDir);
+        return new Matrix4f().lookAt(
+                lightDir.x(), lightDir.y(), lightDir.z(),
+                0.0f, 0.0f, 0.0f,
+                up.x, up.y, up.z);
+    }
+
+    /** The shadow camera's pose: the frame camera displaced along the light direction. */
+    static CameraPose shadowCameraPose(Vector3dc cameraPosition, Vector3fc lightDir,
+                                       float distance) {
+        return new CameraPose(
+                cameraPosition.x() + lightDir.x() * distance,
+                cameraPosition.y() + lightDir.y() * distance,
+                cameraPosition.z() + lightDir.z() * distance,
+                (float) Math.toDegrees(Math.atan2(-lightDir.x(), lightDir.z())),
+                (float) Math.toDegrees(Math.asin(
+                        Math.max(-1.0f, Math.min(1.0f, -lightDir.y())))));
+    }
+
+    /**
+     * Fills the celestial positions (view space) and the shadow matrix pair from the
+     * frame's gbuffer model view, its celestial angle and the pack constants on the
+     * state ({@code sunPathRotation}, {@code shadowDistance}).
+     */
+    static void fillCelestialAndShadow(ShaderFrameState state, float celestialAngle) {
+        Vector3f sunDir = sunDirectionWorld(celestialAngle, state.sunPathRotation);
+        // View space (the Iris convention): the frame's own model view carries the
+        // world directions; the positions sit at the Iris radius of 100.
+        state.sunPosition.set(state.gbufferModelView.transformDirection(
+                new Vector3f(sunDir)).mul(100.0f));
+        state.moonPosition.set(state.gbufferModelView.transformDirection(
+                new Vector3f(sunDir).negate()).mul(100.0f));
+        state.shadowLightPosition.set(sunDir.y >= 0.0f
+                ? state.sunPosition : state.moonPosition);
+        state.upPosition.set(state.gbufferModelView.transformDirection(
+                new Vector3f(0.0f, 1.0f, 0.0f)).mul(100.0f));
+
+        float distance = state.shadowDistance;
+        Vector3f lightDir = sunDir.y >= 0.0f ? sunDir : new Vector3f(sunDir).negate();
+        Vector3f up = shadowUp(lightDir);
+        // The view is centred on the world origin with positions relative to the
+        // main camera (the Iris shadow form); only its up needed the NaN guard.
+        Matrix4f shadowView = new Matrix4f().lookAt(
+                lightDir.x * distance, lightDir.y * distance, lightDir.z * distance,
+                0.0f, 0.0f, 0.0f,
+                up.x, up.y, up.z);
+        state.shadowModelView.set(shadowView);
+        state.shadowModelViewInverse.set(shadowView).invert();
+        Matrix4f shadowProjection = new Matrix4f().ortho(
+                -distance, distance, -distance, distance,
+                0.05f, distance * 2.0f);
+        state.shadowProjection.set(shadowProjection);
+        state.shadowProjectionInverse.set(shadowProjection).invert();
+    }
+
+    private static void readGlMatrix(int pname, Matrix4f out) {
+        MATRIX_BUFFER.clear();
+        GL11.glGetFloat(pname, MATRIX_BUFFER);
+        out.set(MATRIX_BUFFER);
+    }
+
+    /** The executor's per-frame environment over the just-fed state. */
+    public static PackFrameEnvironment buildEnvironment(Minecraft mc, ShaderFrameState state,
+                                                        float partialTicks,
+                                                        ActiveRenderTargets swapchain) {
+        return buildEnvironment(mc, state, partialTicks, swapchain,
+                PackFrameEnvironment.Lane2Windows.NONE);
+    }
+
+    /**
+     * The executor's per-frame environment over the just-fed state, with the Lane 2
+     * windows provider of the frame - the capture-backed {@code PackLane2Windows}
+     * when the pass' head opened a capture, {@code Lane2Windows.NONE} otherwise.
+     */
+    public static PackFrameEnvironment buildEnvironment(Minecraft mc, ShaderFrameState state,
+                                                        float partialTicks,
+                                                        ActiveRenderTargets swapchain,
+                                                        PackFrameEnvironment.Lane2Windows lane2) {
+        Entity view = mc.getRenderViewEntity();
+        float yaw = view.prevRotationYaw + (view.rotationYaw - view.prevRotationYaw) * partialTicks;
+        float pitch = view.prevRotationPitch + (view.rotationPitch - view.prevRotationPitch) * partialTicks;
+        CameraPose mainCamera = new CameraPose(
+                state.cameraPosition.x, state.cameraPosition.y, state.cameraPosition.z, yaw, pitch);
+        Matrix4f combined = new Matrix4f(state.gbufferProjection).mul(state.gbufferModelView);
+        FrustumPlanes mainFrustum = frustumFromMatrix(combined);
+
+        float shadowDistance = state.shadowDistance;
+        Vector3f lightDir = shadowLightDirectionWorld(state.sunAngle, state.sunPathRotation);
+        CameraPose shadowCamera = shadowCameraPose(state.cameraPosition, lightDir, shadowDistance);
+        // The frustum is built from the projection and the view ROTATION only: its
+        // planes are relative to the shadow pose above, the convention the culling
+        // stage pairs them under (it shifts section AABBs by -pose). Folding the
+        // view's translation into the planes as well - as projection * the full
+        // model view did - displaced the frustum by the light offset a second time
+        // (diagnosis T0-4c).
+        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
+                .mul(shadowViewRotation(lightDir));
+        FrustumPlanes shadowFrustum = frustumFromMatrix(shadowCombined);
+
+        PackWeatherFeed.WeatherState weather = new PackWeatherFeed.WeatherState(
+                state.weatherParams0.x, state.weatherParams0.y, state.weatherParams0.z,
+                state.weatherParams0.w,
+                state.weatherParams1.x, state.weatherParams1.y,
+                partialTicks, state.weatherParams1.w,
+                state.worldTime % 1024L, state.worldTime % 1024L,
+                state.rainStrength, state.weatherParams2.w, 0.0f);
+
+        return new PackFrameEnvironment() {
+            @Override
+            public CameraPose mainCamera() {
+                return mainCamera;
+            }
+
+            @Override
+            public FrustumPlanes mainFrustum() {
+                return mainFrustum;
+            }
+
+            @Override
+            public CameraPose shadowCamera() {
+                return shadowCamera;
+            }
+
+            @Override
+            public FrustumPlanes shadowFrustum() {
+                return shadowFrustum;
+            }
+
+            @Override
+            public float shadowDistance() {
+                return shadowDistance;
+            }
+
+            @Override
+            public ActiveRenderTargets swapchainTargets() {
+                return swapchain;
+            }
+
+            @Override
+            public PackWeatherFeed.WeatherState weather() {
+                return weather;
+            }
+
+            @Override
+            public Lane2Windows lane2() {
+                return lane2;
+            }
+
+            @Override
+            public Optional<ResolvedTexture> texture(String name) {
+                return Optional.empty();
+            }
+        };
+    }
+
+    /** Gribb-Hartmann frustum extraction from a combined projection*view matrix. */
+    static FrustumPlanes frustumFromMatrix(Matrix4f m) {
+        float[] planes = new float[FrustumPlanes.FLOAT_COUNT];
+        // Rows of the combined matrix, read through the column-major flat array.
+        // Matrix4f.get(int, int) must not be used for this: on JOML 1.10.5 it returns
+        // the element transposed relative to the logical matrix transform applies
+        // (a translation's x offset, logically at row 0 / column 3, comes back from
+        // get(3, 0)), so rows read that way are the transposed matrix's rows and the
+        // extracted frustum ends up around the world origin instead of the camera.
+        float[] flat = m.get(new float[16]);
+        float[][] rows = new float[4][4];
+        for (int row = 0; row < 4; row++) {
+            for (int col = 0; col < 4; col++) {
+                rows[row][col] = flat[col * 4 + row];
+            }
+        }
+        writePlane(planes, FrustumPlanes.LEFT, rows[3], rows[0], 1.0f);
+        writePlane(planes, FrustumPlanes.RIGHT, rows[3], rows[0], -1.0f);
+        writePlane(planes, FrustumPlanes.BOTTOM, rows[3], rows[1], 1.0f);
+        writePlane(planes, FrustumPlanes.TOP, rows[3], rows[1], -1.0f);
+        writePlane(planes, FrustumPlanes.NEAR, rows[3], rows[2], 1.0f);
+        writePlane(planes, FrustumPlanes.FAR, rows[3], rows[2], -1.0f);
+        return FrustumPlanes.of(planes);
+    }
+
+    private static void writePlane(float[] out, int plane, float[] row3, float[] rowN, float sign) {
+        float a = row3[0] + sign * rowN[0];
+        float b = row3[1] + sign * rowN[1];
+        float c = row3[2] + sign * rowN[2];
+        float d = row3[3] + sign * rowN[3];
+        float length = (float) Math.sqrt(a * a + b * b + c * c);
+        if (length > 0.0f) {
+            a /= length;
+            b /= length;
+            c /= length;
+            d /= length;
+        }
+        int offset = plane * 4;
+        out[offset] = a;
+        out[offset + 1] = b;
+        out[offset + 2] = c;
+        out[offset + 3] = d;
+    }
+}

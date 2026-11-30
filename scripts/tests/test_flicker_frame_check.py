@@ -1,7 +1,7 @@
 """The flicker checker separates "two frames of a still scene agree" from "something changed between them".
 
 `scripts/cpu-contract/flicker-frame-check.py` reads the two presented frames
-`-Dceltium.validation.flickerArmTick=T` + `-Dceltium.debug.flickerSample` produce and asks whether they differ. The
+`-Dfacet.validation.flickerArmTick=T` + `-Dfacet.debug.flickerSample` produce and asks whether they differ. The
 leg that produces them needs a GPU and a four-minute game launch, so this test pins the reading itself: identical
 frames have to pass, a difference above the floor has to fail, a difference below it has to pass with its number
 reported, frames of different sizes have to be inconclusive rather than compared, and a run with no dumped frames has
@@ -108,8 +108,8 @@ class FlickerFrameCheckTest(unittest.TestCase):
     def test_a_run_with_dumped_frames_is_read(self):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
-            base_picture().save(pathlib.Path(directory) / "celtium-flicker-prev.png")
-            base_picture().save(pathlib.Path(directory) / "celtium-flicker-cur.png")
+            base_picture().save(pathlib.Path(directory) / "facet-flicker-prev.png")
+            base_picture().save(pathlib.Path(directory) / "facet-flicker-cur.png")
             previous, current = self.checker.find_frames(directory)
             self.assertIsNotNone(previous)
             self.assertIsNotNone(current)

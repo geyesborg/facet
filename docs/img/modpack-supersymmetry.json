@@ -1,5 +1,5 @@
 {
- "title": "Celtium (r14, 1ae204dd, bloom on) vs Celeritas 2.5.0-dev — Supersymmetry 0.2.0.2 (188 mods), FPS",
+ "title": "Facet (r14, 1ae204dd, bloom on) vs Celeritas 2.5.0-dev — Supersymmetry 0.2.0.2 (188 mods), FPS",
  "note": "Median of 3 paired runs per GPU (r14kpi, goalCondition=NOT_MET), warm ticks 400–600, guiScale 3, vsync off. 2026-11-07; 0.2.2 re-shoot pending.",
  "panels": [
   {
@@ -7,17 +7,17 @@
    "rows": [
     {
      "metric": "p50",
-     "celtium": 2.673,
+     "facet": 2.673,
      "celeritas": 2.432
     },
     {
      "metric": "p95",
-     "celtium": 4.797,
+     "facet": 4.797,
      "celeritas": 4.568
     },
     {
      "metric": "p99",
-     "celtium": 6.076,
+     "facet": 6.076,
      "celeritas": 5.502
     }
    ]
@@ -27,17 +27,17 @@
    "rows": [
     {
      "metric": "p50",
-     "celtium": 4.512,
+     "facet": 4.512,
      "celeritas": 3.74
     },
     {
      "metric": "p95",
-     "celtium": 7.251,
+     "facet": 7.251,
      "celeritas": 6.421
     },
     {
      "metric": "p99",
-     "celtium": 8.659,
+     "facet": 8.659,
      "celeritas": 7.477
     }
    ]

@@ -6,12 +6,12 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "forge122/src/main/java/org/soutalab/celtium/impl/profile/GameLoopTiming.java"
+SOURCE = ROOT / "forge122/src/main/java/org/soutalab/facet/impl/profile/GameLoopTiming.java"
 
 
 def main():
     java = r'''
-import org.soutalab.celtium.impl.profile.GameLoopTiming;
+import org.soutalab.facet.impl.profile.GameLoopTiming;
 class GameLoopTimingCheck {
     static void check(boolean ok,String label) { if (!ok) throw new AssertionError(label); }
     static void busy(long nanos) { long end=System.nanoTime()+nanos; while (System.nanoTime()<end) {} }
@@ -66,20 +66,20 @@ class GameLoopTimingCheck {
     }
 }
 '''
-    with tempfile.TemporaryDirectory(prefix="celtium-looptiming-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="facet-looptiming-") as tmp:
         path = Path(tmp) / "GameLoopTimingCheck.java"
         path.write_text(java)
         # GameLoopTiming tells the Vulkan frame timer that a tick ran; a stand-in keeps this check off the
         # Vulkan module's classpath.
-        stub = Path(tmp) / "org/soutalab/celtium/vulkan/FramePassTimings.java"
+        stub = Path(tmp) / "org/soutalab/facet/vulkan/FramePassTimings.java"
         stub.parent.mkdir(parents=True)
-        stub.write_text("package org.soutalab.celtium.vulkan; public final class FramePassTimings "
+        stub.write_text("package org.soutalab.facet.vulkan; public final class FramePassTimings "
                         "{ public static void noteTick() {} }")
         # GameLoopTiming arms its tail switch through the shared DebugProps parse; a stand-in with
-        # the unset defaults keeps this check off celtium-core's classpath.
-        props = Path(tmp) / "org/soutalab/celtium/core/DebugProps.java"
+        # the unset defaults keeps this check off facet-core's classpath.
+        props = Path(tmp) / "org/soutalab/facet/core/DebugProps.java"
         props.parent.mkdir(parents=True, exist_ok=True)
-        props.write_text("package org.soutalab.celtium.core; public final class DebugProps "
+        props.write_text("package org.soutalab.facet.core; public final class DebugProps "
                          "{ private DebugProps() {} "
                          "public static boolean bool(String name) { return false; } "
                          "public static boolean bool(String name, boolean defaultValue) "

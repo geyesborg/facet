@@ -5,13 +5,13 @@ Answers, per Vulkan physical device, without Minecraft, without a JVM and withou
 VkDevice (so it is safe to run while a game instance is live):
 
   * identity: name, vendor / device ids, device type, API and driver versions;
-  * the limits celtium's device selection and its advertised capability answers are checked
+  * the limits facet's device selection and its advertised capability answers are checked
     against - maxPushConstantsSize (with the renderer's >= 256 gate verdict from
     VulkanContext), maxColorAttachments, the per-stage descriptor ceilings and
     maxImageDimension2D;
   * the storage-image features the image-unit advertising reads at selection time
     (shaderStorageImageReadWithoutFormat / WriteWithoutFormat / ExtendedFormats);
-  * device extensions: the total count, and presence of the ones celtium's paths ask for
+  * device extensions: the total count, and presence of the ones facet's paths ask for
     (swapchain, dynamic rendering, host image copy, external memory / semaphore fd);
   * queue families with their flag sets;
   * present support, when a Wayland display is reachable (WAYLAND_DISPLAY set and
@@ -181,7 +181,7 @@ class Probe:
     def open_instance(self, enable):
         vk = self.vk
         app = VkApplicationInfo(VK_STRUCTURE_TYPE_APPLICATION_INFO, None,
-                                b"celtium-capability-probe", 1, b"celtium-capability-probe", 1,
+                                b"facet-capability-probe", 1, b"facet-capability-probe", 1,
                                 (1 << 22))
         names = [ctypes.c_char_p(n.encode()) for n in enable]
         arr = (ctypes.c_char_p * len(names))(*[n.value for n in names]) if names else None
@@ -318,7 +318,7 @@ class Probe:
             DEVICE_TYPES.get(u32(props, OFF_DEVICE_TYPE), "?"),
             version_text(u32(props, OFF_API_VERSION)), u32(props, OFF_DRIVER_VERSION)))
         push = u32(props, OFF_MAX_PUSH_CONSTANTS_SIZE)
-        print("  maxPushConstantsSize=%d -> celtium gate (>= %d): %s" % (
+        print("  maxPushConstantsSize=%d -> facet gate (>= %d): %s" % (
             push, PUSH_CONSTANT_BYTES_MINIMUM,
             "PASS (full form)" if push >= PUSH_CONSTANT_BYTES_USED
             else "PASS (narrow form)" if push >= PUSH_CONSTANT_BYTES_MINIMUM else "REFUSED"))
@@ -346,7 +346,7 @@ class Probe:
         have = set()
         for i in range(count.value):
             have.add(raw.raw[i * 260:i * 260 + 256].split(b"\0")[0].decode("utf-8", "replace"))
-        print("  extensions=%d; celtium set: %s" % (
+        print("  extensions=%d; facet set: %s" % (
             count.value,
             ", ".join("%s=%s" % (e, "yes" if e in have else "MISSING")
                       for e in WANTED_EXTENSIONS)))

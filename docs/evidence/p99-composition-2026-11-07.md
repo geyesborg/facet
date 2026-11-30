@@ -12,7 +12,7 @@ frames' p50, so the top 1 % of frames can only be tick frames:
 
 | leg | plain p99 (ms) | tick p50 (ms) | tick frames / all |
 |---|---|---|---|
-| `r9kpi-amd-celtium-r1` | 3.653 | 4.712 | 200 / 4314 |
+| `r9kpi-amd-facet-r1` | 3.653 | 4.712 | 200 / 4314 |
 | `r9kpi-amd-celeritas-r1` | 3.253 | 4.859 | 200 / 3975 |
 | `r10wave-amd` (instrumented) | 4.657 | 5.070 | 200 / 3791 |
 
@@ -23,7 +23,7 @@ chunk-build window (120..200), so "world-load wave" was the wrong name for it.
 ## 2. The p99 frame's excess is mostly not the renderer
 
 `r10prof-amd` (jar `48c6ce7d…`, AMD RX 6400, world scene, guiScale 3, validation off, warm ticks [400,600),
-`-Dceltium.vulkan.tickPercentiles=true -Dceltium.vulkan.tickPercentileFrames=512`, settled block):
+`-Dfacet.vulkan.tickPercentiles=true -Dfacet.vulkan.tickPercentileFrames=512`, settled block):
 
 ```
 frame=1782/1965/2061/1638   (us; tick p50 / tick p99eq / tick p95 / plain p79)
@@ -34,17 +34,17 @@ lightmap=37/38/40/0         setupTerrain=31/40/47/29   sky=35/38/39/23
 
 The all-frames p99 frame is 183 us above the tick frame's p50 **inside the renderer**. The rest of the p99's excess
 over the tick frame's median interval (5.30 - 4.71 = 590 us in `r9kpi-amd`) is the game's own tick and the loop
-overhead: the tick is 1.72 ms p50 / 2.01 ms p95 (fixture-measured, both arms), and `CELTIUM_FRAME_TICK_SPLIT` puts
+overhead: the tick is 1.72 ms p50 / 2.01 ms p95 (fixture-measured, both arms), and `FACET_FRAME_TICK_SPLIT` puts
 the tick loop's render section only ~245 us above a no-tick loop's. So the p99 frame is roughly **25 % renderer,
 40 % the game's client tick, 35 % loop overhead (present, Forge render-tick hooks, the fixture's own handler)**.
 
 That is why the p50 ratio (0.847) and the p99 ratio (1.005) disagree: at the median the frame is mostly renderer and
-Celtium wins by 15 %; at the p99 the frame is more than half work neither renderer owns, and a 147 us renderer win
+Facet wins by 15 %; at the p99 the frame is more than half work neither renderer owns, and a 147 us renderer win
 becomes a 3 % frame win.
 
 ## 3. The extreme tail is mostly outside the renderer
 
-The new retention (`-Dceltium.validation.warmSpikeMs=0`, see §6) keeps the warm window's 16 slowest frames with the
+The new retention (`-Dfacet.validation.warmSpikeMs=0`, see §6) keeps the warm window's 16 slowest frames with the
 renderer's own pass split. **Fifteen of the sixteen are non-tick frames**, and their excess is in three different
 places - which is the point: the renderer's frame bracket is 1.7-3.0 ms on eleven of them while the interval is
 6-10 ms.
@@ -62,7 +62,7 @@ places - which is the point: the renderer's frame bracket is 1.7-3.0 ms on eleve
 | 494 | 7 ms | 2.3 | 1.8 | 0.4 | 0.1 | 0.1 | **outside every bracket** |
 | 499 | 7 ms | 2.2 | 1.7 | 0.4 | 0.1 | 0.1 | **outside every bracket** |
 
-The 8-9 ms HUD frames are a mod's overlay inside `GuiIngameForge.renderGameOverlay`; Celtium's accept path and window
+The 8-9 ms HUD frames are a mod's overlay inside `GuiIngameForge.renderGameOverlay`; Facet's accept path and window
 are 0.2-1.1 ms of it. The 23 ms world frame is a one-off (no tick, no GUI) and is the only frame of its size in the
 window. **Eleven of the sixteen have a 1.7-3.0 ms frame bracket and a 6-10 ms interval**: 4-8 ms of those frames is
 spent outside every renderer bracket - the present path, Forge's render-tick hooks (the fixture's own handler runs
@@ -73,8 +73,8 @@ is the p99.5 and it is not renderer work.
 
 `plan.md` has carried "fewer groups is the structural answer" since the group loop reached its floor. The indirect
 run path is the way to fewer draws, and its reopening condition ("groups share a geometry arena") has since been met
-by `celtium$newImmediateMesh`. Measured this round with the arena in place
-(`-Dceltium.vulkan.indirectImmediate=true -Dceltium.vulkan.recordsPositionTwins=true`, leg `r10ind-amd`, same scene
+by `facet$newImmediateMesh`. Measured this round with the arena in place
+(`-Dfacet.vulkan.indirectImmediate=true -Dfacet.vulkan.recordsPositionTwins=true`, leg `r10ind-amd`, same scene
 and flags, picture gate PASSED):
 
 | bracket (us, tick/plain p50) | baseline (`r10wave-amd`) | indirect (`r10ind-amd`) |
@@ -95,7 +95,7 @@ AMD RX 6400, Supersymmetry 0.2.0.2, validation off, warm ticks [400,600), guiSca
 `48c6ce7d…`, fixture `7ff8697d…`, reference Celeritas 2.5.0-dev `567dcf8a…`, load guard passed and not bypassed
 (initial busy 0.141 cores, external 0.173, limits 2.0 / 0.5):
 
-| rep | Celtium p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
+| rep | Facet p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
 |---|---|---|---|---|---|
 | 1 | 2.617 / 5.165 / 6.486 | 2.566 / 5.094 / 7.802 | 1.020 | 1.014 | 0.831 |
 | 2 | 2.146 / 4.074 / 5.624 | 2.414 / 4.507 / 5.289 | 0.889 | 0.904 | 1.063 |
@@ -106,15 +106,15 @@ AMD RX 6400, Supersymmetry 0.2.0.2, validation off, warm ticks [400,600), guiSca
 predicts: the renderer is a quarter of the p99 frame's excess, so a round that does not cut the renderer's absolute
 cost cannot move it.
 
-**The first repetition is the slowest for both arms** (Celtium 3 483 samples against 4 289 in rep 2, Celeritas 3 246
+**The first repetition is the slowest for both arms** (Facet 3 483 samples against 4 289 in rep 2, Celeritas 3 246
 against 3 848), so rep 1's pair is measured on a colder machine than reps 2-3 - the pack copy, the page cache and the
-disk are cold right after the load guard, and the KPI's order puts Celtium first in rep 1. That is a systematic
+disk are cold right after the load guard, and the KPI's order puts Facet first in rep 1. That is a systematic
 first-leg penalty, not a renderer property; a discarded warm-up leg before the measured set is the fix and is not in
 the harness yet.
 
 ## 6. What the round changed
 
-- **`-Dceltium.validation.warmSpikeMs`** (default 16.7) and slowest-N retention for `warmSpikes`. The list used to
+- **`-Dfacet.validation.warmSpikeMs`** (default 16.7) and slowest-N retention for `warmSpikes`. The list used to
   keep the *first* 16 frames over 16.7 ms, which are the world-entry frames - a question about the entry, not about
   the p99. `warmSpikeMs=0` now retains the window's 16 slowest frames whatever their size, with the renderer's pass
   split, the upload path's counters and the loop timings at that frame. This is the instrument §3 was read from.
@@ -142,13 +142,13 @@ settled ones), and the HUD's window (~68 us).
 
 ```
 scripts/gv-leg.sh r10prof-amd .gv-verify/jars/r10-final world amd 240 \
-  -Dceltium.vulkan.validation=false -Dceltium.vulkan.presentReadback=false -Dceltium.vulkan.presentedDumpEvery=0 \
-  -Dceltium.validation.guiScale=3 -Dceltium.validation.warmFromTick=400 -Dceltium.validation.warmToTick=600 \
-  -Dceltium.validation.holdUntilTick=620 -Dceltium.debug.logLinesPerTag=1000000 \
-  -Dceltium.validation.warmSpikeMs=0 -Dceltium.vulkan.tickPercentiles=true \
-  -Dceltium.vulkan.tickPercentileFrames=512 -Dceltium.debug.frameTail=true
+  -Dfacet.vulkan.validation=false -Dfacet.vulkan.presentReadback=false -Dfacet.vulkan.presentedDumpEvery=0 \
+  -Dfacet.validation.guiScale=3 -Dfacet.validation.warmFromTick=400 -Dfacet.validation.warmToTick=600 \
+  -Dfacet.validation.holdUntilTick=620 -Dfacet.debug.logLinesPerTag=1000000 \
+  -Dfacet.validation.warmSpikeMs=0 -Dfacet.vulkan.tickPercentiles=true \
+  -Dfacet.vulkan.tickPercentileFrames=512 -Dfacet.debug.frameTail=true
 ```
 
-`warmSpikes` in `logs/celtium-validation.json` is the p99 frame's profile; `CELTIUM_FRAME_TICK_PERCENTILES` blocks
-between the `CELTIUM_WARM_WINDOW begin/end` lines are the window's per-bracket percentiles. The indirect comparison
-adds `-Dceltium.vulkan.indirectImmediate=true -Dceltium.vulkan.recordsPositionTwins=true`.
+`warmSpikes` in `logs/facet-validation.json` is the p99 frame's profile; `FACET_FRAME_TICK_PERCENTILES` blocks
+between the `FACET_WARM_WINDOW begin/end` lines are the window's per-bracket percentiles. The indirect comparison
+adds `-Dfacet.vulkan.indirectImmediate=true -Dfacet.vulkan.recordsPositionTwins=true`.

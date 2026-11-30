@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BACKEND = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java'
-CENSUS = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PublishedFrameTextures.java'
+BACKEND = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java'
+CENSUS = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PublishedFrameTextures.java'
 
 
 def method(source: str, signature: str) -> str:
@@ -44,8 +44,8 @@ def main():
     # own attachment; the off-target name path no longer contains one.
     assert len(re.findall(r'glGetNamedFramebufferAttachmentParameteri', backend_source)) == 2
 
-    harness = '''package org.soutalab.celtium.vulkan;
-import org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry;
+    harness = '''package org.soutalab.facet.vulkan;
+import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 class OffTargetRenderedNameContract {
 ''' + resolver + '''
     static void assertValue(int actual, int expected, String name) {
@@ -71,13 +71,13 @@ class OffTargetRenderedNameContract {
 }
 '''
     census = CENSUS.read_text()
-    stub = '''package org.soutalab.celtium.glcompat.capture;
+    stub = '''package org.soutalab.facet.glcompat.capture;
 public class DirectGlCaptureEntry {
     public static DirectGlCaptureEntry installed;
     public static boolean isInstalled() { return installed != null; }
 }
 '''
-    gltexture = '''package org.soutalab.celtium.vulkan;
+    gltexture = '''package org.soutalab.facet.vulkan;
 public class VulkanGlTexture {
     public String currentLayoutName() { return "GENERAL"; }
 }
@@ -85,7 +85,7 @@ public class VulkanGlTexture {
     # The real RenderTargetRegistry is fastutil-backed bookkeeping; the harness never calls
     # syncNamedTargets, so this stub carries only the API surface that method compiles against
     # in PublishedFrameTextures, with the real signatures.
-    registry = '''package org.soutalab.celtium.vulkan;
+    registry = '''package org.soutalab.facet.vulkan;
 import java.util.Collection;
 import java.util.Collections;
 public class RenderTargetRegistry {
@@ -153,13 +153,13 @@ public class GL45C {
 '''
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
-        pkg = root / 'org/soutalab/celtium/vulkan'
+        pkg = root / 'org/soutalab/facet/vulkan'
         pkg.mkdir(parents=True)
         (pkg / 'OffTargetRenderedNameContract.java').write_text(harness)
         (pkg / 'PublishedFrameTextures.java').write_text(census)
         (pkg / 'VulkanGlTexture.java').write_text(gltexture)
         (pkg / 'RenderTargetRegistry.java').write_text(registry)
-        capture = root / 'org/soutalab/celtium/glcompat/capture'
+        capture = root / 'org/soutalab/facet/glcompat/capture'
         capture.mkdir(parents=True)
         (capture / 'DirectGlCaptureEntry.java').write_text(stub)
         lwjgl = root / 'org/lwjgl/opengl'
@@ -169,7 +169,7 @@ public class GL45C {
         (lwjgl / 'GL45C.java').write_text(gl45)
         sources = [str(p) for p in root.rglob('*.java')]
         subprocess.run(['javac', '--release', '21', '-d', d] + sources, check=True)
-        subprocess.run(['java', '-cp', d, 'org.soutalab.celtium.vulkan.OffTargetRenderedNameContract'],
+        subprocess.run(['java', '-cp', d, 'org.soutalab.facet.vulkan.OffTargetRenderedNameContract'],
                        check=True)
 
 

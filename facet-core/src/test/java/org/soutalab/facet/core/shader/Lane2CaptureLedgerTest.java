@@ -1,0 +1,124 @@
+package org.soutalab.facet.core.shader;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * The Lane 2 capture ledger's contract (Sol ruling acceptance 1/2): input ids are
+ * sequential and preserved, consumption is exactly-once per view, capture and real
+ * draws are separate units, and the fault shapes (consume before seal, duplicate
+ * consume, capture after seal, unmatched consume) are refused and counted.
+ */
+class Lane2CaptureLedgerTest {
+
+    @Test
+    void idsAreSequentialAndProgramsResolveByKind() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        long sky = ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7);
+        long sun = ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 24, 7);
+        long entity = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7);
+        long particle = ledger.capture(Lane2CaptureLedger.InputKind.PARTICLE, true, true, 5, 4, 7);
+        assertEquals(1L, sky);
+        assertEquals(2L, sun);
+        assertEquals(3L, entity);
+        assertEquals(4L, particle);
+        var inputs = ledger.inputs();
+        assertEquals("gbuffers_skybasic", inputs.get(0).programName());
+        assertEquals("gbuffers_skytextured", inputs.get(1).programName());
+        assertEquals("gbuffers_entities", inputs.get(2).programName());
+        assertEquals("gbuffers_particles_translucent", inputs.get(3).programName());
+        assertEquals(Lane2CaptureLedger.Window.SKY, inputs.get(0).window());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(2).window());
+        assertEquals(Lane2CaptureLedger.Window.TRANSLUCENT_TAIL, inputs.get(3).window());
+        assertTrue(inputs.get(2).castsShadow());
+        assertFalse(inputs.get(3).castsShadow());
+    }
+
+    @Test
+    void consumeBeforeSealIsRefusedAndCounted() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7);
+        assertFalse(ledger.consumeDrawnMain(id));
+        assertEquals(1L, ledger.counters().consumeBeforeSeal());
+        assertEquals(0L, ledger.counters().drawnMain());
+        ledger.seal();
+        assertTrue(ledger.consumeDrawnMain(id));
+        assertEquals(1L, ledger.counters().drawnMain());
+    }
+
+    @Test
+    void duplicateAndUnmatchedConsumeAreRefusedAndCounted() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7);
+        ledger.seal();
+        assertTrue(ledger.consumeDrawnMain(id));
+        assertFalse(ledger.consumeDrawnMain(id));
+        assertFalse(ledger.consumeSkippedMain(id, Lane2CaptureLedger.SkipReason.NO_PROGRAM));
+        assertFalse(ledger.consumeDrawnMain(999L));
+        var counters = ledger.counters();
+        assertEquals(1L, counters.drawnMain());
+        assertEquals(2L, counters.duplicateConsume());
+        assertEquals(1L, counters.unmatchedConsume());
+        assertEquals(0L, counters.unconsumedMain());
+    }
+
+    @Test
+    void captureAfterSealIsRefusedAndCounted() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7);
+        ledger.seal();
+        assertEquals(-1L, ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7));
+        var counters = ledger.counters();
+        assertEquals(1L, counters.captured());
+        assertEquals(1L, counters.captureAfterSeal());
+    }
+
+    @Test
+    void shadowAndMainConsumptionsAreSeparateUnits() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7);
+        ledger.seal();
+        assertTrue(ledger.consumeDrawnShadow(id));
+        assertTrue(ledger.consumeDrawnMain(id));
+        var counters = ledger.counters();
+        assertEquals(1L, counters.drawnShadow());
+        assertEquals(1L, counters.drawnMain());
+        assertEquals(0L, counters.duplicateConsume());
+    }
+
+    @Test
+    void skipsAreCountedByReasonAndCompleteTheAccounting() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(2);
+        long a = ledger.capture(Lane2CaptureLedger.InputKind.OTHER, false, false, 2, 4, 7);
+        long b = ledger.capture(Lane2CaptureLedger.InputKind.HAND, false, true, 4, 24, 7);
+        long c = ledger.capture(Lane2CaptureLedger.InputKind.CLOUD, true, true, 6, 100, 7);
+        ledger.seal();
+        assertTrue(ledger.consumeSkippedMain(a, Lane2CaptureLedger.SkipReason.UNCLASSIFIED));
+        assertTrue(ledger.consumeSkippedMain(b, Lane2CaptureLedger.SkipReason.NO_PROGRAM));
+        assertTrue(ledger.consumeDrawnMain(c));
+        var counters = ledger.counters();
+        assertEquals(3L, counters.captured());
+        assertEquals(1L, counters.drawnMain());
+        assertEquals(0L, counters.unconsumedMain());
+        assertEquals(1L, counters.skippedMain().get(Lane2CaptureLedger.SkipReason.UNCLASSIFIED));
+        assertEquals(1L, counters.skippedMain().get(Lane2CaptureLedger.SkipReason.NO_PROGRAM));
+    }
+
+    @Test
+    void growthPastTheHintStillAccountsExactly() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(2);
+        for (int i = 0; i < 300; i++) {
+            ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7);
+        }
+        ledger.seal();
+        for (long id = 1L; id <= 300L; id++) {
+            assertTrue(ledger.consumeDrawnMain(id));
+        }
+        assertFalse(ledger.consumeDrawnMain(150L));
+        assertEquals(300L, ledger.counters().drawnMain());
+        assertEquals(1L, ledger.counters().duplicateConsume());
+    }
+}

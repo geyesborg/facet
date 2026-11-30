@@ -14,7 +14,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-import benchmark_celtium as bench  # noqa: E402
+import benchmark_facet as bench  # noqa: E402
 
 
 def run(config, fixture):
@@ -36,7 +36,7 @@ def audit_for(fixtures):
 def main():
     # The audit must stay importable: a check that cannot run is not a check.
     if not hasattr(bench, "controls_audit"):
-        print("bench_controls_check: controls_audit is not importable from benchmark_celtium; the check cannot run")
+        print("bench_controls_check: controls_audit is not importable from benchmark_facet; the check cannot run")
         print("  (this is a failure: the invariant it guards is the one the audit found broken)")
         return 1
     # The names are the audit's own required fields, read from controls_audit's table; if that table changes, this

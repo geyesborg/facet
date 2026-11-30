@@ -6,18 +6,18 @@ place in the offer path that used to refuse without naming a reason. This script
 prints, in one place, everything needed to tell the three named conditions apart from the silent one:
 
   * the per-format arrivals and the backend's own offered/accepted pair,
-  * the refusal census (``CELTIUM_REFUSALS_BY_FORMAT``) with its stage markers,
+  * the refusal census (``FACET_REFUSALS_BY_FORMAT``) with its stage markers,
   * ``particleDescriptorRefusals`` and the last ``particleDescriptorFailure`` the probe recorded,
   * the two counters that would move if the texture or its content were the cause
     (``textureRefusalsBeforeAccept``, ``partialMirrorRefusals``),
   * the fixture/validation/picture verdicts.
 
 Usage:
-    scripts/format5_particle_report.py .celtium-work/runtime/<run>
-    scripts/format5_particle_report.py --json .celtium-work/particles.json
+    scripts/format5_particle_report.py .facet-work/runtime/<run>
+    scripts/format5_particle_report.py --json .facet-work/particles.json
 
 A run directory is expected to hold ``validation-process.json``, ``validation-console.log`` and
-``logs/celtium-validation.json``; the ``--json`` form reads the run's validation output copy and still
+``logs/facet-validation.json``; the ``--json`` form reads the run's validation output copy and still
 needs ``--console`` when the refusal census is wanted, because that census is printed to stdout only.
 """
 import argparse
@@ -65,13 +65,13 @@ def last_match(pattern, text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run", nargs="?", help="run directory (e.g. .celtium-work/runtime/particles)")
+    parser.add_argument("run", nargs="?", help="run directory (e.g. .facet-work/runtime/particles)")
     parser.add_argument("--json", help="validation JSON path (the run's --output copy)")
     parser.add_argument("--console", help="console log path; defaults to <run>/validation-console.log")
     args = parser.parse_args()
 
     run = args.run
-    validation_path = args.json or (os.path.join(run, "logs", "celtium-validation.json") if run else None)
+    validation_path = args.json or (os.path.join(run, "logs", "facet-validation.json") if run else None)
     process_path = os.path.join(run, "validation-process.json") if run else None
     console_path = args.console or (os.path.join(run, "validation-console.log") if run else None)
 
@@ -93,9 +93,9 @@ def main():
                 print("  {:<16}: {}".format(key, process[key]))
 
     print("== offers ==")
-    decisions = last_match(r"celtium offer decisions: offers=\d+ accepted=\d+ glBodyCompleted=\d+", console)
+    decisions = last_match(r"facet offer decisions: offers=\d+ accepted=\d+ glBodyCompleted=\d+", console)
     print("  {}".format(decisions or "not printed (the counter prints every 1000 offers)"))
-    arrivals = last_match(r"CELTIUM_ARRIVALS total=\d+ byFormat=\[[^\]]*\]", console)
+    arrivals = last_match(r"FACET_ARRIVALS total=\d+ byFormat=\[[^\]]*\]", console)
     print("  arrivals : {}".format(arrivals or "not printed"))
     # Source vertices per format, counted in the uploader before any repack. Batch counts cannot show
     # particle culling (a layer batch survives while one particle remains); the format-5 vertex count is
@@ -120,7 +120,7 @@ def main():
     print("  droppedByFormat             : {}".format(field(summary, "droppedByFormat")))
     print("  immediateOnlyPasses/terrain : {} / {}".format(field(summary, "immediateOnlyPasses"),
                                                          field(summary, "terrainPasses")))
-    census = last_match(r"CELTIUM_REFUSALS_BY_FORMAT \{[^}]*\}", console)
+    census = last_match(r"FACET_REFUSALS_BY_FORMAT \{[^}]*\}", console)
     print("  refusal census : {}".format(census or "not printed"))
 
     print("== picture ==")

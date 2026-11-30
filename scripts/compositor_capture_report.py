@@ -6,7 +6,7 @@ and answers the two questions the capture exists for:
 
   * Is the captured rectangle the game's own frame? A frame the renderer wrote has structure (many colours,
     many distinct rows); an output with no mapped window, or a window that never presented, is one flat
-    colour. A deliberately uniform marker is the strongest case: with `-Dceltium.vulkan.presentMarker=true`
+    colour. A deliberately uniform marker is the strongest case: with `-Dfacet.vulkan.presentMarker=true`
     the swapchain image is cleared to magenta (1,0,1), so any capture that is uniformly magenta can only have
     come from that present path.
   * Which presented frame is it? The renderer can dump the presented image it just handed over, numbered by

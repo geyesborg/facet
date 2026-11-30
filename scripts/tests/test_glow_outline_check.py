@@ -1,7 +1,7 @@
 """The glow checker separates "the glowing tag put an outline in the picture" from "this scene has white pixels".
 
 `scripts/cpu-contract/glow-outline-check.py` reads the three presented dumps one tick apart that
-`-Dceltium.validation.glowAbTick=T` produces (off / on / off) and asks whether the middle frame has bright neutral
+`-Dfacet.validation.glowAbTick=T` produces (off / on / off) and asks whether the middle frame has bright neutral
 pixels the outer two do not, in a shape an outline can have. The leg that produces the triple needs a GPU and a
 two-minute game launch, so this test pins the reading itself: a synthetic ring has to pass, a ring present in every
 frame has to fail, a filled white box has to fail on its fill ratio, a scene that moves between the outer frames has to

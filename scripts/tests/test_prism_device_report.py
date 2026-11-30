@@ -44,7 +44,7 @@ GL_LESS = {
     "status": "DEVICE_READY",
     "lwjglVersion": "3.4.3",
     "loaderVersion": "1.3.290",
-    "openGl": {"vendor": "Celtium", "renderer": "celtium-gl-stub", "version": "4.6", "deviceUuids": []},
+    "openGl": {"vendor": "Facet", "renderer": "facet-gl-stub", "version": "4.6", "deviceUuids": []},
     "matched": {
         "name": "AMD Radeon RX 6400 (RADV NAVI24)",
         "deviceUuid": "aaaabbbbccccdddd0000111122223333",
@@ -71,7 +71,7 @@ GL_BRIDGE["openGl"] = {"vendor": "AMD", "renderer": "AMD Radeon RX 6400 (RADV NA
 GL_BRIDGE["matched"]["uuidMatchesOpenGl"] = True
 GL_BRIDGE["matched"]["driverUuidMatchesOpenGl"] = True
 
-# What the retired `/celtium probe` wrote. Kept here so the test states which fields the old reader asked for.
+# What the retired `/facet probe` wrote. Kept here so the test states which fields the old reader asked for.
 RETIRED_CAPABILITIES = {
     "deviceUUID": "aaaabbbbccccdddd0000111122223333",
     "vulkanDevices": [{"name": "AMD Radeon RX 6400 (RADV NAVI24)", "apiVersion": "1.3.280",
@@ -87,13 +87,13 @@ def exercise(device_report=None, capabilities=None, raw_device_text=None):
         (game / "screenshots/presented.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
         fixture = {"status": "PASSED", "pictureEvidenceSource": "presented-dump",
                    "pictureFile_world": "screenshots/presented.png"}
-        (game / "logs/celtium-validation.json").write_text(json.dumps(fixture))
+        (game / "logs/facet-validation.json").write_text(json.dumps(fixture))
         (game / "logs/latest.log").write_text("")
         if device_report is not None:
-            (game / "logs/celtium-vulkan-device.json").write_text(
+            (game / "logs/facet-vulkan-device.json").write_text(
                 raw_device_text if raw_device_text is not None else json.dumps(device_report))
         if capabilities is not None:
-            (game / "logs/celtium-capabilities.json").write_text(json.dumps(capabilities))
+            (game / "logs/facet-capabilities.json").write_text(json.dumps(capabilities))
         args = SimpleNamespace(validate=True, window_size="1280x720", jvm_arg=[], headless=False,
                                force_x11=False, duration=5, require_gpu=None)
         with patch.object(runner.subprocess, "Popen", CompletedProcess), redirect_stdout(io.StringIO()):
@@ -106,7 +106,7 @@ class DeviceRecordTests(unittest.TestCase):
     def test_bootstrap_report_supplies_the_record(self):
         outcome = exercise(device_report=GL_LESS)
         driver = outcome["driver"]
-        self.assertEqual(driver["source"], "logs/celtium-vulkan-device.json")
+        self.assertEqual(driver["source"], "logs/facet-vulkan-device.json")
         self.assertEqual(driver["deviceName"], "AMD Radeon RX 6400 (RADV NAVI24)")
         # The bootstrap spells the UUID `deviceUuid`; the retired reader looked for `deviceUUID` and never matched.
         self.assertEqual(driver["deviceUuid"], "aaaabbbbccccdddd0000111122223333")
@@ -117,7 +117,7 @@ class DeviceRecordTests(unittest.TestCase):
         self.assertEqual(driver["vulkanLoaderVersion"], "1.3.290")
         self.assertEqual(driver["status"], "DEVICE_READY")
         self.assertTrue(driver["logicalDeviceCreated"])
-        self.assertEqual(driver["openGlRenderer"], "celtium-gl-stub")
+        self.assertEqual(driver["openGlRenderer"], "facet-gl-stub")
 
     def test_a_gl_less_run_says_why_the_device_was_taken(self):
         outcome = exercise(device_report=GL_LESS)
@@ -145,7 +145,7 @@ class DeviceRecordTests(unittest.TestCase):
     def test_the_retired_capability_file_is_not_read_even_when_present(self):
         # A leftover file in the game directory must not become this run's provenance.
         outcome = exercise(device_report=GL_LESS, capabilities=RETIRED_CAPABILITIES)
-        self.assertEqual(outcome["driver"]["source"], "logs/celtium-vulkan-device.json")
+        self.assertEqual(outcome["driver"]["source"], "logs/facet-vulkan-device.json")
         self.assertEqual(len(outcome["driver"]), len(exercise(device_report=GL_LESS)["driver"]))
 
     def test_only_the_retired_capability_file_present_gives_no_driver(self):
@@ -155,7 +155,7 @@ class DeviceRecordTests(unittest.TestCase):
 
     def test_an_unreadable_report_is_an_error_record_not_a_crash(self):
         outcome = exercise(device_report={}, raw_device_text="{ truncated")
-        self.assertEqual(outcome["driver"]["source"], "logs/celtium-vulkan-device.json")
+        self.assertEqual(outcome["driver"]["source"], "logs/facet-vulkan-device.json")
         self.assertIn("error", outcome["driver"])
 
     def test_an_unavailable_bootstrap_yields_no_invented_device(self):

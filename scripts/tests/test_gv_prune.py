@@ -26,14 +26,14 @@ def write_json(path, value):
 
 class PruneSafetyTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="celtium-prune-test-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="facet-prune-test-")
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name).resolve()
         self.root = self.base / "repo"
         self.root.mkdir()
         self.runs = self.root / ".gv-verify"
         self.runs.mkdir()
-        self.owner = self.root / ".celtium-work" / "game-slot" / "owner.pid"
+        self.owner = self.root / ".facet-work" / "game-slot" / "owner.pid"
         self.slot = mock.patch.object(prune, "shared_game_slot", return_value=self.owner.parent)
         self.slot.start()
         self.addCleanup(self.slot.stop)
@@ -48,7 +48,7 @@ class PruneSafetyTests(unittest.TestCase):
         run = self.runs / f"run-{name}"
         run.mkdir()
         dependencies = {"mods/example.jar": b"mod fixture bytes", "test-libraries/bindings.jar": b"library fixture bytes"}
-        lock = {"isolatedGameDirectory": str(run), "effectiveConfig": {"jvmArgs": ["-Dceltium.validation=true"]},
+        lock = {"isolatedGameDirectory": str(run), "effectiveConfig": {"jvmArgs": ["-Dfacet.validation=true"]},
                 "testMods": [], "extraTestLibraries": []}
         for relative, data in dependencies.items():
             path = run / relative
@@ -68,7 +68,7 @@ class PruneSafetyTests(unittest.TestCase):
         write_json(run / "validation-process.json", outcome)
         fixture = {"status": "PASSED", "presentedImageVerdict": "PASSED", "sceneGateCalibrated": True,
                    "sceneGateFloorsEnforced": True, "sceneCalibrationKeyMatches": True}
-        write_json(run / "logs/celtium-validation.json", fixture)
+        write_json(run / "logs/facet-validation.json", fixture)
         for relative in ("screenshots/presented.png", "validation-console.log", "logs/debug.log", "logs/latest.log",
                          "logs/unrecognised-report.json", "crash-reports/crash.txt", "framedump/frame.png",
                          "config/settings.cfg", "options.txt", "saves/fixture/level.dat", "world/region/r.0.0.mca",
@@ -134,12 +134,12 @@ class PruneSafetyTests(unittest.TestCase):
                 outcome.update(process_change)
                 fixture.update(fixture_change)
                 write_json(run / "validation-process.json", outcome)
-                write_json(run / "logs/celtium-validation.json", fixture)
+                write_json(run / "logs/facet-validation.json", fixture)
         self.assertEqual(self.run_pruner("--apply", "--keep", "0")[0], 0)
         self.assertTrue(all((run / "mods/example.jar").exists() for run in self.runs.iterdir() if run.is_dir()))
 
     def test_missing_reports_picture_console_and_lock_are_preserved(self):
-        for index, relative in enumerate(("validation-process.json", "logs/celtium-validation.json",
+        for index, relative in enumerate(("validation-process.json", "logs/facet-validation.json",
                                           "screenshots/presented.png", "validation-console.log", None)):
             run, _, _, _ = self.create_run(f"missing-{index}")
             target = run / relative if relative else self.runs / f"missing-{index}-lock.json"
@@ -223,7 +223,7 @@ class PruneSafetyTests(unittest.TestCase):
 
     def test_legacy_and_shared_worktree_owner_refuse_without_reclaiming(self):
         run, _, _, _ = self.create_run()
-        other_slot = self.base / "shared-main/.celtium-work/game-slot"
+        other_slot = self.base / "shared-main/.facet-work/game-slot"
         other_slot.mkdir(parents=True)
         owner = other_slot / "owner.pid"
         owner.write_text("999999999")
@@ -233,7 +233,7 @@ class PruneSafetyTests(unittest.TestCase):
         self.assertIn("possibly stale", out)
         self.assertTrue(owner.exists())
         self.assertTrue((run / "mods/example.jar").exists())
-        legacy = self.root / ".celtium-work/gpu.lock"
+        legacy = self.root / ".facet-work/gpu.lock"
         legacy.mkdir(parents=True)
         self.assertEqual(self.run_pruner("--apply", "--keep", "0")[0], 0)
         self.assertTrue(legacy.exists())

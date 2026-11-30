@@ -12,9 +12,9 @@ script, no workflow and no test (roam-hunt-4, QUEUE 640).
 The check touches no production class - it pins LWJGL's addressing semantics and the layout arithmetic - so
 unlike the texture and font contracts (which moved into the Gradle tests, where the built classes exist) it
 stays a standalone probe-job check. What it needs beyond a JDK 21 is the LWJGL core jar and its natives jar,
-at the version the project itself builds against (celtium_mod_lwjgl_version in gradle.properties). The
+at the version the project itself builds against (facet_mod_lwjgl_version in gradle.properties). The
 resolution order is: the local Gradle cache first (the exact artifacts the project's own resolution fetched),
-then Maven Central into ~/.cache/celtium-cpu-contract, with the SHA-256 of the 3.4.3 artifacts pinned below
+then Maven Central into ~/.cache/facet-cpu-contract, with the SHA-256 of the 3.4.3 artifacts pinned below
 (measured from the project's Gradle cache). A different version is refused rather than fetched unpinned:
 bump the pins with the version.
 """
@@ -46,13 +46,13 @@ def lwjgl_version():
     properties = ROOT / "gradle.properties"
     if properties.is_file():
         for line in properties.read_text().splitlines():
-            if line.startswith("celtium_mod_lwjgl_version="):
+            if line.startswith("facet_mod_lwjgl_version="):
                 return line.split("=", 1)[1].strip()
     return "3.4.3"
 
 
 def natives_classifier():
-    # The same mapping celtium-vulkan/build.gradle uses for its test natives.
+    # The same mapping facet-vulkan/build.gradle uses for its test natives.
     system = platform.system().lower()
     arm = platform.machine().lower() in ("aarch64", "arm64")
     if system == "windows":
@@ -81,7 +81,7 @@ def resolve(version, filename):
         print("glyph_address_check: no pinned SHA-256 for LWJGL " + version + " " + filename
               + "; refusing to fetch it unpinned (pin it in this wrapper when the version moves)")
         return None
-    cache_dir = pathlib.Path.home() / ".cache/celtium-cpu-contract" / version
+    cache_dir = pathlib.Path.home() / ".cache/facet-cpu-contract" / version
     target = cache_dir / filename
     if target.is_file() and sha256(target) == expected:
         return target

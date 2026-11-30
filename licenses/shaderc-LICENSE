@@ -1,4 +1,4 @@
-Celtium bundles LWJGL's shaderc natives (org.lwjgl:lwjgl-shaderc 3.4.3, natives-linux and natives-windows):
+Facet bundles LWJGL's shaderc natives (org.lwjgl:lwjgl-shaderc 3.4.3, natives-linux and natives-windows):
   linux/x64/org/lwjgl/shaderc/libshaderc.so
   windows/x64/org/lwjgl/shaderc/shaderc.dll
 They compile a mod's own GLSL programs to SPIR-V at run time. The LWJGL binding itself is covered by lwjgl-LICENSE.

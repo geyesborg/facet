@@ -16,11 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 MAINTAINED = (
     "AGENTS.md", "README.md", "docs/goal.md", "docs/plan.md",
     "docs/development.md", "docs/verification-traps.md", "docs/instruments.md",
-    ".agents/skills/celtium-verify/SKILL.md",
+    ".agents/skills/facet-verify/SKILL.md",
 )
 # Byte budgets prevent returning to megabyte entrypoints; they are not token counts.
 BUDGETS = {"AGENTS.md": 10 * 1024, "docs/goal.md": 8 * 1024, "docs/plan.md": 16 * 1024}
-FLAG = re.compile(r"-D((?:celtium|celeritas)\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=[=\s`])")
+FLAG = re.compile(r"-D((?:facet|celeritas)\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=[=\s`])")
 LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s)]+))\)")
 LIVE_ID = re.compile(r"goal-[0-9a-f]{8}-[0-9a-f-]{27,}")
 

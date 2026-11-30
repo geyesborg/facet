@@ -1,0 +1,428 @@
+package org.soutalab.facet.forge.ui;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.I18n;
+import net.minecraft.util.text.TextComponentString;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.forge.ShaderFrameStateFeeder;
+import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
+import org.soutalab.facet.vulkan.pack.PackActivationMachine;
+import org.soutalab.facet.vulkan.pack.PackFrameEnvironment;
+import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * The forge side's single seat for the shader pack runtime: owns the runtime instance (rooted
+ * at {@code <gameDir>/shaderpacks}), the {@link FacetConfig} the selection persists in, and
+ * the native frame seat the frame owner opens while its frame command buffer is recording.
+ *
+ * <p>Frame flow (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the frame-drive mixin
+ * calls {@link #onWorldPassBegin(float)} at the head of every world pass - it syncs the
+ * selection from the config, refreshes the pack's constants on the frame state, marks
+ * the frame-state feed pending and, when the native frame seat is open (the frame
+ * coordinator's integration point), opens the Lane 2 capture through the runtime. The
+ * feed itself runs in {@link #onCameraSetupComplete(float)}, called from the mixin's
+ * RETURN injection on the pass' camera setup: only then do the GL matrices hold this
+ * frame's 3D perspective state (at the pass head they still hold the previous frame's
+ * 2D GUI state - diagnosis T0-4a). The mixin's RETURN injection on the world pass calls
+ * {@link #onWorldPassEnd()}, which builds the environment, records the pack frame with
+ * the capture feeding its windows, settles the capture on the outcome and closes the
+ * pack window. With no seat open the head hook is bookkeeping only, so it is safe in
+ * every configuration.
+ */
+public final class ShaderPackAccess {
+
+    private static final Logger LOGGER = LogManager.getLogger("Facet");
+
+    private static ShaderPackRuntime runtime;
+    private static FacetConfig config;
+    private static String syncedSelection;
+    /**
+     * The on-disk fingerprint of the selection whose compile failed (T1-5g): while
+     * the fingerprint is unchanged the synced marker keeps its meaning and no retry
+     * happens; when the pack's files change on disk the marker is invalidated for
+     * exactly one recompile attempt. Null when no compile failure is cached.
+     */
+    private static String failedSelectionFingerprint;
+    /** The last time the failed selection's fingerprint was recomputed (throttle). */
+    private static long failedFingerprintLastCheckNanos;
+    /** Swallowed world-pass-end failures (T1-5a): counted and logged, never silent. */
+    private static final AtomicLong worldPassEndFailures = new AtomicLong();
+
+    private ShaderPackAccess() {
+    }
+
+    public static synchronized FacetConfig config() {
+        if (config == null) {
+            try {
+                config = org.soutalab.facet.FacetMod.options();
+            } catch (IllegalStateException notYetAvailable) {
+                config = FacetConfig.load();
+            }
+        }
+        return config;
+    }
+
+    public static synchronized ShaderPackRuntime runtime() {
+        if (runtime == null) {
+            Path gameDir = Minecraft.getMinecraft().gameDir.toPath();
+            runtime = new ShaderPackRuntime(gameDir.resolve("shaderpacks"));
+            runtime.addTransitionListener((packName, from, to, reason, failures, frame) -> {
+                if (to == PackActivationMachine.State.FAILED) {
+                    notifyPackFailed(packName, reason);
+                }
+            });
+        }
+        return runtime;
+    }
+
+    /**
+     * The ruling Q-A section 7 notification: when a pack's failure budget is spent
+     * and it terminates into FAILED, the user hears about it exactly once, in the
+     * in-game chat. The machine fires the FAILED transition only on entry and
+     * FAILED is terminal until the user re-selects the pack, so a second
+     * notification always means a new activation failed again. The persisted
+     * selection is never erased by a failure (section 7 (iii)).
+     */
+    private static void notifyPackFailed(String packName, String reason) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.ingameGUI == null) {
+            return;
+        }
+        mc.ingameGUI.getChatGUI().printChatMessage(new TextComponentString(
+                I18n.format("facet.chat.packFailed",
+                        packName == null ? "" : packName, reason)));
+    }
+
+    /**
+     * Selects a pack (or disables packs for an empty name): persists the choice in the config
+     * and activates it in the runtime. Called by the shader pack screen.
+     *
+     * @return true when the resulting state matches the request
+     */
+    public static synchronized boolean selectPack(String packName) {
+        FacetConfig cfg = config();
+        cfg.shaders.shaderPack = packName == null ? "" : packName;
+        cfg.save();
+        // An explicit selection on the screen - even of the pack already selected -
+        // invalidates the synced marker and forces a re-sync (ruling Q-A): this is
+        // one of the only three releases of a FAILED / COMPILE_FAILED pack, and the
+        // automatic per-frame sync must never perform it.
+        syncedSelection = null;
+        return syncSelection();
+    }
+
+    /** Applies the runtime's pending option values: recompiles the pack and persists them. */
+    public static synchronized boolean applyPendingOptions() {
+        ShaderPackRuntime rt = runtime();
+        boolean applied = rt.applyPendingOptions();
+        if (applied && rt.compiledPack() != null) {
+            // The recompile produced a fresh settings instance (T1-2f seat refresh).
+            FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+        }
+        if (applied) {
+            FacetConfig cfg = config();
+            cfg.shaders.shaderPackOptionOverrides.clear();
+            cfg.shaders.shaderPackOptionOverrides.putAll(rt.pendingOptionValues());
+            cfg.save();
+        }
+        return applied;
+    }
+
+    /** Brings the runtime's activation in line with the persisted selection. */
+    public static synchronized boolean syncSelection() {
+        FacetConfig cfg = config();
+        String wanted = cfg.shaders.shaderPack == null ? "" : cfg.shaders.shaderPack;
+        if (wanted.equals(syncedSelection)) {
+            // T1-5g: the synced marker used to cache a COMPILE_FAILED selection
+            // forever - the user could fix or replace the pack's files and nothing
+            // ever retried it short of re-selecting it by hand. The marker now
+            // falls for exactly one recompile attempt when the failed pack's files
+            // change on disk. This is not a per-frame retry: an unchanged pack is
+            // never recompiled, and a retry that fails again records the new
+            // fingerprint, so the Q-A doctrine (terminal states are released by an
+            // explicit act, not by polling) still holds - the environment changing
+            // is the act.
+            if (wanted.isEmpty()
+                    || runtime().activationMachine().state() != PackActivationMachine.State.COMPILE_FAILED
+                    || !failedPackChangedOnDisk(wanted)) {
+                return runtime().packActive() == !wanted.isEmpty();
+            }
+            syncedSelection = null;
+        }
+        syncedSelection = wanted;
+        ShaderPackRuntime rt = runtime();
+        if (wanted.isEmpty()) {
+            rt.deactivate();
+            // T1-2f: no pack - the face table's mc_Entity column returns to raw ids.
+            FacetTerrainDriver.setPackBlockSettings(null);
+            failedSelectionFingerprint = null;
+            return true;
+        }
+        rt.pendingOptionValues().clear();
+        rt.pendingOptionValues().putAll(cfg.shaders.shaderPackOptionOverrides);
+        boolean activated = rt.activate(wanted);
+        if (activated && rt.compiledPack() != null) {
+            // T1-2f: the terrain face table packs mc_Entity through this pack's
+            // block.properties settings from the next table build on.
+            FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+        }
+        failedSelectionFingerprint = !activated
+                && rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
+                ? packFingerprint(wanted) : null;
+        return activated;
+    }
+
+    /**
+     * Whether the compile-failed pack's files changed since the failure was
+     * cached. Recomputed at most once a second - the sync runs on the frame path,
+     * and a directory listing per frame buys nothing.
+     */
+    private static boolean failedPackChangedOnDisk(String packName) {
+        if (failedSelectionFingerprint == null) {
+            return false;
+        }
+        long now = System.nanoTime();
+        if (now - failedFingerprintLastCheckNanos < 1_000_000_000L) {
+            return false;
+        }
+        failedFingerprintLastCheckNanos = now;
+        String current = packFingerprint(packName);
+        return current != null && !current.equals(failedSelectionFingerprint);
+    }
+
+    /**
+     * A cheap on-disk fingerprint of a pack: the pack entry itself (a folder or a
+     * zip file) plus the direct children of its {@code shaders/} directory, each
+     * as name:size:mtime. Null when the fingerprint cannot be read - an unreadable
+     * pack never triggers a retry.
+     */
+    private static String packFingerprint(String packName) {
+        try {
+            Path root = runtime().shaderpacksRoot();
+            if (root == null) {
+                return null;
+            }
+            Path pack = root.resolve(packName);
+            StringBuilder out = new StringBuilder();
+            appendFingerprint(out, pack);
+            Path shaders = pack.resolve("shaders");
+            if (Files.isDirectory(shaders)) {
+                List<Path> entries = new ArrayList<>();
+                try (java.util.stream.Stream<Path> stream = Files.list(shaders)) {
+                    stream.forEach(entries::add);
+                }
+                entries.sort(java.util.Comparator.comparing(p -> p.getFileName().toString()));
+                for (Path entry : entries) {
+                    appendFingerprint(out, entry);
+                }
+            }
+            return out.toString();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void appendFingerprint(StringBuilder out, Path path) throws IOException {
+        out.append(path.getFileName()).append(':')
+                .append(Files.size(path)).append(':')
+                .append(Files.getLastModifiedTime(path).toMillis()).append(';');
+    }
+
+    /**
+     * The T1-5a failure notification seat: the world-pass-end mixin must never
+     * break the frame, so it swallows what {@link #onWorldPassEnd()} throws - but
+     * no longer silently. The first swallowed failure is logged with its stack
+     * trace, every 600th with a running count, and the count stays readable here;
+     * a failure that also spends the pack's budget still reaches the user through
+     * the Q-A chat notification on the terminal FAILED transition.
+     */
+    public static void noteWorldPassEndFailure(Throwable failure) {
+        long count = worldPassEndFailures.incrementAndGet();
+        if (count == 1L) {
+            LOGGER.error("Shader pack world-pass end failed; the frame continues"
+                    + " without this frame's pack recording", failure);
+        } else if (count % 600L == 0L) {
+            LOGGER.warn("Shader pack world-pass end has failed {} times", count, failure);
+        }
+    }
+
+    /** How many world-pass-end failures the mixin seat has swallowed (T1-5a). */
+    public static long worldPassEndFailures() {
+        return worldPassEndFailures.get();
+    }
+
+    /** Swallowed camera-feed failures: counted and logged like the pass-end seat's. */
+    private static final AtomicLong cameraFeedFailures = new AtomicLong();
+
+    /**
+     * The camera-feed seat's failure notification (the T1-5a pattern): the feed
+     * hook must never break the frame, so the mixin swallows what
+     * {@link #onCameraSetupComplete(float)} throws - counted and logged here,
+     * never silent. A frame whose feed failed keeps the previous frame's state,
+     * which is exactly the failure the count exists to make visible.
+     */
+    public static void noteCameraFeedFailure(Throwable failure) {
+        long count = cameraFeedFailures.incrementAndGet();
+        if (count == 1L) {
+            LOGGER.error("Shader pack camera feed failed; the frame continues"
+                    + " with the previous frame's pack state", failure);
+        } else if (count % 600L == 0L) {
+            LOGGER.warn("Shader pack camera feed has failed {} times", count, failure);
+        }
+    }
+
+    /** How many camera-feed failures the mixin seat has swallowed. */
+    public static long cameraFeedFailures() {
+        return cameraFeedFailures.get();
+    }
+
+    /** The partial ticks of the pass whose head ran last (the return takes none). */
+    private static float passPartialTicks;
+
+    /**
+     * Whether the current world pass still owes its frame-state feed: set by the
+     * pass head, consumed by the camera-setup hook ({@link #onCameraSetupComplete}),
+     * so the feed runs exactly once per pass, after the camera is set up.
+     */
+    private static boolean passFeedPending;
+
+    /**
+     * The world pass' head (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the
+     * selection sync, the pack constants' refresh on the frame state, the feed's
+     * arming, and the opening of the Lane 2 capture. The head opens the native
+     * command buffer when needed; pack draws wait for RETURN while the world
+     * draws into the capture. The frame state itself is NOT fed here: at the pass
+     * head the GL matrix state is still the previous frame's 2D GUI state, so the
+     * feed waits for the camera setup (diagnosis T0-4a).
+     */
+    public static void onWorldPassBegin(float partialTicks) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.world == null || mc.getRenderViewEntity() == null) {
+            return;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            syncSelection();
+            rt = runtime();
+            if (!rt.packActive()) {
+                return;
+            }
+        }
+        passPartialTicks = partialTicks;
+        // The pack's own constants ride on the frame state, refreshed here from the
+        // compiled pack; the feeder consumes them when the feed runs.
+        org.soutalab.facet.shader.uniforms.ShaderFrameState state =
+                rt.compiledPack().frameState();
+        float[] packConstants = packShadowConstants(rt.compiledPack());
+        state.sunPathRotation = packConstants[0];
+        state.shadowDistance = packConstants[1];
+        passFeedPending = true;
+        // The native frame seat lives on ShaderPackRuntime (the forge module cannot name
+        // LWJGL types); the frame owner opens it there for the duration of one frame.
+        if (!ShaderPackRuntime.nativeFrameOpen()
+                && org.soutalab.facet.vulkan.FacetBackends.current()
+                        instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter backend) {
+            backend.facet$beginPackFrame();
+        }
+        rt.beginSeatedCapture();
+    }
+
+    /**
+     * The camera setup's return (diagnosis T0-4a): the frame-state feed of the pass
+     * whose head armed it. The pass' camera setup has just run, so the GL matrices
+     * the feeder samples - model view, projection, fog colour - are this frame's
+     * 3D world state. A second camera setup in the same pass (the anaglyph second
+     * eye) finds the feed already consumed and does nothing: one feed per pass.
+     */
+    public static void onCameraSetupComplete(float partialTicks) {
+        if (!passFeedPending) {
+            return;
+        }
+        passFeedPending = false;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.world == null || mc.getRenderViewEntity() == null) {
+            return;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+            if (!rt.packActive()) {
+                return;
+            }
+        }
+        // Feed the pack's frame state from the live world, seat or no seat.
+        ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
+    }
+
+    /**
+     * The active pack's shadow constants, {sunPathRotation degrees, shadow distance}:
+     * the overworld program set's directives, the same source the runtime reads the
+     * shadow extent from. A pack whose directives cannot be read falls back to the
+     * directive defaults (no rotation, the pre-directive 160 extent).
+     */
+    private static float[] packShadowConstants(
+            org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
+        try {
+            var directives = compiled.sourcePack().getProgramSet("overworld")
+                    .getPackDirectives();
+            return new float[] {
+                    directives.getSunPathRotation(),
+                    directives.getShadowDirectives().getDistance()};
+        } catch (RuntimeException e) {
+            return new float[] {0.0f, 160.0f};
+        }
+    }
+
+    /**
+     * The world pass' return: the pack frame is recorded now, with the capture the
+     * head opened feeding its Lane 2 windows; the capture settles on the recording's
+     * outcome and the frame promotes only on success (Q-B ruling,
+     * OPUS-PACK-RUNTIME-RULING-2026-11-29). Then the pack window closes, so the
+     * window spans exactly the world pass. The seat itself stays open - the frame
+     * owner closes it at the frame's end, which is also the window's backstop close.
+     */
+    public static void onWorldPassEnd() {
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            ShaderPackRuntime rt;
+            synchronized (ShaderPackAccess.class) {
+                rt = runtime();
+            }
+            if (mc.world != null && mc.getRenderViewEntity() != null && rt.packActive()
+                    && ShaderPackRuntime.nativeFrameOpen()) {
+                org.soutalab.facet.vulkan.pack.Lane2CaptureSession session =
+                        ShaderPackRuntime.seatCaptureSession();
+                PackFrameEnvironment.Lane2Windows lane2 = session != null
+                        ? new org.soutalab.facet.vulkan.pack.PackLane2Windows(session)
+                        : PackFrameEnvironment.Lane2Windows.NONE;
+                PackFrameEnvironment env = ShaderFrameStateFeeder.buildEnvironment(
+                        mc, rt.compiledPack().frameState(), passPartialTicks,
+                        ShaderPackRuntime.seatSwapchainTargets(), lane2);
+                FrameContext ctx = new FrameContext(ShaderPackRuntime.seatFrameId(),
+                        mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
+                                : (int) mc.world.getWorldTime(),
+                        passPartialTicks);
+                rt.finishSeatedCapture(ctx, env);
+            } else if (ShaderPackRuntime.seatCaptureSession() != null) {
+                // The pass cannot record (no world, no seat): the capture still
+                // settles - as failed - so its held work replays through the fixed
+                // path instead of stranding.
+                rt.finishSeatedCapture(null, null);
+            }
+        } finally {
+            // A pass whose camera setup never ran (or whose end is reached by an
+            // unusual path) must not leak its armed feed into the next pass.
+            passFeedPending = false;
+            ShaderPackRuntime.endPackWindow();
+        }
+    }
+}

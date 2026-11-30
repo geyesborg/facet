@@ -7,24 +7,24 @@ started from the same question, found one window that round 9's in-pass fix neve
 ## 1. The pre-flush window that `preflushInPass` never reached
 
 Round 9 moved the pre-terrain flush from a window of its own into the terrain pass's render pass (`PREFLUSH_IN_PASS`,
-`b64cb2fce`). That fix is applied at the *head* of `celtium$renderPass`, and the pass has an early return before it:
+`b64cb2fce`). That fix is applied at the *head* of `facet$renderPass`, and the pass has an early return before it:
 
 ```java
 if (!renderLists.hasPass(pass)) {          // no geometry for this pass
-    celtium$preflushIfDeferred();          // <- the flush, with no render pass open
+    facet$preflushIfDeferred();          // <- the flush, with no render pass open
     return;
 }
 ```
 
 With no render pass open the flush takes the window path: `frameTarget.beginFrame()`, the acquire barriers, a render
 pass begin/end, the release barriers, a submit and `endFrame()` - for the sky, the void plane and the sun. The
-`CELTIUM_LAYER_GEOMETRY` line says when that branch is the normal frame:
+`FACET_LAYER_GEOMETRY` line says when that branch is the normal frame:
 
 ```
-[Celtium] CELTIUM_LAYER_GEOMETRY layer=Solid regions=3 passes=[TerrainRenderPass[name=solid]=false TerrainRenderPass[name=cutout_mipped]=false]
+[Facet] FACET_LAYER_GEOMETRY layer=Solid regions=3 passes=[TerrainRenderPass[name=solid]=false TerrainRenderPass[name=cutout_mipped]=false]
 ```
 
-`CELTIUM_FRAME_TICK_CONSTANTS` on the world-entry blocks of leg `r11ab-on-amd` (jar `0bd3dc1d`, AMD RX 6400, world,
+`FACET_FRAME_TICK_CONSTANTS` on the world-entry blocks of leg `r11ab-on-amd` (jar `0bd3dc1d`, AMD RX 6400, world,
 guiScale 3, validation off, warm ticks [400,600), `tickPercentileFrames=4096`):
 
 | block (frames) | frame tick/plain p50 (us) | terrain | terrainSetup | terrainPreflush | terrainRecord |
@@ -40,7 +40,7 @@ On the third block the pass has geometry, the flush happens inside its render pa
 *before this pass records the terrain into the same command buffer*; a pass with no geometry records nothing, so
 there is nothing for them to be ordered against, and the queue is FIFO - the next window drains them in the order
 they were offered, into the same render pass (`recordImmediateOnlyPass` takes `terrain.renderPass()`).
-`-Dceltium.vulkan.preflushWhenEmpty=true` restores the old behaviour.
+`-Dfacet.vulkan.preflushWhenEmpty=true` restores the old behaviour.
 
 ## 2. The A/B: same jar, one switch, and the capture tick
 
@@ -70,12 +70,12 @@ The fixture now reports the tick and plain frame populations separately, and the
 
 | leg | plain p50 | plain p95 | plain p99 | tick p50 | tick p95 | tick frames / all |
 |---|---|---|---|---|---|---|
-| celtium r2 | 2.146 | 2.770 | 3.260 | 4.959 | 6.269 | 200 / 4289 |
+| facet r2 | 2.146 | 2.770 | 3.260 | 4.959 | 6.269 | 200 / 4289 |
 | celeritas r2 | 2.414 | 2.941 | 3.718 | 4.857 | 5.700 | 200 / 3848 |
-| celtium r3 | 2.163 | 2.846 | 3.500 | 4.863 | 6.157 | 200 / 4047 |
+| facet r3 | 2.163 | 2.846 | 3.500 | 4.863 | 6.157 | 200 / 4047 |
 | celeritas r3 | 2.457 | 3.094 | 3.969 | 5.035 | 5.978 | 200 / 3564 |
 
-Ratios (Celtium / Celeritas):
+Ratios (Facet / Celeritas):
 
 | population | r2 | r3 |
 |---|---|---|
@@ -84,17 +84,17 @@ Ratios (Celtium / Celeritas):
 | tick p50 | 1.021 | 0.966 |
 | tick p95 | **1.100** | **1.030** |
 
-**Celtium is 6-12 % faster on plain frames and 3-10 % slower on the tick frames' tail.** The all-frames p99 is a tick
+**Facet is 6-12 % faster on plain frames and 3-10 % slower on the tick frames' tail.** The all-frames p99 is a tick
 frame at the ~78th percentile of the tick population (200 tick frames of ~4 000), so the p99 ratio is a statement
 about that upper quartile - and the tick frames carry the game's own client tick (1.73 ms p50, both arms) plus the
 loop overhead, which is why the p99 sits at parity while the p50 is 11 % ahead.
 
-At the same rank the gap is ~370 us: Celtium's p78.5 of tick frames is 5.624 ms, Celeritas's p81 is 5.289 ms, and
+At the same rank the gap is ~370 us: Facet's p78.5 of tick frames is 5.624 ms, Celeritas's p81 is 5.289 ms, and
 interpolating Celeritas to p78.5 gives ~5.25 ms.
 
 ## 4. The warm window's frame, and the p99 frame's excess
 
-`r11ab-on-amd`, block 3 (frames 8193-12288, the block the warm window falls in), `CELTIUM_FRAME_TICK_CONSTANTS`
+`r11ab-on-amd`, block 3 (frames 8193-12288, the block the warm window falls in), `FACET_FRAME_TICK_CONSTANTS`
 (us, tick p50 / plain p50):
 
 ```
@@ -109,11 +109,11 @@ rcPrepared=25/23  rcPush=22/21  rcViewport=16/15  recLoop=22/18  recDraw=13/12
 ```
 
 The frame is 2074 us on a tick frame. The game's own work is the majority: `worldPass`'s own 533 us (1574 minus
-entities 584, terrain 216 and flush 241), the pack's block entities 532 us, the HUD 385 us (of which Celtium's
-`guiBatch` is 91). Celtium's own work is ~730 us (35 %): flush 241, terrain 216, `guiBatch` 91, the offer path 82,
+entities 584, terrain 216 and flush 241), the pack's block entities 532 us, the HUD 385 us (of which Facet's
+`guiBatch` is 91). Facet's own work is ~730 us (35 %): flush 241, terrain 216, `guiBatch` 91, the offer path 82,
 `setupTerrain` 37, `sky` 31, the dynamic-texture path 33.
 
-The new `CELTIUM_FRAME_TICK_TAIL` line ranks each bracket's own p99-rank value minus its own median, which is the
+The new `FACET_FRAME_TICK_TAIL` line ranks each bracket's own p99-rank value minus its own median, which is the
 p99 frame's excess per bracket (us, excess / p99eq):
 
 ```
@@ -136,9 +136,9 @@ with `grpDraw` 0.79 us of it.
 ## 5. What the round changed
 
 - **The pre-flush no longer opens a window on a pass with no geometry** (`PREFLUSH_WHEN_EMPTY`, default on;
-  `-Dceltium.vulkan.preflushWhenEmpty=true` restores). Picture-neutral at the same tick (0.1 / 0.07 %), and the
+  `-Dfacet.vulkan.preflushWhenEmpty=true` restores). Picture-neutral at the same tick (0.1 / 0.07 %), and the
   world-entry blocks' `terrainPreflush` goes from 125 us to under 10 us.
-- **`CELTIUM_FRAME_TICK_TAIL`**: per bracket, its own p99-rank value minus its own median, largest first. The
+- **`FACET_FRAME_TICK_TAIL`**: per bracket, its own p99-rank value minus its own median, largest first. The
   existing percentile line filters on `|p99eq - plainP79|`, which hides exactly the brackets that are expensive on
   every frame - the shape the p99 has.
 - **The tick-frame p90 and p99 in the fixture report** (`frameIntervalWarmTickFrameP90Ms` / `...P99Ms`) and the
@@ -151,7 +151,7 @@ AMD RX 6400, Supersymmetry 0.2.0.2, validation off, warm ticks [400,600), guiSca
 `4e1507af…`, fixture `f15ba461…`, reference Celeritas 2.5.0-dev `567dcf8a…`, load guard passed and not bypassed
 (initial busy 0.187 cores, external 0.161, limits 2.0 / 0.5):
 
-| rep | Celtium p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
+| rep | Facet p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
 |---|---|---|---|---|---|
 | 1 | 2.264 / 4.281 / 6.021 | 2.481 / 4.668 / 5.547 | 0.913 | 0.917 | 1.085 |
 | 2 | 2.298 / 4.210 / 5.743 | 2.378 / 4.431 / 5.342 | 0.966 | 0.950 | 1.075 |
@@ -171,7 +171,7 @@ says why, in the same artifact for the first time (`frameSplitRatios`, medians o
 | tick p95 | **1.093** |
 | tick p99 | 1.342 |
 
-**Celtium is 9 % faster on the plain frames' median and 9-13 % slower on the tick frames' p90/p95.** The all-frames
+**Facet is 9 % faster on the plain frames' median and 9-13 % slower on the tick frames' p90/p95.** The all-frames
 p99 is the tick frames' upper quartile, so the p99 ratio is the tick ratio.
 
 And the tick frames' own non-renderer half is where the difference is: the fixture's client-tick measurement
@@ -179,27 +179,27 @@ And the tick frames' own non-renderer half is where the difference is: the fixtu
 
 | leg | tick p50 | tick p95 |
 |---|---|---|
-| celtium r1 / r2 / r3 | 1.827 / 1.846 / 1.702 | 2.258 / 2.237 / 2.260 |
+| facet r1 / r2 / r3 | 1.827 / 1.846 / 1.702 | 2.258 / 2.237 / 2.260 |
 | celeritas r1 / r2 / r3 | 1.696 / 1.613 / 1.715 | 1.999 / 2.010 / 2.079 |
 | **median difference** | **+131 us** | **+248 us** |
 
-**Celtium's client tick is 131 us slower at the median and 248 us slower at p95.** That is inside `Minecraft.runTick`,
-not inside the frame bracket, and it is the largest single Celtium-specific difference the KPI has produced: the
+**Facet's client tick is 131 us slower at the median and 248 us slower at p95.** That is inside `Minecraft.runTick`,
+not inside the frame bracket, and it is the largest single Facet-specific difference the KPI has produced: the
 tick frames' p95 gap is 6.19 vs 5.67 ms (+520 us), of which the client tick is +248 and the renderer the rest.
 
 ## 7. What it means for the goal
 
-The p99 needs ~370 us off Celtium's tick-frame interval, and the split now says where it is not: it is not the plain
+The p99 needs ~370 us off Facet's tick-frame interval, and the split now says where it is not: it is not the plain
 frames (0.909 / 0.918), and it is not a single renderer bracket (the p99 frame's renderer excess is 239 us spread
 over eight). The two levers the data names:
 
-1. **Celtium's client tick: +131 us p50 / +248 us p95.** The tick is `Minecraft.runTick` - entity and tile-entity
-   ticks, texture animation, the lightmap - and Celtium's hooks in it are the texture-animation announcement
+1. **Facet's client tick: +131 us p50 / +248 us p95.** The tick is `Minecraft.runTick` - entity and tile-entity
+   ticks, texture animation, the lightmap - and Facet's hooks in it are the texture-animation announcement
    (`announceAnimatedUpload` → `announceFullPixels`) and the dynamic-texture path (`dynUpload` / `dynAnnounce` /
    `dynMirror`, 33 us of the frame). 33 us of the 131 is named; the rest is not, and finding it is the next round's
-   first job because it is the largest Celtium-specific number in the KPI.
-2. **The renderer's absolute cost on a tick frame.** The frame is 2074 us, Celtium's own work is 730 us (35 %), and
-   the flush (241 us) is at its floor for 122 groups. A 370 us cut is half of Celtium's own work, so it is a
+   first job because it is the largest Facet-specific number in the KPI.
+2. **The renderer's absolute cost on a tick frame.** The frame is 2074 us, Facet's own work is 730 us (35 %), and
+   the flush (241 us) is at its floor for 122 groups. A 370 us cut is half of Facet's own work, so it is a
    multi-round effort.
 
 The pre-flush window this round removed is real but belongs to the world-entry regime, not the warm window: it is
@@ -210,15 +210,15 @@ otherwise.
 ## Reproduce
 
 ```
-scripts/gv-leg.sh r11ab-on-amd  .gv-verify/jars/r11-final world amd 240 <flags> -Dceltium.vulkan.preflushWhenEmpty=true
-scripts/gv-leg.sh r11ab-off-amd .gv-verify/jars/r11-final world amd 240 <flags> -Dceltium.vulkan.preflushWhenEmpty=false
+scripts/gv-leg.sh r11ab-on-amd  .gv-verify/jars/r11-final world amd 240 <flags> -Dfacet.vulkan.preflushWhenEmpty=true
+scripts/gv-leg.sh r11ab-off-amd .gv-verify/jars/r11-final world amd 240 <flags> -Dfacet.vulkan.preflushWhenEmpty=false
 ```
 
-with `<flags>` = `-Dceltium.vulkan.validation=false -Dceltium.vulkan.presentReadback=false
--Dceltium.vulkan.presentedDumpEvery=0 -Dceltium.validation.guiScale=3 -Dceltium.validation.warmFromTick=400
--Dceltium.validation.warmToTick=600 -Dceltium.validation.holdUntilTick=620
--Dceltium.debug.logLinesPerTag=1000000 -Dceltium.validation.warmSpikeMs=0
--Dceltium.vulkan.tickPercentiles=true -Dceltium.vulkan.tickPercentileFrames=4096`.
+with `<flags>` = `-Dfacet.vulkan.validation=false -Dfacet.vulkan.presentReadback=false
+-Dfacet.vulkan.presentedDumpEvery=0 -Dfacet.validation.guiScale=3 -Dfacet.validation.warmFromTick=400
+-Dfacet.validation.warmToTick=600 -Dfacet.validation.holdUntilTick=620
+-Dfacet.debug.logLinesPerTag=1000000 -Dfacet.validation.warmSpikeMs=0
+-Dfacet.vulkan.tickPercentiles=true -Dfacet.vulkan.tickPercentileFrames=4096`.
 
-The same-tick picture comparison is the two runs' `screenshots/celtium-presented-tick200-*-kept.png`; the
+The same-tick picture comparison is the two runs' `screenshots/facet-presented-tick200-*-kept.png`; the
 world-picture comparison (`scripts/pack_verify.py picture`) is confounded by the capture tick and is not the A/B.

@@ -1,4 +1,4 @@
-"""Wiring pins for the CeltiumCompetitors startup refusals (item 439).
+"""Wiring pins for the FacetCompetitors startup refusals (item 439).
 
 The refusal itself runs in the forge122 coremod, which has no test source
 set, so the pins live here, in the same source-reading style as
@@ -17,8 +17,8 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPETITORS = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumCompetitors.java"
-LOADING_PLUGIN = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java"
+COMPETITORS = ROOT / "forge122/src/main/java/org/soutalab/facet/core/FacetCompetitors.java"
+LOADING_PLUGIN = ROOT / "forge122/src/main/java/org/soutalab/facet/core/FacetLoadingPlugin.java"
 COMPAT_DOC = ROOT / "docs/mod-compatibility.md"
 
 PHOSPHOR_MARKER = "me/jellysquid/mods/phosphor/core/PhosphorFMLLoadingPlugin.class"
@@ -46,18 +46,18 @@ class PhosphorEntryTests(unittest.TestCase):
     def test_hesperus_itself_is_not_a_refusal_marker(self):
         # Hesperus renamed its plugin class to PhosphorFMLPlugin; keying the
         # refusal on that class would refuse a fork measured to coexist
-        # with Celtium (leg 439b).
+        # with Facet (leg 439b).
         self.assertNotIn(HESPERUS_PLUGIN, self.source)
 
 
 class RefusalWiringTests(unittest.TestCase):
     def test_the_check_runs_from_the_loading_plugin(self):
         plugin = LOADING_PLUGIN.read_text(encoding="utf-8")
-        self.assertIn("CeltiumCompetitors.check(", plugin)
+        self.assertIn("FacetCompetitors.check(", plugin)
 
     def test_the_escape_hatch_is_still_there(self):
         source = COMPETITORS.read_text(encoding="utf-8")
-        self.assertIn('"celtium.allowCompetitors"', source)
+        self.assertIn('"facet.allowCompetitors"', source)
 
 
 class CompatDocTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class CompatDocTests(unittest.TestCase):
         cls.doc = COMPAT_DOC.read_text(encoding="utf-8")
 
     def test_phosphor_is_in_the_refusal_table_with_the_reason(self):
-        self.assertIn("| Phosphor (phosphorlighting) | Refused at startup (`CeltiumCompetitors`)", self.doc)
+        self.assertIn("| Phosphor (phosphorlighting) | Refused at startup (`FacetCompetitors`)", self.doc)
         self.assertIn("InjectionError", self.doc)
 
     def test_the_docs_name_pulsar_as_the_recommended_replacement(self):
