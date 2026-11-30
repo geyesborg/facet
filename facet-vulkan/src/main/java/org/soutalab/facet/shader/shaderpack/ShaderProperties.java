@@ -421,9 +421,19 @@ public class ShaderProperties {
 					return;
 				}
 
-				// PNG texture
+				// PNG texture. Like the raw form above, the definition is stored under
+				// a generated internal name and a patching entry renames the sampler to
+				// it: storing it under the sampler's own name left it shadowed at bind
+				// time, because the executor resolves render targets (attachments)
+				// before custom textures and a PNG directive names its sampler after
+				// the very target it replaces (BSL texture.composite.colortex7,
+				// diagnosis T0-5e). Under the generated name the renamed sampler can
+				// only resolve to this texture.
+				String newSamplerName = "customtex" + customTexAmount;
+				customTexAmount++;
+				customTexturePatching.put(new Tri<>(samplerName, TextureType.TEXTURE_2D, stage), newSamplerName);
 				customTextures.computeIfAbsent(stage, _stage -> new Object2ObjectOpenHashMap<>())
-						.put(samplerName, new TextureDefinition.PNGDefinition(value));
+						.put(newSamplerName, new TextureDefinition.PNGDefinition(value));
 			});
 
 			handleTwoArgDirective("flip.", key, value, (pass, buffer) -> {
