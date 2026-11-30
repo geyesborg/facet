@@ -83,10 +83,10 @@ class PackIndependentBlendContractTest {
 
     private static String source(String relative) throws IOException {
         Path direct = Path.of("src/main/java").resolve(relative);
-        if (Files.isRegularFile(direct)) {
-            return Files.readString(direct);
-        }
-        return Files.readString(Path.of("celtium-vulkan").resolve(direct));
+        String text = Files.isRegularFile(direct)
+                ? Files.readString(direct)
+                : Files.readString(Path.of("celtium-vulkan").resolve(direct));
+        return text.replace("\r\n", "\n");
     }
 
     private static int occurrences(String text, String needle) {
