@@ -128,8 +128,9 @@ final class DirectGlRepackContractTest {
                 expected.put(dst + i, particles.get(src + i));
             }
         }
+        int streamBase = (int) span.offsetBytes();
         for (int i = 0; i < 3 * 24; i++) {
-            assertEquals(expected.get(i), written.get(i),
+            assertEquals(expected.get(i), written.get(streamBase + i),
                     "packed byte " + i + " comes from the 32-byte-strided source");
         }
     }
@@ -194,12 +195,14 @@ final class DirectGlRepackContractTest {
         assertEquals(VK10.VK_FORMAT_R8G8B8A8_SNORM, layout[3].vkFormat(),
                 "the 3-byte normal's format widens to fill its padded 4-byte slot");
         ByteBuffer written = sink.bufferBytes.get(span.bufferHandle());
+        int streamBase = (int) span.offsetBytes();
         for (int v = 0; v < 3; v++) {
             for (int i = 0; i < 27; i++) {
-                assertEquals(vertices.get(v * 27 + i), written.get(v * 28 + i),
+                assertEquals(vertices.get(v * 27 + i), written.get(streamBase + v * 28 + i),
                         "vertex " + v + " byte " + i + " is unmoved by the padding");
             }
-            assertEquals(0, written.get(v * 28 + 27), "vertex " + v + " pad byte is zero");
+            assertEquals(0, written.get(streamBase + v * 28 + 27),
+                    "vertex " + v + " pad byte is zero");
         }
     }
 
@@ -295,13 +298,15 @@ final class DirectGlRepackContractTest {
         assertEquals(20, span.strideBytes(), "position (12) + texcoord (8) packed");
         assertEquals(3, span.vertexCount());
         ByteBuffer written = sink.bufferBytes.get(span.bufferHandle());
+        int streamBase = (int) span.offsetBytes();
         for (int v = 0; v < 3; v++) {
             for (int i = 0; i < 12; i++) {
-                assertEquals(positionData.get(v * 12 + i), written.get(v * 20 + i),
+                assertEquals(positionData.get(v * 12 + i), written.get(streamBase + v * 20 + i),
                         "vertex " + v + " position byte " + i);
             }
             for (int i = 0; i < 8; i++) {
-                assertEquals(texcoordData.get(48 + v * 8 + i), written.get(v * 20 + 12 + i),
+                assertEquals(texcoordData.get(48 + v * 8 + i),
+                        written.get(streamBase + v * 20 + 12 + i),
                         "vertex " + v + " texcoord byte " + i + " comes from offset 48, not 0");
             }
         }

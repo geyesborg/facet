@@ -612,6 +612,124 @@ class FacetPackCompilerTest {
         }
     }
 
+    @Test
+    void shadowEnabledFalseRemovesTheShadowStageEntirely(@TempDir Path tempDir) throws IOException {
+        // EXE-07: shadow.enabled = false means the pack has no shadow stage at
+        // all - no shadow targets, no shadow pass, no shadow terrain programs -
+        // even though it ships shadow programs.
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadow.enabled = false
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertFalse(compiled.terrainPrograms().hasShadowPass());
+            assertTrue(compiled.executionPlan().targetNamed("shadowtex0").isEmpty());
+            assertTrue(compiled.executionPlan().targetNamed("shadowcolor0").isEmpty());
+            assertTrue(compiled.executionPlan().passes().stream()
+                    .noneMatch(p -> p instanceof OrderedPass.ShadowPass));
+        }
+    }
+
+    @Test
+    void shadowContentDirectivesShapeTheShadowPass(@TempDir Path tempDir) throws IOException {
+        // EXE-07: the pack's content directives shape the shadow stage - the
+        // translucent kind drops out of the terrain kinds, and the entity /
+        // block-entity switches ride on the pass for the executor's window.
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadowTranslucent = false
+                shadowEntities = false
+                shadowBlockEntities = false
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertEquals(List.of(TerrainPassKind.SHADOW_SOLID, TerrainPassKind.SHADOW_CUTOUT),
+                    shadow.terrainKinds());
+            assertFalse(shadow.renderEntities());
+            assertFalse(shadow.renderBlockEntities());
+        }
+    }
+
+    @Test
+    void shadowTerrainFalseEmptiesTheShadowKinds(@TempDir Path tempDir) throws IOException {
+        // EXE-07: shadowTerrain = false leaves the stage standing (its Lane 2
+        // casters still draw) but empties the terrain kind list; the caster
+        // switches keep their defaults.
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadowTerrain = false
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertTrue(shadow.terrainKinds().isEmpty());
+            assertTrue(shadow.renderEntities());
+            assertTrue(shadow.renderBlockEntities());
+        }
+    }
+
+    @Test
+    void shadowSamplingDirectivesReachTheTargetSpecs(@TempDir Path tempDir) throws IOException {
+        // EXE-10: the per-buffer sampling directives (clear flag, clear colour,
+        // nearest filter, mip chain) land on the shadow targets' specs whole;
+        // an undeclared buffer keeps the pre-directive shape (clear to white).
+        String shadowFsh = """
+                #version 120
+                /*
+                const bool shadowcolor0Clear = false;
+                const vec4 shadowcolor0ClearColor = vec4(0.25, 0.5, 0.75, 1.0);
+                const bool shadowcolor0Nearest = true;
+                const bool shadowtex0Nearest = true;
+                const bool shadowtex1Mipmap = true;
+                */
+                #include "/common.glsl"
+                uniform sampler2D gtexture;
+                uniform float myDayFactor;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = boostColor(texture2D(gtexture, texcoord) * tint) * myDayFactor;
+                }
+                """;
+        Path shaders = writeShadowPack(tempDir, shadowFsh);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackExecutionPlan plan = compiled.executionPlan();
+            var shadowcolor0 = plan.targetNamed("shadowcolor0").orElseThrow();
+            assertFalse(shadowcolor0.clear(), "shadowcolor0Clear=false reaches the spec");
+            assertArrayEquals(new float[]{0.25f, 0.5f, 0.75f, 1.0f}, shadowcolor0.clearColor(), 1e-6f,
+                    "shadowcolor0ClearColor reaches the spec");
+            assertTrue(shadowcolor0.nearestFilter(), "shadowcolor0Nearest reaches the spec");
+
+            var shadowcolor1 = plan.targetNamed("shadowcolor1").orElseThrow();
+            assertTrue(shadowcolor1.clear(), "an undeclared buffer keeps clearing");
+            assertArrayEquals(new float[]{1f, 1f, 1f, 1f}, shadowcolor1.clearColor(), 1e-6f);
+            assertFalse(shadowcolor1.nearestFilter());
+
+            var shadowtex0 = plan.targetNamed("shadowtex0").orElseThrow();
+            assertTrue(shadowtex0.nearestFilter(), "shadowtex0Nearest reaches the spec");
+            assertTrue(shadowtex0.clear(), "the depth targets keep the clearing default");
+            assertArrayEquals(new float[]{1f, 1f, 1f, 1f}, shadowtex0.clearColor(), 1e-6f);
+
+            var shadowtex1 = plan.targetNamed("shadowtex1").orElseThrow();
+            assertTrue(shadowtex1.mipmapEnabled(), "shadowtex1Mipmap reaches the spec");
+            assertFalse(shadowtex1.nearestFilter());
+        }
+    }
+
     private static final String SHADOW_FSH_TWO_BUFFERS = """
             #version 120
             /* DRAWBUFFERS:01 */
