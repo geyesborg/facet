@@ -70,7 +70,8 @@ def check(root=ROOT):
             if re.search(r"(?m)^## (?:最終指示|聖典)", text):
                 problems.append(f"{rel}: archived execution directives leaked into the product goal")
     generated = root / "docs/instruments.md"
-    if generated.exists() and generated.read_text(encoding="utf-8") != index.render(props, markers):
+    expected = index.render(props, markers, index.load_bundles(props, markers))
+    if generated.exists() and generated.read_text(encoding="utf-8") != expected:
         problems.append("docs/instruments.md: regenerate with python3 scripts/instrument-index.py")
     return problems
 

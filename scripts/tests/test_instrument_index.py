@@ -79,6 +79,44 @@ class InstrumentIndexTests(unittest.TestCase):
         self.assertEqual(index.render(props, markers), index.render(props, markers))
         self.assertNotIn("既定 |", index.render(props, markers))
 
+    def test_bundle_resolution_links_known_and_keeps_readout_labels(self):
+        props, markers = self.collect({
+            "A.java": 'Boolean.getBoolean("facet.debug.thing"); log("[Facet] FACET_THING row");',
+        })
+        catalog = {"bundles": {
+            "bundle-z": {"version": 3, "instruments": [
+                "facet.debug.thing", "FACET_THING rows",
+                "FACET_VERIFY terminal census"]},
+            "bundle-a": {"version": 1, "instruments": []},
+        }}
+        bundles = index.resolve_bundles(catalog, props, markers)
+        self.assertEqual([b["id"] for b in bundles], ["bundle-a", "bundle-z"])
+        entries = bundles[1]["entries"]
+        self.assertEqual(entries[0][0], "facet.debug.thing")
+        self.assertEqual(entries[0][1], "プロパティ")
+        self.assertEqual(entries[0][2], props["facet.debug.thing"])
+        self.assertEqual(entries[1][1], "マーカー")
+        self.assertEqual(entries[1][2], markers["FACET_THING"])
+        self.assertEqual(entries[2][1], "読み出し")
+        self.assertEqual(entries[2][2], [])
+        text = index.render(props, markers, bundles)
+        self.assertIn("## 計器バンドル（glprobe 場面カタログ）", text)
+        self.assertIn("| `bundle-z` | 3 | `facet.debug.thing` | プロパティ |", text)
+        self.assertIn("| `bundle-z` | 3 | `FACET_VERIFY terminal census` | 読み出し |  |", text)
+        self.assertEqual(text, index.render(props, markers, bundles))
+        # Without bundles the section is absent (pre-stage-3 form).
+        self.assertNotIn("計器バンドル", index.render(props, markers))
+
+    def test_real_catalog_bundles_resolve(self):
+        props, markers = index.collect()
+        bundles = index.load_bundles(props, markers)
+        by_id = {b["id"]: b for b in bundles}
+        self.assertIn("bundle-drawuv", by_id)
+        drawuv = {entry: kind for entry, kind, _ in by_id["bundle-drawuv"]["entries"]}
+        self.assertEqual(drawuv["facet.debug.glprobeDrawUv"], "プロパティ")
+        verify = {entry: kind for entry, kind, _ in by_id["bundle-verify-core"]["entries"]}
+        self.assertEqual(verify["facet-validation.json"], "読み出し")
+
     def test_real_index_contains_controls_and_markers_not_translation_keys(self):
         props, markers = index.collect()
         self.assertIn("facet.vulkan.paceToRefresh", props)

@@ -7,11 +7,17 @@ DebugProps.bool, which reads the same namespace through the shared switch parse;
 translation keys and setProperty calls are not knobs.
 Simple static String constants are resolved within a file or by an unambiguous class
 name. Computed keys/other accessors require reading the source; no defaults are guessed.
+
+The glprobe bundle section at the end is not source-derived: it renders the
+bundle -> instrument correspondence declared by the scene catalog
+(docs/glprobe-scenes.json, the canonical home of bundle definitions), so the
+correspondence is maintained by this same regeneration instead of by hand.
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import json
 from pathlib import Path
 import re
 import sys
@@ -103,11 +109,55 @@ def group_of(name: str) -> str:
     return ".".join(name.split(".")[:2])
 
 
+CATALOG = ROOT / "docs/glprobe-scenes.json"
+
+
+def resolve_bundles(catalog: dict, props, markers) -> list:
+    """Resolve the scene catalog's bundle -> instrument correspondence.
+
+    The catalog (docs/glprobe-scenes.json) is canonical for what a bundle
+    contains; this index only renders the correspondence so it stays
+    mechanically in sync (glprobe evolution stage 3, design section 3.1:
+    the bundle -> instrument table lives in docs/instruments.md and is
+    maintained by regeneration). An entry that names a collected property
+    or marker links to its index locations; an entry that names neither
+    (terminal census, harness JSON, VUID collection) is a readout label
+    and is listed as-is, never silently dropped.
+    """
+    resolved = []
+    for bundle_id in sorted(catalog.get("bundles", {})):
+        bundle = catalog["bundles"][bundle_id]
+        entries = []
+        for entry in bundle.get("instruments", []):
+            if entry in props:
+                entries.append((entry, "プロパティ", props[entry]))
+            elif entry in markers:
+                entries.append((entry, "マーカー", markers[entry]))
+            else:
+                hit = next((m for m in sorted(markers)
+                            if entry.startswith(m + " ")), None)
+                if hit is not None:
+                    entries.append((entry, "マーカー", markers[hit]))
+                else:
+                    entries.append((entry, "読み出し", []))
+        resolved.append({"id": bundle_id, "version": bundle.get("version"),
+                         "entries": entries})
+    return resolved
+
+
+def load_bundles(props, markers, path=None) -> list:
+    path = Path(path) if path is not None else CATALOG
+    if not path.exists():
+        return []
+    return resolve_bundles(json.loads(path.read_text(encoding="utf-8")),
+                           props, markers)
+
+
 def location(rel: str, line: int) -> str:
     return f"[{Path(rel).name}:{line}](<../{rel}#L{line}>)"
 
 
-def render(props, markers) -> str:
+def render(props, markers, bundles=None) -> str:
     out = [
         "# Facet 計器索引（自動生成）", "",
         "生成: `python3 scripts/instrument-index.py`。手で編集しない。", "",
@@ -137,6 +187,15 @@ def render(props, markers) -> str:
     for name in sorted(markers):
         links = ", ".join(location(rel, line) for rel, line in markers[name])
         out.append(f"| `{name}` | {links} |")
+    if bundles:
+        out.extend(["", "## 計器バンドル（glprobe 場面カタログ）", "",
+                    "出典は `docs/glprobe-scenes.json` の `bundles`（正本はカタログ側）で、バンドル→計器の対応を再生成で機械的に保つための表。",
+                    "プロパティ／マーカーとして解決できた項目は索引内の位置へリンクする。解決できない項目は読み出し名としてそのまま載せる（終端 census・ハーネス JSON・VUID 収集など、ソース計器でない読み出し）。", "",
+                    "| バンドル | 版 | 計器・読み出し | 種別 | 位置 |", "|---|---|---|---|---|"])
+        for bundle in bundles:
+            for entry, kind, entries in bundle["entries"]:
+                links = ", ".join(location(rel, line) for rel, line, *_ in entries)
+                out.append(f"| `{bundle['id']}` | {bundle['version']} | `{entry}` | {kind} | {links} |")
     return "\n".join(out) + "\n"
 
 
@@ -144,7 +203,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="差分があれば非ゼロ終了")
     args = parser.parse_args()
-    text = render(*collect())
+    props, markers = collect()
+    text = render(props, markers, load_bundles(props, markers))
     if args.check:
         current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
         if current != text:
