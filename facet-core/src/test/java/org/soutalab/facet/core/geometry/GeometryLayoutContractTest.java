@@ -40,7 +40,7 @@ class GeometryLayoutContractTest {
         PackedAxisQuad quad = PackedAxisQuad.of(
                 3, 17, 9, 2, true,
                 12, 5, 123456,
-                40, 41, 15, 7, 200,
+                0xFAB, 0xBCD, 15, 7, 200,
                 10, 20, 30, PackedAxisQuad.FLAG_TINT_PRESENT);
         assertEquals(3, quad.minX());
         assertEquals(17, quad.minY());
@@ -50,8 +50,12 @@ class GeometryLayoutContractTest {
         assertEquals(12, quad.extentU());
         assertEquals(5, quad.extentV());
         assertEquals(123456, quad.textureIndex());
-        assertEquals(40, quad.cellU());
-        assertEquals(41, quad.cellV());
+        assertEquals(0xFAB, quad.cellU());
+        assertEquals(0xF, (quad.word0() >>> 21) & 15);
+        assertEquals(0xAB, quad.word2() & 255);
+        assertEquals(0xBCD, quad.cellV());
+        assertEquals(0xB, (quad.word0() >>> 25) & 15);
+        assertEquals(0xCD, (quad.word2() >>> 8) & 255);
         assertEquals(15, quad.skyLight());
         assertEquals(7, quad.blockLight());
         assertEquals(200, quad.shade());

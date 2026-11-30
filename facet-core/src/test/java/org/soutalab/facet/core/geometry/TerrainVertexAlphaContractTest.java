@@ -9,32 +9,67 @@ import java.lang.foreign.ValueLayout;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The WATER-02 alpha-carry pins: the terrain vertex colour's alpha is the baked quad's
  * vertex-colour alpha byte (FaceBakery writes 255; Forge's BakedFluid writes the fluid
  * colour's alpha; a mod baker may write any value), carried - not hardcoded to opaque -
- * through both terrain records. Axis: {@code PackedAxisQuad} word 0 bits 24..31. General:
- * the {@code GeneralQuad} shade word's second byte (bits 8..15). Neither record changes
- * size: the bytes were spare in both layouts.
+ * through both terrain records. Axis: {@code PackedAxisQuad}, split placement - the
+ * alpha byte's low seven bits ride in word 3's flags byte (bits 25..31) and its top bit
+ * at word 0 bit 29, beside the 12-bit texture cells whose high bits hold word 0 bits
+ * 21..28. General: the {@code GeneralQuad} shade word's second byte (bits 8..15).
+ * Neither record changes size.
  */
 class TerrainVertexAlphaContractTest {
 
     @Test
-    void packedAxisQuadCarriesAlphaInWord0TopByte() {
+    void packedAxisQuadCarriesAlphaSplitAcrossWord3FlagsAndWord0Bit29() {
         PackedAxisQuad quad = PackedAxisQuad.of(
                 3, 17, 9, 2, true,
                 12, 5, 123456,
                 40, 41, 15, 7, 200,
                 10, 20, 30, PackedAxisQuad.FLAG_TINT_PRESENT, 128);
         assertEquals(128, quad.alpha());
-        assertEquals(128, (quad.word0() >>> 24) & 0xFF);
-        // The pre-existing word-0 fields are undisturbed by the alpha byte.
+        // Alpha 128 is the top bit alone: word 0 bit 29 set, word 3's alpha bits clear.
+        assertEquals(1, (quad.word0() >>> 29) & 0x1);
+        assertEquals(0, (quad.word3() >>> 25) & 0x7F);
+        PackedAxisQuad low = PackedAxisQuad.of(
+                3, 17, 9, 2, true,
+                12, 5, 123456,
+                40, 41, 15, 7, 200,
+                10, 20, 30, PackedAxisQuad.FLAG_TINT_PRESENT, 0x7F);
+        assertEquals(0x7F, low.alpha());
+        assertEquals(0x7F, (low.word3() >>> 25) & 0x7F);
+        assertEquals(0, (low.word0() >>> 29) & 0x1);
+        // The pre-existing fields are undisturbed by the split alpha.
         assertEquals(3, quad.minX());
         assertEquals(17, quad.minY());
         assertEquals(9, quad.minZ());
         assertEquals(2, quad.axis());
         assertEquals(200, quad.shade());
+        assertTrue(quad.hasTint());
+        assertEquals(PackedAxisQuad.FLAG_TINT_PRESENT, quad.flags());
+    }
+
+    @Test
+    void alphaRoundTripsForEveryValueAtMaximumCellCoordinates() {
+        // The merge-up ruling's pin: the 12-bit cells and the baked alpha coexist at
+        // full fidelity - every alpha value, at the maximum cell coordinates, with
+        // word 0's reserved bits 30..31 staying clear and the record still 16 bytes.
+        for (int alpha = 0; alpha <= 255; alpha++) {
+            PackedAxisQuad quad = PackedAxisQuad.of(
+                    63, 63, 63, 2, true,
+                    64, 64, (1 << 20) - 1,
+                    PackedAxisQuad.CELL_MASK, PackedAxisQuad.CELL_MASK, 15, 15, 255,
+                    255, 255, 255, PackedAxisQuad.FLAG_TINT_PRESENT, alpha);
+            assertEquals(alpha, quad.alpha(), "alpha " + alpha);
+            assertEquals(PackedAxisQuad.CELL_MASK, quad.cellU(), "alpha " + alpha);
+            assertEquals(PackedAxisQuad.CELL_MASK, quad.cellV(), "alpha " + alpha);
+            assertEquals(0, (quad.word0() >>> 30) & 0x3, "alpha " + alpha);
+            assertTrue(quad.hasTint(), "alpha " + alpha);
+        }
+        assertEquals(16L, PackedAxisQuad.BYTE_SIZE);
     }
 
     @Test

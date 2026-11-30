@@ -207,21 +207,24 @@ public final class FacetTerrainFetch {
                 uint lightWord = facet_auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
-                // The baked vertex-colour alpha byte rides in word0's top byte
-                // (PackedAxisQuad.alpha): 255 for canonical FaceBakery faces, a real
-                // translucency for a mod baker's quad (WATER-02).
-                float alpha = float((q.x >> 24) & 255u) / 255.0;
+                // The baked vertex-colour alpha byte is split across the record
+                // (PackedAxisQuad.alpha): its low seven bits ride in word3's flags
+                // byte and its top bit in word0 bit 29 - word0's old top byte now
+                // carries the 12-bit texture cells' high bits. 255 for canonical
+                // FaceBakery faces, a real translucency for a mod baker's quad
+                // (WATER-02).
+                float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;
                 facet_Color = vec4(tint * shade * aoFactor, alpha);
                 facet_LightCoord = ivec2(int((field >> 6) & 63u) * 4, int(field & 63u) * 4);
-                float cellU = float(q.z & 255u);
-                float cellV = float((q.z >> 8) & 255u);
+                float cellU = float((q.z & 255u) | (((q.x >> 21u) & 15u) << 8u));
+                float cellV = float(((q.z >> 8u) & 255u) | (((q.x >> 25u) & 15u) << 8u));
                 bool flipU = (axis == 0u && !negativeFacing) || (axis == 2u && negativeFacing);
                 bool flipV = (axis != 1u) || negativeFacing;
                 vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
                         flipV ? (1.0 - corner.y) : corner.y);
-                float cellsAcross = float(max(atlasSize.x / 16, 1));
+                vec2 atlasCells = max(vec2(atlasSize) / 16.0, vec2(1.0));
                 facet_TexCoord = (vec2(cellU, cellV)
-                        + uvCorner * vec2(float(extentU), float(extentV))) / cellsAcross;
+                        + uvCorner * vec2(float(extentU), float(extentV))) / atlasCells;
                 if (axis == 0u) {
                     facet_Normal = vec3(negativeFacing ? -1.0 : 1.0, 0.0, 0.0);
                 } else if (axis == 1u) {

@@ -10,18 +10,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The WATER-02 shader pins: both terrain vertex-colour producers - the built-in Lane 1
  * shaders and the pack fetch headers that mirror them - take the vertex colour's alpha
- * from the quad record's baked alpha byte (axis: {@code PackedAxisQuad} word 0 bits
- * 24..31; general: the {@code GeneralQuad} shade word's bits 8..15) instead of
- * hardcoding 1.0, which crushed the translucency of every quad whose baker wrote a
- * real alpha (Forge fluid models, mod bakers).
+ * from the quad record's baked alpha byte (axis: {@code PackedAxisQuad}, split - the
+ * low seven bits in word 3's flags byte and the top bit at word 0 bit 29; general: the
+ * {@code GeneralQuad} shade word's bits 8..15) instead of hardcoding 1.0, which
+ * crushed the translucency of every quad whose baker wrote a real alpha (Forge fluid
+ * models, mod bakers).
  */
 class TerrainVertexAlphaShaderContractTest {
 
     @Test
     void lane1AxisVertexDecodesBakedAlpha() {
         assertTrue(Lane1Shaders.AXIS_VERTEX.contains(
-                        "float alpha = float((q.x >> 24) & 255u) / 255.0;"),
-                "axis vertex must decode the alpha byte from word0's top byte");
+                        "float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;"),
+                "axis vertex must decode the split alpha byte (word3 low bits + word0 bit 29)");
         assertTrue(Lane1Shaders.AXIS_VERTEX.contains(
                         "fragColor = vec4(tint * shade * aoFactor, alpha);"),
                 "axis vertex must emit the decoded alpha");
@@ -46,8 +47,8 @@ class TerrainVertexAlphaShaderContractTest {
     @Test
     void packAxisFetchDecodesBakedAlpha() {
         String header = FacetTerrainFetch.headerGlsl(false);
-        assertTrue(header.contains("float alpha = float((q.x >> 24) & 255u) / 255.0;"),
-                "pack axis fetch must decode the alpha byte from word0's top byte");
+        assertTrue(header.contains("float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;"),
+                "pack axis fetch must decode the split alpha byte (word3 low bits + word0 bit 29)");
         assertTrue(header.contains("facet_Color = vec4(tint * shade * aoFactor, alpha);"),
                 "pack axis fetch must emit the decoded alpha");
         assertFalse(header.contains("facet_Color = vec4(tint * shade * aoFactor, 1.0);"),

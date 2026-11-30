@@ -30,8 +30,16 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The {@link BlockFaceData} table built from the game's own registries: one row per block state
- * (index = {@code Block.BLOCK_STATE_IDS} id, air at 0), computed once from block properties and
- * baked models. Every per-state query that needs a world runs against a stub access that answers
+ * (index = the dense per-state id of {@link #denseStates()}, air at 0), computed once from block
+ * properties and baked models. The id space is deliberately not {@code Block.BLOCK_STATE_IDS}:
+ * that space is {@code (block id << 4) | meta}, so states that differ only in properties the
+ * metadata does not carry - a pane's four connections, a stair's shape, grass's snowy flag -
+ * collide onto one id and one row, and every colliding state but one loses its geometry
+ * (R-184). Here every valid state owns its row; the scanner resolves the neighbour-dependent
+ * states (see {@link #resolvesActualState(Block)}) to their actual state before looking the
+ * row up, which is what makes the extra rows reachable.
+ * <p>
+ * Every per-state query that needs a world runs against a stub access that answers
  * air everywhere - the answers used here (face shape, side solidity, bounding box) are
  * state-derived for the blocks that have them, and any state whose block throws against the
  * stub falls back to the conservative row (occludes nothing, general geometry only).
@@ -85,6 +93,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     };
 
     private final AtlasSpriteIndex sprites;
+    private final List<IBlockState> states;
+    private final Map<IBlockState, Integer> stateIds;
+    private final boolean[] resolvesActual;
     private final int stateCount;
     private final boolean[] air;
     private final boolean[] fullCube;
@@ -121,6 +132,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables) {
         this.sprites = sprites;
+        this.states = tables.statesList;
+        this.stateIds = tables.stateIds;
+        this.resolvesActual = tables.resolvesActual;
         this.stateCount = tables.size;
         this.air = tables.air;
         this.fullCube = tables.fullCube;
@@ -155,19 +169,82 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadCullFaces = tables.quadCullFaces;
     }
 
-    /** Every registered block state by {@code Block.BLOCK_STATE_IDS} id (nulls in id gaps). */
-    private static List<IBlockState> statesById() {
+    /**
+     * Every registered block state in dense id order: air's default state at 0, then every
+     * block's valid states in registry order, each exactly once, no gaps. Package-private
+     * so the contract test pins the enumeration itself.
+     */
+    static List<IBlockState> denseStates() {
         List<IBlockState> states = new ArrayList<>();
+        IdentityHashMap<IBlockState, Boolean> seen = new IdentityHashMap<>();
+        IBlockState air = net.minecraft.init.Blocks.AIR.getDefaultState();
+        states.add(air);
+        seen.put(air, Boolean.TRUE);
         for (Block block : Block.REGISTRY) {
             for (IBlockState state : block.getBlockState().getValidStates()) {
-                int id = Block.BLOCK_STATE_IDS.get(state);
-                while (states.size() <= id) {
-                    states.add(null);
+                if (seen.put(state, Boolean.TRUE) == null) {
+                    states.add(state);
                 }
-                states.set(id, state);
             }
         }
         return states;
+    }
+
+    /** The dense id of each state of {@link #denseStates()}, by identity. */
+    static Map<IBlockState, Integer> denseStateIds(List<IBlockState> states) {
+        Map<IBlockState, Integer> ids = new IdentityHashMap<>();
+        for (int id = 0; id < states.size(); id++) {
+            ids.put(states.get(id), id);
+        }
+        return ids;
+    }
+
+    /**
+     * Whether this block's stored state is only a metadata projection of the state that
+     * must be meshed - i.e. the block overrides {@code Block.getActualState} to fold
+     * neighbour- or position-dependent properties into the state (pane and fence
+     * connections, stair shape, wire connections, snowy grass, vine sides, ...). The
+     * test is the override itself, found by reflection once per block at table build:
+     * the declaring class of the most specific {@code getActualState} differs from
+     * {@code Block}'s own. Both names are tried - the MCP name in development, the SRG
+     * name ({@code func_176221_a}) in the obfuscated runtime - because a name lookup is
+     * the one part of reflection the reobfuscation renames. A block whose hierarchy
+     * cannot be inspected answers false: it keeps the stored-state behaviour rather
+     * than failing the build.
+     */
+    static boolean resolvesActualState(Block block) {
+        for (String name : new String[]{"getActualState", "func_176221_a"}) {
+            try {
+                java.lang.reflect.Method method = block.getClass().getMethod(name,
+                        IBlockState.class, IBlockAccess.class, BlockPos.class);
+                return method.getDeclaringClass() != Block.class;
+            } catch (NoSuchMethodException ignored) {
+                // The other name may still resolve.
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The dense table id of a registered block state, or -1 when the state is not one
+     * of the table's rows - a state assembled outside the registry's valid-state lists
+     * (a mod's actual state carrying unlisted properties, say). Callers degrade to the
+     * stored state's row for those, never to air.
+     */
+    public int idOfState(IBlockState state) {
+        Integer id = stateIds.get(state);
+        return id == null ? -1 : id;
+    }
+
+    /**
+     * Whether cells of this state must pass through {@code getActualState} at scan time
+     * (see {@link #resolvesActualState(Block)}). Only those states pay the per-cell
+     * resolution; every other state's stored form is already its mesh form.
+     */
+    boolean stateResolvesActualState(int state) {
+        return state >= 0 && state < stateCount && resolvesActual[state];
     }
 
     /** Builds the table from the live registries and the client's baked models. */
@@ -185,9 +262,23 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             @org.jetbrains.annotations.Nullable
             org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings) {
         Tables tables = new Tables();
-        List<IBlockState> states = statesById();
+        List<IBlockState> states = denseStates();
         tables.size = states.size();
         tables.allocate();
+        tables.statesList = states;
+        tables.stateIds = denseStateIds(states);
+        // The per-state dynamic flag (R-184): one reflection probe per block, shared by
+        // its states - the scanner's cell loop reads only this flat array.
+        Map<Block, Boolean> dynamicByBlock = new IdentityHashMap<>();
+        for (int id = 0; id < tables.size; id++) {
+            Block block = states.get(id).getBlock();
+            Boolean dynamic = dynamicByBlock.get(block);
+            if (dynamic == null) {
+                dynamic = resolvesActualState(block);
+                dynamicByBlock.put(block, dynamic);
+            }
+            tables.resolvesActual[id] = dynamic;
+        }
         List<Float> positions = new ArrayList<>();
         List<Integer> meta = new ArrayList<>();
         List<Integer> uvs = new ArrayList<>();
@@ -279,7 +370,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 net.minecraft.init.Blocks.STONE, net.minecraft.init.Blocks.STONE_SLAB};
         StringBuilder line = new StringBuilder("[Facet] FACET_OCCLUDES_CENSUS");
         for (Block probe : probes) {
-            int id = Block.BLOCK_STATE_IDS.get(probe.getDefaultState());
+            Integer boxed = tables.stateIds.get(probe.getDefaultState());
+            int id = boxed == null ? -1 : boxed;
             line.append(' ').append(Block.REGISTRY.getNameForObject(probe).getPath()).append('=');
             if (id < 0 || id >= tables.size) {
                 line.append("absent");
@@ -1013,32 +1105,72 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /**
      * Reads the quad's four corner atlas UVs (8 floats: u, v per corner) from its vertex data,
-     * using the {@code EnumUsage.UV} element with index 0. False when the format carries no
-     * such element, the element is not FLOAT, or the vertex data is too short.
+     * using the {@code EnumUsage.UV} element with index 0. The element's components are decoded
+     * with Forge's own packed-vertex convention (the one {@code LightUtil.unpack} defines and
+     * {@code LightUtil.pack} writes): FLOAT components carry raw float bits, unsigned integer
+     * components are normalised by the type's full mask and signed ones by half the mask. The
+     * previous FLOAT-only reading lost the UVs of any quad whose format encodes UV 0 in an
+     * integer element (a SHORT UV element is the shape the IE belt census pointed at), and with
+     * the UVs went the quad's only route into the sprite correction. False when the format
+     * carries no UV element with index 0, the element has fewer than two components, or the
+     * vertex data is too short. Package-private for the contract test.
      */
-    private static boolean extractAtlasUvs(BakedQuad quad, float[] out) {
+    static boolean extractAtlasUvs(BakedQuad quad, float[] out) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
-        int uvOffset = -1;
-        boolean uvFloat = false;
+        VertexFormatElement uvElement = null;
+        int uvByteOffset = -1;
         int elementByteOffset = 0;
         for (VertexFormatElement element : format.getElements()) {
             if (element.getUsage() == VertexFormatElement.EnumUsage.UV && element.getIndex() == 0) {
-                uvOffset = elementByteOffset / 4;
-                uvFloat = element.getType() == VertexFormatElement.EnumType.FLOAT;
+                uvElement = element;
+                uvByteOffset = elementByteOffset;
             }
             elementByteOffset += element.getSize();
         }
-        int strideInts = format.getIntegerSize();
-        if (uvOffset < 0 || !uvFloat || vertexData.length < strideInts * 4) {
+        if (uvElement == null || uvElement.getElementCount() < 2
+                || vertexData.length < format.getIntegerSize() * 4) {
             return false;
         }
+        int strideBytes = format.getSize();
+        int componentSize = uvElement.getType().getSize();
+        int mask = (256 << (8 * (componentSize - 1))) - 1;
         for (int corner = 0; corner < 4; corner++) {
-            int base = corner * strideInts + uvOffset;
-            out[corner * 2] = Float.intBitsToFloat(vertexData[base]);
-            out[corner * 2 + 1] = Float.intBitsToFloat(vertexData[base + 1]);
+            for (int i = 0; i < 2; i++) {
+                int pos = corner * strideBytes + uvByteOffset + componentSize * i;
+                int index = pos >> 2;
+                int offset = pos & 3;
+                int bits = vertexData[index] >>> (offset * 8);
+                if ((pos + componentSize - 1) / 4 != index) {
+                    bits |= vertexData[index + 1] << ((4 - offset) * 8);
+                }
+                out[corner * 2 + i] = decodePackedComponent(
+                        uvElement.getType(), bits & mask, mask);
+            }
         }
         return true;
+    }
+
+    /** One packed vertex component as a float, in {@code LightUtil.unpack}'s convention. */
+    private static float decodePackedComponent(VertexFormatElement.EnumType type,
+                                               int bits, int mask) {
+        switch (type) {
+            case FLOAT:
+                return Float.intBitsToFloat(bits);
+            case UBYTE:
+            case USHORT:
+                return (float) bits / mask;
+            case UINT:
+                return (float) ((double) (bits & 0xFFFFFFFFL) / 0xFFFFFFFFL);
+            case BYTE:
+                return (float) (byte) bits / (mask >> 1);
+            case SHORT:
+                return (float) (short) bits / (mask >> 1);
+            case INT:
+                return (float) ((double) (bits & 0xFFFFFFFFL) / (0xFFFFFFFFL >> 1));
+            default:
+                return 0.0f;
+        }
     }
 
     private static int layerOf(IBlockState state) {
@@ -1207,11 +1339,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * (ruling section 5.2). A quad whose sprite is missing/degenerate or does not contain its
      * own UV centroid is provisionally packed against what it declared and flagged for the
      * post-build correction ({@link #correctMisdeclaredSprites}); a quad with no usable UV
-     * element gets the canonical full-sprite UV. The quad's directional shade is captured
+     * element gets the canonical full-sprite UV - and, when its sprite is unusable too, is
+     * still flagged for the correction, which counts it (as a centroid-less candidate)
+     * instead of letting it vanish silently. The quad's directional shade is captured
      * alongside ({@link #bakedShadeByte}), packed into the shade meta slot's low byte with
      * the quad's baked vertex-colour alpha in the second byte ({@link #bakedAlphaByte}).
+     * Package-private for the contract test.
      */
-    private static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
+    static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                       List<Float> atlasUvs, List<Integer> needsCorrection,
                                       AtlasSpriteIndex sprites, BakedQuad quad,
                                       List<Byte> cullFaces, int cullFace) {
@@ -1295,6 +1430,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             for (int c = 0; c < 4; c++) {
                 uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]);
+            }
+            if (!spriteUsable) {
+                // No usable sprite and no readable UVs: the quad still enters the
+                // correction, which cannot form a centroid for it and counts it
+                // (noFiniteUv) instead of the quad vanishing without a trace - the
+                // silent path the belt census measured (candidates=0 while belt
+                // quads sat in the pool at index 0). It can never be mis-rescued:
+                // the correction skips centroid-less candidates before any sprite
+                // lookup, so its provisional values survive untouched.
+                needsCorrection.add(poolIndex);
             }
         }
         cullFaces.add((byte) cullFace);
@@ -1521,7 +1666,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (size == blockColorMapSize && registration == blockColorRegistration) {
             return;
         }
-        boolean[] fresh = computeColumnTintCacheable(statesById(), handlers);
+        boolean[] fresh = computeColumnTintCacheable(states, handlers);
         System.arraycopy(fresh, 0, columnTintCacheable, 0,
                 Math.min(fresh.length, columnTintCacheable.length));
         blockColorMapSize = size;
@@ -1544,6 +1689,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     private static final class Tables {
         int size;
+        List<IBlockState> statesList;
+        Map<IBlockState, Integer> stateIds;
+        boolean[] resolvesActual;
         boolean[] air;
         boolean[] fullCube;
         boolean[] occludes;
@@ -1581,6 +1729,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         byte[] quadCullFaces;
 
         void allocate() {
+            resolvesActual = new boolean[size];
             air = new boolean[size];
             fullCube = new boolean[size];
             occludes = new boolean[size * 6];

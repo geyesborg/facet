@@ -55,7 +55,9 @@ public final class Lane2CaptureLedger {
         /** A shadow caster whose viewpoint cannot be supplied (kept for census use). */
         VIEWPOINT_UNAVAILABLE,
         /** The window's per-frame staging (vertex bytes or uniform slices) ran out. */
-        STAGING_OVERFLOW
+        STAGING_OVERFLOW,
+        /** The pack's own directives turned this input's kind off for the stage. */
+        DISABLED_BY_DIRECTIVE
     }
 
     /**
