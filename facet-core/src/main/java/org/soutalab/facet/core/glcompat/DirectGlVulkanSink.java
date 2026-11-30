@@ -195,10 +195,12 @@ public interface DirectGlVulkanSink {
             int depthFunc, int logicOp,
             int stencilFunc, int stencilRef, int stencilFuncMask, int stencilWriteMask,
             int stencilFail, int stencilDepthFail, int stencilPass,
+            int backStencilFunc, int backStencilRef, int backStencilFuncMask, int backStencilWriteMask,
+            int backStencilFail, int backStencilDepthFail, int backStencilPass,
             boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
             int viewportX, int viewportY, int viewportWidth, int viewportHeight,
             int scissorX, int scissorY, int scissorWidth, int scissorHeight,
-            float lineWidth, long hash) {
+            float lineWidth, float depthRangeNear, float depthRangeFar, long hash) {
 
         /** GL's defaults, translated: ONE/ZERO blend, LESS depth, KEEP/KEEP/KEEP stencil. */
         public static final ExtendedFixedState DEFAULT = of(
@@ -211,8 +213,11 @@ public interface DirectGlVulkanSink {
                 7, 0, 0xFFFFFFFF, 0xFFFFFFFF,
                 0, 0,
                 0,
+                7, 0, 0xFFFFFFFF, 0xFFFFFFFF,
+                0, 0,
+                0,
                 true, 0.0f, 0.0f,
-                0, 0, 0, 0, 0, 0, 0, 0, 1.0f);
+                0, 0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 1.0f);
 
         public static ExtendedFixedState of(
                 int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
@@ -221,14 +226,18 @@ public interface DirectGlVulkanSink {
                 int depthFunc, int logicOp,
                 int stencilFunc, int stencilRef, int stencilFuncMask, int stencilWriteMask,
                 int stencilFail, int stencilDepthFail, int stencilPass,
+                int backStencilFunc, int backStencilRef, int backStencilFuncMask, int backStencilWriteMask,
+                int backStencilFail, int backStencilDepthFail, int backStencilPass,
                 boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
                 int viewportX, int viewportY, int viewportWidth, int viewportHeight,
                 int scissorX, int scissorY, int scissorWidth, int scissorHeight,
-                float lineWidth) {
+                float lineWidth, float depthRangeNear, float depthRangeFar) {
             long hash = 0x9E3779B97F4A7C15L;
             int[] fields = {srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb, blendEquationAlpha,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
-                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw ? 1 : 0,
+                    stencilFail, stencilDepthFail, stencilPass,
+                    backStencilFunc, backStencilRef, backStencilFuncMask, backStencilWriteMask,
+                    backStencilFail, backStencilDepthFail, backStencilPass, frontFaceCcw ? 1 : 0,
                     Float.floatToIntBits(polygonOffsetFactor), Float.floatToIntBits(polygonOffsetUnits),
                     Float.floatToIntBits(blendConstantR), Float.floatToIntBits(blendConstantG),
                     Float.floatToIntBits(blendConstantB), Float.floatToIntBits(blendConstantA)};
@@ -239,21 +248,30 @@ public interface DirectGlVulkanSink {
             return new ExtendedFixedState(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb,
                     blendEquationAlpha, blendConstantR, blendConstantG, blendConstantB, blendConstantA,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
-                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFactor,
+                    stencilFail, stencilDepthFail, stencilPass,
+                    backStencilFunc, backStencilRef, backStencilFuncMask, backStencilWriteMask,
+                    backStencilFail, backStencilDepthFail, backStencilPass,
+                    frontFaceCcw, polygonOffsetFactor,
                     polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
-                    scissorX, scissorY, scissorWidth, scissorHeight, lineWidth, hash);
+                    scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
+                    depthRangeNear, depthRangeFar, hash);
         }
 
-        /** A copy with only the dynamic viewport/scissor/line-width values replaced. */
+        /** A copy with only the dynamic viewport/scissor/line-width/depth-range values replaced. */
         public ExtendedFixedState withDynamic(int viewportX, int viewportY, int viewportWidth,
                                               int viewportHeight, int scissorX, int scissorY,
-                                              int scissorWidth, int scissorHeight, float lineWidth) {
+                                              int scissorWidth, int scissorHeight, float lineWidth,
+                                              float depthRangeNear, float depthRangeFar) {
             return new ExtendedFixedState(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb,
                     blendEquationAlpha, blendConstantR, blendConstantG, blendConstantB, blendConstantA,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
-                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFactor,
+                    stencilFail, stencilDepthFail, stencilPass,
+                    backStencilFunc, backStencilRef, backStencilFuncMask, backStencilWriteMask,
+                    backStencilFail, backStencilDepthFail, backStencilPass,
+                    frontFaceCcw, polygonOffsetFactor,
                     polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
-                    scissorX, scissorY, scissorWidth, scissorHeight, lineWidth, hash);
+                    scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
+                    depthRangeNear, depthRangeFar, hash);
         }
     }
 }

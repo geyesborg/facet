@@ -740,6 +740,25 @@ final class DirectGlDrawAssembler {
         IndexSpan indexSpan = null;
         DrawCommand command;
         if (indexed) {
+            if (mode == GL_LINE_LOOP) {
+                // GL_LINE_LOOP closes the strip with a segment from the last vertex
+                // back to the first; Vulkan has no loop topology, so the loop rides
+                // the streaming index buffer as a strip with the first index repeated
+                // at the end. The bare LINE_STRIP mapping used to drop the closing
+                // segment silently (state census A-7).
+                int[] closed = new int[count + 1];
+                System.arraycopy(indexValues, 0, closed, 0, count);
+                closed[count] = indexValues[0];
+                indexSpan = streamIndices(closed, canonical ? 0 : rangeStart, GL_UNSIGNED_INT);
+                if (indexSpan == null) {
+                    noteDrop(DirectGlDropCensus.Reason.INDEX_SPAN_FAILED);
+                    return;
+                }
+                command = DrawCommand.drawIndexedInstanced(count + 1, 0, drawVertexOffset,
+                        instanceCount, firstInstance);
+                submit(program, PrimitiveTopology.LINE_STRIP, span, indexSpan, command);
+                return;
+            }
             if (mode == GL_QUADS) {
                 indexSpan = quadIndices(indexValues, canonical ? 0 : rangeStart);
                 if (indexSpan == null) {
@@ -788,6 +807,23 @@ final class DirectGlDrawAssembler {
             command = DrawCommand.drawIndexedInstanced(indexSpan.indexCount(), 0, 0,
                     instanceCount, firstInstance);
             submit(program, PrimitiveTopology.TRIANGLES, span, indexSpan, command);
+            return;
+        } else if (mode == GL_LINE_LOOP) {
+            // The non-indexed twin of the closing above: sequential indices with the
+            // first vertex repeated at the end, streamed as a strip.
+            int[] closed = new int[count + 1];
+            for (int i = 0; i < count; i++) {
+                closed[i] = rangeStart + i;
+            }
+            closed[count] = rangeStart;
+            indexSpan = streamIndices(closed, canonical ? 0 : rangeStart, GL_UNSIGNED_INT);
+            if (indexSpan == null) {
+                noteDrop(DirectGlDropCensus.Reason.INDEX_SPAN_FAILED);
+                return;
+            }
+            command = DrawCommand.drawIndexedInstanced(count + 1, 0, drawVertexOffset,
+                    instanceCount, firstInstance);
+            submit(program, PrimitiveTopology.LINE_STRIP, span, indexSpan, command);
             return;
         } else {
             command = DrawCommand.drawInstanced(count, drawFirstVertex, instanceCount, firstInstance);
