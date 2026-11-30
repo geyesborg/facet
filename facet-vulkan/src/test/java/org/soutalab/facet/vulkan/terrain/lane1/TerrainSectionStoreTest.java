@@ -338,7 +338,9 @@ class TerrainSectionStoreTest {
                 meta[i * 9 + 2] = quad.normalPacked();
                 meta[i * 9 + 3] = quad.flags();
                 System.arraycopy(quad.uvPacked(), 0, meta, i * 9 + 4, 4);
-                meta[i * 9 + 8] = quad.shade();
+                // The mesher's storage packs the baked alpha above the shade byte
+                // (WATER-02), exactly as the record's shade word carries it.
+                meta[i * 9 + 8] = quad.shade() | (quad.alpha() << 8);
             }
             generalPositions[layer] = positions;
             generalMeta[layer] = meta;

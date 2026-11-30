@@ -79,29 +79,52 @@ public final class FacetPackCompiler {
             VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_READ_BIT);
 
-    private static final BarrierSpec BARRIER_GRAPHICS_TO_COMPUTE = new BarrierSpec(
+    // The compute-entry edge (EXE-02): a compute pass consumes whatever the
+    // recorded stream before it produced - graphics attachment writes AND the
+    // shader writes of any earlier compute pass. Naming only the graphics
+    // stages here left consecutive compute passes unordered against each
+    // other: a later dispatch could read storage images / buffers while an
+    // earlier dispatch's writes were still in flight.
+    private static final BarrierSpec BARRIER_TO_COMPUTE = new BarrierSpec(
             VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
                     | VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
-                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
             VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
 
+    // The shadow stage's exit edge (EXE-02): the gbuffer stage samples the
+    // shadow targets, which the shadow stage produces through BOTH its
+    // graphics pass (attachment writes) and its compute companions
+    // (shadowcomp shader writes). The source mask must name the compute
+    // stage and its shader writes, or the shadowcomp half is never waited on.
     private static final BarrierSpec BARRIER_SHADOW_TO_GBUFFER = new BarrierSpec(
             VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
                     | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
-                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
+    // The src side also covers compute writes: a stage's compute companions write
+    // render targets through storage images, and the next graphics pass samples
+    // them - without the compute stage/access in the src mask that edge has no
+    // barrier at all (hunt C4-06, the COMPUTE->GRAPHICS direction; the edge fires
+    // every frame in Complementary, whose shadowcomp flood-fill output is sampled
+    // by the gbuffer and composite stages).
     private static final BarrierSpec BARRIER_COLOR_TO_FRAGMENT_SAMPLE = new BarrierSpec(
             VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
-                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
@@ -521,6 +544,12 @@ public final class FacetPackCompiler {
                     .filter(ProgramSource::isValid)
                     .ifPresent(src -> mipmapped.addAll(src.getDirectives().getMipmappedBuffers()));
         }
+        for (ProgramSource src : programSet.getBegin()) {
+            mipmapped.addAll(src.getDirectives().getMipmappedBuffers());
+        }
+        for (ProgramSource src : programSet.getShadowComposite()) {
+            mipmapped.addAll(src.getDirectives().getMipmappedBuffers());
+        }
         for (ProgramSource src : programSet.getPrepare()) {
             mipmapped.addAll(src.getDirectives().getMipmappedBuffers());
         }
@@ -559,6 +588,7 @@ public final class FacetPackCompiler {
                         setting == null || setting.getClear(),
                         setting != null && setting.getMipmap(),
                         1.0f, 0, 0,
+                        false,
                         setting != null && setting.getNearest()));
             }
             var buffers = shadowDir.getColorSamplingSettings();
@@ -576,6 +606,7 @@ public final class FacetPackCompiler {
                         setting.getClear(),
                         setting.getMipmap(),
                         1.0f, 0, 0,
+                        false,
                         setting.getNearest()));
             }
         }
@@ -602,11 +633,23 @@ public final class FacetPackCompiler {
             InternalTextureFormat fmt = setting != null ? setting.getInternalFormat() : InternalTextureFormat.RGBA;
             int vkFormat = fmt.getColorRenderableFallback().getVkFormat();
             float[] clear = new float[]{0, 0, 0, 0};
-            if (setting != null) {
-                var c = setting.getClearColor().orElse(null);
-                if (c != null) {
-                    clear = new float[]{c.x, c.y, c.z, c.w};
-                }
+            boolean clearFromFog = false;
+            var declaredClear = setting != null ? setting.getClearColor().orElse(null) : null;
+            if (declaredClear != null) {
+                clear = new float[]{declaredClear.x, declaredClear.y, declaredClear.z, declaredClear.w};
+            } else if (i == 0) {
+                // The Iris defaults for a buffer with no clear-colour directive
+                // of its own (ClearPassCreator): colortex0 clears to the frame's
+                // fog colour at alpha 1.0, colortex1 to solid white, every other
+                // buffer to black. The fog colour is per-frame, so the spec only
+                // carries the mark and the executor resolves it. Without this,
+                // the sky region no gbuffer draw covers - everything below the
+                // horizon past the terrain's edge, which the dome plane does not
+                // reach - started each frame from black instead of the fog
+                // colour and presented as a near-black band (R-188).
+                clearFromFog = true;
+            } else if (i == 1) {
+                clear = new float[]{1, 1, 1, 1};
             }
             // The pack's own per-target directives ride into the plan: the clear
             // flag (colortexNClear) decides load behaviour at the executor, the
@@ -644,6 +687,7 @@ public final class FacetPackCompiler {
                     scaleY,
                     fixedWidth,
                     fixedHeight,
+                    clearFromFog,
                     false));
         }
 
@@ -694,11 +738,40 @@ public final class FacetPackCompiler {
                 namedBindings, computeModules, computeIndirectPointers,
                 renderTargetNames, uniformLayout, enablement);
 
-        // Begin compute passes
-        addComputePasses(passes, programSet.getBeginCompute(),
-                PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives,
-                namedBindings, computeModules, computeIndirectPointers,
-                renderTargetNames, uniformLayout, enablement);
+        // Begin passes at the head of the frame, each graphics program ahead of
+        // its own compute companions (hunt H2-05: the begin graphics programs
+        // were never planned at all - only their compute companions were, so a
+        // pack's begin.fsh silently never ran).
+        ProgramSource[] beginSources = programSet.getBegin();
+        ComputeSource[][] beginCompute = programSet.getBeginCompute();
+        for (int i = 0; i < Math.max(beginSources.length, beginCompute.length); i++) {
+            if (i < beginSources.length) {
+                ProgramSource src = beginSources[i];
+                compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.BEGIN,
+                        enablement).ifPresent(compiled -> {
+                    namedBindings.put(src.getName(), compiled.namedBindings());
+                    List<String> outputs = drawBufferNames(src.getDirectives());
+                    passes.add(new OrderedPass.BeginPass(
+                            src.getName(),
+                            compiled.spirv(),
+                            unionInputs(List.of("colortex0"), compiled.namedBindings(),
+                                    renderTargetNames),
+                            outputs,
+                            // Only begin compute can precede a begin graphics pass:
+                            // the frame head is empty for the first, compute-written
+                            // for the rest.
+                            passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
+                            fullscreenFlips(src, outputs, renderTargetNames),
+                            viewportOf(src)));
+                });
+            }
+            if (i < beginCompute.length) {
+                addComputePasses(passes, new ComputeSource[][]{beginCompute[i]},
+                        PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives,
+                        namedBindings, computeModules, computeIndirectPointers,
+                        renderTargetNames, uniformLayout, enablement);
+            }
+        }
 
         // The prepare block runs ahead of the shadow stage when the pack sets
         // prepareBeforeShadow, and in its canonical place after it otherwise.
@@ -759,10 +832,55 @@ public final class FacetPackCompiler {
                     PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
                     namedBindings, computeModules, computeIndirectPointers,
                     renderTargetNames, uniformLayout, enablement);
-            addComputePasses(passes, programSet.getShadowCompCompute(),
-                    PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
-                    namedBindings, computeModules, computeIndirectPointers,
-                    renderTargetNames, uniformLayout, enablement);
+        }
+
+        // The shadowcomp programs, graphics ahead of their compute companions,
+        // planned whether or not the pack has a shadow graphics pass (hunt
+        // C4-05: the group sat inside the hasShadowPass branch, so a pack
+        // shipping shadowcomp without a shadow program lost it whole - and
+        // hunt H2-05: the shadowcomp graphics programs were never planned at
+        // all). A graphics program whose declared shadow colours do not exist
+        // as render targets stays unplanned, the same end state the compute
+        // side reaches by intersecting its edges with the target table.
+        ProgramSource[] shadowCompSources = programSet.getShadowComposite();
+        ComputeSource[][] shadowCompCompute = programSet.getShadowCompCompute();
+        for (int i = 0; i < Math.max(shadowCompSources.length, shadowCompCompute.length); i++) {
+            if (i < shadowCompSources.length) {
+                ProgramSource src = shadowCompSources[i];
+                compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.SHADOWCOMP,
+                        enablement).ifPresent(compiled -> {
+                    List<String> outputs = new ArrayList<>(
+                            drawTargetNames(src.getDirectives(), true));
+                    outputs.retainAll(renderTargetNames);
+                    if (outputs.isEmpty()) {
+                        return;
+                    }
+                    namedBindings.put(src.getName(), compiled.namedBindings());
+                    List<String> floor = new ArrayList<>();
+                    for (String target : List.of("shadowtex0", "shadowcolor0")) {
+                        if (renderTargetNames.contains(target)) {
+                            floor.add(target);
+                        }
+                    }
+                    passes.add(new OrderedPass.ShadowCompositePass(
+                            src.getName(),
+                            compiled.spirv(),
+                            unionInputs(floor, compiled.namedBindings(), renderTargetNames),
+                            List.copyOf(outputs),
+                            BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                            // The implicit draw-buffer flips only: resolving the
+                            // explicit flip.* directives against the shadow colour
+                            // namespace is the flip seat's own work (bundle L-F).
+                            List.copyOf(outputs),
+                            viewportOf(src)));
+                });
+            }
+            if (i < shadowCompCompute.length) {
+                addComputePasses(passes, new ComputeSource[][]{shadowCompCompute[i]},
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
+                        namedBindings, computeModules, computeIndirectPointers,
+                        renderTargetNames, uniformLayout, enablement);
+            }
         }
 
         if (!directives.isPrepareBeforeShadow()) {
@@ -991,7 +1109,7 @@ public final class FacetPackCompiler {
                     continue;
                 }
                 String patched = TransformPatcher.patchCompute(
-                        cs.getName(), src, TextureStage.COMPOSITE_AND_FINAL, directives.getTextureMap());
+                        cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
                 PackSpirvCompiler.CompiledProgram compiled = null;
                 if (patched != null) {
                     try {
@@ -1046,14 +1164,17 @@ public final class FacetPackCompiler {
                 if (cs.getIndirectPointer() != null) {
                     computeIndirectPointers.put(cs.getName(), cs.getIndirectPointer());
                 }
+                // Every compute pass carries the compute-entry barrier,
+                // BEGIN included (EXE-02): the executor records frame setup
+                // into the same command buffer ahead of the pass loop, and a
+                // NONE here recorded no barrier at all, leaving the frame's
+                // first dispatch unordered against that work.
                 passes.add(new OrderedPass.ComputePass(
                         cs.getName(),
                         null,
                         inputs,
                         outputs,
-                        stage == PackExecutionPlan.OrderedPass.ComputeStage.BEGIN
-                                || stage == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
-                                ? BarrierSpec.NONE : BARRIER_GRAPHICS_TO_COMPUTE,
+                        BARRIER_TO_COMPUTE,
                         stage,
                         dispatchShapeOf(cs)));
             }
@@ -1358,6 +1479,14 @@ public final class FacetPackCompiler {
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
             patchCatalogSource(resolver, id, caps, enablement).ifPresent(patchedPrograms::add);
         }
+        for (ProgramSource src : programSet.getBegin()) {
+            patchFullscreenSource(src, directives, caps, TextureStage.BEGIN, enablement)
+                    .ifPresent(patchedPrograms::add);
+        }
+        for (ProgramSource src : programSet.getShadowComposite()) {
+            patchFullscreenSource(src, directives, caps, TextureStage.SHADOWCOMP, enablement)
+                    .ifPresent(patchedPrograms::add);
+        }
         for (ProgramSource src : programSet.getPrepare()) {
             patchFullscreenSource(src, directives, caps, TextureStage.PREPARE, enablement)
                     .ifPresent(patchedPrograms::add);
@@ -1398,7 +1527,8 @@ public final class FacetPackCompiler {
         // them into a block in this layout - a compute-only uniform the
         // layout does not carry would stay loose, fail to compile, and the
         // program would be skipped.
-        for (ComputeSource[][] groups : computeGroupsOf(programSet)) {
+        for (ComputeGroup computeGroup : computeGroupsOf(programSet)) {
+            ComputeSource[][] groups = computeGroup.sources();
             if (groups == null) {
                 continue;
             }
@@ -1415,7 +1545,7 @@ public final class FacetPackCompiler {
                         continue;
                     }
                     String patched = TransformPatcher.patchCompute(cs.getName(), csSource,
-                            TextureStage.COMPOSITE_AND_FINAL, directives.getTextureMap());
+                            textureStageOf(computeGroup.stage()), directives.getTextureMap());
                     if (patched == null) {
                         continue;
                     }
@@ -1440,21 +1570,56 @@ public final class FacetPackCompiler {
         return List.copyOf(extras);
     }
 
+    /** One compute group of the program set with the plan stage it runs at. */
+    private record ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage stage,
+                                  ComputeSource[][] sources) {
+    }
+
+    /**
+     * The texture stage a compute program's patch resolves against: the
+     * stage the program actually runs at, so stage-scoped custom textures
+     * resolve to that stage's definitions. Patching every compute source
+     * as COMPOSITE_AND_FINAL (the previous shape) resolved begin /
+     * shadowcomp / prepare textures against the composite stage's table.
+     * The shadow stage's compute (the shadow companions and the
+     * shadowcomp programs) patches as SHADOWCOMP, the stage Iris assigns
+     * those programs.
+     */
+    static TextureStage textureStageOf(
+            PackExecutionPlan.OrderedPass.ComputeStage stage) {
+        return switch (stage) {
+            case SETUP -> TextureStage.SETUP;
+            case BEGIN -> TextureStage.BEGIN;
+            case SHADOW -> TextureStage.SHADOWCOMP;
+            case PREPARE -> TextureStage.PREPARE;
+            case DEFERRED -> TextureStage.DEFERRED;
+            case COMPOSITE, FINAL -> TextureStage.COMPOSITE_AND_FINAL;
+        };
+    }
+
     /**
      * Every compute group of the program set, in plan order. Setup heads the
      * list like it heads the plan: its programs' loose uniforms are pack
      * uniforms the layout must carry, exactly like any other compute group's.
      */
-    private static List<ComputeSource[][]> computeGroupsOf(ProgramSet programSet) {
+    private static List<ComputeGroup> computeGroupsOf(ProgramSet programSet) {
         return List.of(
-                new ComputeSource[][]{programSet.getSetup()},
-                programSet.getBeginCompute(),
-                new ComputeSource[][]{programSet.getShadowCompute()},
-                programSet.getShadowCompCompute(),
-                programSet.getPrepareCompute(),
-                programSet.getDeferredCompute(),
-                programSet.getCompositeCompute(),
-                new ComputeSource[][]{programSet.getFinalCompute()});
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.SETUP,
+                        new ComputeSource[][]{programSet.getSetup()}),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.BEGIN,
+                        programSet.getBeginCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new ComputeSource[][]{programSet.getShadowCompute()}),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        programSet.getShadowCompCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.PREPARE,
+                        programSet.getPrepareCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED,
+                        programSet.getDeferredCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.COMPOSITE,
+                        programSet.getCompositeCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.FINAL,
+                        new ComputeSource[][]{programSet.getFinalCompute()}));
     }
 
     /** The plan field type carrying a lowered GLSL uniform type of the same std140 size. */
@@ -1649,12 +1814,15 @@ public final class FacetPackCompiler {
     }
 
     /**
-     * Matches the fragment-output declarations the core transform flattens
-     * {@code gl_FragData[k]} into ({@code CommonTransformer}):
-     * {@code layout (location = k) out vec4 iris_FragDataK;}.
+     * Matches a fragment-output declaration carrying an explicit location:
+     * {@code layout (location = k) out <type> <name>;}. Two shapes land here:
+     * the core transform's flattening of {@code gl_FragData[k]} writes
+     * ({@code CommonTransformer} emits {@code iris_FragDataK} vec4s), and a
+     * pack's own explicitly-located outputs, whose location is the
+     * program-local draw-buffer index just the same.
      */
     private static final java.util.regex.Pattern FRAG_OUTPUT_DECLARATION = java.util.regex.Pattern.compile(
-            "layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+vec4\\s+iris_FragData(\\d+)\\s*;");
+            "layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+(\\w+)\\s+(\\w+)\\s*;");
 
     /**
      * Rewrites a patched fragment's output locations from program-local draw-buffer
@@ -1662,31 +1830,62 @@ public final class FacetPackCompiler {
      * {@code gl_FragData[k]} by the program's own DRAWBUFFERS list, but inside the
      * stage scope attachment position k is the k-th member of the union of every
      * stage program's targets, so an unremapped write lands on a different
-     * colortex than the program declared. Only declarations whose location equals
-     * their buffer index - the transform's own shape - are rewritten; anything
-     * else is left untouched. A write past the declared list has no slot and fails
-     * loudly rather than silently targeting a wrong attachment.
+     * colortex than the program declared. A pack's own
+     * {@code layout (location = k) out} declarations carry the same program-local
+     * numbering and take the same remap (audit INT-05: they used to fall outside
+     * the iris_FragData-only pattern and kept their local locations, silently
+     * writing the union's first attachments instead of their declared buffers).
+     * For the transform's own shape, only declarations whose location equals
+     * their buffer index are rewritten; anything else is left untouched. A write
+     * past the declared list has no slot and fails loudly rather than silently
+     * targeting a wrong attachment.
      */
     private static String remapFragOutputs(String fragment, int[] remap, String programName) {
         java.util.regex.Matcher matcher = FRAG_OUTPUT_DECLARATION.matcher(fragment);
         StringBuffer out = new StringBuffer(fragment.length());
         while (matcher.find()) {
             int declared = Integer.parseInt(matcher.group(1));
-            int index = Integer.parseInt(matcher.group(2));
-            if (declared != index) {
-                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+            String type = matcher.group(2);
+            String name = matcher.group(3);
+            Integer fragDataIndex = irisFragDataIndex(name);
+            if (fragDataIndex != null) {
+                if (declared != fragDataIndex) {
+                    matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+                    continue;
+                }
+                if (fragDataIndex >= remap.length) {
+                    throw new IllegalStateException("program '" + programName + "' writes gl_FragData["
+                            + fragDataIndex + "] but declares only " + remap.length
+                            + " draw buffers; no stage slot exists for that write");
+                }
+                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
+                        "layout (location = " + remap[fragDataIndex] + ") out " + type + " " + name + ";"));
                 continue;
             }
-            if (index >= remap.length) {
-                throw new IllegalStateException("program '" + programName + "' writes gl_FragData[" + index
-                        + "] but declares only " + remap.length
+            if (declared >= remap.length) {
+                throw new IllegalStateException("program '" + programName + "' declares fragment output '"
+                        + name + "' at location " + declared + " but declares only " + remap.length
                         + " draw buffers; no stage slot exists for that write");
             }
             matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
-                    "layout (location = " + remap[index] + ") out vec4 iris_FragData" + index + ";"));
+                    "layout (location = " + remap[declared] + ") out " + type + " " + name + ";"));
         }
         matcher.appendTail(out);
         return out.toString();
+    }
+
+    /** The buffer index an {@code iris_FragDataK} name carries, or null for any other name. */
+    private static Integer irisFragDataIndex(String name) {
+        String prefix = "iris_FragData";
+        if (!name.startsWith(prefix) || name.length() == prefix.length()) {
+            return null;
+        }
+        for (int i = prefix.length(); i < name.length(); i++) {
+            if (!Character.isDigit(name.charAt(i))) {
+                return null;
+            }
+        }
+        return Integer.parseInt(name.substring(prefix.length()));
     }
 
     private static int compareTargetNames(String a, String b) {

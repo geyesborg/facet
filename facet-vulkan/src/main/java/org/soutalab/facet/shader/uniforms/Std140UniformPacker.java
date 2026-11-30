@@ -205,7 +205,7 @@ public final class Std140UniformPacker {
                             extra.sizeBytes(), extra.arrayLength(), declared);
                 } else {
                     b.addZeroSized(extra.name(), extra.type(), extra.alignmentBytes(),
-                            extra.sizeBytes());
+                            extra.sizeBytes(), extra.arrayLength());
                 }
             }
         }
@@ -655,11 +655,16 @@ public final class Std140UniformPacker {
 
         private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
                                    FieldWriter writer) {
+            registerSized(name, type, alignmentBytes, sizeBytes, 0, writer);
+        }
+
+        private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
+                                   int arrayLength, FieldWriter writer) {
             if (fields.containsKey(name)) {
                 return;
             }
             int offset = alignUp(cursor, alignmentBytes);
-            UniformField uf = new UniformField(name, type, offset, sizeBytes);
+            UniformField uf = new UniformField(name, type, offset, sizeBytes, arrayLength);
             fields.put(name, new BoundField(uf, writer));
             cursor = offset + sizeBytes;
         }
@@ -799,8 +804,9 @@ public final class Std140UniformPacker {
          * cannot express (array members). A name already registered keeps its
          * registered writer.
          */
-        public Builder addZeroSized(String name, UniformType type, int alignmentBytes, int sizeBytes) {
-            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s, slice) -> {
+        public Builder addZeroSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
+                                    int arrayLength) {
+            registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, (seg, off, c, s, slice) -> {
                 for (int i = 0; i < sizeBytes; i++) {
                     seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
                 }
@@ -822,7 +828,7 @@ public final class Std140UniformPacker {
         public Builder addConstantSized(String name, UniformType type, int alignmentBytes,
                                         int sizeBytes, int arrayLength, float[] values) {
             Objects.requireNonNull(values, "values");
-            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s, slice) -> {
+            registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, (seg, off, c, s, slice) -> {
                 for (int i = 0; i < sizeBytes; i++) {
                     seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
                 }
