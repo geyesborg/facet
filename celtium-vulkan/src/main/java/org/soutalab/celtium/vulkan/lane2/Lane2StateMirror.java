@@ -503,15 +503,31 @@ public final class Lane2StateMirror {
         this.register.setActiveProgramId(0);
         this.projectionDepth = 1;
         writeIdentity(this.projectionStack[0]);
+        // publishKey passes the four converter-owned fields through from the current
+        // key (see its comment), so a reset has to return them to the defaults first.
+        this.register.setKey(RenderStateKey.DEFAULT);
         publishKey();
     }
 
     private void publishKey() {
+        // The stencil test, scissor test, logic op and polygon mode bits are not this
+        // mirror's fields: their only writer is the converter's syncToRegister, which
+        // publishes the excursion's outcome as a whole key. This method used to rebuild
+        // the key from the mirrored fields alone, so every publish reset those four
+        // fields to the Builder defaults and the next excursion was seeded with the
+        // guest's stencil/scissor/logic/polygon state silently gone (seam census C-5).
+        // They pass through from the current key instead - the register stays their
+        // single holder between excursions, and this mirror gains no second copy.
+        RenderStateKey current = this.register.key();
         this.register.setKey(new RenderStateKey.Builder()
                 .blendEnabled(this.blendEnabled)
                 .depthTestEnabled(this.depthTestEnabled)
                 .depthWriteEnabled(this.depthWriteEnabled)
+                .stencilTestEnabled(current.stencilTestEnabled())
+                .scissorTestEnabled(current.scissorTestEnabled())
+                .logicOpEnabled(current.logicOpEnabled())
                 .cullMode(cullMode())
+                .polygonMode(current.polygonMode())
                 .colorWriteMask(this.colorWriteMask)
                 .activeTextureUnit(this.activeTextureUnit)
                 .build());
