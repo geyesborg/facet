@@ -113,13 +113,13 @@ class ShaderContractTest {
         PackExecutionPlan.RenderTargetSpec fogSpec = new PackExecutionPlan.RenderTargetSpec(
                 "colortex0", PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE,
                 37, 1.0f, true, new float[]{0f, 0f, 0f, 0f},
-                true, false, 1.0f, 0, 0, true);
+                true, false, 1.0f, 0, 0, true, false);
         assertArrayEquals(new float[]{0.2f, 0.4f, 0.6f, 1.0f},
                 fogSpec.resolvedClearColor(0.2f, 0.4f, 0.6f), 1e-6f);
         PackExecutionPlan.RenderTargetSpec fixedSpec = new PackExecutionPlan.RenderTargetSpec(
                 "colortex0", PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE,
                 37, 1.0f, true, new float[]{0f, 0f, 0f, 0f},
-                true, false, 1.0f, 0, 0, false);
+                true, false, 1.0f, 0, 0, false, false);
         assertArrayEquals(new float[]{0f, 0f, 0f, 0f},
                 fixedSpec.resolvedClearColor(0.2f, 0.4f, 0.6f), 1e-6f);
         assertNotEquals(fogSpec, fixedSpec);
