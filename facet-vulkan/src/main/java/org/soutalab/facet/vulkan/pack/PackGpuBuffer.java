@@ -45,6 +45,7 @@ final class PackGpuBuffer implements AutoCloseable {
     static final int USAGE_VERTEX = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
     static final int USAGE_INDIRECT = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     static final int USAGE_TRANSFER_SRC = 0x00000001;
+    static final int USAGE_TRANSFER_DST = 0x00000002;
 
     private final VkDevice device;
     private final long buffer;
