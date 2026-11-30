@@ -941,6 +941,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * so crossing a pool boundary can never leave a program holding a destroyed pool's set
      * (audit #16 F-1: the old code destroyed the pool at 65 programs and dangled every existing
      * snapshot sets).
+     * <p>
+     * The pools carry the free-set bit so a replaced or destroyed program's uniform sets can be
+     * handed back ({@link #retireUniformSet}); without it {@code vkFreeDescriptorSets} is invalid
+     * against them and every replacement leaked its set for the pool's whole life (DS audit L-2).
      *
      * @param setsHint how many programs exist, used only to size a newly appended pool
      */
@@ -953,7 +957,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(1, stack);
             sizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(capacity);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                    .sType$Default().maxSets(capacity).pPoolSizes(sizes);
+                    .sType$Default().flags(VK10.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
+                    .maxSets(capacity).pPoolSizes(sizes);
             LongBuffer handle = stack.longs(0);
             check(VK10.vkCreateDescriptorPool(this.device, poolInfo, null, handle),
                     "vkCreateDescriptorPool(converter)");
@@ -1047,7 +1052,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private record UniformDraw(long set, int offset) {}
-    private record UniformSet(long handle, int bytes) {}
+    /** One slot's uniform set, the block size it was written for, and the pool it was allocated from. */
+    private record UniformSet(long handle, int bytes, long pool) {}
 
     /** One frame's snapshot of a program's packed uniforms in the frame ring. */
     private record UniformSnapshot(long ringBuffer, int offset, int bytes) {}
@@ -1093,13 +1099,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         int bytes = snapshot.bytes();
         UniformSet set = program.uniformSets[slot];
         if (set == null || set.bytes() != bytes) {
+            UniformSet replaced = set;
             ensureDescriptorPool(this.programs.size());
+            long pool = currentDescriptorPool();
             var alloc = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
-                    .descriptorPool(currentDescriptorPool()).pSetLayouts(stack.longs(this.uniformSetLayout));
+                    .descriptorPool(pool).pSetLayouts(stack.longs(this.uniformSetLayout));
             LongBuffer handle = stack.mallocLong(1);
             check(VK10.vkAllocateDescriptorSets(this.device, alloc, handle), "vkAllocateDescriptorSets(converter)");
             this.descriptorPoolUsed++;
-            set = new UniformSet(handle.get(0), bytes);
+            set = new UniformSet(handle.get(0), bytes, pool);
             var info = VkDescriptorBufferInfo.calloc(1, stack);
             info.get(0).buffer(snapshot.ringBuffer()).offset(0).range(bytes);
             var write = VkWriteDescriptorSet.calloc(1, stack);
@@ -1107,8 +1115,33 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).pBufferInfo(info);
             VK10.vkUpdateDescriptorSets(this.device, write, null);
             program.uniformSets[slot] = set;
+            if (replaced != null) {
+                retireUniformSet(replaced);
+            }
         }
         return new UniformDraw(set.handle(), snapshot.offset());
+    }
+
+    /**
+     * Hands a uniform set back to its pool through the retire cleanup: a recorded frame may still
+     * name it, so the free runs only once that recording's submission is confirmed complete - the
+     * same discipline the sampler and program sets in this sink follow. A set whose pool is already
+     * gone (the teardown destroyed the pool list) is not freed: destroying the pool reclaimed it.
+     * Freeing a set of the current pool also returns its slot to the pool accounting, so a program
+     * whose block keeps changing size cannot walk the accounting into appending pools forever
+     * (DS audit L-2: replaced sets were overwritten unfreed and grew the pools monotonically).
+     */
+    private void retireUniformSet(UniformSet set) {
+        this.context.facet$retireCleanup("Lane 3 uniform set", () -> {
+            if (!this.descriptorPools.contains(set.pool())) {
+                return;
+            }
+            VK10.vkFreeDescriptorSets(this.device, set.pool(), set.handle());
+            if (!this.descriptorPools.isEmpty()
+                    && set.pool() == currentDescriptorPool() && this.descriptorPoolUsed > 0) {
+                this.descriptorPoolUsed--;
+            }
+        });
     }
 
     static long writeUniformSnapshot(FrameLinearRingAccess ring, int slot, long alignment, MemorySegment values) {
@@ -1988,6 +2021,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             ProgramRec rec = VulkanDirectGlSink.this.programs.remove(programHandle);
             if (rec == null) {
                 return;
+            }
+            for (UniformSet set : rec.uniformSets) {
+                if (set != null) {
+                    VulkanDirectGlSink.this.retireUniformSet(set);
+                }
             }
             if (rec.vertexModule != VK_NULL_HANDLE) {
                 VK10.vkDestroyShaderModule(VulkanDirectGlSink.this.device, rec.vertexModule, null);

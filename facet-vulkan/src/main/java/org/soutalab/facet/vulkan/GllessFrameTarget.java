@@ -798,7 +798,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.presentAcquireCursor = 0;
         if (replaced.length > 0) {
             final long[] retired = replaced;
-            VulkanRetireQueue.retire(() -> {
+            VulkanRetireQueue.retire(device.address(), () -> {
                 for (long semaphore : retired) {
                     org.lwjgl.vulkan.VK10.vkDestroySemaphore(device, semaphore, null);
                 }
@@ -855,7 +855,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         }
         final long retired = this.presentAcquireSemaphores[slot];
         this.presentAcquireSemaphores[slot] = created;
-        VulkanRetireQueue.retire(() -> org.lwjgl.vulkan.VK10.vkDestroySemaphore(device, retired, null));
+        VulkanRetireQueue.retire(device.address(),
+                () -> org.lwjgl.vulkan.VK10.vkDestroySemaphore(device, retired, null));
     }
 
 
