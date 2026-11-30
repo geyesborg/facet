@@ -1059,7 +1059,7 @@ public final class VulkanTextureRegistry {
         // the name ledger its registration like every generate seat: without it the
         // renderer's own textures answer glIsTexture false while they are alive
         // (id-collision census 2026-11-30, section A). forgetTexture retires the name.
-        GlsmNameLedger.current().addName(id);
+        GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.TEXTURE);
         VulkanGlTexture texture = VulkanGlTexture.create(this.context, width, height, nearestFilter,
                 false, false, colorAttachment);
         // Every door that creates or fills a mirror arms the R-125 write journal before the
