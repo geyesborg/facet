@@ -939,17 +939,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             }
             case SEM_CULL_FACE:
                 GLSMRasterizer.glCullFace((int) c[0]);
+                // The ledger write is the whole register story now (C-4 single-ledger
+                // ruling): NativeRasterState is the only cull owner, the mirror derives
+                // the key's cull mode from it, and the ledger's change listener
+                // republishes the register an excursion inherits - including the
+                // "off, face remembered" case the mirror's old single field could not
+                // hold, which is why this seat used to forward to the mirror by hand.
                 NativeRasterState.current().cullFace((int) c[0]);
-                // The register seat too, as in setCapability: the mirror's cullMode is
-                // what an excursion inherits, and nothing else writes it. Only the three
-                // GL face constants are forwarded (the mirror rejects anything else), and
-                // not while culling is off - the mirror's single cullMode field cannot
-                // hold "off, face remembered", and a face call must not resurrect it.
-                if ((c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408)
-                        && Lane2StateMirror.current().cullMode()
-                                != org.soutalab.celtium.core.state.RenderStateKey.CULL_OFF) {
-                    Lane2StateMirror.current().setCullFace((int) c[0]);
-                }
                 return 0L;
             case SEM_FRONT_FACE:
                 GLSMRasterizer.glFrontFace((int) c[0]);
@@ -1189,21 +1185,39 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 if (backend != null) backend.setLightingEnabled(enabled);
                 break;
             }
-            // GL_BLEND and GL_CULL_FACE are written to the Lane 2 mirror as well as the
-            // native record: the mirror's register is the starting truth every converter
-            // excursion syncs from (DirectGlStateTracker.syncFromRegister), and the mirror
-            // is its only writer - a raw glEnable/glDisable that landed only in the native
-            // record left the register stale, so an excursion inherited the pre-call state
-            // (glprobe seat 2: a raw glDisable(GL_CULL_FACE) never arrived and every
-            // converted draw stayed CULL_BACK).
+            // GL_BLEND is written to the Lane 2 mirror as well as the native record: the
+            // mirror's register is the starting truth every converter excursion syncs
+            // from (DirectGlStateTracker.syncFromRegister), and the mirror is its only
+            // writer - a raw glEnable/glDisable that landed only in the native record
+            // left the register stale, so an excursion inherited the pre-call state.
+            // GL_CULL_FACE needs no such second write since the C-4 single-ledger
+            // ruling: the native record IS the cull ledger, and its change listener
+            // republishes the mirror's key (glprobe seat 2: a raw glDisable(GL_CULL_FACE)
+            // never arrived and every converted draw stayed CULL_BACK - the failure this
+            // projection keeps closed).
             case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
                 Lane2StateMirror.current().setBlendEnabled(enabled); break; // GL_BLEND
-            case 0x0B44: NativeRasterState.current().cullEnabled(enabled);
-                Lane2StateMirror.current().setCullEnabled(enabled); break; // GL_CULL_FACE
+            case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
             case 0x0C11: NativeRasterState.current().noteScissorToggle();
                 NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
             case 0x8037: NativeRasterState.current().polygonOffsetFillEnabled(enabled); break; // GL_POLYGON_OFFSET_FILL
-            case 0x0DE1: NativeTextureBindings.current().enabled2d(enabled); break; // GL_TEXTURE_2D
+            case 0x0DE1: // GL_TEXTURE_2D
+                NativeTextureBindings.current().enabled2d(enabled);
+                // The converter's fixed-function key reads the GLSM unit state
+                // (FragmentKey.packFromState: enabled && bound), and this raw call
+                // used to land only in the native record - so a fixed-function
+                // caller that enabled texturing here still got the sampler-less
+                // fragment variant and every textured quad drew as flat vertex
+                // colour (glprobe checker family, residual hunt (b)). The GLSM
+                // door is the same one the bind forwarding above uses: it writes
+                // the active unit's state and, while a list records, records the
+                // enable instead of mutating live state, as GL requires.
+                if (enabled) {
+                    GLSMTextures.enableTexture();
+                } else {
+                    GLSMTextures.disableTexture();
+                }
+                break;
             default: break;
         }
         GlsmEnableState.current().set(capability, enabled);

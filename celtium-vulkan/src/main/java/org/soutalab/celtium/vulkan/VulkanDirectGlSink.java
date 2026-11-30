@@ -163,7 +163,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private long nextProgramHandle = 1L;
 
     private long uniformAlignment;
-    private int maxUniformRange;
+    /** The device's maxUniformBufferRange: a Vulkan uint32, held unsigned in a long (see ensurePipelineLayout). */
+    private long maxUniformRange;
     private long uniformSetLayout;
     private long pipelineLayout;
     private long samplerSetLayout;
@@ -416,6 +417,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         for (int i = 0; i < resolved.length; i++) {
             long id = program.samplerTextures[i];
             VulkanGlTexture texture = id == 0 ? null : this.textures.existing((int) id);
+            if (!VulkanDescriptorWrites.celtium$isLive(texture)) {
+                // The name can stand for pixels only the capture store holds: a guest
+                // that uploaded through raw GL calls announced no image, and no Lane 2
+                // lookup has materialized the mirror yet, so the non-creating lookup
+                // above misses a texture that does exist. The registry's creating
+                // lookup fills the mirror from the captured upload - the same supply
+                // Lane 2's draws take - and a name with nothing behind it still
+                // answers null there, refusing below exactly as before (glprobe
+                // checker family, residual hunt (b)).
+                texture = id == 0 ? null : this.textures.get((int) id);
+            }
             if (!VulkanDescriptorWrites.celtium$isLive(texture) || texture.isDepthExternal()) {
                 refuseDraw(SAMPLER_UNBOUND, "sampler " + i + " lacks a live color texture");
                 return null;
@@ -824,7 +836,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             var properties = org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             VK10.vkGetPhysicalDeviceProperties(this.context.physicalDevice(), properties);
             this.uniformAlignment = Math.max(1, properties.limits().minUniformBufferOffsetAlignment());
-            this.maxUniformRange = properties.limits().maxUniformBufferRange();
+            // maxUniformBufferRange is a uint32, so it is read unsigned, the same form the terrain pipeline
+            // uses: as a signed int, a device reporting 0xFFFFFFFF (RADV) reads as a limit of -1 and every
+            // packed block is refused as oversized.
+            this.maxUniformRange = Integer.toUnsignedLong(properties.limits().maxUniformBufferRange());
             VkDescriptorSetLayoutBinding.Buffer binding = VkDescriptorSetLayoutBinding.calloc(1, stack);
             binding.get(0).binding(UNIFORM_BINDING).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
                     .descriptorCount(1)
@@ -986,11 +1001,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /** A per-draw program set and the dynamic offset its packed block binds with. */
     private record ProgramSetDraw(long set, int dynamicOffset) {}
 
+    /**
+     * Whether a packed uniform block of {@code bytes} exceeds the device's uniform range. The range is the
+     * Vulkan uint32 limit held unsigned, so a device reporting 0xFFFFFFFF refuses nothing on this guard,
+     * while a device whose true limit is small still refuses a block past it.
+     */
+    static boolean uniformBlockExceedsRange(int bytes, long maxUniformRange) {
+        return bytes > maxUniformRange;
+    }
+
     /** Writes this frame's snapshot of the program's packed uniforms into the frame ring. */
     private UniformSnapshot snapshotUniformBytes(ProgramRec program, int slot) {
         if (program.uniforms == null) return null;
         int bytes = program.uniforms.length;
-        if (bytes > this.maxUniformRange) throw new IllegalStateException("uniform block exceeds maxUniformBufferRange");
+        if (uniformBlockExceedsRange(bytes, this.maxUniformRange)) throw new IllegalStateException("uniform block exceeds maxUniformBufferRange");
         FrameLinearRing ring = this.context.celtium$frameLinearRing();
         long offset = writeUniformSnapshot(ring, slot, this.uniformAlignment, MemorySegment.ofArray(program.uniforms));
         if (offset < 0) throw new IllegalStateException("frame uniform ring exhausted");

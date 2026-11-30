@@ -86,6 +86,15 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_COLOR_RECORDS_VERTEX = "immediate_color_records.vert";
 
     /**
+     * The narrow-device form of {@link #IMMEDIATE_COLOR_RECORDS_VERTEX}: the same record reading, with the alpha
+     * reference and the fog block emitted as flat outputs for a fragment stage that declares no push block, on a
+     * device whose {@code maxPushConstantsSize} cannot host the full form's 208-byte range.
+     */
+    public static final String IMMEDIATE_COLOR_FALLBACK_VERTEX = "immediate_color_fallback.vert";
+    /** The narrow-device form of {@link #IMMEDIATE_COLOR_FRAGMENT}: its inputs arrive as flat varyings, not push. */
+    public static final String IMMEDIATE_COLOR_FALLBACK_FRAGMENT = "immediate_color_fallback.frag";
+
+    /**
      * The record-reading form of {@link #IMMEDIATE_TEX_COLOR_VERTEX}: the same push block, taken from a storage buffer
      * indexed by {@code gl_InstanceIndex}. It is what an indirect multi-draw needs, because a run of groups that share a
      * material cannot share a push block.
@@ -100,6 +109,15 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_TEX_COLOR_ARRAY_VERTEX = "immediate_tex_color_array.vert";
     /** The bindless fragment: samples {@code u_Textures[v_TextureIndex]} instead of one bound texture. */
     public static final String IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT = "immediate_tex_color_array.frag";
+
+    /**
+     * The narrow-device form of {@link #IMMEDIATE_TEX_COLOR_ARRAY_VERTEX}: the same record reading, with the
+     * alpha/colour, selector and fog inputs emitted as flat outputs for a fragment stage that declares no push
+     * block, on a device whose {@code maxPushConstantsSize} cannot host the full form's 208-byte range.
+     */
+    public static final String IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX = "immediate_tex_color_array_fallback.vert";
+    /** The narrow-device form of {@link #IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT}: its inputs arrive as flat varyings. */
+    public static final String IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT = "immediate_tex_color_array_fallback.frag";
 
     /** The record-reading form of {@link #IMMEDIATE_TEX_COLOR_LIT_VERTEX}: the lit item family, from the record buffer. */
     public static final String IMMEDIATE_TEX_COLOR_LIT_RECORDS_VERTEX = "immediate_tex_color_lit_records.vert";

@@ -253,12 +253,12 @@ public final class ModGlslTranslator {
      * one. Never throws: a source outside the subset comes back with {@link Result#failure}.
      */
     public static Result translate(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, false, true, null);
+        return translate(vertexSource, fragmentSource, false, true, null, false);
     }
 
     /** Lane 3 always declares the std140 block at set 0, binding 0. */
     public static Result translateDirect(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, true, false, null);
+        return translate(vertexSource, fragmentSource, true, false, null, false);
     }
 
     /**
@@ -276,7 +276,7 @@ public final class ModGlslTranslator {
      * block the executor does supply.
      */
     public static Result translatePack(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, false, false, null);
+        return translate(vertexSource, fragmentSource, false, false, null, true);
     }
 
     /**
@@ -299,13 +299,13 @@ public final class ModGlslTranslator {
      */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        PackUniformLayout packLayout) {
-        return translate(vertexSource, fragmentSource, false, false, packLayout);
+        return translate(vertexSource, fragmentSource, false, false, packLayout, true);
     }
 
     private static Result translate(String vertexSource, String fragmentSource, boolean direct,
-                                    boolean extractShared, PackUniformLayout packLayout) {
+                                    boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {
         try {
-            return translateOrThrow(vertexSource, fragmentSource, direct, extractShared, packLayout);
+            return translateOrThrow(vertexSource, fragmentSource, direct, extractShared, packLayout, packRoute);
         } catch (IllegalArgumentException outside) {
             return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
                     Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of());
@@ -350,7 +350,7 @@ public final class ModGlslTranslator {
     }
 
     private static Result translateOrThrow(String vertexSource, String fragmentSource, boolean direct,
-                                           boolean extractShared, PackUniformLayout packLayout) {
+                                           boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {
         if (vertexSource == null) {
             vertexSource = FIXED_FUNCTION_VERTEX;
         }
@@ -653,6 +653,39 @@ public final class ModGlslTranslator {
                 int width = locationsFor(d.type) * Math.max(1, d.arrayLength);
                 attributeLocationByName.put(d.name,
                         claimLocation(attributeLocations, d.explicitLocation, width, "attribute " + d.name));
+            }
+        }
+        if (packRoute) {
+            // The pack attribute contract (T0-3): the pack vocabulary attributes a
+            // pack declares without a location take the seats the terrain transform
+            // already assigns them, claimed here - after the source's own explicit
+            // claims, before any free assignment - so declaration order can never
+            // seat one of them on another's location. shaderc's optimising compile
+            // strips every attribute name from the SPIR-V, so this location is the
+            // only identity the Lane 2 repack (PackVertexRepack's location
+            // contract) can still read. A seat the source itself claimed for
+            // something else wins: the attribute then takes a free location like
+            // any other and the repack treats it as unrecognised, instead of the
+            // compile refusing a pack whose author placed the seat deliberately.
+            for (Declaration d : vertexAttributes.values()) {
+                if (d.explicitLocation >= 0 || attributeLocationByName.containsKey(d.name)) {
+                    continue;
+                }
+                int seat = switch (d.name) {
+                    case "mc_midTexCoord" -> 5;
+                    case "mc_Entity" -> 6;
+                    case "at_tangent" -> 13;
+                    default -> -1;
+                };
+                if (seat < 0) {
+                    continue;
+                }
+                int width = locationsFor(d.type) * Math.max(1, d.arrayLength);
+                if (!attributeLocations.get(seat, seat + width).isEmpty()) {
+                    continue;
+                }
+                attributeLocationByName.put(d.name,
+                        claimLocation(attributeLocations, seat, width, "attribute " + d.name));
             }
         }
         for (Declaration d : vertexAttributes.values()) {

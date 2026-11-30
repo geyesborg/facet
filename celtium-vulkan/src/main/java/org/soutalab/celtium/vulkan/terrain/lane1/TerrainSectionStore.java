@@ -18,7 +18,7 @@ import java.util.Map;
  * quads (16 B), general quads (84 B) and - only while a pack asks for it - {@code mc_Entity}
  * auxiliary column (2 B per axis quad) live in ONE slab shared by the main pass and the shadow
  * pass; there is no shadow-only geometry copy. Each section is described by the core
- * {@link SectionDesc} (56 B), which the cull stage reads from the descriptor region.
+ * {@link SectionDesc} (64 B), which the cull stage reads from the descriptor region.
  * <p>
  * Per-layer ranges are not in the descriptor (it carries one range per slab by contract), so the
  * store keeps them in its own side table - {@link LayerRange} per section slot - which the cull

@@ -93,7 +93,7 @@ class PackSeatInstrumentContractTest {
         String executor = methodBody(read(EXECUTOR), "public boolean executeFrame(");
         int slot = executor.indexOf("checkIndex(seatFrameSlot, framesInFlight)");
         assertTrue(slot >= 0 && slot < executor.indexOf("beginWindowFrame(slot)"));
-        assertTrue(executor.contains("uniforms.slotSegment(slot)"));
+        assertTrue(executor.contains("uniforms.stageSegment(slot, slice)"));
     }
 
     @Test

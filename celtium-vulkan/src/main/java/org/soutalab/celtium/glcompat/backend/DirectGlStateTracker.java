@@ -27,6 +27,7 @@ import org.soutalab.celtium.core.state.LightStateRegister;
 import org.soutalab.celtium.core.state.RenderStateKey;
 import org.soutalab.celtium.glcompat.GLSMMatrices;
 import org.soutalab.celtium.vulkan.FramebufferBindings;
+import org.soutalab.celtium.vulkan.NativeRasterState;
 import org.soutalab.celtium.vulkan.lane2.Lane2ImmediateState;
 import org.soutalab.celtium.vulkan.lane2.Lane2StateMirror;
 import static org.soutalab.celtium.glcompat.backend.DirectGlRuntime.*;
@@ -138,6 +139,21 @@ final class DirectGlStateTracker {
 
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
     public void syncToRegister(LightStateRegister register) {
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        if (register == mirror.register()) {
+            // The cull write-back (C-4 single-ledger ruling): the excursion's cull
+            // outcome lands in the one ledger Lane 2's draws and the mirror's key both
+            // read, so a guest that changed culling mid-excursion leaves Lane 2 in that
+            // state instead of the pre-excursion one (the syncToRegister freeze: the
+            // register said CULL_OFF while the household still believed CULL_BACK, and
+            // the next enableCull published nothing). The ledger setters are
+            // value-guarded, so an unchanged outcome fires neither the glyph flush nor
+            // the version bump. This runs BEFORE the key publication below on purpose:
+            // a ledger change notifies the mirror, whose publishKey rebuilds the key
+            // from the mirror's own fields - the excursion key must be the last write.
+            NativeRasterState.current().cullEnabled(this.enabledCaps.contains(GL_CULL_FACE));
+            NativeRasterState.current().cullFace(this.cullFaceMode);
+        }
         register.setKey(stateKey());
         // The register contract is the guest's program, not the converter's current one:
         // an excursion that ends with an FFP generated program bound internally must
@@ -159,7 +175,6 @@ final class DirectGlStateTracker {
         // from. The immediate writes are value-guarded: an unchanged matrix
         // must not note a mutation, or every excursion exit would bump the
         // projection version the replay path's tuple guard reads.
-        Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {
             float[] projection = new float[16];
             GLSMMatrices.getProjectionMatrix().get(projection);

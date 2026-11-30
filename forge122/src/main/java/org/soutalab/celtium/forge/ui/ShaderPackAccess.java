@@ -26,12 +26,17 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Frame flow (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the frame-drive mixin
  * calls {@link #onWorldPassBegin(float)} at the head of every world pass - it syncs the
- * selection from the config, feeds the pack's frame state and, when the native frame seat
- * is open (the frame coordinator's integration point), opens the Lane 2 capture through
- * the runtime. The mixin's RETURN injection calls {@link #onWorldPassEnd()}, which builds
- * the environment, records the pack frame with the capture feeding its windows, settles
- * the capture on the outcome and closes the pack window. With no seat open the head hook
- * is state feeding only, so it is safe in every configuration.
+ * selection from the config, refreshes the pack's constants on the frame state, marks
+ * the frame-state feed pending and, when the native frame seat is open (the frame
+ * coordinator's integration point), opens the Lane 2 capture through the runtime. The
+ * feed itself runs in {@link #onCameraSetupComplete(float)}, called from the mixin's
+ * RETURN injection on the pass' camera setup: only then do the GL matrices hold this
+ * frame's 3D perspective state (at the pass head they still hold the previous frame's
+ * 2D GUI state - diagnosis T0-4a). The mixin's RETURN injection on the world pass calls
+ * {@link #onWorldPassEnd()}, which builds the environment, records the pack frame with
+ * the capture feeding its windows, settles the capture on the outcome and closes the
+ * pack window. With no seat open the head hook is bookkeeping only, so it is safe in
+ * every configuration.
  */
 public final class ShaderPackAccess {
 
@@ -255,15 +260,49 @@ public final class ShaderPackAccess {
         return worldPassEndFailures.get();
     }
 
+    /** Swallowed camera-feed failures: counted and logged like the pass-end seat's. */
+    private static final AtomicLong cameraFeedFailures = new AtomicLong();
+
+    /**
+     * The camera-feed seat's failure notification (the T1-5a pattern): the feed
+     * hook must never break the frame, so the mixin swallows what
+     * {@link #onCameraSetupComplete(float)} throws - counted and logged here,
+     * never silent. A frame whose feed failed keeps the previous frame's state,
+     * which is exactly the failure the count exists to make visible.
+     */
+    public static void noteCameraFeedFailure(Throwable failure) {
+        long count = cameraFeedFailures.incrementAndGet();
+        if (count == 1L) {
+            LOGGER.error("Shader pack camera feed failed; the frame continues"
+                    + " with the previous frame's pack state", failure);
+        } else if (count % 600L == 0L) {
+            LOGGER.warn("Shader pack camera feed has failed {} times", count, failure);
+        }
+    }
+
+    /** How many camera-feed failures the mixin seat has swallowed. */
+    public static long cameraFeedFailures() {
+        return cameraFeedFailures.get();
+    }
+
     /** The partial ticks of the pass whose head ran last (the return takes none). */
     private static float passPartialTicks;
 
     /**
+     * Whether the current world pass still owes its frame-state feed: set by the
+     * pass head, consumed by the camera-setup hook ({@link #onCameraSetupComplete}),
+     * so the feed runs exactly once per pass, after the camera is set up.
+     */
+    private static boolean passFeedPending;
+
+    /**
      * The world pass' head (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the
-     * selection sync, the frame-state feeding from the live world - the camera
-     * matrices are sampled here, right after this pass' camera setup - and the
-     * opening of the Lane 2 capture. The head opens the native command buffer
-     * when needed; pack draws wait for RETURN while the world draws into the capture.
+     * selection sync, the pack constants' refresh on the frame state, the feed's
+     * arming, and the opening of the Lane 2 capture. The head opens the native
+     * command buffer when needed; pack draws wait for RETURN while the world
+     * draws into the capture. The frame state itself is NOT fed here: at the pass
+     * head the GL matrix state is still the previous frame's 2D GUI state, so the
+     * feed waits for the camera setup (diagnosis T0-4a).
      */
     public static void onWorldPassBegin(float partialTicks) {
         Minecraft mc = Minecraft.getMinecraft();
@@ -279,8 +318,14 @@ public final class ShaderPackAccess {
             }
         }
         passPartialTicks = partialTicks;
-        // Feed the pack's frame state from the live world, seat or no seat.
-        ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
+        // The pack's own constants ride on the frame state, refreshed here from the
+        // compiled pack; the feeder consumes them when the feed runs.
+        org.soutalab.celtium.shader.uniforms.ShaderFrameState state =
+                rt.compiledPack().frameState();
+        float[] packConstants = packShadowConstants(rt.compiledPack());
+        state.sunPathRotation = packConstants[0];
+        state.shadowDistance = packConstants[1];
+        passFeedPending = true;
         // The native frame seat lives on ShaderPackRuntime (the forge module cannot name
         // LWJGL types); the frame owner opens it there for the duration of one frame.
         if (!ShaderPackRuntime.nativeFrameOpen()
@@ -289,6 +334,52 @@ public final class ShaderPackAccess {
             backend.celtium$beginPackFrame();
         }
         rt.beginSeatedCapture();
+    }
+
+    /**
+     * The camera setup's return (diagnosis T0-4a): the frame-state feed of the pass
+     * whose head armed it. The pass' camera setup has just run, so the GL matrices
+     * the feeder samples - model view, projection, fog colour - are this frame's
+     * 3D world state. A second camera setup in the same pass (the anaglyph second
+     * eye) finds the feed already consumed and does nothing: one feed per pass.
+     */
+    public static void onCameraSetupComplete(float partialTicks) {
+        if (!passFeedPending) {
+            return;
+        }
+        passFeedPending = false;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.world == null || mc.getRenderViewEntity() == null) {
+            return;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+            if (!rt.packActive()) {
+                return;
+            }
+        }
+        // Feed the pack's frame state from the live world, seat or no seat.
+        ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
+    }
+
+    /**
+     * The active pack's shadow constants, {sunPathRotation degrees, shadow distance}:
+     * the overworld program set's directives, the same source the runtime reads the
+     * shadow extent from. A pack whose directives cannot be read falls back to the
+     * directive defaults (no rotation, the pre-directive 160 extent).
+     */
+    private static float[] packShadowConstants(
+            org.soutalab.celtium.shader.compiler.CompiledShaderPack compiled) {
+        try {
+            var directives = compiled.sourcePack().getProgramSet("overworld")
+                    .getPackDirectives();
+            return new float[] {
+                    directives.getSunPathRotation(),
+                    directives.getShadowDirectives().getDistance()};
+        } catch (RuntimeException e) {
+            return new float[] {0.0f, 160.0f};
+        }
     }
 
     /**
@@ -328,6 +419,9 @@ public final class ShaderPackAccess {
                 rt.finishSeatedCapture(null, null);
             }
         } finally {
+            // A pass whose camera setup never ran (or whose end is reached by an
+            // unusual path) must not leak its armed feed into the next pass.
+            passFeedPending = false;
             ShaderPackRuntime.endPackWindow();
         }
     }
