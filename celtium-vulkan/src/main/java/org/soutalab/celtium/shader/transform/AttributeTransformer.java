@@ -106,10 +106,11 @@ class AttributeTransformer {
 				transformer.rename("gl_MultiTexCoord3", "mc_midTexCoord");
 				transformer.injectVariable("in vec4 mc_midTexCoord;");
 			}
-
-			if (!instancedVertex) {
-				pinMidTexCoordLocation(transformer);
-			}
+			// mc_midTexCoord deliberately keeps no location here: a declaration's
+			// qualifier cannot be rewritten through this transformer (removeVariable
+			// only deletes typeless declarations, and re-injecting after a removal
+			// loses the insertion anchor). The seat is pinned where locations are
+			// assigned - ModGlslTranslator's pack-route attribute contract (T0-3).
 
 			if (instancedVertex) {
 				foldConstantAttribute(transformer, "mc_Entity", "-1.0", "vec2(-1.0, -1.0)", "vec3(-1.0, -1.0, 0.0)", "vec4(-1.0, -1.0, 0.0, 1.0)");
@@ -149,26 +150,6 @@ class AttributeTransformer {
 				transformer.prependMain(init.toString());
 			}
 		}
-	}
-
-	/**
-	 * Pins {@code mc_midTexCoord} to location 5 - the seat the terrain transform
-	 * already assigns it - preserving the declared vector type. An unpinned input
-	 * gets whatever location the compiler assigns, and once shaderc strips the
-	 * variable's name the Lane 2 repack can no longer tell it from any other
-	 * attribute (T0-3); the fixed location is the identity that survives.
-	 */
-	private static void pinMidTexCoordLocation(Transformer transformer) {
-		final int type = transformer.findType("mc_midTexCoord");
-		if (type == 0) {
-			return;
-		}
-		final String name = vecName(type);
-		if (name == null) {
-			return;
-		}
-		transformer.removeVariable("mc_midTexCoord");
-		transformer.injectVariable("layout(location = 5) in " + name + " mc_midTexCoord;");
 	}
 
 	private static void appendCubeTexCoords(Transformer transformer, StringBuilder init) {

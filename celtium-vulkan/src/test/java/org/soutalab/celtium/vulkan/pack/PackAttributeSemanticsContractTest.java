@@ -23,10 +23,12 @@ import org.soutalab.celtium.shader.features.PackCompilerCapabilities;
  * The T0-3 contract, end to end: a pack compiled by the production compiler
  * (shaderc performance optimisation, which strips every attribute name from the
  * SPIR-V) must still hand the Lane 2 repack an attribute list whose every entry
- * resolves to a real semantic - through the fixed location contract the
- * transformers inject - and the repacked stream must carry the values the pack
- * reads: the primary UV (the {@code vaUV0} seat), the quad-centroid
- * {@code mc_midTexCoord}, and the normalised {@code iris_Entity} id.
+ * resolves to a real semantic - through the fixed location contract (the
+ * locations the transformers inject, completed by the lowering's pack-route
+ * contract seats for the attributes packs declare themselves) - and the
+ * repacked stream must carry the values the pack reads: the primary UV (the
+ * {@code vaUV0} seat), the quad-centroid {@code mc_midTexCoord}, and the
+ * normalised {@code iris_Entity} id.
  */
 class PackAttributeSemanticsContractTest {
 
@@ -48,23 +50,33 @@ class PackAttributeSemanticsContractTest {
             }
             """;
 
-    /** The full non-terrain attribute vocabulary in one vertex stage. */
+    /**
+     * The full non-terrain attribute vocabulary in one vertex stage, in the
+     * spelling real packs ship: the pack vocabulary attributes are declared by
+     * the pack itself, and {@code at_tangent} is declared BEFORE
+     * {@code mc_midTexCoord} so the test fails if either seat is assigned by
+     * declaration order instead of by the location contract.
+     */
     private static final String ENTITIES_VSH = """
             #version 120
             uniform int entityId;
+            attribute vec4 at_tangent;
+            attribute vec4 mc_midTexCoord;
             varying vec2 texcoord;
             varying vec2 lightcoord;
             varying vec4 tint;
             varying vec3 norm;
             varying vec2 midcoord;
             varying float entityMark;
+            varying float tangentMark;
             void main() {
                 texcoord = gl_MultiTexCoord0.xy;
                 lightcoord = gl_MultiTexCoord1.xy;
                 tint = gl_Color;
                 norm = gl_Normal;
-                midcoord = gl_MultiTexCoord3.xy;
+                midcoord = mc_midTexCoord.xy;
                 entityMark = float(entityId);
+                tangentMark = at_tangent.x;
                 gl_Position = ftransform();
             }
             """;
@@ -78,10 +90,11 @@ class PackAttributeSemanticsContractTest {
             varying vec3 norm;
             varying vec2 midcoord;
             varying float entityMark;
+            varying float tangentMark;
             void main() {
                 vec4 c = texture2D(gtexture, texcoord) * tint;
                 c.rgb += (norm + vec3(lightcoord, 0.0) + vec3(midcoord, 0.0)) * 0.001
-                        + entityMark * 0.00001;
+                        + entityMark * 0.00001 + tangentMark * 0.000001;
                 gl_FragData[0] = c;
             }
             """;
@@ -243,6 +256,11 @@ class PackAttributeSemanticsContractTest {
             assertTrue(mid >= 0, "entities declares the mid-texcoord seat: " + attributes);
             assertEquals(0.5f, out.getFloat(mid), 0.0f);
             assertEquals(0.5f, out.getFloat(mid + 4), 0.0f);
+            // at_tangent (location 13): declared before mc_midTexCoord in the
+            // source, so this seat only holds if the contract, not declaration
+            // order, assigned the locations.
+            int tangent = offsetOf(attributes, 13);
+            assertTrue(tangent >= 0, "entities declares the tangent seat: " + attributes);
             // iris_Entity (location 10): the draw's id, normalised for the
             // round(x * 65535) decode the vertex stage performs.
             int entity = offsetOf(attributes, 10);

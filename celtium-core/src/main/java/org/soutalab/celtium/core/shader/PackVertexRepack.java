@@ -131,9 +131,12 @@ public final class PackVertexRepack {
     }
 
     /**
-     * The converter's fixed location contract (the seats the transformers inject):
-     * the identity of a name-stripped attribute, resolved from its surviving
-     * {@code Location} decoration. Locations outside the contract stay UNKNOWN.
+     * The converter's fixed location contract: the identity of a name-stripped
+     * attribute, resolved from its surviving {@code Location} decoration. The
+     * seats are held by construction - the transformers inject 0-4 and 10 with
+     * explicit locations, and the pack lowering pins the attributes packs
+     * declare themselves (5 mc_midTexCoord, 13 at_tangent) by name before any
+     * free assignment. Locations outside the contract stay UNKNOWN.
      */
     private static Semantic semanticOfLocation(int location) {
         return switch (location) {
