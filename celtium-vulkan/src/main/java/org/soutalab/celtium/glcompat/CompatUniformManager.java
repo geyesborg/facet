@@ -118,6 +118,9 @@ public class CompatUniformManager {
     /** Per-program compat uniform locations and upload generations. */
     private static final CompatProgramUniformStates programStates = new CompatProgramUniformStates();
 
+    /** How often the T-3 guard had to align the store to the upload's program (see {@link #alignStoreWithProgram}). */
+    private static long programAlignments;
+
     /** Upload scratch state is thread-local because a shared drawable can be current on another thread. */
     private static final ThreadLocal<UploadBuffers> UPLOAD_BUFFERS = ThreadLocal.withInitial(UploadBuffers::new);
 
@@ -153,6 +156,8 @@ public class CompatUniformManager {
 
         CompatProgramUniformState state = programStates.get(program);
         if (state == null || !state.isValid()) return;
+
+        alignStoreWithProgram(program);
 
         int[] locs = state.getLocations();
         // Uniform values are program-local, so each category is tracked per linked program on the cache-owning context.
@@ -209,6 +214,42 @@ public class CompatUniformManager {
         }
     }
 
+    /**
+     * T-3 static defense (GL11/Forge seam census C-6, Neon escalation ruling 2026-11-30):
+     * every {@code EXECUTOR.uniform*} upload in this class resolves against the runtime
+     * store's current program ({@code DirectGlProgramStore}'s member/block lookup), never
+     * against the {@code program} the upload belongs to, so the two must agree before any
+     * upload runs. The normal path keeps them equal - {@code GLSMPrograms.glUseProgram}
+     * binds the guest program into the store immediately before calling here - but the
+     * store's current program can be left naming another program (the FFP variant, in the
+     * seam's worst branch) or 0 (after {@code deleteProgram} zeroed it while the tracked
+     * active program stayed set) or a stale excursion value (the register seed restores
+     * the guest selection without restoring the store's current program). Without this
+     * guard the uploads then land in that other program's uniform block under this
+     * program's location indices, or drop silently against program 0.
+     *
+     * <p>The guard aligns the store's converter-side bind only; it never forges the
+     * guest's own selection. It runs after the state-validity check, so a deleted
+     * program (whose state was invalidated on the delete path) is never resurrected
+     * into the store - its uploads keep dropping, as before.
+     */
+    private static void alignStoreWithProgram(int program) {
+        final int current = EXECUTOR.currentProgram();
+        if (current == program) return;
+        if (programAlignments == 0) {
+            GLStateManager.LOGGER.warn(
+                "CompatUniformManager: the store named program {} while compat uniforms for {} were uploaded; aligning the store (further alignments are counted, not logged)",
+                current, program);
+        }
+        programAlignments++;
+        EXECUTOR.useProgram(program);
+    }
+
+    /** How often {@link #alignStoreWithProgram} had to fire (package-private for tests). */
+    static long programAlignmentCount() {
+        return programAlignments;
+    }
+
     public static void refreshCurrentProgramMatrices() {
         if (!GLStateManager.isCachingEnabled()) {
             // Matrix state belongs to the cache-owning context during the splash screen.
@@ -229,6 +270,7 @@ public class CompatUniformManager {
         if (!state.isValid()) {
             return;
         }
+        alignStoreWithProgram(program);
         uploadMatrices(locs, true, true, true);
         state.markModelViewUploaded(GLStateManager.getMvGeneration());
         state.markProjectionUploaded(GLStateManager.getProjGeneration());
