@@ -236,7 +236,7 @@ class TerrainSectionStoreTest {
                 List.of(), List.of(quad(0)), List.of(quad(1), quad(2)),
                 List.of(general()), List.of(general(), general()), List.of(), new short[0]), 1L);
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment descriptors = arena.allocate(96, 8);
+            MemorySegment descriptors = arena.allocate(SectionDesc.BYTE_SIZE * 2L, 8);
             MemorySegment ranges = arena.allocate(96, 4);
             assertEquals(2, store.writeDescriptors(descriptors, 0));
             store.writeLayerRanges(ranges);
@@ -245,7 +245,7 @@ class TerrainSectionStoreTest {
             assertEquals(0, first.sectionX());
             assertEquals(32L, first.axisSlabOffset());
             assertEquals(84L, first.generalSlabOffset());
-            assertEquals(5, SectionDesc.readFrom(descriptors, 48).sectionX());
+            assertEquals(5, SectionDesc.readFrom(descriptors, SectionDesc.BYTE_SIZE).sectionX());
             assertArrayEquals(new int[]{
                     0, 0, 0, 1,  0, 1, 1, 2,  1, 2, 3, 0,
                     0, 2, 0, 1,  2, 0, 1, 0,  2, 0, 1, 0
