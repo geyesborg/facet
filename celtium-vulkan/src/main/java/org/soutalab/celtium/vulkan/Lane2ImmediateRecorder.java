@@ -3120,6 +3120,9 @@ public final class Lane2ImmediateRecorder {
 
     long hizClosedAttempts;
 
+    /** The frame timestamp writers' closed attempts (R-101): gpuMark and the frame-end pair. */
+    long timestampClosedAttempts;
+
     /** The most recent closed attempt's tuple, overwritten per attempt (no ring). */
     long tsClosedLastFrame;
 
