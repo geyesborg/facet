@@ -11,8 +11,10 @@ import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
 
 /**
- * The geometry contracts are byte sizes and bit layouts (design section 2.1): 16 B / 84 B / 56 B
- * (the descriptor grew from 48 B when the Q8 ruling gave it a dedicated midTexCoordBase).
+ * The geometry contracts are byte sizes and bit layouts (design section 2.1): 16 B / 84 B / 64 B
+ * (the descriptor grew from 48 B when the Q8 ruling gave it a dedicated midTexCoordBase, and
+ * its record size is the 64 B std430 stride of the GLSL twin - 52 B of fields plus the
+ * alignment tail - not the packed field size).
  * These tests pin them, because every later stage generates and consumes exactly these bits.
  * The general quad's 84 B form is the 64 B base + 16 B of per-corner Q1.15 sprite-local UV
  * (Neon UV ruling NEON-UV-RULING-2026-11-28) + the 4 B baked shade word
@@ -29,8 +31,8 @@ class GeometryLayoutContractTest {
         assertEquals(0L, GeneralQuad.BYTE_SIZE % 4L);
         assertEquals(64L, GeneralQuad.UV_PACKED_OFFSET);
         assertEquals(80L, GeneralQuad.SHADE_OFFSET);
-        assertEquals(56L, SectionDesc.BYTE_SIZE);
-        assertEquals(56L, SectionDesc.LAYOUT.byteSize());
+        assertEquals(64L, SectionDesc.BYTE_SIZE);
+        assertEquals(64L, SectionDesc.LAYOUT.byteSize());
     }
 
     @Test

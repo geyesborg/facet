@@ -5,8 +5,13 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * The 56-byte descriptor of one resident terrain section (design V040-FINAL-PLAN section 2.1): where
+ * The 64-byte descriptor of one resident terrain section (design V040-FINAL-PLAN section 2.1): where
  * the section sits in the world, where its quads live in the terrain slab, and how many there are.
+ * The fields occupy 52 bytes; the record size is the std430 array stride of the GLSL twin in
+ * {@code Lane1Shaders} - the {@code ivec3} member raises the struct alignment to 16, so shaderc
+ * rounds the 52-byte body up to a 64-byte stride, and the CPU writes must land on that same
+ * stride or every descriptor past slot 0 is read shifted (the terrain fragmentation regression
+ * of 2026-11-30). {@code SectionDescStrideContractTest} pins the compiled stride to this size.
  * The main pass and the shadow pass read the same descriptors against the same resident slab - there
  * is no second, shadow-only copy of the geometry.
  * <p>
@@ -36,7 +41,7 @@ public record SectionDesc(
         int mcEntityBase,
         int midTexCoordBase) {
 
-    public static final long BYTE_SIZE = 56L;
+    public static final long BYTE_SIZE = 64L;
 
     /** {@link #mcEntityBase()} value while no auxiliary column exists for the section. */
     public static final int NO_AUXILIARY = -1;
@@ -56,7 +61,7 @@ public record SectionDesc(
             ValueLayout.JAVA_INT.withName("lightDataBase"),
             ValueLayout.JAVA_INT.withName("mcEntityBase"),
             ValueLayout.JAVA_INT.withName("midTexCoordBase"),
-            MemoryLayout.paddingLayout(4));
+            MemoryLayout.paddingLayout(12));
 
     static {
         if (LAYOUT.byteSize() != BYTE_SIZE) {

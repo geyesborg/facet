@@ -16,7 +16,11 @@ import org.soutalab.celtium.core.state.RenderStateKey;
  * <p>What the 32-bit {@link RenderStateKey} cannot express (blend factors, the depth and
  * alpha functions, the current colour, texture-2D enable) is kept as plain fields beside the
  * register; the key is rebuilt from the mirrored fields on every key-affecting write, so the
- * key and the fields can never drift apart. The matrix stack lives in the register's
+ * key and the fields can never drift apart. Culling is the one key field this mirror does not
+ * own: since the C-4 single-ledger ruling (NEON-SEAM-ESCALATION section 2, option B) the pair
+ * lives only in {@code NativeRasterState}, and this mirror is its projection - the cull
+ * accessors delegate to that ledger, the key's cull mode is derived from it, and a listener
+ * registered on the ledger republishes the key whenever any route moves it. The matrix stack lives in the register's
  * off-heap segment for the modelview mode - the stack entity and item renderers transform -
  * while the projection stack, which changes a handful of times per frame, is kept in a small
  * heap array beside it. Texture-matrix mode writes are counted and otherwise ignored: no
@@ -46,11 +50,11 @@ public final class Lane2StateMirror {
 
     private final LightStateRegister register = new LightStateRegister();
 
-    // Key-carried state.
+    // Key-carried state. Culling is not among these fields: it is derived from the single
+    // ledger in NativeRasterState (see the class doc), so no second copy can drift from it.
     private boolean blendEnabled;
     private boolean depthTestEnabled = true;
     private boolean depthWriteEnabled = true;
-    private int cullMode = RenderStateKey.CULL_BACK;
     private int colorWriteMask = 0xF;
     private int activeTextureUnit;
 
@@ -88,6 +92,10 @@ public final class Lane2StateMirror {
     private Lane2StateMirror() {
         writeIdentity(this.projectionStack[0]);
         this.projectionDepth = 1;
+        // The cull projection: any route that moves the ledger's cull pair - this mirror's own
+        // accessors, the raw capability door, the transformer's direct glCullFace route, the
+        // converter's write-back - republishes the key from the derived mode.
+        org.soutalab.celtium.vulkan.NativeRasterState.current().onCullChanged(this::publishKey);
         publishKey();
     }
 
@@ -174,37 +182,44 @@ public final class Lane2StateMirror {
 
     // -- cull / colour mask / texture unit --------------------------------------
 
-    /** {@code GlStateManager.cullFace}: the GL face constant becomes the key's cull mode. */
+    /**
+     * {@code GlStateManager.cullFace}: the face lands in the single ledger, which remembers it
+     * independently of the enable - a face set while culling is off does not resurrect culling,
+     * and re-enabling restores the remembered face rather than GL's default (the one-field
+     * {@code cullMode} this replaces could not express "off, face remembered" and forgot a
+     * FRONT selection across a disable). The key republishes through the ledger's listener.
+     */
     public void setCullFace(int glFace) {
         switch (glFace) {
             case GL_FRONT:
-                this.cullMode = RenderStateKey.CULL_FRONT;
-                break;
             case GL_BACK:
-                this.cullMode = RenderStateKey.CULL_BACK;
-                break;
             case GL_FRONT_AND_BACK:
-                this.cullMode = RenderStateKey.CULL_FRONT_AND_BACK;
                 break;
             default:
                 throw new IllegalArgumentException("not a cull face: " + glFace);
         }
-        publishKey();
+        org.soutalab.celtium.vulkan.NativeRasterState.current().cullFace(glFace);
     }
 
+    /** {@code GlStateManager.enableCull} / {@code disableCull}: delegated to the single ledger. */
     public void setCullEnabled(boolean enabled) {
-        if (!enabled) {
-            this.cullMode = RenderStateKey.CULL_OFF;
-            publishKey();
-        } else if (this.cullMode == RenderStateKey.CULL_OFF) {
-            // GL's default face is BACK; re-enabling after a disable restores it.
-            this.cullMode = RenderStateKey.CULL_BACK;
-            publishKey();
-        }
+        org.soutalab.celtium.vulkan.NativeRasterState.current().cullEnabled(enabled);
     }
 
+    /** The key's cull mode, derived from the ledger's (enabled, face) pair. */
     public int cullMode() {
-        return this.cullMode;
+        return cullModeOf(org.soutalab.celtium.vulkan.NativeRasterState.current());
+    }
+
+    private static int cullModeOf(org.soutalab.celtium.vulkan.NativeRasterState raster) {
+        if (!raster.cullEnabled()) {
+            return RenderStateKey.CULL_OFF;
+        }
+        return switch (raster.cullFace()) {
+            case GL_FRONT -> RenderStateKey.CULL_FRONT;
+            case GL_FRONT_AND_BACK -> RenderStateKey.CULL_FRONT_AND_BACK;
+            default -> RenderStateKey.CULL_BACK;
+        };
     }
 
     public void setColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
@@ -458,7 +473,12 @@ public final class Lane2StateMirror {
         this.blendEnabled = false;
         this.depthTestEnabled = true;
         this.depthWriteEnabled = true;
-        this.cullMode = RenderStateKey.CULL_BACK;
+        // The cull pair resets in its ledger, to GL's own initial state (off, face BACK) -
+        // the same values a fresh NativeRasterState starts from.
+        org.soutalab.celtium.vulkan.NativeRasterState raster =
+                org.soutalab.celtium.vulkan.NativeRasterState.current();
+        raster.cullEnabled(false);
+        raster.cullFace(GL_BACK);
         this.colorWriteMask = 0xF;
         this.activeTextureUnit = 0;
         this.blendSrcRgb = GL_ONE;
@@ -491,7 +511,7 @@ public final class Lane2StateMirror {
                 .blendEnabled(this.blendEnabled)
                 .depthTestEnabled(this.depthTestEnabled)
                 .depthWriteEnabled(this.depthWriteEnabled)
-                .cullMode(this.cullMode)
+                .cullMode(cullMode())
                 .colorWriteMask(this.colorWriteMask)
                 .activeTextureUnit(this.activeTextureUnit)
                 .build());

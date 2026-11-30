@@ -68,12 +68,21 @@ public final class Lane2ImmediateState {
     private int alphaFunc = ALPHA_GREATER;
     private float alphaRef = 0.1f;
     private boolean lightingEnabled;
-    /** Eye-space direction each enabled light points, captured the way GL stores it: modelview times the position. */
-    private final float[] lightDirections = new float[6];
-    /** Per-light diffuse colour; GL_DIFFUSE at call time, RGB triples for lights 0 and 1. */
-    private final float[] lightDiffuse = new float[6];
-    /** The scene ambient term GL_LIGHT_MODEL_AMBIENT carries. */
-    private final float[] lightAmbient = new float[3];
+    /**
+     * Eye-space direction each enabled light points, captured the way GL stores it: modelview times the position.
+     * The initial values are GL's own defaults, not zero: every light's position starts at (0, 0, 1, 0), a
+     * directional light down +z, which is what a caller that enables GL_LIGHTING without setting positions
+     * is promised - and what the GLSM household's LightState starts from (seam T-5: these arrays used to
+     * start all-zero, so such a caller lit nothing and drew black on this lane while GLSM agreed with GL).
+     */
+    private final float[] lightDirections = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f};
+    /**
+     * Per-light diffuse colour; GL_DIFFUSE at call time, RGB triples for lights 0 and 1. GL's defaults:
+     * light 0 is (1, 1, 1, 1), every other light is (0, 0, 0, 1) - the same split LightState applies.
+     */
+    private final float[] lightDiffuse = {1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+    /** The scene ambient term GL_LIGHT_MODEL_AMBIENT carries; GL's default is (0.2, 0.2, 0.2, 1). */
+    private final float[] lightAmbient = {0.2f, 0.2f, 0.2f};
     /** Bit i set when light i is enabled; vanilla item lighting enables exactly lights 0 and 1. */
     private int lightsEnabledMask;
     /** Bumped by every lighting setter; see {@link #lightGeneration()}. */
