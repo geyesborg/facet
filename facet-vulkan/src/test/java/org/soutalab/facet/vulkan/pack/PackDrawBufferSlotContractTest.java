@@ -98,7 +98,7 @@ class PackDrawBufferSlotContractTest {
 
     private static final String WEATHER_RT12_FSH = """
             #version 120
-            /* RENDERTARGETS:12 */
+            /* RENDERTARGETS:1,2 */
             uniform sampler2D gtexture;
             varying vec2 texcoord;
             void main() {
@@ -221,7 +221,7 @@ class PackDrawBufferSlotContractTest {
                     .program("gbuffers_weather").orElseThrow();
             assertEquals(Map.of(0, 1, 1, 2),
                     fragDataLocations(weather.spirv().fragmentWords()),
-                    "weather RENDERTARGETS:12 outputs take union slots");
+                    "weather RENDERTARGETS:1,2 outputs take union slots");
             NonTerrainProgramCatalog.ProgramSpec waterCatalog = compiled.nonTerrainPrograms()
                     .program("gbuffers_water").orElseThrow();
             assertEquals(Map.of(0, 0, 1, 3, 2, 5, 3, 4, 4, 6),
@@ -283,8 +283,10 @@ class PackDrawBufferSlotContractTest {
         Files.createDirectories(shaders);
         Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("shadow.fsh"), SHADOW_01_FSH, StandardCharsets.UTF_8);
-        Files.writeString(shaders.resolve("shadowwater.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
-        Files.writeString(shaders.resolve("shadowwater.fsh"), SHADOWWATER_12_FSH, StandardCharsets.UTF_8);
+        // The loader reads the shadow water program as shadow_water (ProgramSet),
+        // this engine's naming for ProgramId.ShadowWater.
+        Files.writeString(shaders.resolve("shadow_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow_water.fsh"), SHADOWWATER_12_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), SINGLE_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
