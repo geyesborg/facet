@@ -551,6 +551,24 @@ public final class ShaderPackRuntime {
         return seatFrameId;
     }
 
+    /**
+     * Re-stamps the open seat to its frame's post-snapshot identity (diagnosis
+     * T0-1). The seat opens at the world pass' head under the coordinator's
+     * pre-advance frame id, but the camera boundary advances that counter
+     * inside the same frame, and every consumer at the pass' return - the
+     * recording gate, the promotion, the present correspondence - reads the
+     * post-advance id. The frame owner calls this at the advance, in the same
+     * step, so the seat carries the one identity the rest of the frame uses.
+     * A seat held by another sink, or stamped for any other frame, is not
+     * this advance's to rename and is left exactly as it is.
+     */
+    public static synchronized void restampSeatFrameId(PackFrameSink sink, long endedFrameId,
+                                                       long currentFrameId) {
+        if (sink != null && seatSink == sink && seatFrameId == endedFrameId) {
+            seatFrameId = currentFrameId;
+        }
+    }
+
     /** The frame slot of the open seat (-1 when no seat is open). */
     public static synchronized int seatFrameSlot() {
         return seatFrameSlot;
