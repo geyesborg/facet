@@ -58,10 +58,28 @@ def declarations(source):
     return found
 
 
+def baseline_backend_path(baseline):
+    """The backend file's path as it exists at the baseline revision.
+
+    The baseline predates the 2026-11-30 celtium -> facet rename, so the
+    current PACKAGE path does not exist in that tree; resolve the file by
+    name from the revision's own tree instead of assuming path stability.
+    """
+    tree = subprocess.run(["git", "ls-tree", "-r", "--name-only", baseline],
+                          capture_output=True, text=True, cwd=ROOT).stdout
+    for line in tree.splitlines():
+        if line.endswith("/VulkanTerrainGpuBackend.java"):
+            return line
+    return None
+
+
 def main():
     baseline = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_BASELINE
-    old_text = subprocess.run(["git", "show", "%s:%s/VulkanTerrainGpuBackend.java" % (baseline, PACKAGE)],
-                              capture_output=True, text=True, cwd=ROOT).stdout
+    backend_path = baseline_backend_path(baseline)
+    old_text = ""
+    if backend_path is not None:
+        old_text = subprocess.run(["git", "show", "%s:%s" % (baseline, backend_path)],
+                                  capture_output=True, text=True, cwd=ROOT).stdout
     if not old_text:
         raise SystemExit("could not read the baseline revision %s" % baseline)
     old = declarations(old_text)
