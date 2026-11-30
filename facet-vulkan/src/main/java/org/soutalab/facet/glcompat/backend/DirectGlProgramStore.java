@@ -258,13 +258,49 @@ final class DirectGlProgramStore {
 
     /**
      * Forgets every program's sink handle (BH4-5): the handles belong to the
-     * outgoing sink, and a program re-links into the incoming sink - until then a
-     * draw through it refuses with the named PROGRAM_NO_SINK_HANDLE drop instead
-     * of aiming the old sink's handle at the new sink's own programs.
+     * outgoing sink, whose numbering the incoming sink restarts, so a remembered
+     * handle would aim the new sink's own programs. The compiled bundle stays on
+     * the record, and the draw gate re-creates the sink program from it at the
+     * point of need ({@link #ensureProgramInSink}).
      */
     void forgetSinkIdentities() {
         for (DirectGlRecords.Program rec : this.programs.values()) {
             rec.sinkHandle = 0L;
+        }
+    }
+
+    /**
+     * {@return whether the record's sink program exists}, creating it from the
+     * retained compiled bundle when the handle is absent - the state a sink swap
+     * leaves every program in (BH4-5). This is the program kind's point-of-need
+     * sync, the same discipline the buffer gate applies through
+     * {@code ensureBufferInSink}: without it, a program linked under a previous
+     * sink (the FFP variants are linked once per JVM) could never draw again
+     * after a swap, and with the stale handle kept it would draw through the new
+     * sink's own program under that number. The creation sequence mirrors
+     * linkProgram's registration block; that seat keeps its own staged form
+     * (BH2-3's fix owns it on its branch).
+     */
+    boolean ensureProgramInSink(DirectGlRecords.Program rec) {
+        if (rec.sinkHandle != 0L) {
+            return true;
+        }
+        if (this.shell.sink() == null || rec.compiled == null || !rec.compiled.ok()) {
+            return false;
+        }
+        try {
+            long handle = this.shell.sink().shaderOps().createProgram(rec.compiled.bundle());
+            if (handle == 0L) {
+                return false;
+            }
+            this.shell.sink().shaderOps().registerProgramAttribs(handle, attribDescs(rec.compiled));
+            this.shell.sink().shaderOps().registerProgramResources(handle,
+                    rec.compiled.samplers().size(), rec.compiled.fragmentOutputs());
+            this.shell.sink().shaderOps().registerProgramBlocks(handle, blockDescs(rec.compiled));
+            rec.sinkHandle = handle;
+            return true;
+        } catch (RuntimeException | LinkageError failure) {
+            return false;
         }
     }
 

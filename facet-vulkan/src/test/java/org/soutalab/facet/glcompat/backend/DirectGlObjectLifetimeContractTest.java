@@ -299,7 +299,11 @@ class DirectGlObjectLifetimeContractTest {
         int buffer = executor.genBuffers();
         executor.bindBuffer(GL_ARRAY_BUFFER, buffer);
         executor.bufferData(GL_ARRAY_BUFFER, floats(1f, 2f, 3f, 4f), GL_STATIC_DRAW);
-        assertEquals(1, sinkA.textureSizes.size());
+        int texture2 = executor.genTextures();
+        executor.bindTexture(GL_TEXTURE_2D, texture2);
+        executor.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                rgbaPixels(32, 32));
+        assertEquals(2, sinkA.textureSizes.size());
         assertEquals(1, sinkA.bufferBytes.size());
 
         executor.setSink(sinkB);
@@ -315,20 +319,20 @@ class DirectGlObjectLifetimeContractTest {
         long textureBId = sinkB.textureSizes.keySet().iterator().next();
         long bufferBId = sinkB.bufferBytes.keySet().iterator().next();
 
+        // A surviving old texture re-creates into the new sink at its point of need.
+        executor.bindTexture(GL_TEXTURE_2D, texture2);
+        executor.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                rgbaPixels(32, 32));
+        assertTrue(sinkB.textureSizes.values().stream()
+                        .anyMatch(size -> Arrays.equals(size, new int[] {32, 32})),
+                "the swapped texture re-specifies into the new sink");
+
         executor.deleteTextures(texture);
         assertTrue(sinkB.textureSizes.containsKey(textureBId),
                 "deleting the old sink's texture must not destroy the new sink's own texture");
         executor.deleteBuffers(buffer);
         assertTrue(sinkB.bufferBytes.containsKey(bufferBId),
                 "deleting the old sink's buffer must not destroy the new sink's own buffer");
-
-        // The old texture itself re-creates into the new sink at its point of need.
-        executor.bindTexture(GL_TEXTURE_2D, texture);
-        executor.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                rgbaPixels(16, 16));
-        assertTrue(sinkB.textureSizes.values().stream()
-                        .anyMatch(size -> Arrays.equals(size, new int[] {16, 16})),
-                "the swapped texture re-specifies into the new sink");
     }
 
     @Test
@@ -359,7 +363,7 @@ class DirectGlObjectLifetimeContractTest {
     }
 
     @Test
-    void sinkSwapForgetsProgramHandlesUntilRelink() {
+    void sinkSwapRecreatesProgramsInTheNewSinkAtTheDrawGate() {
         FakeSink sinkA = new FakeSink();
         FakeSink sinkB = new FakeSink();
         DirectGlExecutor executor = executorWith(sinkA);
@@ -379,12 +383,13 @@ class DirectGlObjectLifetimeContractTest {
 
         executor.setSink(sinkB);
         executor.drawArrays(GL_TRIANGLES, 0, 3);
-        assertEquals(0, sinkB.draws.size(),
-                "the old sink's program handle is never aimed at the new sink");
-
-        executor.linkProgram(program);
-        executor.drawArrays(GL_TRIANGLES, 0, 3);
         assertEquals(1, sinkB.draws.size(),
-                "after a relink the program draws in the new sink, its buffers re-synced");
+                "the draw gate re-creates the program in the new sink from its retained bundle");
+        long handleInB = sinkB.draws.get(0).state().programHandle();
+        assertTrue(sinkB.programAttribs.containsKey(handleInB),
+                "the handle the draw used was created and registered in the new sink, "
+                        + "not the old sink's handle carried over");
+        assertEquals(401L, sinkB.nextProgram,
+                "the new sink issued exactly one program: the re-creation");
     }
 }

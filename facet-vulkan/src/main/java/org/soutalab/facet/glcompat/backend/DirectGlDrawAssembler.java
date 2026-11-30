@@ -632,7 +632,10 @@ final class DirectGlDrawAssembler {
 
     public void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
         DirectGlRecords.Program program = this.shell.programStore.programs.get(this.shell.programStore.currentProgram);
-        if (program == null || !program.linked || program.sinkHandle == 0L || this.shell.sink() == null) {
+        if (program == null || !program.linked || this.shell.sink() == null) {
+            return;
+        }
+        if (program.sinkHandle == 0L && !this.shell.programStore.ensureProgramInSink(program)) {
             return;
         }
         this.shell.programStore.flushUniforms(program);
@@ -675,7 +678,10 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.PROGRAM_FAILED);
             return;
         }
-        if (program.sinkHandle == 0L) {
+        if (program.sinkHandle == 0L && !this.shell.programStore.ensureProgramInSink(program)) {
+            // The handle is absent after a sink swap forgot it (BH4-5); the gate
+            // owes the re-creation from the retained bundle, and only a program
+            // that cannot be re-created (no sink, no bundle) drops here.
             noteDrop(DirectGlDropCensus.Reason.PROGRAM_NO_SINK_HANDLE);
             return;
         }

@@ -163,7 +163,7 @@ final class DirectGlRuntime {
             // would aim writes and destroys at the new sink's own unrelated
             // objects. Forget them all at the swap; each kind re-creates its
             // sink copy at its point of need (buffer sync, texture shape
-            // ensure, framebuffer realization, program link).
+            // ensure, framebuffer realization, program gate re-creation).
             this.resourceStore.forgetSinkIdentities();
             this.framebufferController.forgetSinkIdentities();
             this.programStore.forgetSinkIdentities();
