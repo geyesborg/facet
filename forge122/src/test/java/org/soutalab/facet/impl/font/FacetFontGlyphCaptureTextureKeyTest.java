@@ -30,7 +30,21 @@ class FacetFontGlyphCaptureTextureKeyTest {
         final List<Integer> submissions = new ArrayList<>();
 
         @Override
+        public String getName() {
+            return "recording";
+        }
+
+        @Override
         public void updateTimings() {
+        }
+
+        @Override
+        public String getTransferQueueDebugString() {
+            return "";
+        }
+
+        @Override
+        public void delete() {
         }
 
         @Override
