@@ -1755,8 +1755,9 @@ class ModGlslTranslatorTest {
             assertFalse(pack.vertex().contains("FacetRegionOffsets"));
             assertFalse(pack.vertex().contains("FacetPerFrame"));
             assertFalse(pack.fragment().contains("FacetPerFrame"));
-            assertTrue(pack.fragment().contains("modelViewMatrix"),
-                    "the per-frame members stay in the program's own block");
+            assertTrue(pack.fragment().contains("gbufferModelView"),
+                    "the per-frame members stay in the program's own block, under the"
+                            + " canonical spelling a declared bare alias converges to (T1-2)");
             assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
             assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
         } finally {
