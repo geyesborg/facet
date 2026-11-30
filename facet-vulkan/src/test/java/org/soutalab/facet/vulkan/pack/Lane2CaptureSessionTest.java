@@ -126,4 +126,18 @@ class Lane2CaptureSessionTest {
         assertEquals(15L, session.shadowGatheredBlockEntities());
         assertEquals(0L, session.ledger().counters().captured());
     }
+
+    @Test
+    void shadowBlockEntityCastersDrawnIsTheGatherPairsDrawnHalf() {
+        // Diagnosis T1-1 (1f): the gather census alone only proved the shadow
+        // block entities were counted; the drawn half of the pair is kept
+        // beside it, separately from the ledger's own draw counts.
+        Lane2CaptureSession session = new Lane2CaptureSession(7L);
+        session.noteShadowGatheredBlockEntities(4);
+        session.noteShadowBlockEntityCasterDrawn();
+        session.noteShadowBlockEntityCasterDrawn();
+        assertEquals(4L, session.shadowGatheredBlockEntities());
+        assertEquals(2L, session.shadowBlockEntityCastersDrawn());
+        assertEquals(0L, session.ledger().counters().drawnShadow());
+    }
 }

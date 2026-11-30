@@ -120,7 +120,11 @@ public final class FacetPackCompiler {
             // Each resolves through its own fallback chain (ParticlesTrans falls back
             // to Particles, Shadow has none), and a pack that omits them simply has
             // no entry - the window then consumes its inputs as counted skips.
+            // ShadowWater joins them with the WATER capture kind (diagnosis
+            // T1-1 (1e)): a water caster draws through shadow_water, which
+            // resolves through its fallback to Shadow.
             ProgramId.Shadow,
+            ProgramId.ShadowWater,
             ProgramId.Particles,
             ProgramId.ParticlesTrans
     };
@@ -372,8 +376,19 @@ public final class FacetPackCompiler {
             float alphaThreshold = src.getDirectives().getAlphaTestOverride()
                     .map(AlphaTestOverride::getReference)
                     .orElse(0.0f);
+            // The raster state the terrain programs already carry (diagnosis
+            // T1-1 (1c)): depth write follows the program's stage - the
+            // translucent-stage programs resolve to the pack's stained-glass
+            // derivation, exactly as the translucent terrain kinds do - and
+            // face culling is on everywhere except the shadow stage, the
+            // terrain rule. The executor's pipeline factory used to hardcode
+            // both off, so entities, block entities and shadow casters wrote
+            // no depth and culled nothing.
+            boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, id);
+            boolean faceCull = !patch.shadow();
             nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
-                    id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold, compiled.bindings()));
+                    id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
+                    compiled.bindings(), depthWrite, faceCull));
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
@@ -1355,5 +1370,26 @@ public final class FacetPackCompiler {
             return writeStainedGlassDepth;
         }
         return true;
+    }
+
+    /**
+     * The non-terrain form of the depth-write rule: a program is translucent-stage
+     * when the windows consume its draws in the translucent tail or as a
+     * translucent variant - the water programs, the {@code *_translucent}
+     * variants, clouds and weather (the engine's own stage taxonomy, the one
+     * {@code Lane2CaptureLedger} windows by). Shadow-stage programs are never
+     * translucent here: the shadow water program writes the shadow map's depth
+     * like every other caster.
+     */
+    private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, ProgramId id) {
+        return isTranslucentStage(id) ? writeStainedGlassDepth : true;
+    }
+
+    private static boolean isTranslucentStage(ProgramId id) {
+        return switch (id) {
+            case Water, HandWater, BlockTrans, EntitiesTrans, ParticlesTrans,
+                    Clouds, Weather -> true;
+            default -> false;
+        };
     }
 }

@@ -36,7 +36,7 @@ public final class Lane2CaptureLedger {
 
     /** What a captured input is, as the capture seat classified it. */
     public enum InputKind {
-        SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, OTHER
+        SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER, OTHER
     }
 
     /** The window a kind belongs to in the main view. */
@@ -67,7 +67,7 @@ public final class Lane2CaptureLedger {
             return switch (kind) {
                 case SKY -> Window.SKY;
                 case ENTITY, BLOCK_ENTITY, TESR, MODEL -> Window.ENTITIES;
-                case PARTICLE, HAND, CLOUD, WEATHER -> Window.TRANSLUCENT_TAIL;
+                case PARTICLE, HAND, CLOUD, WEATHER, WATER -> Window.TRANSLUCENT_TAIL;
                 case OTHER -> Window.ENTITIES;
             };
         }
@@ -75,7 +75,7 @@ public final class Lane2CaptureLedger {
         /** Whether this input's kind casts into the shadow window. */
         public boolean castsShadow() {
             return switch (kind) {
-                case ENTITY, BLOCK_ENTITY, TESR, MODEL -> true;
+                case ENTITY, BLOCK_ENTITY, TESR, MODEL, WATER -> true;
                 default -> false;
             };
         }
@@ -96,13 +96,18 @@ public final class Lane2CaptureLedger {
                 case HAND -> "gbuffers_hand";
                 case CLOUD -> "gbuffers_clouds";
                 case WEATHER -> "gbuffers_weather";
+                case WATER -> "gbuffers_water";
                 case OTHER -> null;
             };
         }
 
-        /** The program shadow casters draw under in the shadow window. */
-        public static String shadowProgramName() {
-            return "shadow";
+        /**
+         * The program this input draws under in the shadow window: water casts
+         * through the pack's {@code shadow_water} program (the translucent-caster
+         * form), every other caster through the plain {@code shadow} program.
+         */
+        public String shadowProgramName() {
+            return kind == InputKind.WATER ? "shadow_water" : "shadow";
         }
     }
 

@@ -56,6 +56,7 @@ public final class Lane2CaptureSession {
     private final Lane2CaptureLedger ledger = new Lane2CaptureLedger(256);
     private final List<Payload> payloads = new ArrayList<>();
     private long shadowGatheredBlockEntities;
+    private long shadowBlockEntityCastersDrawn;
 
     public Lane2CaptureSession(long frameId) {
         this.frameId = frameId;
@@ -113,6 +114,20 @@ public final class Lane2CaptureSession {
 
     public long shadowGatheredBlockEntities() {
         return shadowGatheredBlockEntities;
+    }
+
+    /**
+     * One captured block entity input (BLOCK_ENTITY / TESR) drawn into the
+     * shadow window. Kept beside {@link #shadowGatheredBlockEntities()} as the
+     * drawn half of the pair (diagnosis T1-1 (1f)): the gather alone only ever
+     * proved the entities were counted.
+     */
+    public void noteShadowBlockEntityCasterDrawn() {
+        this.shadowBlockEntityCastersDrawn++;
+    }
+
+    public long shadowBlockEntityCastersDrawn() {
+        return shadowBlockEntityCastersDrawn;
     }
 
     /** Seals the capture: no more inputs; the windows may consume. */
