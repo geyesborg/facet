@@ -33,6 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The size formula is a pure function and is pinned behaviourally; the other
  * two seats are device-bound, so their shapes are pinned in source form, in
  * the manner of {@link PackSeatInstrumentContractTest}.
+ *
+ * <p>A fourth seat is pinned below on the arena landing audit's referral: the
+ * executor's dummy storage buffer - the fallback every undeclared binding
+ * reads - was constructed without the zero-fill the arena seats perform, so
+ * its contents were whatever vkAllocateMemory happened to return.
  */
 class PackSsboArenaContractTest {
 
@@ -125,6 +130,24 @@ class PackSsboArenaContractTest {
                 "the executor no longer asks the arena for an ordered index list");
         assertFalse(read(ARENA).contains("declaredIndices"),
                 "the arena no longer offers an ordered index list to resolve by");
+    }
+
+    // ------------------------------------------------------------ dummy seat
+
+    @Test
+    @DisplayName("executor: the dummy storage buffer is zero-filled at construction, before any bind")
+    void dummyStorageBufferIsZeroFilledAtConstruction() throws IOException {
+        String body = methodBody(read(EXECUTOR), "private long dummyStorageBuffer()");
+        int construction = body.indexOf("new PackGpuBuffer(");
+        assertTrue(construction >= 0, "the dummy is a PackGpuBuffer");
+        assertTrue(body.contains("256L, PackGpuBuffer.USAGE_STORAGE"),
+                "the dummy stays a 256-byte storage buffer");
+        int fill = body.indexOf("dummyStorageBuffer.mapped().fill((byte) 0)");
+        assertTrue(fill > construction,
+                "the mapped segment (the whole 256 bytes) is zero-filled right after construction");
+        int handle = body.indexOf("return dummyStorageBuffer.bufferHandle()");
+        assertTrue(handle > fill,
+                "the fill precedes the handle return, so no pass can bind undefined bytes");
     }
 
     // ------------------------------------------------------------ source helpers

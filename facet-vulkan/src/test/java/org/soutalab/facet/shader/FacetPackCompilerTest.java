@@ -1325,13 +1325,13 @@ class FacetPackCompilerTest {
             """;
 
     /**
-     * The compute placement contract (NEON-PACK-DIAGNOSIS T1-4b): begin
-     * compute opens the frame; the shadow companions and shadowcomp run
-     * AFTER the shadow pass whose targets they consume (the previous shape
-     * never admitted shadowcomp at all, and ran shadow compute ahead of the
-     * pass); a pass' compute companions follow their own graphics pass. The
-     * pass edges come from the compiled bindings: sampled targets are
-     * inputs, storage targets outputs.
+     * The compute placement contract (NEON-PACK-DIAGNOSIS T1-4b): the begin
+     * graphics pass opens the frame and its compute companions follow it; the
+     * shadow companions and shadowcomp run AFTER the shadow pass whose targets
+     * they consume (the previous shape never admitted shadowcomp at all, and
+     * ran shadow compute ahead of the pass); a pass' compute companions follow
+     * their own graphics pass. The pass edges come from the compiled bindings:
+     * sampled targets are inputs, storage targets outputs.
      */
     @Test
     void computePassesArePlacedAndEdgedFromTheirBindings(@TempDir Path tempDir) throws IOException {
@@ -1374,11 +1374,20 @@ class FacetPackCompilerTest {
                     compute.stream().map(OrderedPass.ComputePass::name).toList(),
                     "every compute program of the pack enters the plan exactly once");
             assertEquals(OrderedPass.ComputeStage.BEGIN, compute.get(0).stage());
-            assertEquals(0, passes.indexOf(compute.get(0)), "begin compute opens the frame");
+            int beginPass = indexOfFirst(passes, p -> p instanceof OrderedPass.BeginPass);
+            assertEquals(0, beginPass, "the begin graphics pass opens the frame");
+            assertEquals(beginPass + 1, passes.indexOf(compute.get(0)),
+                    "begin compute follows its graphics pass");
             assertEquals(OrderedPass.ComputeStage.SHADOW, compute.get(1).stage());
             int shadowPass = indexOfFirst(passes, p -> p instanceof OrderedPass.ShadowPass);
             assertTrue(shadowPass >= 0 && shadowPass < passes.indexOf(compute.get(1)),
                     "shadowcomp runs after the shadow pass whose colours it reads");
+            int shadowCompPass = indexOfFirst(
+                    passes, p -> p instanceof OrderedPass.ShadowCompositePass);
+            assertTrue(shadowPass < shadowCompPass
+                            && shadowCompPass < passes.indexOf(compute.get(1)),
+                    "the shadowcomp graphics pass sits between the shadow pass"
+                            + " and its compute companions");
             assertEquals(List.of("shadowcolor0"), compute.get(1).inputTargets(),
                     "a sampled target is a compute input");
             assertEquals(List.of("colortex0"), compute.get(1).outputTargets(),
@@ -1392,6 +1401,158 @@ class FacetPackCompilerTest {
             assertTrue(compiled.computeModules().keySet()
                             .containsAll(List.of("begin", "shadowcomp", "composite")),
                     "the executor's compute module table carries every compute pass");
+        }
+    }
+
+    /**
+     * The shadowcomp confinement contract (hunt C4-05): the shadowcomp program
+     * group is planned on its own, not inside the shadow-pass branch - a pack
+     * shipping shadowcomp without a shadow graphics program keeps its compute
+     * pass (at the SHADOW graph position). The shadowcomp GRAPHICS pass is
+     * planned only when its declared shadow colours exist as render targets:
+     * target creation stays gated on the shadow program (the buildRenderTargets
+     * seat), so without one there is nothing for the pass to render into.
+     */
+    @Test
+    void shadowcompProgramsArePlannedWithoutAShadowProgram(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("shadowcolor0", "colortex0", "colortex0", "shadowcolor0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            assertEquals(-1, indexOfFirst(passes, p -> p instanceof OrderedPass.ShadowPass),
+                    "the pack has no shadow pass");
+            List<OrderedPass.ComputePass> compute = passes.stream()
+                    .filter(p -> p instanceof OrderedPass.ComputePass)
+                    .map(p -> (OrderedPass.ComputePass) p)
+                    .toList();
+            assertEquals(List.of("shadowcomp"), compute.stream().map(OrderedPass.ComputePass::name).toList(),
+                    "shadowcomp compute is planned without a shadow pass");
+            assertEquals(OrderedPass.ComputeStage.SHADOW, compute.get(0).stage());
+            assertTrue(compiled.computeModules().containsKey("shadowcomp"),
+                    "the executor's compute module table carries shadowcomp");
+            assertEquals(-1, indexOfFirst(
+                            passes, p -> p instanceof OrderedPass.ShadowCompositePass),
+                    "no shadow colour targets exist without a shadow program,"
+                            + " so the graphics pass has nothing to render into");
+        }
+    }
+
+    /**
+     * The compute-to-graphics barrier contract (hunt C4-06): the barrier every
+     * fullscreen-family pass carries must name compute shader writes on its
+     * source side - a stage's compute companions write render targets through
+     * storage images, and the next graphics pass samples them. Without the
+     * compute stage/access in the source mask that edge is unbarriered.
+     */
+    @Test
+    void fullscreenPassBarriersCoverComputeWrites(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            int compositePass = indexOfFirst(passes, p -> p instanceof OrderedPass.CompositePass);
+            int finalPass = indexOfFirst(passes, p -> p instanceof OrderedPass.FinalPass);
+            int translucent = indexOfFirst(passes,
+                    p -> p instanceof OrderedPass.GBufferPass && ((OrderedPass.GBufferPass) p).translucent());
+            for (int index : List.of(compositePass, finalPass, translucent)) {
+                assertTrue(index >= 0, "the pack plans the fullscreen-family passes");
+                PackExecutionPlan.BarrierSpec barrier = passes.get(index).barrier();
+                assertTrue((barrier.srcStageMask()
+                                & org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) != 0,
+                        passes.get(index).name() + " barrier src stage covers compute: " + barrier);
+                assertTrue((barrier.srcAccessMask()
+                                & org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_WRITE_BIT) != 0,
+                        passes.get(index).name() + " barrier src access covers shader writes: " + barrier);
+            }
+        }
+    }
+
+    /**
+     * The begin/shadowcomp uniform harvest contract (hunt H2-05): a uniform
+     * only a begin or shadowcomp graphics program declares must reach the
+     * pack's shared uniform layout - the executor binds one buffer for every
+     * program, so a member the harvest never saw would stay loose and the
+     * program would fail to compile against the layout.
+     */
+    @Test
+    void beginAndShadowcompUniformsAreHarvestedIntoTheLayout(@TempDir Path tempDir) throws IOException {
+        String beginFsh = """
+                #version 120
+                uniform sampler2D colortex0;
+                uniform float beginOnlyFactor;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(colortex0, texcoord) * beginOnlyFactor;
+                }
+                """;
+        String shadowcompFsh = """
+                #version 120
+                uniform sampler2D colortex0;
+                uniform float shadowcompOnlyFactor;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(colortex0, texcoord) * shadowcompOnlyFactor;
+                }
+                """;
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.fsh"), beginFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.fsh"), shadowcompFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            Set<String> fields = compiled.executionPlan().uniformLayout().fields().stream()
+                    .map(PackExecutionPlan.PackUniformLayout.UniformField::name)
+                    .collect(java.util.stream.Collectors.toSet());
+            assertTrue(fields.contains("beginOnlyFactor"),
+                    "the begin program's uniform is harvested: " + fields);
+            assertTrue(fields.contains("shadowcompOnlyFactor"),
+                    "the shadowcomp program's uniform is harvested: " + fields);
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            assertTrue(indexOfFirst(passes, p -> p instanceof OrderedPass.BeginPass) >= 0,
+                    "the begin graphics pass is planned");
+            int shadowCompPass = indexOfFirst(
+                    passes, p -> p instanceof OrderedPass.ShadowCompositePass);
+            assertTrue(shadowCompPass >= 0, "the shadowcomp graphics pass is planned");
+            assertEquals(List.of("shadowcolor0"),
+                    passes.get(shadowCompPass).outputTargets(),
+                    "the shadowcomp graphics pass writes the shadow colour namespace");
         }
     }
 
