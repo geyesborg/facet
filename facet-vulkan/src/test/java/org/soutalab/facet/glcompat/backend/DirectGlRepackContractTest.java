@@ -7,6 +7,8 @@ import java.nio.ByteOrder;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.VK10;
+import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.AttribDesc;
 import org.soutalab.facet.core.glcompat.PrimitiveTopology;
 import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 
@@ -35,6 +37,7 @@ final class DirectGlRepackContractTest {
     private static final int GL_STATIC_DRAW = 0x88E4;
     private static final int GL_FLOAT = 0x1406;
     private static final int GL_UNSIGNED_BYTE = 0x1401;
+    private static final int GL_BYTE = 0x1400;
     private static final int GL_TRIANGLES = 0x0004;
     private static final int GL_VERTEX_SHADER = 0x8B31;
     private static final int GL_FRAGMENT_SHADER = 0x8B30;
@@ -129,6 +132,124 @@ final class DirectGlRepackContractTest {
             assertEquals(expected.get(i), written.get(i),
                     "packed byte " + i + " comes from the 32-byte-strided source");
         }
+    }
+
+    /**
+     * The fixed-function layout whose bytes sum to 27 (position 12 + colour 4 +
+     * texcoord 8 + a 3-byte normal at 24): packed tight, the stride is 27, and every
+     * float attribute of every vertex after the first reads at an address that is
+     * not a multiple of four - VUID-10390, the repack half of the DrawIndexed family
+     * (PACK-DRAWINDEXED-FAMILY-DIAGNOSIS-2026-11-30). The guest arrangement packs
+     * exactly, so before the fix it was handed over as-is; the contract now is that
+     * it repacks into padded slots: stride 28, the normal's format widened to fill
+     * its 4-byte slot, the pad byte zero, every real byte unmoved.
+     */
+    @Test
+    void fixedFunctionStride27RepacksToAligned28() {
+        DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        executor.useProgram(linkProgram(executor));
+
+        int vao = executor.genVertexArrays();
+        executor.bindVertexArray(vao);
+        int buffer = executor.genBuffers();
+        executor.bindBuffer(GL_ARRAY_BUFFER, buffer);
+        ByteBuffer vertices = ByteBuffer.allocateDirect(3 * 27).order(ByteOrder.nativeOrder());
+        for (int v = 0; v < 3; v++) {
+            int base = v * 27;
+            vertices.putFloat(base, v * 10f + 1f);
+            vertices.putFloat(base + 4, v * 10f + 2f);
+            vertices.putFloat(base + 8, v * 10f + 3f);
+            for (int c = 0; c < 4; c++) {
+                vertices.put(base + 12 + c, (byte) (v * 10 + 4 + c));
+            }
+            vertices.putFloat(base + 16, v + 0.5f);
+            vertices.putFloat(base + 20, v + 0.25f);
+            vertices.put(base + 24, (byte) (100 + v));
+            vertices.put(base + 25, (byte) (50 + v));
+            vertices.put(base + 26, (byte) (-60 - v));
+        }
+        executor.bufferData(GL_ARRAY_BUFFER, vertices, GL_STATIC_DRAW);
+        executor.vertexAttribPointer(0, 3, GL_FLOAT, false, 27, 0);
+        executor.enableVertexAttribArray(0);
+        executor.vertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, 27, 12);
+        executor.enableVertexAttribArray(1);
+        executor.vertexAttribPointer(2, 2, GL_FLOAT, false, 27, 16);
+        executor.enableVertexAttribArray(2);
+        executor.vertexAttribPointer(3, 3, GL_BYTE, true, 27, 24);
+        executor.enableVertexAttribArray(3);
+
+        executor.drawArrays(GL_TRIANGLES, 0, 3);
+
+        assertEquals(0, executor.droppedDraws(), "the fixed-function draw is not dropped");
+        assertEquals(1, sink.draws.size());
+        VertexBindingSpan span = sink.draws.get(0).vertices();
+        assertEquals(28, span.strideBytes(),
+                "the repack pads the 27-byte vertex to a 4-byte-aligned stride");
+        AttribDesc[] layout = span.attribs();
+        assertEquals(4, layout.length);
+        assertEquals(VK10.VK_FORMAT_R32G32B32_SFLOAT, layout[0].vkFormat(), "position stays float3");
+        assertEquals(VK10.VK_FORMAT_R8G8B8A8_UNORM, layout[1].vkFormat(), "colour stays 4 bytes");
+        assertEquals(VK10.VK_FORMAT_R32G32_SFLOAT, layout[2].vkFormat(), "texcoord stays float2");
+        assertEquals(VK10.VK_FORMAT_R8G8B8A8_SNORM, layout[3].vkFormat(),
+                "the 3-byte normal's format widens to fill its padded 4-byte slot");
+        ByteBuffer written = sink.bufferBytes.get(span.bufferHandle());
+        for (int v = 0; v < 3; v++) {
+            for (int i = 0; i < 27; i++) {
+                assertEquals(vertices.get(v * 27 + i), written.get(v * 28 + i),
+                        "vertex " + v + " byte " + i + " is unmoved by the padding");
+            }
+            assertEquals(0, written.get(v * 28 + 27), "vertex " + v + " pad byte is zero");
+        }
+    }
+
+    /**
+     * The other side of the legality gate: a tight arrangement that already
+     * satisfies the alignment rule (stride 24, every float offset a multiple of
+     * four) keeps the canonical fast path - the span names the guest's own buffer
+     * at its own stride, no stream buffer is written.
+     */
+    @Test
+    void alignedTightLayoutStaysCanonical() {
+        DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        executor.useProgram(linkProgram(executor));
+
+        int vao = executor.genVertexArrays();
+        executor.bindVertexArray(vao);
+        int buffer = executor.genBuffers();
+        executor.bindBuffer(GL_ARRAY_BUFFER, buffer);
+        ByteBuffer vertices = ByteBuffer.allocateDirect(3 * 24).order(ByteOrder.nativeOrder());
+        for (int v = 0; v < 3; v++) {
+            int base = v * 24;
+            vertices.putFloat(base, v * 10f + 1f);
+            vertices.putFloat(base + 4, v * 10f + 2f);
+            vertices.putFloat(base + 8, v * 10f + 3f);
+            for (int c = 0; c < 4; c++) {
+                vertices.put(base + 12 + c, (byte) (v * 10 + 4 + c));
+            }
+            vertices.putFloat(base + 16, v + 0.5f);
+            vertices.putFloat(base + 20, v + 0.25f);
+        }
+        executor.bufferData(GL_ARRAY_BUFFER, vertices, GL_STATIC_DRAW);
+        assertEquals(1, sink.bufferBytes.size(), "one guest buffer exists before the draw");
+        long guestHandle = sink.bufferBytes.keySet().iterator().next();
+        executor.vertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0);
+        executor.enableVertexAttribArray(0);
+        executor.vertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, true, 24, 12);
+        executor.enableVertexAttribArray(1);
+        executor.vertexAttribPointer(2, 2, GL_FLOAT, false, 24, 16);
+        executor.enableVertexAttribArray(2);
+
+        executor.drawArrays(GL_TRIANGLES, 0, 3);
+
+        assertEquals(0, executor.droppedDraws(), "the aligned draw is not dropped");
+        assertEquals(1, sink.draws.size());
+        VertexBindingSpan span = sink.draws.get(0).vertices();
+        assertEquals(guestHandle, span.bufferHandle(),
+                "the canonical span names the guest buffer itself, not a stream copy");
+        assertEquals(24, span.strideBytes(), "the canonical stride is the guest's own");
+        assertEquals(1, sink.bufferBytes.size(), "no stream buffer was created");
     }
 
     @Test

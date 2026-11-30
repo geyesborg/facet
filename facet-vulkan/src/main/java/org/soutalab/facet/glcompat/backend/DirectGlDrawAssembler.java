@@ -292,7 +292,17 @@ final class DirectGlDrawAssembler {
      * normalized integral data takes the UNORM/SNORM formats.
      */
     private static int vkFormatForAttrib(int size, int type, boolean normalized, boolean integer) {
-        int n = Math.max(1, Math.min(4, size));
+        return vkFormatForComponents(Math.max(1, Math.min(4, size)), type, normalized, integer);
+    }
+
+    /**
+     * The same table keyed by an explicit component count: the repack arrangement
+     * widens an attribute's format to fill its padded slot (see {@link #slotBytes}),
+     * so the format's byte size - the sink's one offset derivation - equals the slot
+     * the writer packed. Extra components are filled by the format itself and never
+     * read past the shader's declared input.
+     */
+    private static int vkFormatForComponents(int n, int type, boolean normalized, boolean integer) {
         return switch (type) {
             case 0x1406 -> pick(n, VK10.VK_FORMAT_R32_SFLOAT, VK10.VK_FORMAT_R32G32_SFLOAT,
                     VK10.VK_FORMAT_R32G32B32_SFLOAT, VK10.VK_FORMAT_R32G32B32A32_SFLOAT); // FLOAT
@@ -341,6 +351,45 @@ final class DirectGlDrawAssembler {
             ResolvedAttrib attrib = attribs.get(i);
             layout[i] = new DirectGlVulkanSink.AttribDesc(attrib.index(),
                     vkFormatForAttrib(attrib.size(), attrib.type(), attrib.normalized(), attrib.integer()));
+        }
+        return layout;
+    }
+
+    /**
+     * The byte alignment every repack slot and the packed stride are rounded to. A
+     * Vulkan vertex attribute's address (binding offset + stride × vertex + attribute
+     * offset) must be a multiple of its format's scalar size; with every slot and the
+     * stride a multiple of four, that holds for every scalar up to a float - the whole
+     * fixed-function family (a 3-byte normal packed tight makes the stride 27, and
+     * every float attribute after the first vertex reads at an odd multiple of 27:
+     * VUID-10390, device-loss grade on RADV).
+     */
+    private static final int REPACK_ALIGNMENT = 4;
+
+    /**
+     * One attribute's slot in the repack arrangement: its real byte size padded to
+     * {@link #REPACK_ALIGNMENT}. The writer packs slots, and the pipeline side derives
+     * its offsets from the formats {@link #paddedLayoutOf} hands over - the same slot
+     * sizes from one constant, so the two derivations cannot drift apart.
+     */
+    private static int slotBytes(ResolvedAttrib attrib) {
+        int bytes = attrib.byteSize();
+        return (bytes + REPACK_ALIGNMENT - 1) / REPACK_ALIGNMENT * REPACK_ALIGNMENT;
+    }
+
+    /**
+     * The repack arrangement's layout: each attribute's format widened to fill its
+     * padded slot, so the format's byte size (the sink's offset derivation) is the
+     * slot the writer packed. The canonical arrangement keeps the tight
+     * {@link #layoutOf} - it describes the guest's own bytes, which are not padded.
+     */
+    private static DirectGlVulkanSink.AttribDesc[] paddedLayoutOf(java.util.List<ResolvedAttrib> attribs) {
+        DirectGlVulkanSink.AttribDesc[] layout = new DirectGlVulkanSink.AttribDesc[attribs.size()];
+        for (int i = 0; i < attribs.size(); i++) {
+            ResolvedAttrib attrib = attribs.get(i);
+            layout[i] = new DirectGlVulkanSink.AttribDesc(attrib.index(),
+                    vkFormatForComponents(slotBytes(attrib) / typeSize(attrib.type()),
+                            attrib.type(), attrib.normalized(), attrib.integer()));
         }
         return layout;
     }
@@ -672,7 +721,7 @@ final class DirectGlDrawAssembler {
             drawFirstVertex = indexed ? 0 : first;
             drawVertexOffset = baseVertex;
         } else {
-            span = repack(attribs, canonicalStride, rangeStart, rangeCount, layout);
+            span = repack(attribs, rangeStart, rangeCount);
             if (span == null) {
                 noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
                         this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
@@ -890,15 +939,30 @@ final class DirectGlDrawAssembler {
             if (attribs.size() > 1 && attrib.effectiveStride() != canonicalStride) {
                 return false;
             }
+            // The arrangement must also be one Vulkan may read: every attribute's
+            // address (base + stride * vertex + offset) has to be a multiple of its
+            // scalar size, for every vertex. A tight arrangement can pack exactly and
+            // still fail this - the fixed-function layout whose bytes sum to 27 has
+            // aligned offsets but a stride no float attribute survives - and such a
+            // draw takes the repack, whose padded slots are legal by construction.
+            int scalar = typeSize(attrib.type());
+            if ((base + cumulative) % scalar != 0 || canonicalStride % scalar != 0) {
+                return false;
+            }
             cumulative += attrib.byteSize();
         }
         return true;
     }
 
-    /** Re-packs the touched vertex range into the streaming buffer in canonical order. */
-    private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs, int canonicalStride,
-                                     int rangeStart, int rangeCount,
-                                     DirectGlVulkanSink.AttribDesc[] layout) {
+    /**
+     * Re-packs the touched vertex range into the streaming buffer in canonical order:
+     * attributes in ascending location order, each in its padded {@link #slotBytes}
+     * slot (pad bytes zero), at the packed stride - the arrangement
+     * {@link #paddedLayoutOf} describes to the sink, legal for Vulkan to read where
+     * the tight byte sum (a 27-byte fixed-function vertex) is not.
+     */
+    private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs,
+                                     int rangeStart, int rangeCount) {
         this.lastRepackAttribIndex = -1;
         this.lastRepackAttribBuffer = -1;
         this.lastRepackOffset = -1L;
@@ -906,14 +970,18 @@ final class DirectGlDrawAssembler {
         this.lastRepackShadowCapacity = -1;
         this.lastRepackRangeStart = -1;
         this.lastRepackRangeCount = -1;
-        long needed = (long) canonicalStride * rangeCount;
+        int packedStride = 0;
+        for (ResolvedAttrib attrib : attribs) {
+            packedStride += slotBytes(attrib);
+        }
+        long needed = (long) packedStride * rangeCount;
         ByteBuffer stream = streamVertexShadow(needed);
         if (stream == null) {
             return null;
         }
         for (int v = 0; v < rangeCount; v++) {
             int srcVertex = rangeStart + v;
-            int dstBase = v * canonicalStride;
+            int dstBase = v * packedStride;
             int cursor = dstBase;
             for (ResolvedAttrib attrib : attribs) {
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
@@ -932,14 +1000,17 @@ final class DirectGlDrawAssembler {
                 for (int i = 0; i < attrib.byteSize(); i++) {
                     stream.put(cursor + i, shadow.get((int) src + i));
                 }
-                cursor += attrib.byteSize();
+                for (int i = attrib.byteSize(); i < slotBytes(attrib); i++) {
+                    stream.put(cursor + i, (byte) 0);
+                }
+                cursor += slotBytes(attrib);
             }
         }
         stream.position(0);
         long fresh = freshStreamBuffer(this.streamVertexSinkId, needed);
         this.streamVertexSinkId = fresh;
         this.shell.sink().bufferOps().writeBuffer(fresh, 0L, MemorySegment.ofBuffer(stream));
-        return new VertexBindingSpan(fresh, 0L, canonicalStride, rangeCount, layout);
+        return new VertexBindingSpan(fresh, 0L, packedStride, rangeCount, paddedLayoutOf(attribs));
     }
 
     private ByteBuffer streamVertexShadow(long needed) {
@@ -967,7 +1038,7 @@ final class DirectGlDrawAssembler {
     }
 
     private long freshStreamBuffer(long previous, long needed) {
-        long fresh = this.shell.sink().bufferOps().createBuffer(Math.max(needed, 1L << 16), 0);
+        long fresh = this.shell.sink().bufferOps().createStreamBuffer(Math.max(needed, 1L << 16), 0);
         if (previous != 0L) {
             this.shell.sink().bufferOps().destroyBuffer(previous);
         }
