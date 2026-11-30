@@ -189,7 +189,9 @@ public final class FacetTerrainDriver {
     /** Builds the drain dropped as failures so far, split by completion shape (R-124 path 3). */
     private long buildFailuresExceptional;
     private long buildFailuresCancelled;
-    /** What the dropped exception-completed builds actually threw (R-124 path 3 surface). */
+    /** Snapshot fills that threw at issue time so far (BH7-1); the section is re-dirtied, never lost. */
+    private long fillFailures;
+    /** What failed builds actually threw (R-124 path 3 surface; fill failures join it, BH7-1). */
     private final BuildFailureSurface buildFailureSurface = new BuildFailureSurface();
 
     private int visibleSectionCount;
@@ -259,6 +261,7 @@ public final class FacetTerrainDriver {
                 + " buildFailures=" + (buildFailuresExceptional + buildFailuresCancelled)
                 + " buildFailuresExceptional=" + buildFailuresExceptional
                 + " buildFailuresCancelled=" + buildFailuresCancelled
+                + " fillFailures=" + fillFailures
                 + buildFailureSurface.censusFragment()
                 + " oldestDirtyAgeFrames=" + oldestDirtyAgeFrames()
                 + " oldestPendingAgeMs=" + oldestPendingAgeMillis()
@@ -855,6 +858,7 @@ public final class FacetTerrainDriver {
         }
         FacetBackend backend = FacetBackends.current();
         // Sections that vanished: unload from the store.
+        int requeuedByVanish = 0;
         LongIterator residentIt = resident.iterator();
         while (residentIt.hasNext()) {
             long k = residentIt.nextLong();
@@ -872,6 +876,38 @@ public final class FacetTerrainDriver {
                     pendingSinceMillis.remove(k);
                     stale.cancel(false);
                 }
+                // The scanner reads a 3x3x3 neighbourhood, so the vanished section
+                // was part of its neighbours' meshes: faces a neighbour culled
+                // against it stay culled - a hollow shell at the seam - unless the
+                // neighbour rebuilds (BH7-3). Re-queue every still-loaded neighbour:
+                // resident ones, and pending ones too, whose in-flight snapshot was
+                // filled with the vanished neighbour still present and would bake
+                // the hole in when it lands (dirty survives the drain, which never
+                // touches it on the success path). A neighbour that vanishes later
+                // in this same loop cleans the mark up with its own unmarkDirty and
+                // pending cancel above. Appearances deliberately get no fan-out:
+                // the light side of an appearance is R2-12's seat, and the block
+                // side costs overdraw only.
+                int x = keyX(k), y = keyY(k), z = keyZ(k);
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dy = -1; dy <= 1; dy++) {
+                        int ny = y + dy;
+                        if (ny < 0 || ny > 15) {
+                            continue;
+                        }
+                        for (int dz = -1; dz <= 1; dz++) {
+                            if (dx == 0 && dy == 0 && dz == 0) {
+                                continue;
+                            }
+                            long nk = key(x + dx, ny, z + dz);
+                            if (present.contains(nk)
+                                    && (resident.contains(nk) || pending.containsKey(nk))
+                                    && markDirty(nk)) {
+                                requeuedByVanish++;
+                            }
+                        }
+                    }
+                }
             }
         }
         // Sections that appeared: build.
@@ -883,8 +919,8 @@ public final class FacetTerrainDriver {
                 addedByDiff++;
             }
         }
-        if (statsActive && addedByDiff > 0) {
-            setupStats.noteDirtyAddedByDiff(addedByDiff);
+        if (statsActive && addedByDiff + requeuedByVanish > 0) {
+            setupStats.noteDirtyAddedByDiff(addedByDiff + requeuedByVanish);
         }
     }
 
@@ -1076,11 +1112,32 @@ public final class FacetTerrainDriver {
             // build is handed off, the future's completion - success, failure, or the
             // cancellation an unload triggers - returns the snapshot to the pool.
             // The scan is stAsync's seat: the per-section world read the build waits on.
+            boolean filled;
             org.soutalab.facet.vulkan.FramePassTimings.begin("stAsync");
             try {
                 ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                filled = true;
+            } catch (Throwable fillFailure) {
+                filled = false;
+                // Isolate the failure to this section (BH7-1): without the catch the
+                // exception escaped scheduleBuilds - and because the key was already
+                // un-dirtied and never reached pending, a resident section whose fill
+                // keeps throwing lost its rebuild permanently (no path re-queues a
+                // resident section; the diff's appear loop skips residents). Re-dirty
+                // it instead, the recovery the upload-refusal path uses, and surface
+                // what threw on the build failure surface. The half-written snapshot
+                // is dropped per the discipline above. No starvedUntil cooldown: an
+                // exception is not the expected-refusal case that cooldown exists
+                // for, and the drain's exception path - the other recovery this
+                // mirrors - has none either.
+                fillFailures++;
+                buildFailureSurface.note(sx, sy, sz, fillFailure);
+                markDirty(k);
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stAsync");
+            }
+            if (!filled) {
+                continue;
             }
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.triggerSection(world, sx, sy, sz);
