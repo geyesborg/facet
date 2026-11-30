@@ -845,6 +845,19 @@ final class DirectGlResourceStore {
         shadow.position(0);
         shadow.limit(shadow.capacity());
         rec.shadow = shadow;
+        if (rec.sinkCreated && this.shell.sink() != null) {
+            // A bufferData replaces the buffer's content wholesale (GL orphaning). Draws
+            // already recorded against the current sink buffer read it at frame execution
+            // time, and the sink's write is an immediate copy into a persistent map, so
+            // syncing the new shadow into the same handle would rewrite those draws' data
+            // in place (glprobe seat 3: the immediate-mode families sharing one orphan
+            // buffer overwrote each other within the frame). Retire the old sink buffer -
+            // the sink defers its free past the frame's timeline completion - and let the
+            // sync below allocate a fresh one for the new content.
+            this.shell.sink().bufferOps().destroyBuffer(rec.sinkId);
+            rec.sinkId = 0L;
+            rec.sinkCreated = false;
+        }
         syncBufferToSink(rec);
     }
 
