@@ -32,6 +32,16 @@ public interface DirectGlVulkanSink {
     void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ);
 
     /**
+     * Records one guest memory barrier - GL's {@code glMemoryBarrier} bitmask, in GL's bit
+     * numbering - into the frame's current command buffer, so the accesses the named bits
+     * cover are ordered and visible across the converter's dispatches and draws exactly as
+     * the guest's barrier orders them in GL. The default records nothing: a sink with no
+     * command stream of its own has nothing to order.
+     */
+    default void memoryBarrier(int barrierBits) {
+    }
+
+    /**
      * Pushes the converter's current extended fixed state (called when any field changes): the
      * fixed-function parameters finer than the {@code RenderStateKey} - blend factors, depth and
      * stencil functions, viewport and scissor rectangles. The sink folds them into its pipeline
@@ -66,13 +76,17 @@ public interface DirectGlVulkanSink {
         long createBuffer(long sizeBytes, int usageFlags);
 
         /**
-         * Creates a buffer for one streamed upload: converter-owned bytes (a re-packed
-         * vertex range, a rebased index list) that the next streamed upload retires by
-         * destroying the previous stream buffer. The distinction from
-         * {@link #createBuffer} - a guest buffer, destroyed by the guest's own delete -
-         * is provenance only: a sink may account the two lifetimes separately (the
-         * capture-hold lifetime pin reads it when a held draw's buffer is found dead),
-         * and the default keeps the two seats one.
+         * Creates a buffer for streamed uploads: converter-owned bytes (re-packed
+         * vertex ranges, rebased index lists) that land at distinct offsets through
+         * {@link #writeBuffer} and are retired together by destroying the buffer.
+         * Uploads sharing one stream buffer must never share bytes - a draw reads
+         * its slice at frame execution time, so a later upload writing over an
+         * earlier draw's slice corrupts it (glprobe seat 3); the converter keeps
+         * slices disjoint by offset and retires the whole buffer when it fills.
+         * The distinction from {@link #createBuffer} - a guest buffer, destroyed by
+         * the guest's own delete - is provenance only: a sink may account the two
+         * lifetimes separately (the capture-hold lifetime pin reads it when a held
+         * draw's buffer is found dead), and the default keeps the two seats one.
          */
         default long createStreamBuffer(long sizeBytes, int usageFlags) {
             return createBuffer(sizeBytes, usageFlags);

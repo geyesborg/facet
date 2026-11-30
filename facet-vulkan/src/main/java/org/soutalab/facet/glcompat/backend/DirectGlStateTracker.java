@@ -710,9 +710,14 @@ final class DirectGlStateTracker {
     }
 
     public void memoryBarrier(int barriers) {
-        // Ordering between converter draws is submission order on the frame's one command
-        // buffer; barriers with image/buffer targets GLSM expresses are recorded by the sink's
-        // own transitions.
+        // The barrier is the guest's own ordering request, not a draw: it goes to the sink,
+        // which records the translated memory barrier into the frame's command buffer.
+        // Draw-to-draw ordering the guest never asked for stays the sink's own business
+        // (its transitions), exactly as before.
+        DirectGlVulkanSink sink = this.shell.sink();
+        if (sink != null) {
+            sink.memoryBarrier(barriers);
+        }
     }
 
     public void lineWidth(float width) {

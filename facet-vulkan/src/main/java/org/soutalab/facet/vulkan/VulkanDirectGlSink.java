@@ -584,23 +584,122 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             return;
         }
         ProgramRec rec = program == null ? null : this.programs.get(program.handle());
-        if (rec == null || rec.computePipeline == VK_NULL_HANDLE) return;
-        // A dispatch is recorded outside any rendering instance: close the coalesced
-        // main bracket first if a main entrance left it open.
-        closeOpenMainRendering(cmd);
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            UniformDraw uniforms = snapshotUniforms(rec, slot, stack);
-            VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, rec.computePipeline);
-            if (uniforms != null) {
-                VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE,
-                        this.pipelineLayout, UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
-            }
-            VK10.vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
-        } catch (RuntimeException | LinkageError failure) {
-            DirectGlRefusalCensus.note(DESCRIPTOR_EXHAUSTED, failure.toString());
+        if (rec == null || rec.vertexModule == VK_NULL_HANDLE) return;
+        if (!rec.blockPlan.supported()) {
+            refuseDraw(TARGET_INCOMPATIBLE, rec.blockPlan.unsupportedReason());
             return;
         }
+        if (!ensureComputePipeline(rec)) {
+            refuseDraw(PIPELINE_FAILED, "compute pipeline creation failed");
+            return;
+        }
+        boolean hasBlocks = rec.blockPlan.hasBlocks();
+        VulkanGlTexture[] samplers = null;
+        if (rec.samplerCount > 0) {
+            samplers = resolveSamplers(cmd, rec, null);
+            if (samplers == null) return;
+        }
+        // A dispatch is recorded outside any rendering instance: close the coalesced
+        // main bracket first if a main entrance left it open (bundle K, R-229). The
+        // refusal returns above record nothing, so they leave the bracket untouched -
+        // the same placement the pre-compute dispatch had relative to its own
+        // no-pipeline return.
+        closeOpenMainRendering(cmd);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            ProgramSetDraw programSet = null;
+            UniformDraw uniforms = null;
+            long samplerSet = VK_NULL_HANDLE;
+            long layout = programLayoutFor(rec);
+            try {
+                if (hasBlocks) {
+                    programSet = allocateProgramSet(stack, rec, slot);
+                } else {
+                    uniforms = snapshotUniforms(rec, slot, stack);
+                }
+                samplerSet = samplers == null ? VK_NULL_HANDLE : allocateSamplerSet(stack, samplers);
+            } catch (RuntimeException | LinkageError failure) {
+                DirectGlRefusalCensus.note(DESCRIPTOR_EXHAUSTED, failure.toString());
+                return;
+            }
+            VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, rec.computePipeline);
+            if (programSet != null) {
+                VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
+                        UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
+            } else if (uniforms != null) {
+                VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
+                        UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
+            }
+            if (samplerSet != VK_NULL_HANDLE) {
+                VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
+                        SAMPLER_SET, stack.longs(samplerSet), null);
+            }
+            VK10.vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
+        }
         BackendCallCounters.noteLane3Dispatch();
+    }
+
+    /**
+     * Builds the compute pipeline on first dispatch, against the layout the program's
+     * registered block plan dictates. Creation cannot happen at
+     * {@link ShaderOps#createComputeProgram}: the program store registers the program's
+     * blocks after creating the sink program, so the layout is only final once the
+     * registration has landed - the same reason the graphics path builds its pipelines
+     * at draw time. A failed creation is latched on the record and reported once per
+     * dispatch through the refusal census, like a failed graphics pipeline.
+     */
+    private boolean ensureComputePipeline(ProgramRec rec) {
+        if (rec.computePipeline != VK_NULL_HANDLE) {
+            return true;
+        }
+        if (rec.computePipelineFailed) {
+            return false;
+        }
+        long layout = programLayoutFor(rec);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkPipelineShaderStageCreateInfo stage = VkPipelineShaderStageCreateInfo.calloc(stack)
+                    .sType$Default().stage(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
+                    .module(rec.vertexModule).pName(stack.UTF8("main"));
+            VkComputePipelineCreateInfo.Buffer createInfo =
+                    VkComputePipelineCreateInfo.calloc(1, stack);
+            createInfo.get(0).sType$Default().stage(stage).layout(layout);
+            // Pipeline handles are 64-bit: the LWJGL binding takes a LongBuffer here.
+            // (A PointerBuffer argument is a plain type error, but JDK 25's javac
+            // reports it as an internal TransTypes NPE instead of an error.)
+            java.nio.LongBuffer pipelines = stack.callocLong(1);
+            int result = VK10.vkCreateComputePipelines(this.device,
+                    VK_NULL_HANDLE, createInfo, null, pipelines);
+            if (result == VK_SUCCESS) {
+                rec.computePipeline = pipelines.get(0);
+                return true;
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            // Latched below: the dispatch reports the failure through the census.
+        }
+        rec.computePipelineFailed = true;
+        return false;
+    }
+
+    @Override
+    public void memoryBarrier(int barrierBits) {
+        BackendCallCounters.noteLane3SinkCall();
+        if (barrierBits == 0) {
+            return;
+        }
+        VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
+        if (cmd == null) {
+            DirectGlRefusalCensus.note(NO_FRAME, "memory barrier outside a frame recording");
+            return;
+        }
+        long[] masks = DirectGlBarrierMapping.map(barrierBits);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkMemoryBarrier2.Buffer barriers = VkMemoryBarrier2.calloc(1, stack);
+            barriers.get(0).sType$Default()
+                    .srcStageMask(masks[0]).srcAccessMask(masks[1])
+                    .dstStageMask(masks[2]).dstAccessMask(masks[3]);
+            VK13.vkCmdPipelineBarrier2(cmd,
+                    VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barriers));
+        }
+        BackendCallCounters.noteBarrier();
     }
 
     // -- the coalesced main bracket (bundle K, R-229) --------------------------
@@ -1078,7 +1177,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 var samplerBindings = VkDescriptorSetLayoutBinding.calloc(MAX_SAMPLERS, stack);
                 for (int i = 0; i < MAX_SAMPLERS; i++) {
                     samplerBindings.get(i).binding(i).descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                            .descriptorCount(1).stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+                            .descriptorCount(1).stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                                    | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
                 }
                 layoutInfo.pBindings(samplerBindings);
                 check(VK10.vkCreateDescriptorSetLayout(this.device, layoutInfo, null, layout),
@@ -1326,7 +1426,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         .descriptorType(binding.storage()
                                 ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                         .descriptorCount(1)
-                        .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+                        .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                                | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
             }
             var layoutInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default().pBindings(bindings);
             LongBuffer handle = stack.longs(0);
@@ -2137,28 +2238,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public ComputeProgramHandle createComputeProgram(SpirvModuleBundle bundle) {
             BackendCallCounters.noteLane3SinkCall();
-            ProgramRec rec = new ProgramRec();
-            rec.vertexModule = createShaderModule(bundle.vertexWords());
-            ensurePipelineLayout();
-            VkDevice device = VulkanDirectGlSink.this.device;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VkPipelineShaderStageCreateInfo stage = VkPipelineShaderStageCreateInfo.calloc(stack)
-                        .sType$Default().stage(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
-                        .module(rec.vertexModule).pName(stack.UTF8("main"));
-                VkComputePipelineCreateInfo.Buffer createInfo =
-                        VkComputePipelineCreateInfo.calloc(1, stack);
-                createInfo.get(0).sType$Default().stage(stage).layout(
-                        VulkanDirectGlSink.this.pipelineLayout);
-                // Pipeline handles are 64-bit: the LWJGL binding takes a LongBuffer here.
-                // (A PointerBuffer argument is a plain type error, but JDK 25's javac
-                // reports it as an internal TransTypes NPE instead of an error.)
-                java.nio.LongBuffer pipelines = stack.callocLong(1);
-                int result = VK10.vkCreateComputePipelines(device,
-                        VK_NULL_HANDLE, createInfo, null, pipelines);
-                if (result == VK_SUCCESS) {
-                    rec.computePipeline = pipelines.get(0);
-                }
+            if (!bundle.hasCompute()) {
+                throw new IllegalStateException("a compute program needs a bundle with a compute module");
             }
+            ProgramRec rec = new ProgramRec();
+            // The compute module rides the vertex module field: it is the record's one
+            // stage module a compute program has, and the destroy paths already free it.
+            // The pipeline itself is built at first dispatch (see ensureComputePipeline):
+            // the program's blocks are registered after this call, and the pipeline's
+            // layout must be the one that registration settles.
+            rec.vertexModule = createShaderModule(bundle.computeWords());
             long handle = VulkanDirectGlSink.this.nextProgramHandle++;
             VulkanDirectGlSink.this.programs.put(handle, rec);
             return new ComputeProgramHandle(handle);
@@ -2355,6 +2444,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         long vertexModule;
         long fragmentModule;
         long computePipeline;
+        /** Latched when the lazy compute pipeline build failed; the dispatch refuses. */
+        boolean computePipelineFailed;
         AttribDesc[] attribs = new AttribDesc[0];
         long vertexLayoutHash = 0x9E3779B97F4A7C15L;
         byte[] uniforms;
