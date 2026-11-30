@@ -1334,4 +1334,88 @@ class FacetPackCompilerTest {
                     "the executor's compute module table carries every compute pass");
         }
     }
+
+    /**
+     * The compute barrier contract (audit EXE-02): every compute pass -
+     * BEGIN included - enters through a barrier whose source stages name
+     * BOTH the graphics attachment stages and the compute stage, so a
+     * dispatch is ordered after earlier graphics writes and after earlier
+     * dispatches' shader writes (compute-to-compute). The gbuffer stage's
+     * entry barrier likewise names the compute stage and its shader
+     * writes, because the shadow stage it follows produces its targets
+     * through shadowcomp dispatches as well as the shadow graphics pass.
+     * Before this fix BEGIN carried BarrierSpec.NONE (no barrier recorded
+     * at all) and neither spec named the compute stage on its source side.
+     */
+    @Test
+    void computePassesAndTheGBufferStageCarryComputeBarrierEdges(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowcomp.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("shadowcolor0", "colortex0", "colortex0", "shadowcolor0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        long computeStage = org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        long shaderWrite = org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_WRITE_BIT;
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            List<OrderedPass.ComputePass> compute = passes.stream()
+                    .filter(p -> p instanceof OrderedPass.ComputePass)
+                    .map(p -> (OrderedPass.ComputePass) p)
+                    .toList();
+            assertEquals(List.of("begin", "shadowcomp", "composite"),
+                    compute.stream().map(OrderedPass.ComputePass::name).toList(),
+                    "the pack's compute programs all enter the plan");
+            for (OrderedPass.ComputePass pass : compute) {
+                PackExecutionPlan.BarrierSpec barrier = pass.barrier();
+                assertNotEquals(PackExecutionPlan.BarrierSpec.NONE, barrier,
+                        pass.name() + ": no compute pass enters without a barrier");
+                assertTrue((barrier.srcStageMask() & computeStage) != 0,
+                        pass.name() + ": the compute-entry source stages name the compute stage, "
+                                + "so a dispatch waits on earlier dispatches (compute-to-compute)");
+                assertTrue((barrier.srcStageMask()
+                        & org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT) != 0,
+                        pass.name() + ": the compute-entry source stages keep the graphics stages");
+                assertTrue((barrier.srcAccessMask() & shaderWrite) != 0,
+                        pass.name() + ": the compute-entry source accesses name shader writes");
+                assertEquals(computeStage, barrier.dstStageMask(),
+                        pass.name() + ": the compute-entry edge lands on the compute stage");
+            }
+            OrderedPass.GBufferPass gbuffers = passes.stream()
+                    .filter(p -> p instanceof OrderedPass.GBufferPass)
+                    .map(p -> (OrderedPass.GBufferPass) p)
+                    .filter(p -> !p.translucent())
+                    .findFirst().orElseThrow();
+            PackExecutionPlan.BarrierSpec gbufferBarrier = gbuffers.barrier();
+            assertTrue((gbufferBarrier.srcStageMask() & computeStage) != 0,
+                    "the gbuffer entry source stages name the compute stage, "
+                            + "so the stage waits on shadowcomp's writes");
+            assertTrue((gbufferBarrier.srcAccessMask() & shaderWrite) != 0,
+                    "the gbuffer entry source accesses name the shadow stage's shader writes");
+        }
+    }
 }
