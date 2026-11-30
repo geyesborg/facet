@@ -49,6 +49,34 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
      * the rendering scope but never written by this program. A spec already covering
      * at least {@code attachmentCount} attachments is returned unchanged.
      */
+    /** {@return whether every attachment carries the same blend state as attachment 0} */
+    public boolean uniformAcrossAttachments() {
+        AttachmentBlendSpec first = attachments.get(0);
+        for (int i = 1; i < attachments.size(); i++) {
+            if (!attachments.get(i).equals(first)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * This spec with every attachment replaced by attachment 0's state, keeping the
+     * attachment count. This is the only shape a device created without the
+     * {@code independentBlend} feature may serve: the Vulkan rule
+     * (VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605) requires
+     * identical blend state on every attachment unless the feature is enabled,
+     * and one shared state for all draw buffers is exactly what GL programs saw
+     * before per-buffer blending existed. A spec already uniform across its
+     * attachments is returned unchanged.
+     */
+    public BlendStateSpec flattenedToFirst() {
+        if (uniformAcrossAttachments()) {
+            return this;
+        }
+        return uniform(attachments.get(0), attachments.size());
+    }
+
     public BlendStateSpec covering(int attachmentCount) {
         if (attachmentCount < 0) {
             throw new IllegalArgumentException("attachmentCount must not be negative");
