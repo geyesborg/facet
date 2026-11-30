@@ -1092,23 +1092,35 @@ public final class PackFrameExecutor implements AutoCloseable {
         List<org.soutalab.celtium.core.shader.PackVertexRepack.Attribute> attributes = null;
         var spec = pack.nonTerrainPrograms().program(programName);
         if (spec.isPresent()) {
-            List<SpirvReflection.InterfaceVariable> inputs =
-                    new ArrayList<>(SpirvReflection.reflect(spec.get().spirv().vertexWords()).inputs());
-            inputs.sort(java.util.Comparator.comparingInt(SpirvReflection.InterfaceVariable::location));
-            attributes = new ArrayList<>();
-            for (SpirvReflection.InterfaceVariable input : inputs) {
-                var scalar = switch (input.scalarKind()) {
-                    case UNSIGNED_INT -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.UINT;
-                    case SIGNED_INT -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.SINT;
-                    default -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.FLOAT;
-                };
-                attributes.add(new org.soutalab.celtium.core.shader.PackVertexRepack.Attribute(
-                        input.name(), input.vectorWidth(), scalar));
-            }
-            attributes = List.copyOf(attributes);
+            attributes = attributesOf(
+                    SpirvReflection.reflect(spec.get().spirv().vertexWords()).inputs());
         }
         windowAttributeCache.put(programName, attributes);
         return attributes;
+    }
+
+    /**
+     * The repack attribute list of one reflected vertex stage, in location order.
+     * The reflected name is empty in production (shaderc's performance optimisation
+     * strips {@code OpName}, T0-3), so the location rides along: it is the identity
+     * the repack's fixed location contract resolves the attribute's semantic from.
+     */
+    static List<org.soutalab.celtium.core.shader.PackVertexRepack.Attribute> attributesOf(
+            List<SpirvReflection.InterfaceVariable> reflectedInputs) {
+        List<SpirvReflection.InterfaceVariable> inputs = new ArrayList<>(reflectedInputs);
+        inputs.sort(java.util.Comparator.comparingInt(SpirvReflection.InterfaceVariable::location));
+        List<org.soutalab.celtium.core.shader.PackVertexRepack.Attribute> attributes =
+                new ArrayList<>();
+        for (SpirvReflection.InterfaceVariable input : inputs) {
+            var scalar = switch (input.scalarKind()) {
+                case UNSIGNED_INT -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.UINT;
+                case SIGNED_INT -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.SINT;
+                default -> org.soutalab.celtium.core.shader.PackVertexRepack.Scalar.FLOAT;
+            };
+            attributes.add(new org.soutalab.celtium.core.shader.PackVertexRepack.Attribute(
+                    input.name(), input.vectorWidth(), scalar, input.location()));
+        }
+        return List.copyOf(attributes);
     }
 
     /** The byte offset of one field of the pack uniform block, or -1 when undeclared. */
