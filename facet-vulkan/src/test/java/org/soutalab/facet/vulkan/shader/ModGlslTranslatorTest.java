@@ -2262,6 +2262,237 @@ class ModGlslTranslatorTest {
                 () -> "the refusal names the block and the disagreement: " + result.failure());
     }
 
+    /**
+     * The shape fp2's heightmap program declares (written for the test in that shape, not copied from the
+     * mod): a named interface block carrying the stage interface, with a different instance name in each
+     * stage ({@code vs_out} / {@code fs_in}), flat members, and the fragment stage's own {@code out vec4}
+     * beside a block member of the same name. Neither declaration pattern saw the block, so it reached
+     * shaderc with no location on any member and SPIR-V refused the program (re-run #7). The members
+     * flatten onto varyings named for the BLOCK - the name the two stages share - because the varying
+     * match is by name and the instance names are stage-local.
+     */
+    private static final String BLOCK_VERTEX = """
+            #version 330 core
+            layout(location = 0) in vec3 a_Position;
+            layout(location = 1) in vec2 a_Light;
+            out VS_OUT {
+                vec3 pos;
+                vec2 light;
+                flat vec3 color;
+                flat vec3 base_pos;
+                flat int state;
+            } vs_out;
+            void main() {
+                gl_Position = vec4(a_Position, 1.0);
+                vs_out.pos = a_Position;
+                vs_out.light = a_Light;
+                vs_out.color = vec3(1.0);
+                vs_out.base_pos = a_Position;
+                vs_out.state = 3;
+            }
+            """;
+
+    private static final String BLOCK_FRAGMENT = """
+            #version 330 core
+            in VS_OUT {
+                vec3 pos;
+                vec2 light;
+                flat vec3 color;
+                flat vec3 base_pos;
+                flat int state;
+            } fs_in;
+            out vec4 color;
+            void main() {
+                color = vec4(fs_in.color, 1.0) + vec4(fs_in.pos * 0.0, 0.0)
+                        + vec4(fs_in.light, float(fs_in.state), 1.0) + vec4(fs_in.base_pos, 0.0);
+            }
+            """;
+
+    @Test
+    void lowersANamedInterfaceBlockProgramAndShadercCompilesBothStages() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate(BLOCK_VERTEX, BLOCK_FRAGMENT);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of("VS_OUT_pos", "VS_OUT_light", "VS_OUT_color", "VS_OUT_base_pos", "VS_OUT_state"),
+                result.varyings());
+        assertEquals(1, result.fragOutputCount());
+        // Members take locations in declaration order, interpolation carried per member.
+        assertTrue(result.vertex().contains("layout(location = 0) out vec3 VS_OUT_pos;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 1) out vec2 VS_OUT_light;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 2) flat out vec3 VS_OUT_color;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 3) flat out vec3 VS_OUT_base_pos;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 4) flat out int VS_OUT_state;"), result.vertex());
+        assertTrue(result.fragment().contains("layout(location = 0) in vec3 VS_OUT_pos;"), result.fragment());
+        assertTrue(result.fragment().contains("layout(location = 2) flat in vec3 VS_OUT_color;"), result.fragment());
+        assertTrue(result.fragment().contains("layout(location = 4) flat in int VS_OUT_state;"), result.fragment());
+        // Member accesses are rewritten onto the flattened names; no instance access survives.
+        assertTrue(result.vertex().contains("VS_OUT_pos = a_Position;"), result.vertex());
+        assertTrue(result.vertex().contains("VS_OUT_state = 3;"), result.vertex());
+        assertFalse(result.vertex().contains("vs_out."), result.vertex());
+        assertFalse(result.fragment().contains("fs_in."), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void refusesAnInterfaceBlockWhoseMemberTypeDiffersAcrossStages() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                out VS_OUT { vec3 pos; } vs_out;
+                void main() { gl_Position = vec4(0.0); vs_out.pos = vec3(1.0); }
+                """, """
+                #version 330 core
+                in VS_OUT { vec2 pos; } fs_in;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in.pos, 0.0, 1.0); }
+                """);
+        assertFalse(result.ok());
+        assertTrue(result.failure().contains("VS_OUT_pos"), result.failure());
+        assertTrue(result.failure().contains("vec3"), result.failure());
+        assertTrue(result.failure().contains("vec2"), result.failure());
+    }
+
+    @Test
+    void refusesAnInterfaceBlockWhoseMemberInterpolationDiffersAcrossStages() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                out VS_OUT { flat vec3 color; } vs_out;
+                void main() { gl_Position = vec4(0.0); vs_out.color = vec3(1.0); }
+                """, """
+                #version 330 core
+                in VS_OUT { vec3 color; } fs_in;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in.color, 1.0); }
+                """);
+        assertFalse(result.ok());
+        assertTrue(result.failure().contains("VS_OUT_color"), result.failure());
+        assertTrue(result.failure().contains("flat"), result.failure());
+    }
+
+    @Test
+    void honoursABlockLevelLocationAsTheMembersBaseLocation() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                layout(location = 2) out VS_OUT { vec3 pos; vec3 base_pos; } vs_out;
+                void main() { gl_Position = vec4(0.0); vs_out.pos = vec3(1.0); vs_out.base_pos = vec3(2.0); }
+                """, """
+                #version 330 core
+                layout(location = 2) in VS_OUT { vec3 pos; vec3 base_pos; } fs_in;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in.pos + fs_in.base_pos, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("layout(location = 2) out vec3 VS_OUT_pos;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 3) out vec3 VS_OUT_base_pos;"), result.vertex());
+        assertTrue(result.fragment().contains("layout(location = 2) in vec3 VS_OUT_pos;"), result.fragment());
+        assertTrue(result.fragment().contains("layout(location = 3) in vec3 VS_OUT_base_pos;"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void honoursAMemberLevelLocationInsideAnInterfaceBlock() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                out VS_OUT { layout(location = 5) vec3 pos; vec2 light; } vs_out;
+                void main() { gl_Position = vec4(0.0); vs_out.pos = vec3(1.0); vs_out.light = vec2(0.5); }
+                """, """
+                #version 330 core
+                in VS_OUT { layout(location = 5) vec3 pos; vec2 light; } fs_in;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in.pos, 1.0) + vec4(fs_in.light, 0.0, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        // The numbered member keeps its number in both stages; the unnumbered one takes the first free slot.
+        assertTrue(result.vertex().contains("layout(location = 5) out vec3 VS_OUT_pos;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 0) out vec2 VS_OUT_light;"), result.vertex());
+        assertTrue(result.fragment().contains("layout(location = 5) in vec3 VS_OUT_pos;"), result.fragment());
+        assertTrue(result.fragment().contains("layout(location = 0) in vec2 VS_OUT_light;"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void lowersAFragmentOnlyInterfaceBlockBySynthesizingItsVertexOutputs() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                layout(location = 0) in vec3 a_Position;
+                void main() { gl_Position = vec4(a_Position, 1.0); }
+                """, """
+                #version 330 core
+                in VS_OUT { vec3 pos; vec2 light; } fs_in;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in.pos, 1.0) + vec4(fs_in.light, 0.0, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        // The same synthesis a fragment-only scalar varying gets: a zero-filled vertex output.
+        assertTrue(result.vertex().contains("layout(location = 0) out vec3 VS_OUT_pos;"), result.vertex());
+        assertTrue(result.vertex().contains("VS_OUT_pos = vec3(0.0);"), result.vertex());
+        assertTrue(result.vertex().contains("VS_OUT_light = vec2(0.0);"), result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void refusesAnInterfaceBlockInstanceUsedAsAWholeValue() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                out VS_OUT { vec3 pos; } vs_out;
+                void main() { gl_Position = vec4(0.0); vs_out.pos = vec3(1.0); VS_OUT copy = vs_out; }
+                """, """
+                #version 330 core
+                in VS_OUT { vec3 pos; } fs_in;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in.pos, 1.0); }
+                """);
+        assertFalse(result.ok());
+        assertTrue(result.failure().contains("vs_out"), result.failure());
+        assertTrue(result.failure().contains("whole"), result.failure());
+    }
+
+    @Test
+    void lowersAnAnonymousInterfaceBlock() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                out VS_OUT { vec3 pos; flat int state; };
+                void main() { gl_Position = vec4(0.0); pos = vec3(1.0); state = 2; }
+                """, """
+                #version 330 core
+                in VS_OUT { vec3 pos; flat int state; };
+                out vec4 fragColor;
+                void main() { fragColor = vec4(pos, 1.0) + vec4(float(state)); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        // No instance name: the members are global names in their own right and match across stages as-is.
+        assertEquals(List.of("pos", "state"), result.varyings());
+        assertTrue(result.vertex().contains("layout(location = 0) out vec3 pos;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 1) flat out int state;"), result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void lowersAnArrayedInterfaceBlockInstance() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                out VS_OUT { vec3 pos; } vs_out[2];
+                void main() { gl_Position = vec4(0.0); vs_out[0].pos = vec3(1.0); vs_out[1].pos = vec3(2.0); }
+                """, """
+                #version 330 core
+                in VS_OUT { vec3 pos; } fs_in[2];
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in[0].pos + fs_in[1].pos, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        // The member flattens onto an array varying of the instance's length; the index rides along.
+        assertTrue(result.vertex().contains("layout(location = 0) out vec3 VS_OUT_pos[2];"), result.vertex());
+        assertTrue(result.vertex().contains("VS_OUT_pos[0] = vec3(1.0);"), result.vertex());
+        assertTrue(result.fragment().contains("layout(location = 0) in vec3 VS_OUT_pos[2];"), result.fragment());
+        assertTrue(result.fragment().contains("VS_OUT_pos[1]"), result.fragment());
+        assertFalse(result.fragment().contains("fs_in"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
     @Test
     void packTranslationWithoutBlocksReportsNoBlocks() {
         ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(QUAD_VERTEX, COMBINE_FRAGMENT);
