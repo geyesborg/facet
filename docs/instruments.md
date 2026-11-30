@@ -2,7 +2,7 @@
 
 生成: `python3 scripts/instrument-index.py`。手で編集しない。
 
-システムプロパティの読み取りキー **359 個**／文字列内マーカー **565 個**。
+システムプロパティの読み取りキー **357 個**／文字列内マーカー **565 個**。
 機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。
 
 名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。
@@ -50,7 +50,7 @@
 | [facet.spirvCache](#group-facet-spirvCache) | 2 |
 | [facet.terrain](#group-facet-terrain) | 1 |
 | [facet.validation](#group-facet-validation) | 1 |
-| [facet.vulkan](#group-facet-vulkan) | 239 |
+| [facet.vulkan](#group-facet-vulkan) | 237 |
 | [facet.vulkanTerrain](#group-facet-vulkanTerrain) | 1 |
 
 <a id="group-facet-allowCompetitors"></a>
@@ -506,8 +506,6 @@
 | `facet.vulkan.memoPerName` | `System.getProperty` | [VulkanTextureRegistry.java:128](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java#L128>) |
 | `facet.vulkan.mergeCensus` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:18977](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L18977>) |
 | `facet.vulkan.mergeCensusPipelines` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:19058](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L19058>) |
-| `facet.vulkan.meshUploadBudgetBytes` | `System.getProperty` | [MeshUploadBudget.java:71](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/MeshUploadBudget.java#L71>) |
-| `facet.vulkan.meshUploadBudgetMiB` | `Long.getLong` | [MeshUploadBudget.java:67](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/MeshUploadBudget.java#L67>) |
 | `facet.vulkan.mirrorCapturedLevels` | `System.getProperty` | [VulkanTextureRegistry.java:313](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java#L313>) |
 | `facet.vulkan.mirrorDrawLog` | `Integer.getInteger` | [Lane2ImmediateRecorder.java:4492](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L4492>) |
 | `facet.vulkan.mirrorDump` | `System.getProperty` | [VulkanGlTexture.java:140](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java#L140>) |
