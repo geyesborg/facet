@@ -220,6 +220,30 @@ final class PackPipelineFactory implements AutoCloseable {
         }
     }
 
+    /**
+     * The blend spec a pipeline may actually be created with: the request's own
+     * spec when the device was created with {@code independentBlend} enabled (or
+     * the spec is already uniform across its attachments), and the spec
+     * flattened to attachment 0 when it was not. Differing per-attachment blend
+     * states on a device without the feature are
+     * VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605 (measured in
+     * PACK-CONFIRM7, 10 hits per GPU on both fixture GPUs). The pack format
+     * genuinely declares differing states - a program-wide blend with
+     * per-buffer overrides ({@code blend.gbuffers_water} blends while its
+     * {@code colortex4} / {@code colortex8} are off in Complementary) - so on a
+     * device that reports the feature they are served exactly as declared, and
+     * flattening is only the no-feature fallback, the one shared state GL had
+     * before per-buffer blending. The device fact arrives as a parameter, in
+     * the shape of {@link #validateClipCullUsage}: this touches no device, so
+     * it is unit-testable as it stands.
+     */
+    static BlendStateSpec effectiveBlendSpec(BlendStateSpec spec, boolean independentBlendEnabled) {
+        if (spec == null || independentBlendEnabled || spec.uniformAcrossAttachments()) {
+            return spec;
+        }
+        return spec.flattenedToFirst();
+    }
+
     /** Notes the frame subsequent creations belong to (called at every frame entry). */
     void noteFrame(long frameId) {
         this.frameId = frameId;
@@ -390,11 +414,13 @@ final class PackPipelineFactory implements AutoCloseable {
             // the create info self-contradictory, and the Intel driver segfaults on
             // it intermittently. The DirectGl sink's dynamic-rendering precedent
             // keeps the two counts equal, including zero.
+            BlendStateSpec blendSpec = effectiveBlendSpec(
+                    request.blendSpec(), context.independentBlendEnabled());
             VkPipelineColorBlendAttachmentState.Buffer blendAttachments =
                     VkPipelineColorBlendAttachmentState.calloc(colorCount, stack);
             for (int i = 0; i < colorCount; i++) {
-                AttachmentBlendSpec spec = request.blendSpec() != null
-                        ? request.blendSpec().forAttachment(i)
+                AttachmentBlendSpec spec = blendSpec != null
+                        ? blendSpec.forAttachment(i)
                         : AttachmentBlendSpec.opaque();
                 blendAttachments.get(i)
                         .blendEnable(spec.blendEnabled())
