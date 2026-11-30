@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import org.lwjgl.vulkan.KHRSynchronization2;
 import org.lwjgl.vulkan.VK13;
 
 /**
@@ -127,8 +128,10 @@ final class DirectGlBarrierMapping {
                     | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
         }
         if ((barrierBits & TRANSFORM_FEEDBACK) != 0) {
-            srcStage |= VK13.VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT;
-            srcAccess |= VK13.VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT;
+            // Transform feedback never entered the core sync2 namespace without its
+            // extension suffix; LWJGL seats these two bits in KHRSynchronization2.
+            srcStage |= KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT;
+            srcAccess |= KHRSynchronization2.VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT;
             dstStage |= VK13.VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
             dstAccess |= VK13.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
         }

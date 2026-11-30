@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.KHRSynchronization2;
 import org.lwjgl.vulkan.VK13;
 
 /**
@@ -15,6 +16,7 @@ import org.lwjgl.vulkan.VK13;
 final class DirectGlBarrierMappingTest {
 
     private static final int GL_SHADER_STORAGE_BARRIER_BIT = 0x00002000;
+    private static final int GL_TRANSFORM_FEEDBACK_BARRIER_BIT = 0x00000800;
     private static final int GL_UNIFORM_BARRIER_BIT = 0x00000004;
     private static final int GL_ALL_BARRIER_BITS = 0xFFFFFFFF;
 
@@ -48,6 +50,19 @@ final class DirectGlBarrierMappingTest {
         assertEquals(VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, masks[0]);
         assertTrue((masks[1] & VK13.VK_ACCESS_2_MEMORY_WRITE_BIT) != 0);
         assertTrue((masks[3] & VK13.VK_ACCESS_2_UNIFORM_READ_BIT) != 0);
+    }
+
+    @Test
+    void transformFeedbackOrdersFeedbackWritesBeforeVertexInputReads() {
+        long[] masks = DirectGlBarrierMapping.map(GL_TRANSFORM_FEEDBACK_BARRIER_BIT);
+        assertTrue((masks[0] & KHRSynchronization2.VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT) != 0,
+                "producer side is the transform feedback stage");
+        assertTrue((masks[1] & KHRSynchronization2.VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT) != 0,
+                "producer side waits for transform feedback writes");
+        assertTrue((masks[2] & VK13.VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT) != 0,
+                "consumer side is vertex input");
+        assertTrue((masks[3] & VK13.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT) != 0,
+                "consumer side covers attribute reads of the captured output");
     }
 
     @Test
