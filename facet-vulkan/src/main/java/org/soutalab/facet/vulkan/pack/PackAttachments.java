@@ -79,9 +79,12 @@ final class PackAttachments implements AutoCloseable {
         int layout = VK_IMAGE_LAYOUT_UNDEFINED;
         /**
          * The next write of this image clears it: armed at (re)creation for every
-         * image, and at every frame head for the write image of a target whose
-         * spec clears. A non-clearing target is armed only until its first write,
-         * so its content is loaded - never cleared - from then on.
+         * image, and at every frame head for every image of a target whose spec
+         * clears (both sides of a ping-pong pair - a pass may write either side
+         * first: the read side for ordinary draws, the write side for
+         * feedback-isolated draws and flip passes). A non-clearing target is
+         * armed only until its first write, so its content is loaded - never
+         * cleared - from then on.
          */
         boolean clearArmed = true;
         /** Written since the mip chain was last generated. */
@@ -280,15 +283,25 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
-     * Arms the frame's clears: the write image of every target whose spec
-     * clears is cleared by its first write of the frame. Non-clearing targets
-     * keep the arm state their content dictates (armed only until first written
+     * Arms the frame's clears: every image of a target whose spec clears is
+     * cleared by its first write of the frame. Both sides of a ping-pong pair
+     * are armed - which side a pass writes first depends on the pass (ordinary
+     * draws land on the read side, feedback-isolated draws and flip passes on
+     * the write side), and arming only the write side left the read side
+     * loaded with the previous frame's content forever once its creation arm
+     * was consumed (ledger R-200, hunt O-1: even an odd flip count stayed
+     * uncleared every frame, because the deferred flip pass consumed the one
+     * armed side). Sampling never consumes an arm, so a side that is only
+     * read this frame simply keeps its content. Non-clearing targets keep
+     * the arm state their content dictates (armed only until first written
      * after a resize), so history content is loaded, never cleared.
      */
     void beginFrame() {
         for (Target target : targets.values()) {
             if (target.spec.clear()) {
-                target.write().clearArmed = true;
+                for (TargetImage image : target.images) {
+                    image.clearArmed = true;
+                }
             }
         }
     }
@@ -591,6 +604,43 @@ final class PackAttachments implements AutoCloseable {
             vkCmdCopyImage(cmd, source.read().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     dest.write().image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
         }
+    }
+
+    /**
+     * Snapshots one ping-pong target's read image into its own write image
+     * (level 0): the write side starts the pass as a copy of the current
+     * content, so a pass that must draw into the write side while sampling
+     * the read side (feedback isolation) composites over the current frame
+     * instead of replacing it with the write side's stale content (ledger
+     * R-200, hunt O-3: the translucent G-buffer half flipping a feedback
+     * target used to discard the deferred-lit opaque scene). The read image
+     * is returned to the shader-read layout the pass flow expects; the write
+     * image is left in TRANSFER_DST, and the caller's attachment transition
+     * carries it on. No-op for single-image targets.
+     */
+    void copyReadToOwnWrite(VkCommandBuffer cmd, String name) {
+        Target target = targets.get(name);
+        if (target == null || target.images.length < 2) {
+            return;
+        }
+        TargetImage read = target.read();
+        TargetImage write = target.write();
+        transition(cmd, target, read, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        transition(cmd, target, write, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
+            regions.get(0).srcSubresource()
+                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            regions.get(0).dstSubresource()
+                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            regions.get(0).extent().width(target.width).height(target.height).depth(1);
+            vkCmdCopyImage(cmd, read.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    write.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+        }
+        write.mipDirty = true;
+        transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
     /**

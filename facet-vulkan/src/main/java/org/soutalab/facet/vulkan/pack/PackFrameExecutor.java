@@ -713,6 +713,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                 .filter(attachments::pingPong)
                 .filter(pass.inputTargets()::contains)
                 .toList();
+        if (pass.translucent()) {
+            // The translucent half composites over the deferred-lit opaque
+            // scene, which lives on the read side: a feedback target's write
+            // side must start as a snapshot of that scene, not as its stale
+            // pre-flip content - otherwise the stage-end flip replaces the
+            // lit scene with the stale image plus this half's draws alone
+            // (ledger R-200, hunt O-3). The opaque half builds the frame's
+            // picture from scratch, so it needs no snapshot.
+            for (String output : alternateOutputs) {
+                attachments.copyReadToOwnWrite(cmd, output);
+            }
+        }
         for (String output : pass.outputTargets()) {
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }

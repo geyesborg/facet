@@ -28,11 +28,11 @@ public class ProgramDirectives {
 	private final Optional<BlendModeOverride> blendModeOverride;
 	private final List<BufferBlendInformation> bufferBlendInformations;
 	private final ImmutableSet<Integer> mipmappedBuffers;
-	private final ImmutableMap<Integer, Boolean> explicitFlips;
+	private final ImmutableMap<String, Boolean> explicitFlips;
 
 	private ProgramDirectives(int[] drawBuffers, ViewportData viewportScale, @Nullable AlphaTestOverride alphaTestOverride,
 							  Optional<BlendModeOverride> blendModeOverride, List<BufferBlendInformation> bufferBlendInformations, ImmutableSet<Integer> mipmappedBuffers,
-							  ImmutableMap<Integer, Boolean> explicitFlips) {
+							  ImmutableMap<String, Boolean> explicitFlips) {
 		this.drawBuffers = drawBuffers;
 		this.viewportScale = viewportScale;
 		this.alphaTestOverride = alphaTestOverride;
@@ -188,7 +188,7 @@ public class ProgramDirectives {
 		return mipmappedBuffers;
 	}
 
-	public ImmutableMap<Integer, Boolean> getExplicitFlips() {
+	public ImmutableMap<String, Boolean> getExplicitFlips() {
 		return explicitFlips;
 	}
 }

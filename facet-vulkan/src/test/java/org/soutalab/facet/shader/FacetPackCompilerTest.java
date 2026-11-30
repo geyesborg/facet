@@ -163,7 +163,11 @@ class FacetPackCompilerTest {
             assertEquals(List.of("composite", "composite1"),
                     composites.stream().map(OrderedPass.CompositePass::name).toList());
             assertEquals(List.of("colortex0"), composites.get(0).flipTargets());
-            assertEquals(List.of(), composites.get(1).flipTargets());
+            // flip.composite1.colortex0 = true is absolute (Iris semantics): the
+            // explicit flip survives on a target the draw buffers already flip.
+            // This assertion previously pinned the inverted shape (ledger R-200,
+            // hunt O-2), under which the explicit true silently dropped the flip.
+            assertEquals(List.of("colortex0"), composites.get(1).flipTargets());
             OrderedPass.FinalPass finalPass = passes.stream()
                     .filter(p -> p instanceof OrderedPass.FinalPass)
                     .map(p -> (OrderedPass.FinalPass) p)
