@@ -6096,6 +6096,11 @@ public final class Lane2ImmediateRecorder {
         if (aspect == 0.0f || near == far) {
             return;
         }
+        // BH3-4: every other matrix entry sets this; without it a projection installed here
+        // reaches facet$refreshMatricesIfDirty's readers in its previous form whenever no
+        // other matrix call intervenes before the next captured batch. The degenerate
+        // early return above changes no state and owes no dirty, like its siblings.
+        this.matricesDirty = true;
         double f = 1.0 / Math.tan(Math.toRadians(fovDegrees) / 2.0);
         float[] frustum = this.matrixScratch;
         // Unconditional, and the one builder this fix has been verified on: the main menu's panorama reaches its
@@ -6264,6 +6269,8 @@ public final class Lane2ImmediateRecorder {
         if (width == 0.0 || height == 0.0 || depth == 0.0) {
             return;
         }
+        // BH3-4: same missing dirty mark as perspective() - see there.
+        this.matricesDirty = true;
         float[] matrix = this.matrixScratch;
         if (scratchZeroWanted("frustum")) {
             java.util.Arrays.fill(matrix, 0.0F);
@@ -11475,6 +11482,16 @@ this.frame.frameBufferOpen = false;
                 }
             }
         }
+        if (!stashed.isEmpty()) {
+            // BH3-3: the stash is a queue membership change and owes the mutation stamp the
+            // same advance facet$queueImmediateGroup / facet$retainQueuedImmediateGroups pair
+            // with theirs. The nested flush below evaluates countGroupsForTarget against this
+            // stamp while the stashed groups are out of the queue; an unadvanced stamp would
+            // keep the count it caches there (0 for the main target) valid after the restore,
+            // and the restored groups would stay invisible to every later flush gate until an
+            // unrelated queue change - the frame boundary then drops them undrawn.
+            this.groupQueueMutation++;
+        }
         int held = Math.min(watermark, seen);
         int before = 0;
         for (ImmediateGroup group : this.immediateGroups) {
@@ -11493,6 +11510,11 @@ this.frame.frameBufferOpen = false;
             this.lane2ReplayMisses += held - (before - remaining);
         }
         this.immediateGroups.addAll(stashed);
+        if (!stashed.isEmpty()) {
+            // BH3-3: the restore is the second membership change; it advances the stamp for
+            // the same reason the stash did.
+            this.groupQueueMutation++;
+        }
     }
 
     /** The settle-success drop of the captured frame's queued main groups. */

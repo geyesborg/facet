@@ -184,6 +184,17 @@ public final class FacetTerrainDriver {
     private final Long2LongOpenHashMap dirtySinceFrame = new Long2LongOpenHashMap();
     /** Wall-clock stamp (millis) of each pending key's build issue (R-124 oldest-age readout). */
     private final Long2LongOpenHashMap pendingSinceMillis = new Long2LongOpenHashMap();
+    /**
+     * The face-data generation each pending build was issued against (BH3-2). A build's
+     * buffers are baked from its generation's sprite index, and {@link #reload()} replaces
+     * that index - the next {@link #ensureBuildSide()} advances {@link #faceDataGeneration} -
+     * so the drain compares this stamp before it uploads. The default return value is -1, a
+     * generation no issued build can carry (builds issue only after the first face-data
+     * build, generation 1 and up), so an unstamped entry reads as stale, never as current.
+     */
+    private final Long2IntOpenHashMap pendingBuildGenerations = new Long2IntOpenHashMap();
+    /** Builds the drain dropped because their face-data generation had moved on (BH3-2). */
+    private long staleGenerationDrops;
     /** setupTerrain calls so far, counted at entry (R-124 layer (i): pairs with the harness's worldFrames). */
     private long setupTerrainCalls;
     /** Builds the drain dropped as failures so far, split by completion shape (R-124 path 3). */
@@ -212,6 +223,7 @@ public final class FacetTerrainDriver {
 
     public FacetTerrainDriver() {
         instance = this;
+        pendingBuildGenerations.defaultReturnValue(-1);
     }
 
     /** The live driver, or null before the world renderer exists. */
@@ -259,6 +271,7 @@ public final class FacetTerrainDriver {
                 + " buildFailures=" + (buildFailuresExceptional + buildFailuresCancelled)
                 + " buildFailuresExceptional=" + buildFailuresExceptional
                 + " buildFailuresCancelled=" + buildFailuresCancelled
+                + " staleGenerationDrops=" + staleGenerationDrops
                 + buildFailureSurface.censusFragment()
                 + " oldestDirtyAgeFrames=" + oldestDirtyAgeFrames()
                 + " oldestPendingAgeMs=" + oldestPendingAgeMillis()
@@ -512,6 +525,7 @@ public final class FacetTerrainDriver {
         }
         pending.clear();
         pendingSinceMillis.clear();
+        pendingBuildGenerations.clear();
         littleTiles.reset();
         this.world = world;
     }
@@ -870,6 +884,7 @@ public final class FacetTerrainDriver {
                 CompletableFuture<MeshBuffers> stale = pending.remove(k);
                 if (stale != null) {
                     pendingSinceMillis.remove(k);
+                    pendingBuildGenerations.remove(k);
                     stale.cancel(false);
                 }
             }
@@ -1099,6 +1114,7 @@ public final class FacetTerrainDriver {
             future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());
+            pendingBuildGenerations.put(k, faceDataGeneration);
         }
         frameSnapshots = snapshots;
     }
@@ -1108,6 +1124,30 @@ public final class FacetTerrainDriver {
         double dy = keyY(k) * 16.0 + 8.0 - cameraY;
         double dz = keyZ(k) * 16.0 + 8.0 - cameraZ;
         return dx * dx + dy * dy + dz * dz;
+    }
+
+    /**
+     * BH3-2's drain gate. A completed build whose face-data generation no longer equals the
+     * current one was baked against the sprite index {@link #reload()} has since replaced;
+     * uploading it would install the mesh as resident and have it read under the new atlas
+     * until some unrelated change happened to re-dirty the section - a permanent visual
+     * defect, not a transient one. The drop returns the buffers to the scheduler's pool
+     * (the same release the upload path's finally performs), counts itself on the census
+     * line, and re-dirties a still-present section so the next {@link #scheduleBuilds()}
+     * re-issues it against the current generation.
+     *
+     * @return true when the build was dropped as stale and must not be uploaded
+     */
+    boolean dropStaleBuild(long k, MeshBuffers buffers, int buildGeneration) {
+        if (buildGeneration == faceDataGeneration) {
+            return false;
+        }
+        staleGenerationDrops++;
+        scheduler.releaseBuffers(buffers);
+        if (present.contains(k)) {
+            markDirty(k);
+        }
+        return true;
     }
 
     private void drainFinishedBuilds() {
@@ -1126,6 +1166,7 @@ public final class FacetTerrainDriver {
             it.remove();
             long k = entry.getKey();
             pendingSinceMillis.remove(k);
+            int buildGeneration = pendingBuildGenerations.remove(k);
             if (future.isCancelled()) {
                 // The silent drop, counted (R-124 path 3): a cancelled or
                 // exception-completed build used to vanish here with no counter,
@@ -1146,6 +1187,9 @@ public final class FacetTerrainDriver {
             }
             MeshBuffers buffers = future.getNow(null);
             if (buffers == null) {
+                continue;
+            }
+            if (dropStaleBuild(k, buffers, buildGeneration)) {
                 continue;
             }
             try {
