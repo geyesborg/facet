@@ -1,0 +1,277 @@
+package org.soutalab.facet.core;
+
+import org.junit.jupiter.api.Test;
+import org.lwjgl.system.MemoryUtil;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import org.soutalab.facet.glcompat.GLSMBuffers;
+import org.soutalab.facet.vulkan.ClipControlState;
+
+import java.nio.IntBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The execution families of the GL-less surface (fp2 acceptance leg rerun 10,
+ * verdict record FP2-LEG-RERUN10-2026-12-01): fp2 issued glDispatchCompute,
+ * glMemoryBarrier, glBindBufferBase, nglMultiDrawElementsIndirect and
+ * glClipControl at production rates and every call was absorbed by the surface's
+ * counted fallback, so the converter's seats for them (the sink dispatch of
+ * bundle I, the state tracker's barrier, the clip control ledger) were never
+ * reached and the backend's lane3Dispatches stayed 0 in all 142 windows.
+ * <p>
+ * The static half pins the rewrite: each native of the three families (compute
+ * dispatch, memory barrier, indexed buffer binding, indirect draw, clip
+ * control) routes to the hint entry of the same name and descriptor, and the
+ * rewritten body carries no {@code noteUnrouted} call - the unrouted counter
+ * for these families stays 0 when the calls are issued through the surface.
+ * The dynamic half calls the hint entries themselves - the exact invokestatic
+ * targets the rewrite emits - and reads the destination state back: the clip
+ * ledger's accepted/refused counts and the indexed buffer bindings. The
+ * converter-side half (routes to the sink, dispatch block resolution, indirect
+ * assembly) is pinned in facet-vulkan's DirectGlSurfaceRouteContractTest.
+ */
+class FacetGllessSurfaceExecutionRouteTest {
+
+    private static final String HINT = "org/soutalab/facet/core/FacetGllessHint.";
+    private static final int GL_SHADER_STORAGE_BUFFER = 0x90D2;
+    private static final int GL_UNIFORM_BUFFER = 0x8A11;
+
+    // ------------------------------------------------------------ static link
+
+    @Test
+    void computeAndIndirectNativesRouteToTheHint() {
+        byte[] input = syntheticClass("org/lwjgl/opengl/GL43C",
+                new String[] {"glDispatchCompute", "(III)V"},
+                new String[] {"glDispatchComputeIndirect", "(J)V"},
+                new String[] {"nglMultiDrawArraysIndirect", "(IJII)V"},
+                new String[] {"nglMultiDrawElementsIndirect", "(IIJII)V"});
+        List<String> calls = transformAndCollect("org.lwjgl.opengl.GL43C", input);
+        if (calls == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(calls, HINT + "glDispatchCompute (III)V"),
+                "glDispatchCompute routes to the hint's dispatch entry");
+        assertEquals(1, Collections.frequency(calls, HINT + "glDispatchComputeIndirect (J)V"),
+                "glDispatchComputeIndirect routes to the hint's indirect dispatch entry");
+        assertEquals(1, Collections.frequency(calls, HINT + "glMultiDrawArraysIndirect (IJII)V"),
+                "nglMultiDrawArraysIndirect routes to the hint's arrays-indirect entry");
+        assertEquals(1, Collections.frequency(calls, HINT + "glMultiDrawElementsIndirect (IIJII)V"),
+                "nglMultiDrawElementsIndirect routes to the hint's elements-indirect entry");
+        assertNoUnrouted(calls);
+    }
+
+    @Test
+    void barrierAndClipNativesRouteToTheHint() {
+        List<String> barrier = transformAndCollect("org.lwjgl.opengl.GL42C",
+                syntheticClass("org/lwjgl/opengl/GL42C",
+                        new String[] {"glMemoryBarrier", "(I)V"}));
+        if (barrier == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(barrier, HINT + "glMemoryBarrier (I)V"),
+                "glMemoryBarrier routes to the hint's barrier entry");
+        assertNoUnrouted(barrier);
+
+        List<String> clip = transformAndCollect("org.lwjgl.opengl.GL45C",
+                syntheticClass("org/lwjgl/opengl/GL45C",
+                        new String[] {"glMemoryBarrierByRegion", "(I)V"},
+                        new String[] {"glClipControl", "(II)V"}));
+        if (clip == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(clip, HINT + "glMemoryBarrierByRegion (I)V"),
+                "glMemoryBarrierByRegion routes to the hint's ByRegion entry");
+        assertEquals(1, Collections.frequency(clip, HINT + "glClipControl (II)V"),
+                "glClipControl routes to the hint's clip control entry");
+        assertNoUnrouted(clip);
+    }
+
+    @Test
+    void indexedBindingNativesRouteToTheHint() {
+        List<String> base = transformAndCollect("org.lwjgl.opengl.GL30C",
+                syntheticClass("org/lwjgl/opengl/GL30C",
+                        new String[] {"glBindBufferBase", "(III)V"},
+                        new String[] {"glBindBufferRange", "(IIIJJ)V"}));
+        if (base == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(base, HINT + "glBindBufferBase (III)V"),
+                "glBindBufferBase routes to the hint's base entry");
+        assertEquals(1, Collections.frequency(base, HINT + "glBindBufferRange (IIIJJ)V"),
+                "glBindBufferRange routes to the hint's range entry");
+        assertNoUnrouted(base);
+
+        List<String> plural = transformAndCollect("org.lwjgl.opengl.GL44C",
+                syntheticClass("org/lwjgl/opengl/GL44C",
+                        new String[] {"nglBindBuffersBase", "(IIIJ)V"},
+                        new String[] {"nglBindBuffersRange", "(IIIJJJ)V"}));
+        if (plural == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(plural, HINT + "glBindBuffersBase (IIIJ)V"),
+                "nglBindBuffersBase routes to the hint's plural base entry");
+        assertEquals(1, Collections.frequency(plural, HINT + "glBindBuffersRange (IIIJJJ)V"),
+                "nglBindBuffersRange routes to the hint's plural range entry");
+        assertNoUnrouted(plural);
+    }
+
+    @Test
+    void singleAndCountIndirectNativesRouteToTheHint() {
+        List<String> single = transformAndCollect("org.lwjgl.opengl.GL40C",
+                syntheticClass("org/lwjgl/opengl/GL40C",
+                        new String[] {"nglDrawArraysIndirect", "(IJ)V"},
+                        new String[] {"nglDrawElementsIndirect", "(IIJ)V"}));
+        if (single == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(single, HINT + "glDrawArraysIndirect (IJ)V"),
+                "nglDrawArraysIndirect routes to the hint's single arrays-indirect entry");
+        assertEquals(1, Collections.frequency(single, HINT + "glDrawElementsIndirect (IIJ)V"),
+                "nglDrawElementsIndirect routes to the hint's single elements-indirect entry");
+        assertNoUnrouted(single);
+
+        List<String> count = transformAndCollect("org.lwjgl.opengl.GL46C",
+                syntheticClass("org/lwjgl/opengl/GL46C",
+                        new String[] {"nglMultiDrawArraysIndirectCount", "(IJJII)V"},
+                        new String[] {"nglMultiDrawElementsIndirectCount", "(IIJJII)V"}));
+        if (count == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(count, HINT + "glMultiDrawArraysIndirectCount (IJJII)V"),
+                "nglMultiDrawArraysIndirectCount routes to the hint's count entry");
+        assertEquals(1, Collections.frequency(count, HINT + "glMultiDrawElementsIndirectCount (IIJJII)V"),
+                "nglMultiDrawElementsIndirectCount routes to the hint's count entry");
+        assertNoUnrouted(count);
+    }
+
+    private static void assertNoUnrouted(List<String> calls) {
+        assertEquals(0, Collections.frequency(calls, HINT + "noteUnrouted (I)V"),
+                "a routed native's rewritten body carries no unrouted count: "
+                        + "the surface census for these families stays 0");
+    }
+
+    // ------------------------------------------------------------ dynamic link
+
+    @Test
+    void hintClipControlReachesTheLedger() {
+        ClipControlState state = ClipControlState.current();
+        state.resetForTest();
+        try {
+            FacetGllessHint.glClipControl(ClipControlState.LOWER_LEFT, ClipControlState.ZERO_TO_ONE);
+            assertEquals(1, state.acceptedCount(), "an honourable call is accepted by the ledger");
+            assertEquals(ClipControlState.ZERO_TO_ONE, state.depthMode(),
+                    "and the depth mode in force is the caller's");
+            FacetGllessHint.glClipControl(ClipControlState.UPPER_LEFT, ClipControlState.ZERO_TO_ONE);
+            assertEquals(1, state.refusedCount(),
+                    "the origin the converter cannot honour is a counted refusal, not a no-op");
+            assertEquals(ClipControlState.LOWER_LEFT, state.origin(),
+                    "a refused call leaves the state in force untouched");
+        } finally {
+            state.resetForTest();
+        }
+    }
+
+    @Test
+    void hintIndexedBindingsReachTheConverterState() {
+        FacetGllessHint.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, 42);
+        assertEquals(42, GLSMBuffers.getIndexedBufferBinding(GL_SHADER_STORAGE_BUFFER, 3),
+                "glBindBufferBase lands in the indexed binding state the executor resolves");
+        FacetGllessHint.glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 4, 43, 16L, 32L);
+        assertEquals(43, GLSMBuffers.getIndexedBufferBinding(GL_SHADER_STORAGE_BUFFER, 4),
+                "glBindBufferRange lands in the same state");
+        FacetGllessHint.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, 0);
+        FacetGllessHint.glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, 0);
+    }
+
+    @Test
+    void hintPluralBindingsExpandPerElement() {
+        IntBuffer buffers = MemoryUtil.memAllocInt(3);
+        try {
+            buffers.put(new int[] {11, 0, 13}).flip();
+            long address = MemoryUtil.memAddress(buffers);
+            FacetGllessHint.glBindBuffersBase(GL_UNIFORM_BUFFER, 1, 3, address);
+            assertEquals(11, GLSMBuffers.getIndexedBufferBinding(GL_UNIFORM_BUFFER, 1),
+                    "the plural form binds element 0 at first + 0");
+            assertEquals(0, GLSMBuffers.getIndexedBufferBinding(GL_UNIFORM_BUFFER, 2),
+                    "a zero element unbinds its slot");
+            assertEquals(13, GLSMBuffers.getIndexedBufferBinding(GL_UNIFORM_BUFFER, 3),
+                    "the plural form binds element 2 at first + 2");
+        } finally {
+            MemoryUtil.memFree(buffers);
+            FacetGllessHint.glBindBufferBase(GL_UNIFORM_BUFFER, 1, 0);
+            FacetGllessHint.glBindBufferBase(GL_UNIFORM_BUFFER, 3, 0);
+        }
+    }
+
+    // ------------------------------------------------------------ synthetic GL
+
+    /**
+     * Runs the transformer over the synthetic class and returns its method
+     * calls, or null when this runtime's ASM cannot build ASM9 visitors (the
+     * transformer must then fail open, which is asserted instead).
+     */
+    private static List<String> transformAndCollect(String className, byte[] input) {
+        byte[] result = new FacetGllessNativeTransformer().transform(className, null, input);
+        if (!asm9VisitorsSupported()) {
+            assertSame(input, result,
+                    "with no ASM9 support the native transformer must fail open");
+            return null;
+        }
+        assertTrue(result != input, "the transformer rewrote the synthetic class");
+        return methodCalls(result);
+    }
+
+    /** A minimal LWJGL3-shaped class holding the given natives, and nothing else. */
+    private static byte[] syntheticClass(String internalName, String[]... natives) {
+        ClassWriter writer = new ClassWriter(0);
+        writer.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, internalName, null,
+                "java/lang/Object", null);
+        for (String[] nativeMethod : natives) {
+            MethodVisitor method = writer.visitMethod(
+                    Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_NATIVE,
+                    nativeMethod[0], nativeMethod[1], null, null);
+            method.visitEnd();
+        }
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    /** Whether this runtime's ASM accepts ASM9 visitors (see the create-program route test). */
+    private static boolean asm9VisitorsSupported() {
+        try {
+            new ClassVisitor(9 << 16, null) {
+            };
+            return true;
+        } catch (IllegalArgumentException unsupported) {
+            return false;
+        }
+    }
+
+    /** Every method call in the class, as {@code owner.name descriptor}, in instruction order. */
+    private static List<String> methodCalls(byte[] bytes) {
+        List<String> calls = new ArrayList<>();
+        new ClassReader(bytes).accept(new ClassVisitor(Opcodes.ASM5) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                             String signature, String[] exceptions) {
+                return new MethodVisitor(Opcodes.ASM5) {
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String calledName,
+                                                String calledDescriptor, boolean isInterface) {
+                        calls.add(owner + "." + calledName + " " + calledDescriptor);
+                    }
+                };
+            }
+        }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return calls;
+    }
+}

@@ -2045,6 +2045,163 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            // The execution families the fp2 acceptance leg (rerun 10, main ea0fc2e3c) measured as
+            // absorbed by the counted fallback while their converter seats already existed: the
+            // surface census counted glBindBufferBase 300,112 / nglMultiDrawElementsIndirect
+            // 200,260 / glClipControl 57,140 / glMemoryBarrier 50,065 / glDispatchCompute 50,065
+            // calls, and the backend's lane3Dispatches stayed 0 in all 142 windows because no
+            // route here carried them to the hint. The function-table surface routes the same
+            // names already (DirectGlCaptureEntry's direct routes and name switch); this block
+            // gives the LWJGL-native surface the same destinations through the hint doors.
+            if (("(III)V".equals(descriptor) && ("glDispatchCompute".equals(name)
+                    || "nglDispatchCompute".equals(name)))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glDispatchCompute", "(III)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(J)V".equals(descriptor) && ("glDispatchComputeIndirect".equals(name)
+                    || "nglDispatchComputeIndirect".equals(name))) {
+                method.visitVarInsn(Opcodes.LLOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glDispatchComputeIndirect", "(J)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(I)V".equals(descriptor) && (name.endsWith("glMemoryBarrier")
+                    || name.endsWith("glMemoryBarrierEXT"))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMemoryBarrier", "(I)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(I)V".equals(descriptor) && name.endsWith("glMemoryBarrierByRegion")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMemoryBarrierByRegion", "(I)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(III)V".equals(descriptor) && (name.endsWith("glBindBufferBase")
+                    || name.endsWith("glBindBufferBaseEXT") || name.endsWith("glBindBufferBaseNV"))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBindBufferBase", "(III)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIIJJ)V".equals(descriptor) && (name.endsWith("glBindBufferRange")
+                    || name.endsWith("glBindBufferRangeEXT") || name.endsWith("glBindBufferRangeNV"))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.LLOAD, 5);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBindBufferRange", "(IIIJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIIJ)V".equals(descriptor) && name.endsWith("glBindBuffersBase")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBindBuffersBase", "(IIIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIIJJJ)V".equals(descriptor) && name.endsWith("glBindBuffersRange")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.LLOAD, 5);
+                method.visitVarInsn(Opcodes.LLOAD, 7);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBindBuffersRange", "(IIIJJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IJJII)V".equals(descriptor) && (name.endsWith("glMultiDrawArraysIndirectCount")
+                    || name.endsWith("glMultiDrawArraysIndirectCountARB"))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.LLOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.ILOAD, 5);
+                method.visitVarInsn(Opcodes.ILOAD, 6);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMultiDrawArraysIndirectCount", "(IJJII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJJII)V".equals(descriptor) && (name.endsWith("glMultiDrawElementsIndirectCount")
+                    || name.endsWith("glMultiDrawElementsIndirectCountARB"))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 4);
+                method.visitVarInsn(Opcodes.ILOAD, 6);
+                method.visitVarInsn(Opcodes.ILOAD, 7);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMultiDrawElementsIndirectCount", "(IIJJII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IJII)V".equals(descriptor) && name.endsWith("glMultiDrawArraysIndirect")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.LLOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 3);
+                method.visitVarInsn(Opcodes.ILOAD, 4);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMultiDrawArraysIndirect", "(IJII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJII)V".equals(descriptor) && name.endsWith("glMultiDrawElementsIndirect")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitVarInsn(Opcodes.ILOAD, 4);
+                method.visitVarInsn(Opcodes.ILOAD, 5);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMultiDrawElementsIndirect", "(IIJII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IJ)V".equals(descriptor) && name.endsWith("glDrawArraysIndirect")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.LLOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glDrawArraysIndirect", "(IJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJ)V".equals(descriptor) && name.endsWith("glDrawElementsIndirect")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glDrawElementsIndirect", "(IIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && ("glClipControl".equals(name)
+                    || "nglClipControl".equals(name))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glClipControl", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(IJJI)V".equals(descriptor) && name.endsWith("glMultiDrawArrays")) {
                 method.visitVarInsn(Opcodes.ILOAD, 0);
                 method.visitVarInsn(Opcodes.LLOAD, 1);

@@ -2193,6 +2193,177 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /** The transformer's {@code glDispatchCompute} route: the converter's program door. */
+    public static void dispatchComputeRoute(int numGroupsX, int numGroupsY, int numGroupsZ) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMPrograms.glDispatchCompute(numGroupsX, numGroupsY, numGroupsZ);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glDispatchComputeIndirect} route. */
+    public static void dispatchComputeIndirectRoute(long indirect) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMPrograms.glDispatchComputeIndirect(indirect);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The transformer's {@code glMemoryBarrier} route. The ByRegion spelling enters through
+     * the same route: its region restriction is a permission to order less, so the full
+     * barrier the converter records is the caller's ordering kept whole, never narrowed.
+     */
+    public static void memoryBarrierRoute(int barriers) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glMemoryBarrier(barriers);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glBindBufferBase} route. */
+    public static void bindBufferBaseRoute(int target, int index, int buffer) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glBindBufferBase(target, index, buffer);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glBindBufferRange} route. */
+    public static void bindBufferRangeRoute(int target, int index, int buffer, long offset, long size) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glBindBufferRange(target, index, buffer, offset, size);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The transformer's {@code glBindBuffersBase} route: the plural form is by definition
+     * the singular form applied per element of the caller's array, so the route reads the
+     * array out and applies it - the same expansion the multi-draw routes perform.
+     */
+    public static void bindBuffersBaseRoute(int target, int first, int count, long buffers) {
+        if (buffers == 0L || count <= 0) {
+            return;
+        }
+        int bounded = Math.min(count, 1 << 16);
+        DirectGlDispatcher.enterLane3();
+        try {
+            for (int i = 0; i < bounded; i++) {
+                GLSMBuffers.glBindBufferBase(target, first + i, MemoryUtil.memGetInt(buffers + (long) i * 4L));
+            }
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glBindBuffersRange} route: the per-element expansion again. */
+    public static void bindBuffersRangeRoute(int target, int first, int count, long buffers, long offsets,
+            long sizes) {
+        if (buffers == 0L || offsets == 0L || sizes == 0L || count <= 0) {
+            return;
+        }
+        int bounded = Math.min(count, 1 << 16);
+        DirectGlDispatcher.enterLane3();
+        try {
+            for (int i = 0; i < bounded; i++) {
+                GLSMBuffers.glBindBufferRange(target, first + i,
+                        MemoryUtil.memGetInt(buffers + (long) i * 4L),
+                        MemoryUtil.memGetLong(offsets + (long) i * 8L),
+                        MemoryUtil.memGetLong(sizes + (long) i * 8L));
+            }
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The transformer's {@code glDrawArraysIndirect} route: the single-command form is a
+     * multi-draw of count one with stride zero, the reading the function table's router
+     * already gives the elements form.
+     */
+    public static void drawArraysIndirectRoute(int mode, long indirect) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawArraysIndirect(mode, indirect, 1, 0);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glDrawElementsIndirect} route: count one, stride zero. */
+    public static void drawElementsIndirectRoute(int mode, int type, long indirect) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawElementsIndirect(mode, type, indirect, 1, 0);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawArraysIndirect} route. */
+    public static void multiDrawArraysIndirectRoute(int mode, long indirect, int drawcount, int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawArraysIndirect(mode, indirect, drawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawElementsIndirect} route. */
+    public static void multiDrawElementsIndirectRoute(int mode, int type, long indirect, int drawcount,
+            int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawElementsIndirect(mode, type, indirect, drawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawArraysIndirectCount} route (GL 4.6 / ARB spelling). */
+    public static void multiDrawArraysIndirectCountRoute(int mode, long indirect, long drawcount,
+            int maxdrawcount, int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawArraysIndirectCount(mode, indirect, drawcount, maxdrawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawElementsIndirectCount} route (GL 4.6 / ARB spelling). */
+    public static void multiDrawElementsIndirectCountRoute(int mode, int type, long indirect, long drawcount,
+            int maxdrawcount, int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawElementsIndirectCount(mode, type, indirect, drawcount, maxdrawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glClipControl} route: the clip control ledger is the seat. */
+    public static void clipControlRoute(int origin, int depthMode) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLStateManager.glClipControl(origin, depthMode);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
     /** The transformer's {@code glDrawArraysInstanced} route. */
     public static void drawArraysInstancedRoute(int mode, int first, int count, int instanceCount) {
         DirectGlDispatcher.enterLane3();
