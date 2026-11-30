@@ -120,7 +120,7 @@ class PortalAnimationWiringTest {
         String general = region(buffers, "public void addGeneralQuad(", "public int axisCount(");
         assertTrue(general.contains("noteTextureIndex(textureIndex);"),
                 "general quads note their texture parameter");
-        String reset = region(buffers, "public void reset(boolean aux)", "private void noteTextureIndex(");
+        String reset = region(buffers, "public void reset(boolean aux, boolean mid)", "private void noteTextureIndex(");
         assertTrue(reset.contains("distinctTextureCount = 0;"),
                 "a new build starts a fresh record");
     }

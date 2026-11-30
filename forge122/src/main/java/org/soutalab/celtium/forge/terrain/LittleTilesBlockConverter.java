@@ -162,10 +162,12 @@ public final class LittleTilesBlockConverter {
             }
             int lightWord = ((skySum / 4) * 17) | (((blockSum / 4) * 17) << 8);
             int normalPacked = geometricNormal(positions);
+            // mc_midTexCoord (Q8): the centroid of the quad's own atlas UVs, already the
+            // average of its four corners - computed from the original quad, as ruled.
             out.addGeneralQuad(facetLayer, positions, textureIndex, lightWord, normalPacked,
                     flags, uvPacked, GeneralQuad.NO_SHADE,
                     cornerFields[0] | (cornerFields[1] << 16),
-                    cornerFields[2] | (cornerFields[3] << 16));
+                    cornerFields[2] | (cornerFields[3] << 16), centroidU, centroidV);
             stats.quads++;
         }
     }

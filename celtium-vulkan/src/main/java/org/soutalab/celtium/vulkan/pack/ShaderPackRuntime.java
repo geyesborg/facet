@@ -279,9 +279,23 @@ public final class ShaderPackRuntime {
             executor.notePackIdentity(activePackName);
             boolean recorded = executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());
-            machine.frameSucceeded(seatFrameId);
+            if (recorded && executor.lastFrameFinalCompleted()) {
+                machine.frameSucceeded(seatFrameId);
+                return true;
+            }
+            // The attempt settles as a failure, never as a success (diagnosis
+            // T1-5c/5d): executeFrame returning false (no extent known yet) or a
+            // recording whose final stage was skipped used to fall into
+            // frameSucceeded all the same, so the machine held ACTIVE while
+            // presentPack stayed 0 forever. The executor itself finished its
+            // recording cleanly here, so it is not retired - retirement is for
+            // the throwable path below, where its state is unknown.
+            machine.frameFailed(seatFrameId);
+            ShaderLogger.LOGGER.warn("Shader pack '{}' frame did not complete (activation failures={}): {}",
+                    activePackName, machine.cumulativeFailures(),
+                    recorded ? "final stage skipped" : "no extent known");
             return recorded;
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             boolean firstFailure = machine.frameFailed(seatFrameId);
             if (firstFailure) {
                 // The activation's first failure keeps its stack trace: a summary-only
@@ -457,12 +471,29 @@ public final class ShaderPackRuntime {
     }
 
     /**
+     * The T1-5e backstop: an attempt the seated HEAD granted but no settle ever
+     * reached (the world pass died between its head and its return, or the frame
+     * was abandoned) is settled as abandoned at the frame's exit paths - the pack
+     * window close and the native-frame close both call this. The machine's own
+     * outstanding flag makes it a no-op for a normally settled frame, so the two
+     * call sites can never double-count. The process has one live runtime, whose
+     * machine is {@link #reportedMachine}.
+     */
+    private static void settleOutstandingAttempt() {
+        PackActivationMachine m = reportedMachine;
+        if (m != null) {
+            m.attemptAbandoned(seatFrameId);
+        }
+    }
+
+    /**
      * Closes the native frame seat opened by {@link #beginNativeFrame}, filing the
      * close under its {@code reason} in the lifetime census when a seat was actually
      * open. Callers on seat-less paths (the boundary's unconditional finally above
      * all) pass their reason all the same; it simply counts nothing there.
      */
     public static synchronized void endNativeFrame(SeatCloseReason reason) {
+        settleOutstandingAttempt();
         if (nativeFrameOpen()) {
             switch (reason) {
                 case BOUNDARY -> seatsClosedByBoundary.incrementAndGet();
@@ -494,6 +525,9 @@ public final class ShaderPackRuntime {
      * pass, while the seat (and its frame) lives on to the frame's own end.
      */
     public static synchronized void endPackWindow() {
+        // Settle a granted attempt whose return seat never ran before the seat
+        // references are dropped (T1-5e backstop; a no-op when already settled).
+        settleOutstandingAttempt();
         // A capture reference left by a pass whose return never ran is dropped here;
         // the sink's own backstop has already settled that capture as failed.
         seatCapture = null;
