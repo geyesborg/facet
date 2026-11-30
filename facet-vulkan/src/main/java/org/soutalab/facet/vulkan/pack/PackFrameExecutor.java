@@ -387,7 +387,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             customImages.resize(cmd, swapchain.width(), swapchain.height());
             lastViewWidth = swapchain.width();
             lastViewHeight = swapchain.height();
-            if (!sized) {
+            if (!sized || !ssboArena.allocatedFor(swapchain.width(), swapchain.height())) {
+                // Relative SSBO sizes hang off the view extent, so a resize owes the
+                // arena the same recreation attachments and custom images get every
+                // frame above - allocating only on the first frame would leave every
+                // relative buffer at its first-frame size for the session.
                 ssboArena.allocate(swapchain.width(), swapchain.height());
                 sized = true;
             }
@@ -924,7 +928,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (PackAttachments.isDepth(spec)) {
                 clearDepth = spec.clearColor()[0];
             } else {
-                clearColors[colorIndex++] = spec.clearColor();
+                clearColors[colorIndex++] = resolvedClearColor(spec);
             }
         }
         Consumer<TerrainStageProgram> binder =
@@ -1075,10 +1079,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         int colorIndex = 0;
         for (String output : outputs) {
             if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
-                clearColors[colorIndex++] = attachments.spec(output).clearColor();
+                clearColors[colorIndex++] = resolvedClearColor(attachments.spec(output));
             }
         }
         return clearColors;
+    }
+
+    /**
+     * The clear colour a target actually clears with this frame: a fog-cleared
+     * target (the Iris default for {@code colortex0} with no pack directive)
+     * resolves against the frame state's fog colour; every other target uses
+     * its spec colour unchanged.
+     */
+    private float[] resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec) {
+        var fog = pack.frameState().fogColor();
+        return spec.resolvedClearColor(fog.x(), fog.y(), fog.z());
     }
 
     private void runComputePass(VkCommandBuffer cmd, String passName,
@@ -1203,7 +1218,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     /**
      * Resolves every descriptor of one program against this frame's state: the pack uniform
      * block, the plan's targets by name, pack custom textures, environment textures (atlas,
-     * lightmap), and the SSBO arena in declared-index order for storage buffers.
+     * lightmap), and the SSBO arena for storage buffers - by the binding number the shader
+     * itself declared, which is the pack's buffer-object index.
      */
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env,
@@ -1213,8 +1229,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (info == null) {
             return writes;
         }
-        List<Integer> ssboIndices = ssboArena.declaredIndices();
-        int ssboOrder = 0;
         org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers = null;
         boolean fetchBuffersResolved = false;
         for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
@@ -1249,11 +1263,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 binding.binding(), uniforms.bufferHandle(),
                                 uniforms.stageOffset(slot, slice), uniforms.blockSizeBytes()));
                 case STORAGE_BUFFER -> {
-                    long buffer = 0L;
-                    if (!ssboIndices.isEmpty()) {
-                        int index = ssboIndices.get(Math.min(ssboOrder, ssboIndices.size() - 1));
-                        buffer = ssboArena.bufferHandle(index);
-                    }
+                    // The arena is indexed by the pack's buffer-object index, and
+                    // that index is the binding number the shader declared for the
+                    // block (layout(binding = N)) - the compiled module carries it
+                    // as this descriptor's binding. Resolve by the declared number,
+                    // never by the order storage bindings appear in this program:
+                    // two programs declaring the same buffers in different orders
+                    // must still read and write the same arena slots.
+                    long buffer = ssboArena.bufferHandle(binding.binding());
                     if (buffer == 0L) {
                         // Every declared storage binding is written: an arena
                         // with no buffer for the index (or no arena at all)
@@ -1263,7 +1280,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                     }
                     writes.add(PackDescriptorManager.Write.storageBuffer(
                             binding.binding(), buffer, 0L, VK_WHOLE_SIZE));
-                    ssboOrder++;
                 }
                 case SAMPLER -> writes.add(PackDescriptorManager.Write.samplerOnly(
                         binding.binding(),

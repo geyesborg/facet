@@ -43,6 +43,18 @@ public final class ShaderFrameState {
     public float shadowAngle = 0.25f;
     public float skyAngle = 0.0f;
 
+    /**
+     * The frame's raw celestial angle exactly as the world reported it (0 at
+     * noon, 0.5 at midnight), carried beside the pack scalar angles above.
+     * Those run a quarter cycle ahead of the game angle (the packs' time
+     * derivations read 0.25 at noon); the host-side shadow camera
+     * construction contracts on this raw angle instead - the same angle the
+     * feeder built the shader-side shadow matrices from. Not a pack uniform:
+     * no member of the pack uniform block reads it. Zero - noon, the mate of
+     * sunAngle's 0.25 default - until the feeder reads a frame.
+     */
+    public float celestialAngle = 0.0f;
+
     public float frameTime = 1.0f / 60.0f;
     public float frameTimeCounter = 0.0f;
     public int frameCounter = 0;
