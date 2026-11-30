@@ -90,6 +90,19 @@ class ShaderContractTest {
     }
 
     @Test
+    void vertexRequirementsMidBytesFollowMidTexCoordAlone() {
+        // Q8 (ledger D-137): the mid-texcoord column is driven by its own flag, at 8 B
+        // per logical quad, independent of the mc_Entity auxiliary column.
+        assertEquals(0, TerrainVertexRequirements.NONE.midTexCoordBytesPerQuad());
+        assertFalse(TerrainVertexRequirements.NONE.needsMidTexCoordColumn());
+        TerrainVertexRequirements withMid = new TerrainVertexRequirements(false, false, false, true);
+        assertEquals(8, withMid.midTexCoordBytesPerQuad());
+        assertTrue(withMid.needsMidTexCoordColumn());
+        assertEquals(0, withMid.auxiliaryBytesPerQuad());
+        assertFalse(withMid.needsAuxiliaryColumn());
+    }
+
+    @Test
     void packExecutionPlanIsImmutableAndResolvesNames() {
         List<PackExecutionPlan.RenderTargetSpec> targets = new ArrayList<>();
         targets.add(new PackExecutionPlan.RenderTargetSpec(
