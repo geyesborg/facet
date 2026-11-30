@@ -40,6 +40,13 @@ class PackFrameAtlasRefreshContractTest {
     private static final String VULKAN =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/";
 
+    private static String read(String repoRelative) throws IOException {
+        java.nio.file.Path direct = Paths.get(repoRelative);
+        java.nio.file.Path path = Files.exists(direct)
+                ? direct : Paths.get("..").resolve(repoRelative);
+        return Files.readString(path).replace("\r\n", "\n");
+    }
+
     private static Unsafe unsafe() throws Exception {
         Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
         theUnsafe.setAccessible(true);
@@ -133,7 +140,7 @@ class PackFrameAtlasRefreshContractTest {
 
     @Test
     void refreshRunsAfterTheFrameOpens() throws IOException {
-        String adapter = Files.readString(Paths.get(VULKAN + "VulkanBackendAdapter.java"));
+        String adapter = read(VULKAN + "VulkanBackendAdapter.java");
         int seat = adapter.indexOf("public void facet$beginPackFrame()");
         int open = adapter.indexOf("this.funnel.frame.beginPackFrame();", seat);
         int refresh = adapter.indexOf("refreshTextures();", seat);
@@ -144,13 +151,13 @@ class PackFrameAtlasRefreshContractTest {
 
     @Test
     void aNullMirrorReentersEstablishmentOnTheNextRefresh() throws IOException {
-        String copyReadSide = Files.readString(Paths.get(VULKAN + "CopyReadSide.java"));
+        String copyReadSide = read(VULKAN + "CopyReadSide.java");
         assertTrue(copyReadSide.contains(
                         "seatOwner.atlasTexture == null || atlasId != funnel.atlasGlId"),
                 "the atlas establishment guard reads the mirror field for null, so a mirror "
                         + "nulled by a reallocation (or never established) re-enters "
                         + "establishment on the next refresh instead of cadence-skipping");
-        String recorder = Files.readString(Paths.get(VULKAN + "Lane2ImmediateRecorder.java"));
+        String recorder = read(VULKAN + "Lane2ImmediateRecorder.java");
         int nulled = recorder.indexOf("this.owner.atlasTexture = null;");
         int cadence = recorder.indexOf("this.atlasRefreshCountdown = 0;", nulled);
         assertTrue(nulled >= 0 && cadence > nulled,
