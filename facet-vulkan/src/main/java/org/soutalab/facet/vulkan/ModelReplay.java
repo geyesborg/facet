@@ -391,7 +391,10 @@ final class ModelReplay {
                 : new float[]{1.0f, 1.0f, 1.0f, 1.0f};
         float[] lightmap = lightCoord != null && lightCoord.length >= 2
                 ? new float[]{lightCoord[0], lightCoord[1]}
-                : new float[]{1.0f, 1.0f};
+                // Raw light space (0..240), as lightCoord itself travels in:
+                // the no-coordinate fallback is full bright, the funnel's
+                // FULL_BRIGHT_LIGHTMAP value.
+                : new float[]{240.0f, 240.0f};
         var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
                 color, new float[]{0.0f, 0.0f}, lightmap);
         session.capture(

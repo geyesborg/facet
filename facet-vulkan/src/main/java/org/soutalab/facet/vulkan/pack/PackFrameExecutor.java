@@ -817,7 +817,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // unchecked in the factory - a 1-entry spec against the shadow scope's
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
                 colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
-                depthFormat != 0, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
         long pipeline = pipelines.graphicsPipeline(request);
         nonTerrainPipelines.put(cacheKey, pipeline);
         return pipeline;

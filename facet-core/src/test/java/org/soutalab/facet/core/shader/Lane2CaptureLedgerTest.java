@@ -38,6 +38,30 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void waterAndTesrResolveTheirProgramsAndWindows() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7);
+        ledger.capture(Lane2CaptureLedger.InputKind.TESR, false, true, 3, 24, 7);
+        ledger.capture(Lane2CaptureLedger.InputKind.TESR, true, true, 3, 24, 7);
+        ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7);
+        var inputs = ledger.inputs();
+        // Water (diagnosis T1-1 (1e)): the tail window, the water program in the
+        // main view, and the translucent-caster shadow program in the shadow view.
+        assertEquals("gbuffers_water", inputs.get(0).programName());
+        assertEquals(Lane2CaptureLedger.Window.TRANSLUCENT_TAIL, inputs.get(0).window());
+        assertTrue(inputs.get(0).castsShadow());
+        assertEquals("shadow_water", inputs.get(0).shadowProgramName());
+        // TESR draws route to the block programs, split on translucency like
+        // block entities, and cast through the plain shadow program.
+        assertEquals("gbuffers_block", inputs.get(1).programName());
+        assertEquals("gbuffers_block_translucent", inputs.get(2).programName());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(1).window());
+        assertTrue(inputs.get(1).castsShadow());
+        assertEquals("shadow", inputs.get(1).shadowProgramName());
+        assertEquals("shadow", inputs.get(3).shadowProgramName());
+    }
+
+    @Test
     void consumeBeforeSealIsRefusedAndCounted() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7);

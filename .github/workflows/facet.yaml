@@ -51,6 +51,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # The glyph check below resolves its LWJGL jars into ~/.cache/facet-cpu-contract (the wrapper's
+      # order is: Gradle cache, then this download cache, then Maven Central, SHA-256 pinned in the
+      # wrapper). This job never runs Gradle, so without persistence every run downloads both jars
+      # from Central - and Central's rate limit on shared runner IPs outlasted even the check step's
+      # retry loop (run 46388836165 failed on the 429 alone, with audit #17 F-2's retries already in
+      # place). Persist the download directory across runs, keyed on the two files that define what
+      # may be fetched - the LWJGL version in gradle.properties and the wrapper's pins - so a version
+      # or pin change misses, downloads once and repopulates. The wrapper re-verifies the SHA-256 of
+      # a restored file before using it, so the cache can only ever serve the pinned bytes or be
+      # bypassed for a fresh pinned download; a failed download still fails the step.
+      - name: Cache the glyph check's LWJGL jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/facet-cpu-contract
+          key: lwjgl-cpu-contract-${{ hashFiles('gradle.properties', 'scripts/cpu-contract/glyph_address_check.py') }}
       - name: Test GPU-independent Vulkan and GL compatibility contracts
         run: |
           python3 scripts/cpu-contract/loading_capture_boundary_check.py

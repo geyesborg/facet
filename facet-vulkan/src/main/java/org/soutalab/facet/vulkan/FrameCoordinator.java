@@ -452,6 +452,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private long lane3SideFboDuringCapture;
     /** The last settled session's ledger counters, kept for the verification summary. */
     private org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters lastCaptureCounters;
+    /**
+     * The last settled session's shadow block-entity census pair (T1-1 (1f)):
+     * block entities gathered for the shadow window against casters actually
+     * drawn into it. The pair lives on the session, not in the core ledger, so
+     * it is snapshotted at the same settle seat as the ledger counters.
+     */
+    private long lastCaptureShadowBeGathered;
+    private long lastCaptureShadowBeDrawn;
 
     /**
      * Opens this frame's Lane 2 capture (the {@link PackFrameSink} seat the pack
@@ -564,6 +572,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lane2CapturesSettledFailure++;
         }
         this.lastCaptureCounters = session.ledger().counters();
+        this.lastCaptureShadowBeGathered = session.shadowGatheredBlockEntities();
+        this.lastCaptureShadowBeDrawn = session.shadowBlockEntityCastersDrawn();
         session.close();
         this.captureSession = null;
     }
@@ -595,6 +605,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters lastCaptureCounters() {
         return this.lastCaptureCounters;
     }
+
+    /** The last settled session's gathered shadow block entities (T1-1 (1f)). */
+    long lastCaptureShadowBeGathered() { return this.lastCaptureShadowBeGathered; }
+
+    /** The last settled session's drawn shadow block-entity casters (T1-1 (1f)). */
+    long lastCaptureShadowBeDrawn() { return this.lastCaptureShadowBeDrawn; }
 
     long packTemplateFrames() { return this.packTemplateFrames; }
 
