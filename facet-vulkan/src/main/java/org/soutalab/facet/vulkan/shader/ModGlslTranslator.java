@@ -144,7 +144,7 @@ public final class ModGlslTranslator {
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
                     + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;{}]+);");
     private static final Pattern DECLARATOR = Pattern.compile(
-            "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
+            "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
     /**
      * A constant constructor initializer: a type name, an optional array size, and the argument text. The
      * bracket group also matches the unsized form {@code float[](...)} (group 2 is then empty, not null):
@@ -962,6 +962,15 @@ public final class ModGlslTranslator {
         fragment = blockStages[1];
 
         StringBuilder common = new StringBuilder();
+        if (!images.isEmpty()) {
+            // A lowered image carries no format qualifier (the source spelling
+            // is refused when it has one: the descriptor path does not preserve
+            // it), and glslang accepts a formatless image load or store only
+            // under this extension - GL itself asks for no format. Without the
+            // line every stage of an image program fails shaderc, the fragment
+            // image2D included; with it the whole family compiles.
+            common.append("#extension GL_EXT_shader_image_load_formatted : require\n");
+        }
         if (!members.isEmpty()) {
             if (uniformsViaBuffer) {
                 // The binding after every sampler and storage image: the pipeline declares the same index.
