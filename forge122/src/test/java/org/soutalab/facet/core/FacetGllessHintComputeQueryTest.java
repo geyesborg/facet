@@ -1,8 +1,10 @@
 package org.soutalab.facet.core;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.system.MemoryUtil;
+import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.vulkan.GlComputeLimits;
 
 import java.lang.reflect.Field;
@@ -26,8 +28,24 @@ class FacetGllessHintComputeQueryTest {
     private static final int WORK_GROUP_SIZE = 0x91BF;
     private static final int WORK_GROUP_INVOCATIONS = 0x90EB;
 
+    private Object previousEntry;
+
+    /** The scalar router answers through the installed capture entry, as it does in the game. */
+    @BeforeEach
+    void installEntry() throws Exception {
+        var ctor = DirectGlCaptureEntry.class.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
+        installed.setAccessible(true);
+        previousEntry = installed.get(null);
+        installed.set(null, ctor.newInstance());
+    }
+
     @AfterEach
     void unpublish() throws Exception {
+        Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
+        installed.setAccessible(true);
+        installed.set(null, previousEntry);
         Field snapshot = GlComputeLimits.class.getDeclaredField("snapshot");
         snapshot.setAccessible(true);
         snapshot.set(null, null);
