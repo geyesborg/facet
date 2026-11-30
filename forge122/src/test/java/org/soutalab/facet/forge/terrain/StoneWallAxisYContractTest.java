@@ -3,7 +3,6 @@ package org.soutalab.facet.forge.terrain;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
-import org.soutalab.facet.vulkan.terrain.lane1.HostSlabSpace;
 import org.soutalab.facet.vulkan.terrain.lane1.SectionGeometryRaw;
 import org.soutalab.facet.vulkan.terrain.lane1.TerrainSectionStore;
 
@@ -40,8 +39,8 @@ class StoneWallAxisYContractTest {
     private static final int CUBE_Z = 13;
 
     private static TerrainSectionStore newStore() {
-        return new TerrainSectionStore(new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 20),
-                new HostSlabSpace(1 << 16));
+        return new TerrainSectionStore(new TestSlabSpace(1 << 20), new TestSlabSpace(1 << 20),
+                new TestSlabSpace(1 << 16));
     }
 
     private static WorldSectionSnapshot snapshot(boolean withCube) {
