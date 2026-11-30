@@ -333,6 +333,10 @@ final class PackTextures implements AutoCloseable {
                 throw new IllegalStateException("vkCreateImage for storage placeholder failed");
             }
             owned.image = handle.get(0);
+            // Owned from this moment (BH6-1): a later step's failure - the slab
+            // bind, the view creation - must leave the image to close() instead
+            // of orphaning the only handle to it.
+            ownedImages.add(owned);
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);
@@ -351,7 +355,6 @@ final class PackTextures implements AutoCloseable {
             }
             owned.view = handle.get(0);
         }
-        ownedImages.add(owned);
         long image = owned.image;
         submitter.submitAndWait("storage placeholder layout", cmd -> {
             try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -406,6 +409,8 @@ final class PackTextures implements AutoCloseable {
                 throw new IllegalStateException("vkCreateImage for centerDepthSmooth failed");
             }
             owned.image = handle.get(0);
+            // Owned from this moment (BH6-1), as in createStoragePlaceholder.
+            ownedImages.add(owned);
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);
@@ -424,7 +429,6 @@ final class PackTextures implements AutoCloseable {
             }
             owned.view = handle.get(0);
         }
-        ownedImages.add(owned);
         centerDepthOwned = owned;
         centerDepthTexture = new TextureImage(owned.image, owned.view,
                 sampler(new TextureFilteringData(false, true), false));
@@ -607,6 +611,10 @@ final class PackTextures implements AutoCloseable {
                 throw new IllegalStateException("vkCreateImage for pack texture failed");
             }
             owned.image = handle.get(0);
+            // Owned from this moment (BH6-1), as in createStoragePlaceholder:
+            // the upload below may fail after the view exists, and close() is
+            // the only reaper this image has.
+            ownedImages.add(owned);
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);
@@ -625,7 +633,6 @@ final class PackTextures implements AutoCloseable {
             }
             owned.view = handle.get(0);
         }
-        ownedImages.add(owned);
 
         long totalBytes = 0L;
         List<byte[]> levelBytes = new ArrayList<>();

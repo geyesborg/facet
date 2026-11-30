@@ -1,0 +1,150 @@
+package org.soutalab.facet.vulkan.pack;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The activation-failure resource discipline of bug-hunt 6 (BH6-1 / BH6-2),
+ * pinned without a device.
+ * <p>
+ * BH6-1: an image whose creation was split into "create, then register with
+ * the owner only once every step succeeded" orphaned its {@code VkImage} when
+ * a later step (the view creation) failed - the only handle was a local, and
+ * no {@code close()} could ever reap it. The fixed shape registers the image
+ * with its owner the moment the {@code VkImage} exists, so the ordinary
+ * close path reaps it whatever fails afterwards; {@link PackGpuBuffer}
+ * likewise destroys its buffer and allocation when the bind or the map
+ * fails, since a throwing constructor hands out no object to close.
+ * <p>
+ * BH6-2: {@link PackFrameExecutor}'s constructor built its components
+ * straight into the fields with no rollback, and the runtime's
+ * {@code retireExecutor()} is a no-op while its executor field is
+ * unassigned, so a half-built executor's components stayed resident per
+ * failed activation attempt. The fixed shape builds into locals, closes
+ * them in reverse order on failure, and only then assigns the fields; a
+ * failure after assignment (program registration) rolls back through the
+ * ordinary {@code close()}.
+ */
+class BugHunt6FixContractTest {
+
+    private static final String PACK = "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/";
+
+    @Test
+    void packTexturesRegistersEveryImageBeforeItsViewCreation() throws IOException {
+        String source = source("PackTextures.java");
+        assertEquals(3, occurrences(source, "ownedImages.add(owned);"),
+                "exactly the three creation sites register an owned image");
+        assertRegistersBeforeView(source, "private TextureImage createStoragePlaceholder()");
+        assertRegistersBeforeView(source, "private void createCenterDepthImage()");
+        assertRegistersBeforeView(source, "TextureImage uploadRgba(TextureType type");
+    }
+
+    private static void assertRegistersBeforeView(String source, String signature) {
+        int start = source.indexOf(signature);
+        assertTrue(start >= 0, "cannot find " + signature);
+        int image = source.indexOf("owned.image = handle.get(0);", start);
+        int registered = source.indexOf("ownedImages.add(owned);", start);
+        int view = source.indexOf("vkCreateImageView(device, viewInfo", start);
+        assertTrue(image >= 0 && registered > image,
+                signature + " registers the image with the owner as soon as it exists");
+        assertTrue(view > registered,
+                signature + " registers before the view creation that used to orphan the image");
+    }
+
+    @Test
+    void customImagesRegisterIntoTheReapingListBeforeViewCreation() throws IOException {
+        String source = source("PackCustomImages.java");
+        assertFalse(source.contains("created.add(createImage(spec))"),
+                "the deferred form - register only on full success - is gone");
+        assertTrue(source.contains("createImage(spec, created);"),
+                "resize hands createImage the list its failure path reaps");
+        int start = source.indexOf("private Owned createImage(");
+        assertTrue(start >= 0, "createImage is declared");
+        int image = source.indexOf("owned.image = handle.get(0);", start);
+        int registered = source.indexOf("created.add(owned);", start);
+        int view = source.indexOf("vkCreateImageView(device, viewInfo", start);
+        assertTrue(image >= 0 && registered > image,
+                "the image joins the reaping list as soon as it exists");
+        assertTrue(view > registered,
+                "registration precedes the view creation that used to orphan the image");
+    }
+
+    @Test
+    void gpuBufferDestroysBufferAndMemoryWhenBindOrMapFails() throws IOException {
+        String source = source("PackGpuBuffer.java");
+        int bind = source.indexOf("result = vkBindBufferMemory(device, buffer, memory, 0L);");
+        assertTrue(bind >= 0, "the bind result is captured, not discarded");
+        String bindFailure = source.substring(bind, source.indexOf("vkBindBufferMemory failed", bind));
+        assertTrue(bindFailure.contains("vkDestroyBuffer(device, buffer, null);")
+                        && bindFailure.contains("vkFreeMemory(device, memory, null);"),
+                "a failed bind destroys the buffer and frees the allocation before throwing");
+        int map = source.indexOf("int mapResult = vkMapMemory(");
+        assertTrue(map >= 0, "the map call exists");
+        String mapFailure = source.substring(map, source.indexOf("vkMapMemory failed", map));
+        assertTrue(mapFailure.contains("vkDestroyBuffer(device, buffer, null);")
+                        && mapFailure.contains("vkFreeMemory(device, memory, null);"),
+                "a failed map destroys the buffer and frees the allocation before throwing");
+    }
+
+    @Test
+    void executorConstructorRollsBackPartlyBuiltComponents() throws IOException {
+        String source = source("PackFrameExecutor.java");
+        int start = source.indexOf("public PackFrameExecutor(");
+        int helper = source.indexOf("private static void closePartlyBuilt(");
+        assertTrue(start >= 0 && helper > start, "the constructor and its rollback helper exist");
+        String constructor = source.substring(start, helper);
+        assertTrue(constructor.contains("builtUniforms = new PackUniformBuffer("),
+                "components are built into locals first");
+        int rollback = constructor.indexOf("closePartlyBuilt(failure, builtCenterDepthSampler");
+        assertTrue(rollback >= 0, "a build failure closes the parts in reverse order");
+        int assigned = constructor.indexOf("this.uniforms = builtUniforms;");
+        assertTrue(assigned > rollback,
+                "the fields are assigned only after the guarded build has succeeded");
+        assertTrue(constructor.contains("builtTextures.loadCustomTextures(byStage);")
+                        && constructor.contains("builtTextures.loadNoise("),
+                "the texture loads run inside the guarded build, on the local");
+        String registration = constructor.substring(assigned);
+        assertTrue(registration.contains("registerPrograms();")
+                        && registration.contains("close();"),
+                "a registration failure after assignment rolls back through close()");
+        String helperBody = source.substring(helper, Math.min(source.length(), helper + 700));
+        assertTrue(helperBody.contains("if (part != null)")
+                        && helperBody.contains("failure.addSuppressed(closeFailure);"),
+                "the rollback skips unbuilt parts and never masks the original failure");
+    }
+
+    private static int occurrences(String text, String needle) {
+        int count = 0;
+        int at = 0;
+        while ((at = text.indexOf(needle, at)) >= 0) {
+            count++;
+            at += needle.length();
+        }
+        return count;
+    }
+
+    private static String source(String fileName) throws IOException {
+        return Files.readString(findRepoFile(PACK + fileName));
+    }
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from "
+                + Paths.get("").toAbsolutePath());
+    }
+}
