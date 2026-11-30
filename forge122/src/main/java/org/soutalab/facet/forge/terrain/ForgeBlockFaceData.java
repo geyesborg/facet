@@ -201,7 +201,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             fillRow(tables, sprites, id, state, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces,
                     packSettings);
         }
+        resetRescueCensus();
         correctMisdeclaredSprites(sprites, meta, uvs, atlasUvs, needsCorrection);
+        printRescueCensus();
         tables.quadPositions = new float[positions.size()];
         for (int i = 0; i < positions.size(); i++) {
             tables.quadPositions[i] = positions.get(i);
@@ -362,13 +364,29 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * was missing, degenerate or did not contain its own UV centroid is re-based on the sprite
      * that actually contains the centroid - both its texture index and its sprite-local UVs.
      * A centroid no registered sprite contains gets one atlas-wide second chance
-     * ({@link #atlasRescueCandidate}); quads with no containing sprite anywhere keep
-     * their provisional (clamped) values.
+     * ({@link #atlasCandidateAt} plus {@link #verifiedAtlasCandidate}); quads with no
+     * containing sprite anywhere keep their provisional (clamped) values.
      */
     private static void correctMisdeclaredSprites(AtlasSpriteIndex sprites, List<Integer> meta,
                                                   List<Integer> uvs, List<Float> atlasUvs,
                                                   List<Integer> needsCorrection) {
+        correctMisdeclaredSprites(sprites, meta, uvs, atlasUvs, needsCorrection,
+                ForgeBlockFaceData::atlasCandidateAt);
+    }
+
+    /**
+     * As {@link #correctMisdeclaredSprites(AtlasSpriteIndex, List, List, List, List)}, with
+     * the atlas-wide candidate source injectable so the contract test can drive the whole
+     * branch split without a game. Every branch outcome is counted in the rescue census
+     * (see {@link #printRescueCensus}).
+     */
+    static void correctMisdeclaredSprites(AtlasSpriteIndex sprites, List<Integer> meta,
+                                          List<Integer> uvs, List<Float> atlasUvs,
+                                          List<Integer> needsCorrection,
+                                          java.util.function.BiFunction<Float, Float,
+                                                  TextureAtlasSprite> atlasCandidateSource) {
         for (int poolIndex : needsCorrection) {
+            rescueCensusCandidates++;
             float centroidU = 0.0f;
             float centroidV = 0.0f;
             int finite = 0;
@@ -382,16 +400,33 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 }
             }
             if (finite == 0) {
+                rescueCensusNoFiniteUv++;
                 continue;
             }
             centroidU /= finite;
             centroidV /= finite;
             TextureAtlasSprite found = sprites.spriteContaining(centroidU, centroidV);
             if (found == null) {
-                found = atlasRescueCandidate(centroidU, centroidV);
-            }
-            if (found == null) {
-                continue;
+                TextureAtlasSprite candidate = atlasCandidateSource.apply(centroidU, centroidV);
+                if (candidate == null) {
+                    rescueCensusFallbackUnavailable++;
+                    rescueCensusSample("centroid=(" + centroidU + "," + centroidV
+                            + ") candidate=null reason=" + lastAtlasCandidateFailure);
+                    continue;
+                }
+                found = verifiedAtlasCandidate(candidate, centroidU, centroidV);
+                if (found == null) {
+                    rescueCensusFallbackRejected++;
+                    rescueCensusSample("centroid=(" + centroidU + "," + centroidV
+                            + ") candidate=" + candidate.getIconName()
+                            + " rect=[" + candidate.getMinU() + "," + candidate.getMinV()
+                            + " -> " + candidate.getMaxU() + "," + candidate.getMaxV()
+                            + "] rejected");
+                    continue;
+                }
+                rescueCensusRescued++;
+            } else {
+                rescueCensusRegistered++;
             }
             meta.set(poolIndex * 4, sprites.indexFor(found));
             float du = found.getMaxU() - found.getMinU();
@@ -405,33 +440,100 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
     }
 
-    /**
-     * The atlas-wide second chance of the correction above (IE belt, 2026-11-30): the
-     * index only learns the sprites some quad declared, so a sprite no quad ever
-     * references is invisible to {@link AtlasSpriteIndex#spriteContaining} - IE's
-     * conveyor belt is that shape (its baked quads carry a null sprite and atlas UVs
-     * baked from the belt sprite, which therefore stayed unregistered and the quads
-     * kept the unknown index 0). When the registered search finds nothing, the
-     * texture map's own UV index - built over every uploaded sprite at stitch time -
-     * names the allocation owner of the point, and the candidate is accepted only
-     * after the verification below. Null when no candidate verifies: the quad keeps
-     * its provisional values, exactly as before this fallback existed.
-     */
-    private static TextureAtlasSprite atlasRescueCandidate(float centroidU, float centroidV) {
-        return verifiedAtlasCandidate(atlasCandidateAt(centroidU, centroidV), centroidU, centroidV);
+    // ------------------------------------------------------------------
+    // FACET_BELT_RESCUE_CENSUS: the branch census of the correction above.
+    // The atlas-wide second chance was verified link by link in isolation
+    // (the gate's contract test, the quad tree, the stitch-time build), yet
+    // the IE belt acceptance leg (2026-12-01) showed it never firing in a
+    // real run - the belt quads kept index 0 exactly as before the fallback
+    // existed. Which branch eats the candidates is a runtime fact no static
+    // reading settled, so each build prints the split once, with the first
+    // few fallback consultations spelled out (centroid, candidate, gate
+    // outcome). Samples are capped: the census names the branch, the leg
+    // log keeps the evidence.
+    // ------------------------------------------------------------------
+
+    private static int rescueCensusCandidates;
+    private static int rescueCensusNoFiniteUv;
+    private static int rescueCensusRegistered;
+    private static int rescueCensusFallbackUnavailable;
+    private static int rescueCensusFallbackRejected;
+    private static int rescueCensusRescued;
+    private static final List<String> rescueCensusSamples = new ArrayList<>();
+    /** Why the last production candidate lookup returned null; "none" before any lookup. */
+    private static String lastAtlasCandidateFailure = "none";
+
+    static void resetRescueCensus() {
+        rescueCensusCandidates = 0;
+        rescueCensusNoFiniteUv = 0;
+        rescueCensusRegistered = 0;
+        rescueCensusFallbackUnavailable = 0;
+        rescueCensusFallbackRejected = 0;
+        rescueCensusRescued = 0;
+        rescueCensusSamples.clear();
+        lastAtlasCandidateFailure = "none";
     }
 
-    /** The texture map's UV-index candidate for the point, or null when unavailable. */
+    /** The census counters in print order, for the contract test. */
+    static int[] rescueCensusSnapshot() {
+        return new int[]{rescueCensusCandidates, rescueCensusNoFiniteUv, rescueCensusRegistered,
+                rescueCensusFallbackUnavailable, rescueCensusFallbackRejected, rescueCensusRescued};
+    }
+
+    private static void rescueCensusSample(String sample) {
+        if (rescueCensusSamples.size() < 8) {
+            rescueCensusSamples.add(sample);
+        }
+    }
+
+    private static void printRescueCensus() {
+        System.out.println("[Facet] FACET_BELT_RESCUE_CENSUS candidates=" + rescueCensusCandidates
+                + " noFiniteUv=" + rescueCensusNoFiniteUv
+                + " registered=" + rescueCensusRegistered
+                + " fallbackUnavailable=" + rescueCensusFallbackUnavailable
+                + " fallbackRejected=" + rescueCensusFallbackRejected
+                + " rescued=" + rescueCensusRescued
+                + " samples=" + rescueCensusSamples);
+    }
+
+    /**
+     * The texture map's UV-index candidate for the point (the atlas-wide second
+     * chance of the correction above, IE belt, 2026-11-30): the sprite index only
+     * learns the sprites some quad declared, so a sprite no quad ever references
+     * is invisible to {@link AtlasSpriteIndex#spriteContaining} - IE's conveyor
+     * belt is that shape (its baked quads carry a null sprite and atlas UVs baked
+     * from the belt sprite, which therefore stayed unregistered and the quads
+     * kept the unknown index 0). The texture map's own UV index - built over
+     * every uploaded sprite at stitch time - names the allocation owner of the
+     * point; the candidate is then accepted only through
+     * {@link #verifiedAtlasCandidate}. Null when no candidate is available: the
+     * quad keeps its provisional values, exactly as before this fallback existed.
+     * The reason for a null is kept in {@link #lastAtlasCandidateFailure} for the
+     * rescue census: the catch-all that keeps a missing game (unit tests) or an
+     * unbuilt index from breaking the build must not also hide which of those it
+     * was in a real run.
+     */
     private static TextureAtlasSprite atlasCandidateAt(float u, float v) {
         try {
             net.minecraft.client.renderer.texture.TextureMap map =
                     Minecraft.getMinecraft().getTextureMapBlocks();
             if (map == null) {
+                lastAtlasCandidateFailure = "map-null";
                 return null;
             }
-            return ((org.soutalab.facet.impl.extensions.TextureMapExtension) map)
-                    .celeritas$findFromUV(u, v);
-        } catch (Throwable ignored) {
+            org.soutalab.facet.impl.extensions.TextureMapExtension extension =
+                    (org.soutalab.facet.impl.extensions.TextureMapExtension) map;
+            if (extension.celeritas$getQuadTree() == null) {
+                lastAtlasCandidateFailure = "quad-tree-null";
+                return null;
+            }
+            TextureAtlasSprite found = extension.celeritas$findFromUV(u, v);
+            if (found == null) {
+                lastAtlasCandidateFailure = "find-null";
+            }
+            return found;
+        } catch (Throwable failure) {
+            lastAtlasCandidateFailure = "exception:" + failure.getClass().getSimpleName();
             return null;
         }
     }
