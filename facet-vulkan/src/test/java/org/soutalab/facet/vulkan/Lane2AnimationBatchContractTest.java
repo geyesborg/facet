@@ -1,0 +1,71 @@
+package org.soutalab.facet.vulkan;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+/**
+ * The batch-identity contract of NEON-PORTAL-B2-RULING-2026-11-30 section 4.2: inside
+ * the animation batch {@code beginAnimationUploads} opened, the id that call was handed
+ * is the authoritative filing name for {@code announceAnimatedUpload} - an interposed
+ * binding change cannot move the patch to another texture's mirror - and outside a
+ * batch the binding is the target, exactly as before. The recorder is constructed bare
+ * (the batch bookkeeping under test precedes any device work) and its batch fields are
+ * driven directly, the same state {@code beginAnimationUploads} leaves behind; the
+ * registry side of the announce needs a live device and is not what this contract pins.
+ */
+class Lane2AnimationBatchContractTest {
+
+    private static Lane2ImmediateRecorder recorderInBatch(int glTextureId) {
+        Lane2ImmediateRecorder recorder = new Lane2ImmediateRecorder(null, null, null);
+        recorder.animationBatchTexture = VulkanGlTexture.uncreatedForTest();
+        recorder.animationBatchGlId = glTextureId;
+        return recorder;
+    }
+
+    @Test
+    void batchIdWinsOverAnInterposedBinding() {
+        Lane2ImmediateRecorder recorder = recorderInBatch(13);
+        // Inside the batch, a bindTexture2d(99) - on any unit - leaves the ledger
+        // reading 99; the announce is still filed under the batch's atlas, 13.
+        assertEquals(13, recorder.animationAnnounceTarget(99));
+        assertEquals(13, recorder.animationAnnounceTarget(13));
+        assertEquals(13, recorder.animationAnnounceTarget(0));
+    }
+
+    @Test
+    void outsideABatchTheBindingIsTheTarget() {
+        Lane2ImmediateRecorder recorder = new Lane2ImmediateRecorder(null, null, null);
+        assertEquals(99, recorder.animationAnnounceTarget(99));
+        assertEquals(13, recorder.animationAnnounceTarget(13));
+    }
+
+    @Test
+    void aBatchTextureWithoutAnIdDoesNotAuthorise() {
+        // The pair is set together by begin and cleared together by end; a texture
+        // without its id (the pre-fix state shape) must not change the target.
+        Lane2ImmediateRecorder recorder = new Lane2ImmediateRecorder(null, null, null);
+        recorder.animationBatchTexture = VulkanGlTexture.uncreatedForTest();
+        assertEquals(99, recorder.animationAnnounceTarget(99));
+    }
+
+    @Test
+    void nestedBeginKeepsTheOuterBatchIdentity() {
+        Lane2ImmediateRecorder recorder = recorderInBatch(13);
+        VulkanGlTexture outer = recorder.animationBatchTexture;
+        recorder.beginAnimationUploads(7);
+        assertEquals(13, recorder.animationBatchGlId);
+        assertEquals(outer, recorder.animationBatchTexture);
+    }
+
+    @Test
+    void endClearsTheBatchIdentityAndTheBindingRulesAgain() {
+        Lane2ImmediateRecorder recorder = recorderInBatch(13);
+        recorder.endAnimationUploads();
+        assertNull(recorder.animationBatchTexture);
+        assertEquals(0, recorder.animationBatchGlId);
+        // After the end, announces read the binding again.
+        assertEquals(99, recorder.animationAnnounceTarget(99));
+    }
+}

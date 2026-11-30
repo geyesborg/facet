@@ -33,7 +33,8 @@ class PortalRingTraceTest {
     }
 
     private void portalAnnounce(int bound, VulkanGlTexture resolved, boolean ok) {
-        PortalRingTrace.announce(bound, 0, 13, resolved, false, ok, 336, 32, 16, 16);
+        PortalRingTrace.announce(bound, 0, 13, resolved, false, ok, 336, 32, 16, 16,
+                13, resolved == null ? -1L : resolved.instanceSerial(), 1);
     }
 
     @Test
@@ -59,8 +60,10 @@ class PortalRingTraceTest {
     @Test
     void announceIgnoresOtherRects() {
         VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
-        PortalRingTrace.announce(13, 0, 13, texture, false, true, 0, 0, 16, 16);
-        PortalRingTrace.announce(13, 0, 13, texture, false, true, 336, 32, 16, 32);
+        PortalRingTrace.announce(13, 0, 13, texture, false, true, 0, 0, 16, 16,
+                13, texture.instanceSerial(), 1);
+        PortalRingTrace.announce(13, 0, 13, texture, false, true, 336, 32, 16, 32,
+                13, texture.instanceSerial(), 1);
         assertEquals(0, lines.size());
     }
 
@@ -101,6 +104,72 @@ class PortalRingTraceTest {
         PortalRingTrace.descriptor(12L, held, 9999L, held);
         assertEquals(2, lines.size());
         assertTrue(lines.get(1).contains("view=9999"));
+    }
+
+    @Test
+    void announceCarriesTheBatchIdentityAndThePatchSeatsOwnAnswer() {
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        portalAnnounce(13, texture, true);
+        assertEquals(1, lines.size());
+        String line = lines.get(0);
+        assertTrue(line.contains("batchId=13"), line);
+        assertTrue(line.contains("batchSerial=" + texture.instanceSerial()), line);
+        assertTrue(line.contains("patchOk=1"), line);
+        // A change in the patch seat's answer alone reprints: ok (the announce's
+        // aggregate) can stand while patchOk moves, and that move is the signal.
+        PortalRingTrace.announce(13, 0, 13, texture, false, true, 336, 32, 16, 16,
+                13, texture.instanceSerial(), 0);
+        assertEquals(2, lines.size());
+        assertTrue(lines.get(1).contains("patchOk=0"), lines.get(1));
+    }
+
+    @Test
+    void poisonPrintsEveryFireUnconditionally() {
+        PortalRingTrace.poison(6006L, 13, 5L, "(21,2)=#ff00ff00");
+        PortalRingTrace.poison(6006L, 13, 5L, "(21,2)=#ff00ff00");
+        assertEquals(2, lines.size());
+        assertTrue(lines.get(0).contains("FACET_PORTAL_RING POISON"));
+        assertTrue(lines.get(0).contains("frame=6006"));
+        assertTrue(lines.get(0).contains("serial=5"));
+        assertTrue(lines.get(1).contains("POISON"));
+    }
+
+    @Test
+    void tickSkipAggregatesStreaksAndRidesTheAnnounceLine() {
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        PortalRingTrace.noteAnimOutcome(true);
+        assertEquals(0, lines.size());
+        PortalRingTrace.noteAnimOutcome(false);
+        assertEquals(1, lines.size());
+        assertTrue(lines.get(0).contains("TICK_SKIP"));
+        assertTrue(lines.get(0).contains("streakStart=1"));
+        // A continuing streak adds no lines; its end prints once, with its length.
+        PortalRingTrace.noteAnimOutcome(false);
+        assertEquals(1, lines.size());
+        PortalRingTrace.noteAnimOutcome(true);
+        assertEquals(2, lines.size());
+        assertTrue(lines.get(1).contains("streakEnd=2"));
+        assertTrue(lines.get(1).contains("skippedTotal=2"));
+        // The counters ride the announce line: 2 portal advances, 2 skips, phase 2.
+        portalAnnounce(13, texture, true);
+        assertEquals(3, lines.size());
+        assertTrue(lines.get(2).contains("pTick=2"), lines.get(2));
+        assertTrue(lines.get(2).contains("pSkip=2"), lines.get(2));
+        assertTrue(lines.get(2).contains("pFrame=2"), lines.get(2));
+    }
+
+    @Test
+    void batchDivergencePrintsOnPairChangeOnly() {
+        PortalRingTrace.noteBatchDivergence(99, 13);
+        assertEquals(1, lines.size());
+        assertTrue(lines.get(0).contains("DIVERGE"));
+        assertTrue(lines.get(0).contains("bound=99"));
+        assertTrue(lines.get(0).contains("batchId=13"));
+        PortalRingTrace.noteBatchDivergence(99, 13);
+        assertEquals(1, lines.size());
+        PortalRingTrace.noteBatchDivergence(98, 13);
+        assertEquals(2, lines.size());
+        assertTrue(lines.get(1).contains("count=3"), lines.get(1));
     }
 
     @Test
