@@ -1,4 +1,4 @@
-package org.soutalab.celtium.vulkan;
+package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * without the callback type is by itself a reason. The context half cannot run without a GPU,
  * so it is pinned in the source shape this codebase uses for loader-bound seats: the reason is
  * consulted before {@code enable} is attempted, and both failure paths announce
- * {@code CELTIUM_VALIDATION_UNAVAILABLE} and continue with validation off.
+ * {@code FACET_VALIDATION_UNAVAILABLE} and continue with validation off.
  */
 class ValidationUnavailableFallbackContractTest {
 
@@ -47,13 +47,13 @@ class ValidationUnavailableFallbackContractTest {
     @Test
     void theContextConsultsTheReasonBeforeEnablingAndFallsBackOnBothPaths() throws IOException {
         String source = Files.readString(sourcePath(
-                "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java"));
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java"));
         int reasonAt = source.indexOf("ValidationBridge.unavailableReason()");
         int enableAt = source.indexOf("ValidationBridge.enable(");
         assertTrue(reasonAt >= 0, "instance creation consults the unavailable reason");
         assertTrue(enableAt > reasonAt,
                 "the reason is consulted before enable is attempted, so a missing layer never reaches it");
-        assertEquals(2, countOccurrences(source, "CELTIUM_VALIDATION_UNAVAILABLE"),
+        assertEquals(2, countOccurrences(source, "FACET_VALIDATION_UNAVAILABLE"),
                 "both failure paths (reason given, enable failed) announce the fallback");
         assertEquals(2, countOccurrences(source, "(continuing without validation)"),
                 "both failure paths continue without validation instead of failing instance creation");

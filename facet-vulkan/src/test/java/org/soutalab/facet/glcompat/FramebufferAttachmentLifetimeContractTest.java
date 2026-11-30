@@ -1,4 +1,4 @@
-package org.soutalab.celtium.glcompat;
+package org.soutalab.facet.glcompat;
 
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;

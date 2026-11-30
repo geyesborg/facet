@@ -1,4 +1,4 @@
-package org.soutalab.celtium.core;
+package org.soutalab.facet.core;
 
 import org.junit.jupiter.api.Test;
 
@@ -22,14 +22,14 @@ import static org.junit.jupiter.api.Assertions.*;
  * failure would return as an opaque crash in the renderer instead of a named refusal.
  *
  * <p>Seven of the eight markers are pinned literally below and driven through the real
- * {@link CeltiumCompetitors#check} with a class loader that reports exactly those resources.
+ * {@link FacetCompetitors#check} with a class loader that reports exactly those resources.
  * Vintagium's marker is the exception: its package is one of the banned identifiers of the
  * Celeritas zero-code check, which permits that string only inside the table block itself, so
  * the test takes the marker from the table (read reflectively) and pins everything about the
  * entry that may be written outside the table - its name, its reason, its marker's class name,
  * and the refusal the marker produces end to end.
  */
-class CeltiumCompetitorsKnownTableContractTest {
+class FacetCompetitorsKnownTableContractTest {
 
     /** {marker class resource, the name the refusal message must carry} for seven of the eight. */
     private static final String[][] ORIGINAL_SEVEN = {
@@ -51,7 +51,7 @@ class CeltiumCompetitorsKnownTableContractTest {
     void theOriginalSevenAreAllStillRefusedByName() {
         ClassLoader loader = loaderReporting(markersOf(ORIGINAL_SEVEN));
         IllegalStateException refusal = assertThrows(IllegalStateException.class,
-                () -> CeltiumCompetitors.check(loader),
+                () -> FacetCompetitors.check(loader),
                 "an instance carrying the original competitors is refused at startup");
         for (String[] entry : ORIGINAL_SEVEN) {
             // Each refusal line is "- <mod name> (<modid>): replaces ...", so the name is
@@ -81,7 +81,7 @@ class CeltiumCompetitorsKnownTableContractTest {
         assertTrue(entry[2].contains("terrain renderer"),
                 "Vintagium's reason still names the terrain renderer it replaces");
         IllegalStateException refusal = assertThrows(IllegalStateException.class,
-                () -> CeltiumCompetitors.check(loaderReporting(Set.of(entry[0]))),
+                () -> FacetCompetitors.check(loaderReporting(Set.of(entry[0]))),
                 "a classpath carrying Vintagium's marker is refused");
         assertTrue(refusal.getMessage().contains("- Vintagium"),
                 "the refusal names Vintagium");
@@ -89,7 +89,7 @@ class CeltiumCompetitorsKnownTableContractTest {
 
     @Test
     void anInstanceWithoutThemIsNotRefused() {
-        assertDoesNotThrow(() -> CeltiumCompetitors.check(loaderReporting(Set.of())),
+        assertDoesNotThrow(() -> FacetCompetitors.check(loaderReporting(Set.of())),
                 "no marker resources on the classpath means no refusal");
     }
 
@@ -111,7 +111,7 @@ class CeltiumCompetitorsKnownTableContractTest {
     }
 
     private static String[][] knownTable() throws Exception {
-        Field field = CeltiumCompetitors.class.getDeclaredField("KNOWN");
+        Field field = FacetCompetitors.class.getDeclaredField("KNOWN");
         field.setAccessible(true);
         return (String[][]) field.get(null);
     }

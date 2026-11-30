@@ -1,4 +1,4 @@
-package org.soutalab.celtium.glcompat.ffp;
+package org.soutalab.facet.glcompat.ffp;
 
 import org.junit.jupiter.api.Test;
 

@@ -1,4 +1,4 @@
-package org.soutalab.celtium.glcompat;
+package org.soutalab.facet.glcompat;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
