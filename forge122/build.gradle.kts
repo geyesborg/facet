@@ -400,11 +400,14 @@ dependencies {
     "testImplementation"("org.junit.jupiter:junit-jupiter:5.13.4")
     "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
     // The terrain store tests drive the store through :facet-vulkan's host-backed slab
-    // fixture (HostSlabSpace, in its test-fixtures variant since legacy-zero slice 6
+    // fixture (HostSlabSpace, in its test-fixtures sources since legacy-zero slice 6
     // retired it from production sources). This module compiles at release 21, where the
     // FFM surface the fixture names is still preview, so the fixture cannot be copied
-    // into these sources; the fixtures variant is test classpath only and ships nowhere.
-    "testImplementation"(testFixtures(project(":facet-vulkan")))
+    // into these sources; and the fixtures' standard Gradle variant carries :facet-vulkan's
+    // JVM 25 attribute, which this module's 21 request cannot resolve - so the fixtures
+    // jar is consumed through the named testFixturesEmbed configuration, the same shape
+    // as modEmbed / mainJar / harnessJar above. Test classpath only; ships nowhere.
+    "testImplementation"(project(":facet-vulkan", configuration = "testFixturesEmbed")) { isTransitive = false }
     // The feeder's static initialiser allocates its GL matrix buffers through LWJGL,
     // which Cleanroom supplies at runtime and the main source set therefore only
     // compile-links (compileOnly above). Unit tests that load the feeder class need

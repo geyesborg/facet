@@ -12,7 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Legacy-zero slice 6: {@code HostSlabSpace} was the last §1-4 inventory class still sitting in
  * production sources with zero production consumers (production drives the terrain store
  * through {@code VulkanSlabSpace} only). It now lives in :facet-vulkan's test-fixtures
- * sources, and this module's tests consume it through the test-fixtures variant.
+ * sources, and this module's tests consume its jar through the testFixturesEmbed
+ * configuration (the fixtures' standard Gradle variant carries :facet-vulkan's JVM 25
+ * attribute, which this module's release-21 request cannot resolve).
  *
  * <p>The pins are stated as code-source facts, because that is what "not in production" means
  * observably from here: the fixture class may resolve on a test classpath, but only out of the
