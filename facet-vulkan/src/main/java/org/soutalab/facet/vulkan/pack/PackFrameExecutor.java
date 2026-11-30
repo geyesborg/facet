@@ -1224,6 +1224,20 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * The filtering a sampled read of one plan target runs with: the target
+     * spec's declared sampling (nearest when the pack declared
+     * {@code shadowtex*Nearest} / {@code shadowcolor*Nearest} for it), linear
+     * otherwise - the pre-directive form every target without such a directive
+     * keeps byte-for-byte. Render targets always clamp (see the attachments
+     * seat in {@link #imageWrite}).
+     */
+    private org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData targetFiltering(String name) {
+        PackExecutionPlan.RenderTargetSpec spec = attachments.spec(name);
+        boolean nearest = spec != null && spec.nearestFiltering();
+        return new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(!nearest, true);
+    }
+
+    /**
      * Resolves one image binding to a descriptor write OF THE BINDING'S OWN
      * KIND. The resolution is kind-first: a STORAGE_IMAGE binding is answered
      * by a storage image (a render target, a custom image, or the storage
@@ -1308,10 +1322,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             // colour images and a prefix test bound them compare samplers, while
             // plain sampler2D declarations of shadowtex* got them too (diagnosis
             // T0-5f). Render targets clamp: REPEAT wrapped blur/bloom/SSR/shadow
-            // sampling across the screen and shadow-map edges.
-            long sampler = textures.sampler(
-                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true),
-                    shadowSampler);
+            // sampling across the screen and shadow-map edges. The filtering mode
+            // follows the target's own declared sampling (the pack's
+            // shadowtex*Nearest / shadowcolor*Nearest directives, carried on the
+            // plan spec): linear unless the pack declared nearest (BH22-2).
+            long sampler = textures.sampler(targetFiltering(name), shadowSampler);
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
                     attachments.readView(name), sampler);
         }

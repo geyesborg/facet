@@ -533,9 +533,10 @@ public final class FacetPackCompiler {
             var depthSettings = shadowDir.getDepthSamplingSettings();
             for (int i = 0; i < 2; i++) {
                 boolean mipmap = i < depthSettings.size() && depthSettings.get(i).getMipmap();
+                boolean nearest = i < depthSettings.size() && depthSettings.get(i).getNearest();
                 specs.add(new RenderTargetSpec(
                         "shadowtex" + i, RenderTargetSpec.Kind.SHADOW_MAP, DEPTH_VK_FORMAT,
-                        1.0f, false, new float[]{1, 1, 1, 1}, true, mipmap, 1.0f, 0, 0));
+                        1.0f, false, new float[]{1, 1, 1, 1}, true, mipmap, 1.0f, 0, 0, nearest));
             }
             var buffers = shadowDir.getColorSamplingSettings();
             for (int i = 0; i < buffers.size(); i++) {
@@ -550,7 +551,8 @@ public final class FacetPackCompiler {
                         new float[]{1, 1, 1, 1},
                         true,
                         setting.getMipmap(),
-                        1.0f, 0, 0));
+                        1.0f, 0, 0,
+                        setting.getNearest()));
             }
         }
 
@@ -617,7 +619,8 @@ public final class FacetPackCompiler {
                     mipmappedBuffers.contains(i),
                     scaleY,
                     fixedWidth,
-                    fixedHeight));
+                    fixedHeight,
+                    false));
         }
 
         return specs;

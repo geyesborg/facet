@@ -51,6 +51,10 @@ public record PackExecutionPlan(
      * target is loaded after its first-ever write, so history buffers survive frames.
      * {@code mipmapEnabled} asks for a full mip chain, generated after writes and
      * before sampled reads (the pack's {@code colortexNMipmapEnabled} directive).
+     * {@code nearestFiltering} is the pack's per-target sampling directive
+     * ({@code shadowtex*Nearest} / {@code shadowcolor*Nearest}): sampled reads of
+     * the target use nearest filtering instead of the default linear filtering.
+     * Only the shadow targets carry such a directive; every other target is false.
      */
     public record RenderTargetSpec(
             String name,
@@ -63,7 +67,8 @@ public record PackExecutionPlan(
             boolean mipmapEnabled,
             float sizeScaleY,
             int fixedWidth,
-            int fixedHeight) {
+            int fixedHeight,
+            boolean nearestFiltering) {
 
         public RenderTargetSpec {
             Objects.requireNonNull(name, "name");
@@ -81,12 +86,12 @@ public record PackExecutionPlan(
             clearColor = clearColor == null ? new float[4] : checkedClearColor(clearColor);
         }
 
-        /** The pre-directive shape: clears every frame, no mip chain, uniform scale. */
+        /** The pre-directive shape: clears every frame, no mip chain, uniform scale, linear filtering. */
         public RenderTargetSpec(
                 String name, Kind kind, int format, float sizeScale, boolean pingPong,
                 float[] clearColor) {
             this(name, kind, format, sizeScale, pingPong, clearColor,
-                    true, false, sizeScale, 0, 0);
+                    true, false, sizeScale, 0, 0, false);
         }
 
         private static float[] checkedClearColor(float[] clearColor) {
@@ -114,6 +119,7 @@ public record PackExecutionPlan(
                     && Float.compare(sizeScale, spec.sizeScale) == 0
                     && Float.compare(sizeScaleY, spec.sizeScaleY) == 0
                     && fixedWidth == spec.fixedWidth && fixedHeight == spec.fixedHeight
+                    && nearestFiltering == spec.nearestFiltering
                     && name.equals(spec.name) && kind == spec.kind
                     && Arrays.equals(clearColor, spec.clearColor);
         }
@@ -121,7 +127,7 @@ public record PackExecutionPlan(
         @Override
         public int hashCode() {
             int result = Objects.hash(name, kind, format, sizeScale, pingPong,
-                    clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight);
+                    clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight, nearestFiltering);
             return 31 * result + Arrays.hashCode(clearColor);
         }
 
