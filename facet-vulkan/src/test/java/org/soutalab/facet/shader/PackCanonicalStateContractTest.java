@@ -118,9 +118,9 @@ class PackCanonicalStateContractTest {
             }
             """;
 
-    /** A minimal pack: terrain, textured, the glint as its own program, final.
-     * Every other non-terrain id whose fallback chain reaches textured (the
-     * spider eyes among them) resolves from it. */
+    /** A minimal pack: terrain (plus its shadow form), textured, the glint as
+     * its own program, final. Every other non-terrain id whose fallback chain
+     * reaches textured (the spider eyes among them) resolves from it. */
     private static Path writePack(Path tempDir, String properties) throws IOException {
         Path shaders = tempDir.resolve("shaders");
         Files.createDirectories(shaders);
@@ -128,6 +128,8 @@ class PackCanonicalStateContractTest {
             Files.writeString(shaders.resolve("shaders.properties"), properties, StandardCharsets.UTF_8);
         }
         Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_textured.vsh"), TEXTURED_VSH, StandardCharsets.UTF_8);
