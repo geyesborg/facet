@@ -649,6 +649,37 @@ public final class FrameCoordinator implements org.soutalab.celtium.vulkan.pack.
     }
 
     /**
+     * Advances the frame counter across the world snapshot boundary - the one
+     * advance in the tree, owned here and called by the recorder's
+     * {@code captureWorldSnapshot} at the camera boundary. The boundary falls
+     * inside the seated frame: the native seat and the Lane 2 capture open at
+     * the world pass' head under the pre-advance id, while everything that
+     * consumes them at the pass' return - {@link #beginPackRecording(long)},
+     * {@link #promoteToPackTemplate(long)} and the present correspondence,
+     * whose queued id is stamped from this counter at submit - reads the
+     * post-advance id. An advance that left the seat family under the old id
+     * split the frame in two: the recording gate refused the seated frame on
+     * every attempt and the activation machine spent its budget on a frame
+     * that was never actually refused by the GPU (diagnosis T0-1). So the
+     * advance re-stamps the open capture session and the open native seat -
+     * both stamped for the frame that just ended - to the new id in the same
+     * step, and the frame has exactly one identity on both sides of its
+     * snapshot.
+     *
+     * @return the new frame id
+     */
+    long advanceFrameIdAtSnapshot() {
+        long endedFrameId = this.frameId;
+        this.frameId = endedFrameId + 1L;
+        if (this.captureSession != null && this.captureSession.frameId() == endedFrameId) {
+            this.captureSession.restampFrameId(this.frameId);
+        }
+        org.soutalab.celtium.vulkan.pack.ShaderPackRuntime.restampSeatFrameId(
+                this, endedFrameId, this.frameId);
+        return this.frameId;
+    }
+
+    /**
      * Opens one frame: the E7-integrated frame head (the monolith's former beginCommands body,
      * now owned here) - slot pick and wait, the FP-1 borrowed-image acquire, the command buffer
      * begin, the native seat opening and the fixed-template stage recording, in that order.

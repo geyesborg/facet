@@ -8731,7 +8731,10 @@ public final class Lane2ImmediateRecorder {
             }
         }
         this.skyDrawsThisFrame = 0;
-        this.frame.frameId++;
+        // The counter's one advance, owned by the coordinator: the snapshot
+        // boundary falls inside the seated pack frame, and the advance
+        // re-stamps the seat family to the id the pass' return will read.
+        this.frame.advanceFrameIdAtSnapshot();
         // A main-clear reservation that no clear consumed must not survive into the next frame: the clear it named was
         // attached to a group of the frame that just ended, and carrying a later clear with its values would erase the
         // wrong colour. Before stage 5 stage 7 this reset the legacy reservation fields directly; the drop now goes
