@@ -535,7 +535,7 @@ public final class FacetPackCompiler {
                 boolean mipmap = i < depthSettings.size() && depthSettings.get(i).getMipmap();
                 specs.add(new RenderTargetSpec(
                         "shadowtex" + i, RenderTargetSpec.Kind.SHADOW_MAP, DEPTH_VK_FORMAT,
-                        1.0f, false, new float[]{1, 1, 1, 1}, true, mipmap, 1.0f, 0, 0));
+                        1.0f, false, new float[]{1, 1, 1, 1}, true, mipmap, 1.0f, 0, 0, false));
             }
             var buffers = shadowDir.getColorSamplingSettings();
             for (int i = 0; i < buffers.size(); i++) {
@@ -550,7 +550,7 @@ public final class FacetPackCompiler {
                         new float[]{1, 1, 1, 1},
                         true,
                         setting.getMipmap(),
-                        1.0f, 0, 0));
+                        1.0f, 0, 0, false));
             }
         }
 
@@ -576,11 +576,24 @@ public final class FacetPackCompiler {
             InternalTextureFormat fmt = setting != null ? setting.getInternalFormat() : InternalTextureFormat.RGBA;
             int vkFormat = fmt.getColorRenderableFallback().getVkFormat();
             float[] clear = new float[]{0, 0, 0, 0};
-            if (setting != null) {
-                var c = setting.getClearColor().orElse(null);
-                if (c != null) {
-                    clear = new float[]{c.x, c.y, c.z, c.w};
-                }
+            boolean clearFromFog = false;
+            var declaredClear = setting != null ? setting.getClearColor() : Optional.empty();
+            if (declaredClear.isPresent()) {
+                var c = declaredClear.get();
+                clear = new float[]{c.x, c.y, c.z, c.w};
+            } else if (i == 0) {
+                // The Iris defaults for a buffer with no clear-colour directive
+                // of its own (ClearPassCreator): colortex0 clears to the frame's
+                // fog colour at alpha 1.0, colortex1 to solid white, every other
+                // buffer to black. The fog colour is per-frame, so the spec only
+                // carries the mark and the executor resolves it. Without this,
+                // the sky region no gbuffer draw covers - everything below the
+                // horizon past the terrain's edge, which the dome plane does not
+                // reach - started each frame from black instead of the fog
+                // colour and presented as a near-black band (R-188).
+                clearFromFog = true;
+            } else if (i == 1) {
+                clear = new float[]{1, 1, 1, 1};
             }
             // The pack's own per-target directives ride into the plan: the clear
             // flag (colortexNClear) decides load behaviour at the executor, the
@@ -617,7 +630,8 @@ public final class FacetPackCompiler {
                     mipmappedBuffers.contains(i),
                     scaleY,
                     fixedWidth,
-                    fixedHeight));
+                    fixedHeight,
+                    clearFromFog));
         }
 
         return specs;

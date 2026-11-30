@@ -51,6 +51,11 @@ public record PackExecutionPlan(
      * target is loaded after its first-ever write, so history buffers survive frames.
      * {@code mipmapEnabled} asks for a full mip chain, generated after writes and
      * before sampled reads (the pack's {@code colortexNMipmapEnabled} directive).
+     * {@code clearColorFromFog} marks the one dynamic clear colour: the Iris
+     * default for {@code colortex0} when the pack declares no clear colour of
+     * its own - the target clears to the frame's fog colour at alpha 1.0,
+     * resolved per frame through {@link #resolvedClearColor(float, float, float)};
+     * the stored {@code clearColor} is then unused.
      */
     public record RenderTargetSpec(
             String name,
@@ -63,7 +68,8 @@ public record PackExecutionPlan(
             boolean mipmapEnabled,
             float sizeScaleY,
             int fixedWidth,
-            int fixedHeight) {
+            int fixedHeight,
+            boolean clearColorFromFog) {
 
         public RenderTargetSpec {
             Objects.requireNonNull(name, "name");
@@ -86,7 +92,7 @@ public record PackExecutionPlan(
                 String name, Kind kind, int format, float sizeScale, boolean pingPong,
                 float[] clearColor) {
             this(name, kind, format, sizeScale, pingPong, clearColor,
-                    true, false, sizeScale, 0, 0);
+                    true, false, sizeScale, 0, 0, false);
         }
 
         private static float[] checkedClearColor(float[] clearColor) {
@@ -99,6 +105,19 @@ public record PackExecutionPlan(
         @Override
         public float[] clearColor() {
             return clearColor.clone();
+        }
+
+        /**
+         * The colour this target actually clears with, given the frame's fog
+         * colour: a fog-cleared target resolves to the fog RGB at alpha 1.0
+         * (the Iris default for {@code colortex0}); every other target
+         * resolves to its stored clear colour.
+         */
+        public float[] resolvedClearColor(float fogRed, float fogGreen, float fogBlue) {
+            if (clearColorFromFog) {
+                return new float[]{fogRed, fogGreen, fogBlue, 1.0f};
+            }
+            return clearColor();
         }
 
         @Override
@@ -114,6 +133,7 @@ public record PackExecutionPlan(
                     && Float.compare(sizeScale, spec.sizeScale) == 0
                     && Float.compare(sizeScaleY, spec.sizeScaleY) == 0
                     && fixedWidth == spec.fixedWidth && fixedHeight == spec.fixedHeight
+                    && clearColorFromFog == spec.clearColorFromFog
                     && name.equals(spec.name) && kind == spec.kind
                     && Arrays.equals(clearColor, spec.clearColor);
         }
@@ -121,7 +141,8 @@ public record PackExecutionPlan(
         @Override
         public int hashCode() {
             int result = Objects.hash(name, kind, format, sizeScale, pingPong,
-                    clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight);
+                    clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight,
+                    clearColorFromFog);
             return 31 * result + Arrays.hashCode(clearColor);
         }
 

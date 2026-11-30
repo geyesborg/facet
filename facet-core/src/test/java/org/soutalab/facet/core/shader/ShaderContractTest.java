@@ -1,7 +1,9 @@
 package org.soutalab.facet.core.shader;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -100,6 +102,27 @@ class ShaderContractTest {
         assertTrue(withMid.needsMidTexCoordColumn());
         assertEquals(0, withMid.auxiliaryBytesPerQuad());
         assertFalse(withMid.needsAuxiliaryColumn());
+    }
+
+    @Test
+    void renderTargetSpecResolvesTheFogClearColour() {
+        // The Iris default for colortex0: with no pack clear-colour directive
+        // the spec carries the fog mark and resolves to the frame's fog colour
+        // at alpha 1.0; a fixed spec resolves to its stored colour, and the
+        // mark alone distinguishes the two specs.
+        PackExecutionPlan.RenderTargetSpec fogSpec = new PackExecutionPlan.RenderTargetSpec(
+                "colortex0", PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE,
+                37, 1.0f, true, new float[]{0f, 0f, 0f, 0f},
+                true, false, 1.0f, 0, 0, true);
+        assertArrayEquals(new float[]{0.2f, 0.4f, 0.6f, 1.0f},
+                fogSpec.resolvedClearColor(0.2f, 0.4f, 0.6f), 1e-6f);
+        PackExecutionPlan.RenderTargetSpec fixedSpec = new PackExecutionPlan.RenderTargetSpec(
+                "colortex0", PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE,
+                37, 1.0f, true, new float[]{0f, 0f, 0f, 0f},
+                true, false, 1.0f, 0, 0, false);
+        assertArrayEquals(new float[]{0f, 0f, 0f, 0f},
+                fixedSpec.resolvedClearColor(0.2f, 0.4f, 0.6f), 1e-6f);
+        assertNotEquals(fogSpec, fixedSpec);
     }
 
     @Test
