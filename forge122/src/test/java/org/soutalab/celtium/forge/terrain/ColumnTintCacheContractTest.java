@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -89,7 +91,7 @@ class ColumnTintCacheContractTest {
                 vanillaHandlers.get(Blocks.LEAVES.delegate)), "leaves");
         assertTrue(ForgeBlockFaceData.columnTintCacheableFor(false,
                 vanillaHandlers.get(Blocks.WATER.delegate)), "water");
-        // No handler at all: resolution falls back to the pure biome grass colour.
+        // No handler at all: resolution falls back to the model colour.
         assertNull(vanillaHandlers.get(Blocks.STONE.delegate));
         assertTrue(ForgeBlockFaceData.columnTintCacheableFor(false, null), "unregistered");
 
@@ -128,8 +130,10 @@ class ColumnTintCacheContractTest {
                 return 0x123456;
             }
         };
-        colors.registerBlockColorHandler(external, Blocks.GRASS);
         Map<IRegistryDelegate<Block>, IBlockColor> handlers = handlerMap(colors);
+        int originalSize = handlers.size();
+        colors.registerBlockColorHandler(external, Blocks.GRASS);
+        assertEquals(originalSize, handlers.size(), "an overwrite must invalidate without growing the map");
         assertSame(external, handlers.get(Blocks.GRASS.delegate));
         assertFalse(ForgeBlockFaceData.columnTintCacheableFor(false,
                 handlers.get(Blocks.GRASS.delegate)), "overridden grass");
@@ -140,6 +144,27 @@ class ColumnTintCacheContractTest {
     }
 
     @Test
+    void scannerRefreshUsesTheRegistrationHookEvenWhenMapSizeIsUnchanged() throws Exception {
+        Path root = Path.of("").toAbsolutePath();
+        while (root != null && !Files.isDirectory(root.resolve("forge122/src/main"))) {
+            root = root.getParent();
+        }
+        assertNotNull(root, "repository root");
+        Path source = root.resolve("forge122/src/main/java/org/soutalab/celtium/forge");
+        String hook = Files.readString(source.resolve("mixin/terrain/BlockColorsRegistrationMixin.java"));
+        assertTrue(hook.contains("@WrapMethod(method = {\"registerBlockColorHandler\", \"func_186722_a\"}, require = 1)"));
+        assertTrue(hook.contains("original.call(handler, blocks);"));
+        assertTrue(hook.indexOf("finally {") > hook.indexOf("original.call(handler, blocks);"));
+        assertTrue(hook.contains("ForgeBlockFaceData.blockColorsRegistered();"));
+
+        String scanner = Files.readString(source.resolve("terrain/ForgeSectionScanner.java"));
+        assertTrue(scanner.contains("table.refreshColumnTintCacheable();"));
+        String table = Files.readString(source.resolve("terrain/ForgeBlockFaceData.java"));
+        assertTrue(table.contains("size == blockColorMapSize && registration == blockColorRegistration"));
+        assertTrue(table.contains("BLOCK_COLOR_REGISTRATIONS.incrementAndGet();"));
+    }
+
+    @Test
     void customHandlerColoursArePreservedPerCell() {
         IBlockState grass = Blocks.GRASS.getDefaultState();
         int stateId = Block.BLOCK_STATE_IDS.get(grass);
@@ -147,15 +172,15 @@ class ColumnTintCacheContractTest {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         // A custom handler whose colour depends on the cell's own y.
         ForgeSectionScanner.TintSource yDependent =
-                (world, p, state) -> 0x100000 + p.getY();
+                (world, p, state, tintIndex) -> 0x100000 + p.getY();
 
         ForgeSectionScanner.clearTintCache();
         ForgeSectionScanner.TintStats stats = new ForgeSectionScanner.TintStats();
         pos.setPos(3, 4, 5);
-        int low = ForgeSectionScanner.resolveTintedCell(false, column, stateId,
+        int low = ForgeSectionScanner.resolveTintedCell(false, column, stateId, 0,
                 null, pos, grass, yDependent, stats);
         pos.setPos(3, 9, 5);
-        int high = ForgeSectionScanner.resolveTintedCell(false, column, stateId,
+        int high = ForgeSectionScanner.resolveTintedCell(false, column, stateId, 0,
                 null, pos, grass, yDependent, stats);
         assertEquals(0x100000 + 4, low);
         assertEquals(0x100000 + 9, high);
@@ -167,12 +192,29 @@ class ColumnTintCacheContractTest {
         ForgeSectionScanner.clearTintCache();
         ForgeSectionScanner.TintStats cacheStats = new ForgeSectionScanner.TintStats();
         pos.setPos(3, 4, 5);
-        int first = ForgeSectionScanner.resolveTintedCell(true, column, stateId,
+        int first = ForgeSectionScanner.resolveTintedCell(true, column, stateId, 0,
                 null, pos, grass, yDependent, cacheStats);
         pos.setPos(3, 9, 5);
-        int shared = ForgeSectionScanner.resolveTintedCell(true, column, stateId,
+        int shared = ForgeSectionScanner.resolveTintedCell(true, column, stateId, 0,
                 null, pos, grass, yDependent, cacheStats);
         assertEquals(first, shared);
         assertEquals(1, cacheStats.tintCells, "one resolution served the whole column");
+    }
+
+    @Test
+    void columnCacheKeepsCollidingTintIndicesIndependent() {
+        IBlockState state = Blocks.GRASS.getDefaultState();
+        int stateId = stateId(Blocks.GRASS);
+        ForgeSectionScanner.TintSource source = (world, pos, block, tintIndex) -> tintIndex + 17;
+        ForgeSectionScanner.clearTintCache();
+        ForgeSectionScanner.TintStats stats = new ForgeSectionScanner.TintStats();
+
+        for (int i = 0; i < 2; i++) {
+            assertEquals(18, ForgeSectionScanner.resolveTintedCell(true, 7, stateId, 1,
+                    null, BlockPos.ORIGIN, state, source, stats));
+            assertEquals(1042, ForgeSectionScanner.resolveTintedCell(true, 7, stateId, 1025,
+                    null, BlockPos.ORIGIN, state, source, stats));
+        }
+        assertEquals(2, stats.tintCells);
     }
 }

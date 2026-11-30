@@ -1,5 +1,6 @@
 package org.soutalab.celtium.forge.terrain;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockBreakable;
 import net.minecraft.block.BlockLeaves;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The {@link BlockFaceData} table built from the game's own registries: one row per block state
@@ -101,16 +103,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final byte[] lightEmission;
     private final int[] faceTexture;       // [state * 6 + dir]
     private final int[] faceCell;          // [state * 6 + dir]
-    private final boolean[] faceTint;      // [state * 6 + dir]
+    private final int[] faceTintIndices;      // [state * 6 + dir]
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
-    private final boolean[] usesTint;      // per state, precomputed at build (D11-b P1-2)
+    private final int[][] tintIndices;      // per state, precomputed at build (D11-b P1-2)
     private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
     private final boolean[] columnTintCacheable; // per state, precomputed at build (R-112, ruling Q11)
+    private static final AtomicLong BLOCK_COLOR_REGISTRATIONS = new AtomicLong();
+    private long blockColorRegistration;
     private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
     private final int[] generalOffset;     // per state, into the quad pool
     private final int[] generalCount;
     private final float[] quadPositions;   // pool: 12 floats per quad
-    private final int[] quadMeta;          // pool: texture, normalPacked, tintFlag, shade per quad
+    private final int[] quadMeta;          // pool: texture, normalPacked, tintIndex, shade per quad
     private final int[] quadUvs;           // pool: 4 packed Q1.15 UV words per quad
     private final byte[] quadCullFaces;    // pool: cull facing per quad (TerrainDirs index, -1 = none)
 
@@ -134,12 +138,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.lightEmission = tables.lightEmission;
         this.faceTexture = tables.faceTexture;
         this.faceCell = tables.faceCell;
-        this.faceTint = tables.faceTint;
+        this.faceTintIndices = tables.faceTintIndices;
         this.faceGeneral = tables.faceGeneral;
-        this.usesTint = tables.usesTint;
+        this.tintIndices = tables.tintIndices;
         this.neighborBrightness = tables.neighborBrightness;
         this.columnTintCacheable = tables.columnTintCacheable;
         this.blockColorMapSize = tables.blockColorMapSize;
+        this.blockColorRegistration = tables.blockColorRegistration;
         this.generalOffset = tables.generalOffset;
         this.generalCount = tables.generalCount;
         this.quadPositions = tables.quadPositions;
@@ -200,36 +205,44 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         for (int i = 0; i < cullFaces.size(); i++) {
             tables.quadCullFaces[i] = cullFaces.get(i);
         }
-        // D11-b P1-2: the scanner's two per-cell questions are answered once here, so the
-        // 5,832-cell loop reads flat arrays instead of re-scanning the six face rows and
-        // the general pool per cell (stateUsesTint) or making a virtual call per cell
-        // (IBlockState.useNeighborBrightness). The tint answer is exactly the old
-        // stateUsesTint scan over the finished rows; the brightness answer is the state's
-        // own, sampled once - the scanner asked it per cell and got the same value.
+        // Resolve only the distinct model tint indices used by this state; the
+        // section scanner reads the finished rows without walking model quads.
+        IntArrayList indices = new IntArrayList();
         for (int id = 0; id < tables.size; id++) {
             IBlockState state = states.get(id);
             if (state == null) {
                 continue;
             }
             tables.neighborBrightness[id] = state.useNeighborBrightness();
-            boolean tint = false;
-            for (int dir = 0; dir < TerrainDirs.COUNT && !tint; dir++) {
-                tint = tables.faceTint[id * 6 + dir];
+            indices.clear();
+            if (tables.fullCube[id]) {
+                for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+                    addTintIndex(indices, tables.faceTintIndices[id * 6 + dir]);
+                }
             }
-            for (int q = 0; q < tables.generalCount[id] && !tint; q++) {
-                tint = tables.quadMeta[(tables.generalOffset[id] + q) * 4 + 2] != 0;
+            for (int q = 0; q < tables.generalCount[id]; q++) {
+                addTintIndex(indices, tables.quadMeta[(tables.generalOffset[id] + q) * 4 + 2]);
             }
-            tables.usesTint[id] = tint;
+            if (!indices.isEmpty()) {
+                tables.tintIndices[id] = indices.toIntArray();
+            }
         }
         printOccludesCensus(tables);
         // R-112 (Neon ruling Q11): in the same precompute pass, classify each state by
         // whether its tint may be shared down a column. The classification reads the
         // live handler registry once here; the scanner's cell loop then branches on
         // this flat array alone (an O(1) read, no map lookup, no class test).
+        tables.blockColorRegistration = BLOCK_COLOR_REGISTRATIONS.get();
         Map<IRegistryDelegate<Block>, IBlockColor> handlers = liveBlockColorMap();
         tables.columnTintCacheable = computeColumnTintCacheable(states, handlers);
         tables.blockColorMapSize = handlers == null ? -1 : handlers.size();
         return new ForgeBlockFaceData(sprites, tables);
+    }
+
+    private static void addTintIndex(IntArrayList indices, int tintIndex) {
+        if (tintIndex != -1 && !indices.contains(tintIndex)) {
+            indices.add(tintIndex);
+        }
     }
 
     /**
@@ -268,7 +281,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * column's other cells only when the handler cannot depend on the cell's own
      * position. That holds when the block is not the flower pot (vanilla's one
      * handler that reads the tile entity at the cell's position) and the handler is
-     * either absent (resolution falls back to the pure biome grass colour) or one
+     * either absent (the model keeps its own colour) or one
      * of {@link BlockColors}' own registrations - its inner, anonymous or lambda
      * classes, identified against {@code BlockColors.class.getName()} computed at
      * runtime so the test holds in obfuscated and deobfuscated environments alike.
@@ -553,7 +566,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
                     t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
-                    t.faceTint[id * 6 + dir] = quad.getTintIndex() != -1;
+                    t.faceTintIndices[id * 6 + dir] = quad.getTintIndex();
                 } else {
                     // Routing invariant (ruling section 5.3): a face whose UVs are a partial
                     // rectangle or rotated/flipped - or which has several quads - must not be
@@ -597,7 +610,6 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 int dir = facing.getIndex();
                 t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
                 t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
-                t.faceTint[id * 6 + dir] = quad.getTintIndex() != -1;
             }
             for (BakedQuad quad : quads) {
                 all.add(quad);
@@ -1032,7 +1044,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         meta.add(sprites.indexFor(quad.getSprite()));
         meta.add(normalPacked);
-        meta.add(quad.getTintIndex() != -1 ? 1 : 0);
+        meta.add(quad.getTintIndex());
         meta.add(bakedShadeByte(quad));
 
         float[] cornerUv = new float[8];
@@ -1156,8 +1168,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
-    public boolean faceUsesTint(int state, int dir) {
-        return state >= 0 && state < stateCount && faceTint[state * 6 + dir];
+    public int faceTintIndex(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceTintIndices[state * 6 + dir] : -1;
     }
 
     @Override
@@ -1216,16 +1228,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         System.arraycopy(quadPositions, poolIndex * 12, out.positions, 0, 12);
         out.textureIndex = quadMeta[poolIndex * 4];
         out.normalPacked = quadMeta[poolIndex * 4 + 1];
-        out.usesTint = quadMeta[poolIndex * 4 + 2] != 0;
+        out.tintIndex = quadMeta[poolIndex * 4 + 2];
         out.shade = quadMeta[poolIndex * 4 + 3];
         out.noGreedyWhenPack = noGreedy[state];
         System.arraycopy(quadUvs, poolIndex * 4, out.uvPacked, 0, 4);
         out.cullFace = quadCullFaces[poolIndex];
     }
 
-    /** Whether any face or general quad of the state takes a tint (the scanner resolves colours only then). */
-    public boolean stateUsesTint(int state) {
-        return state >= 0 && state < stateCount && usesTint[state];
+    /** Distinct baked tint indices for this state, or null when its model is untinted. */
+    int[] stateTintIndices(int state) {
+        return state >= 0 && state < stateCount ? tintIndices[state] : null;
     }
 
     /**
@@ -1241,20 +1253,27 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     /**
      * The safety valve of ruling Q11-3, called once at the head of every scanner
      * fill: a mod that registers a colour handler after this table was built would
-     * otherwise be classified by a stale registry. The check is one map-size read
-     * per fill (O(1) per section, zero per cell); only when the size changed is
-     * the classification recomputed, in place.
+     * otherwise be classified by a stale registry. Registration can replace a
+     * handler without changing the map size, so also check the registration epoch.
+     * Both checks run once per fill, outside the cell loop.
      */
     public void refreshColumnTintCacheable() {
+        long registration = BLOCK_COLOR_REGISTRATIONS.get();
         Map<IRegistryDelegate<Block>, IBlockColor> handlers = liveBlockColorMap();
         int size = handlers == null ? -1 : handlers.size();
-        if (size == blockColorMapSize) {
+        if (size == blockColorMapSize && registration == blockColorRegistration) {
             return;
         }
         boolean[] fresh = computeColumnTintCacheable(statesById(), handlers);
         System.arraycopy(fresh, 0, columnTintCacheable, 0,
                 Math.min(fresh.length, columnTintCacheable.length));
         blockColorMapSize = size;
+        blockColorRegistration = registration;
+    }
+
+    /** Called after BlockColors registers handlers, including replacements. */
+    public static void blockColorsRegistered() {
+        BLOCK_COLOR_REGISTRATIONS.incrementAndGet();
     }
 
     /** Whether the state samples its render light from its neighbours (precomputed at build, D11-b P1-2). */
@@ -1289,12 +1308,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         byte[] lightEmission;
         int[] faceTexture;
         int[] faceCell;
-        boolean[] faceTint;
+        int[] faceTintIndices;
         boolean[] faceGeneral;
-        boolean[] usesTint;
+        int[][] tintIndices;
         boolean[] neighborBrightness;
         boolean[] columnTintCacheable;
         int blockColorMapSize;
+        long blockColorRegistration;
         int[] generalOffset;
         int[] generalCount;
         float[] quadPositions;
@@ -1321,9 +1341,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             lightEmission = new byte[size];
             faceTexture = new int[size * 6];
             faceCell = new int[size * 6];
-            faceTint = new boolean[size * 6];
+            faceTintIndices = new int[size * 6];
+            java.util.Arrays.fill(faceTintIndices, -1);
             faceGeneral = new boolean[size * 6];
-            usesTint = new boolean[size];
+            tintIndices = new int[size][];
             neighborBrightness = new boolean[size];
             generalOffset = new int[size];
             generalCount = new int[size];
