@@ -120,6 +120,13 @@ public final class FacetPackCompiler {
             ProgramId.SpiderEyes,
             ProgramId.Block,
             ProgramId.BlockTrans,
+            // The destroy-progress tail's own program (BH10-2): Iris's DESTROY
+            // render condition selects DamagedBlock, whose fallback is Terrain -
+            // a pack that omits gbuffers_damagedblock resolves to the terrain
+            // source compiled through this catalog, exactly as Iris serves it.
+            // Without the id in this list the catalog carried no entry under
+            // that name and the capture's destroy inputs had no program.
+            ProgramId.DamagedBlock,
             ProgramId.BeaconBeam,
             ProgramId.Hand,
             ProgramId.Water,

@@ -38,6 +38,12 @@ class PackLane2RenderStageContractTest {
                 Lane2CaptureLedger.InputKind.CLOUD, false));
         assertEquals(21, PackLane2Windows.renderStageOrdinal(
                 Lane2CaptureLedger.InputKind.WEATHER, false));
+        // BH10-2: the world-pass tails carry their phases' own ordinals from
+        // the same table the kinds above follow (Iris WorldRenderingPhase).
+        assertEquals(13, PackLane2Windows.renderStageOrdinal(
+                Lane2CaptureLedger.InputKind.DESTROY, false));
+        assertEquals(22, PackLane2Windows.renderStageOrdinal(
+                Lane2CaptureLedger.InputKind.WORLD_BORDER, false));
         assertEquals(0, PackLane2Windows.renderStageOrdinal(
                 Lane2CaptureLedger.InputKind.OTHER, false));
     }

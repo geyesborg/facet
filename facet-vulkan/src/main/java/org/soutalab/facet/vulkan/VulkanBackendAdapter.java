@@ -1469,6 +1469,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         return this.copyReadSide.facet$lightmapForGroup();
     }
 
+    float[] facet$lightmapForCapture() {
+        return this.copyReadSide.facet$lightmapForCapture();
+    }
+
     public boolean facet$ensureTargetForBoundFramebuffer() {
         return this.copyReadSide.facet$ensureTargetForBoundFramebuffer();
     }

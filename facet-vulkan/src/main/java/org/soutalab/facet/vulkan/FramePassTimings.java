@@ -722,12 +722,13 @@ public final class FramePassTimings {
     // -- world-section depths (Lane2Windows capture classification) ----------------
     // The Lane 2 capture seat classifies each submitted batch by the world section it
     // was submitted inside - sky, entities, particles, clouds, hand, weather,
-    // blockEntities - and the
+    // blockEntities, and the three world-pass tails the item-648 seams bracket
+    // (destroy progress, world border, Forge's RenderWorldLast dispatch) - and the
     // classification has to be answerable with the timings off, on the same rule as
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[7];
+    private static final int[] WORLD_SECTION_DEPTH = new int[10];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
@@ -735,6 +736,9 @@ public final class FramePassTimings {
     private static final int SECTION_HAND = 4;
     private static final int SECTION_WEATHER = 5;
     private static final int SECTION_BLOCK_ENTITIES = 6;
+    private static final int SECTION_DESTROY_PROGRESS = 7;
+    private static final int SECTION_WORLD_BORDER = 8;
+    private static final int SECTION_RENDER_LAST = 9;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -778,6 +782,36 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0;
     }
 
+    /**
+     * Whether the {@code wpDestroyProgress} bracket is open right now: the
+     * destroy-progress tail ({@code RenderGlobal.drawBlockDamageTexture}) is
+     * being drawn. The bracket is the item-648 timing seam; the Lane 2 capture
+     * seat classifies the draws inside it as DESTROY instead of dropping them
+     * as unclassified (BH10-2).
+     */
+    public static boolean destroyProgressSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0;
+    }
+
+    /**
+     * Whether the {@code wpWorldBorder} bracket is open right now: the world
+     * border ({@code RenderGlobal.renderWorldBorder}) is being drawn, and the
+     * capture seat classifies its draws as WORLD_BORDER (BH10-2).
+     */
+    public static boolean worldBorderSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0;
+    }
+
+    /**
+     * Whether the {@code wpRenderLast} bracket is open right now: Forge's
+     * RenderWorldLast dispatch is running mod handlers inside the world pass,
+     * and the capture seat classifies their draws instead of dropping them as
+     * unclassified (BH10-2).
+     */
+    public static boolean renderLastSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0;
+    }
+
     private static void noteWorldSectionBegin(String pass) {
         if (pass == "sky") {
             WORLD_SECTION_DEPTH[SECTION_SKY]++;
@@ -793,6 +827,12 @@ public final class FramePassTimings {
             WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
         } else if (pass == "blockEntities") {
             WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
+        } else if (pass == "wpDestroyProgress") {
+            WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
+        } else if (pass == "wpWorldBorder") {
+            WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
+        } else if (pass == "wpRenderLast") {
+            WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
         }
     }
 
@@ -811,6 +851,12 @@ public final class FramePassTimings {
             if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--;
         } else if (pass == "blockEntities") {
             if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--;
+        } else if (pass == "wpDestroyProgress") {
+            if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--;
+        } else if (pass == "wpWorldBorder") {
+            if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--;
+        } else if (pass == "wpRenderLast") {
+            if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--;
         }
     }
 

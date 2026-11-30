@@ -270,8 +270,8 @@ class PackWindowWiringCensusTest {
         String executor = read(VULKAN + "pack/PackFrameExecutor.java");
         assertTrue(executor.contains("runSkyWindow"),
                 "the executor seats the sky window on the gbuffers opaque side");
-        assertTrue(executor.contains("beginWindowFrame(slot)"),
-                "the executor resets the per-slot window rings per frame");
+        assertTrue(executor.contains("beginWindowFrame(slot, windowDrawDemand)"),
+                "the executor resets the per-slot window rings per frame, sized to the frame's demand");
     }
 
     @Test

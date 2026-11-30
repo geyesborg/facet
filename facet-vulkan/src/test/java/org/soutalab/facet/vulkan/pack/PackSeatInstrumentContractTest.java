@@ -92,7 +92,7 @@ class PackSeatInstrumentContractTest {
         assertTrue(runtime.contains("FRAMES_IN_FLIGHT = org.soutalab.facet.vulkan.FrameSubmissionScheduler.FRAME_SLOTS"));
         String executor = methodBody(read(EXECUTOR), "public boolean executeFrame(");
         int slot = executor.indexOf("checkIndex(seatFrameSlot, framesInFlight)");
-        assertTrue(slot >= 0 && slot < executor.indexOf("beginWindowFrame(slot)"));
+        assertTrue(slot >= 0 && slot < executor.indexOf("beginWindowFrame(slot, windowDrawDemand)"));
         assertTrue(executor.contains("uniforms.stageSegment(slot, slice)"));
     }
 

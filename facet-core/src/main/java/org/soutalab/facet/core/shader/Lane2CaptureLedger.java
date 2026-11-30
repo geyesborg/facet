@@ -29,14 +29,18 @@ import java.util.Map;
  * here is the name the catalog carries): the sky splits on whether the draw samples a
  * texture (the dome and the horizon plane are {@code gbuffers_skybasic}; the sun, moon
  * and stars are {@code gbuffers_skytextured}), entities and block entities split on the
- * draw's translucency, and an input whose kind names no program is consumed as
+ * draw's translucency, the destroy-progress tail draws under
+ * {@code gbuffers_damagedblock} and the world border under
+ * {@code gbuffers_textured_lit} (the programs Iris's own render conditions select for
+ * those phases), and an input whose kind names no program is consumed as
  * {@link SkipReason#UNCLASSIFIED} - counted, never guessed into a program.
  */
 public final class Lane2CaptureLedger {
 
     /** What a captured input is, as the capture seat classified it. */
     public enum InputKind {
-        SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER, OTHER
+        SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER,
+        DESTROY, WORLD_BORDER, OTHER
     }
 
     /** The window a kind belongs to in the main view. */
@@ -73,8 +77,8 @@ public final class Lane2CaptureLedger {
         public Window window() {
             return switch (kind) {
                 case SKY -> Window.SKY;
-                case ENTITY, BLOCK_ENTITY, TESR, MODEL -> Window.ENTITIES;
-                case PARTICLE, HAND, CLOUD, WEATHER, WATER -> Window.TRANSLUCENT_TAIL;
+                case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY -> Window.ENTITIES;
+                case PARTICLE, HAND, CLOUD, WEATHER, WATER, WORLD_BORDER -> Window.TRANSLUCENT_TAIL;
                 case OTHER -> Window.ENTITIES;
             };
         }
@@ -104,6 +108,8 @@ public final class Lane2CaptureLedger {
                 case CLOUD -> "gbuffers_clouds";
                 case WEATHER -> "gbuffers_weather";
                 case WATER -> "gbuffers_water";
+                case DESTROY -> "gbuffers_damagedblock";
+                case WORLD_BORDER -> "gbuffers_textured_lit";
                 case OTHER -> null;
             };
         }

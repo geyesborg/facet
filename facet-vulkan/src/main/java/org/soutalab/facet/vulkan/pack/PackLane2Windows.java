@@ -65,7 +65,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     @Override
     public void drawShadow(VkCommandBuffer cmd,
                            org.soutalab.facet.core.shader.NonTerrainPackTarget target,
-                           List<PackFrameEnvironment.ShadowBlockEntity> blockEntities) {
+                           List<PackFrameEnvironment.ShadowBlockEntity> blockEntities,
+                           boolean translucentPhase) {
         // The executor gathered the shadow window's block entities from the world as
         // today (their batches are viewpoint products - the ruling's one permitted
         // extra processing); they are censused as gathered, beside the capture. The
@@ -76,12 +77,18 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // gathered count and the drawn block-entity caster count as a pair, so
         // the shadow block entities are accounted for as drawn, not only as
         // gathered (T1-1 (1f)).
-        session.noteShadowGatheredBlockEntities(blockEntities.size());
+        // The window runs in two phases around the executor's shadowtex1
+        // snapshot (BH10-3): this phase draws only the casters of its own
+        // translucency, and the gathered census is reported once, on the
+        // opaque phase's call.
+        if (!translucentPhase) {
+            session.noteShadowGatheredBlockEntities(blockEntities.size());
+        }
         if (executor == null) {
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (input.castsShadow()) {
+            if (input.castsShadow() && input.translucent() == translucentPhase) {
                 emit(input, input.shadowProgramName(), true, cmd, target);
             }
         }
@@ -383,6 +390,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             case WATER -> 17;
             case CLOUD -> 20;
             case WEATHER -> 21;
+            case DESTROY -> 13;
+            case WORLD_BORDER -> 22;
             case OTHER -> 0;
         };
     }

@@ -72,9 +72,17 @@ public interface PackFrameEnvironment {
      */
     interface Lane2Windows {
 
-        /** Block entities (and entity shadows) inside the shadow stage, between CUTOUT and TRANSLUCENT. */
+        /**
+         * Block entities (and entity shadows) inside the shadow stage, between CUTOUT and
+         * TRANSLUCENT. The window runs in two phases around the executor's shadowtex1
+         * snapshot: the opaque phase ({@code translucentPhase == false}) draws the opaque
+         * casters, then the executor copies shadowtex0 into shadowtex1 - the snapshot the
+         * compiler's contract defines as <em>opaque</em> depth - and the translucent phase
+         * draws the translucent casters, whose depth must not reach shadowtex1 (BH10-3).
+         * The gathered block entities are reported on the opaque phase's call.
+         */
         void drawShadow(VkCommandBuffer cmd, NonTerrainPackTarget target,
-                        List<ShadowBlockEntity> blockEntities);
+                        List<ShadowBlockEntity> blockEntities, boolean translucentPhase);
 
         /**
          * The sky inside the gbuffer stage, ahead of every terrain kind (the opaque side,
@@ -94,7 +102,7 @@ public interface PackFrameEnvironment {
         Lane2Windows NONE = new Lane2Windows() {
             @Override
             public void drawShadow(VkCommandBuffer cmd, NonTerrainPackTarget target,
-                                   List<ShadowBlockEntity> blockEntities) {
+                                   List<ShadowBlockEntity> blockEntities, boolean translucentPhase) {
             }
 
             @Override

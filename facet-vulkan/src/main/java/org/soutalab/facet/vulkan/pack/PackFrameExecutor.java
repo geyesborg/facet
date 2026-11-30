@@ -401,7 +401,18 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (env.lane2() instanceof PackLane2Windows windows) {
             // The Lane 2 windows draw through this executor for this frame: the
             // per-slot window rings reset here, under the frames-in-flight discipline.
-            beginWindowFrame(slot);
+            // The uniform ring's demand is the sealed capture's own count: one
+            // main-view draw per captured input, plus one shadow draw per caster
+            // (BH10-4).
+            int windowDrawDemand = 0;
+            for (org.soutalab.facet.core.shader.Lane2CaptureLedger.Input input
+                    : windows.session().ledger().inputs()) {
+                windowDrawDemand++;
+                if (input.castsShadow()) {
+                    windowDrawDemand++;
+                }
+            }
+            beginWindowFrame(slot, windowDrawDemand);
             windows.bind(this, slot, env);
         }
         readBackTimings(slot);
@@ -649,10 +660,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean windowDone = false;
         for (TerrainPassKind kind : pass.terrainKinds()) {
             if (kind == TerrainPassKind.SHADOW_TRANSLUCENT && !windowDone) {
-                runShadowWindow(cmd, first ? clear : load, slot, env,
+                first = runShadowWindowAroundSnapshot(cmd, first, clear, load, slot, env,
                         first ? clearColorsOf(pass.outputTargets()) : null);
-                first = false;
-                snapshotShadowDepth(cmd);
                 windowDone = true;
             }
             var program = pack.terrainPrograms().programFor(kind);
@@ -663,10 +672,32 @@ public final class PackFrameExecutor implements AutoCloseable {
             first = false;
         }
         if (!windowDone) {
-            runShadowWindow(cmd, first ? clear : load, slot, env,
-                        first ? clearColorsOf(pass.outputTargets()) : null);
-            snapshotShadowDepth(cmd);
+            runShadowWindowAroundSnapshot(cmd, first, clear, load, slot, env,
+                    first ? clearColorsOf(pass.outputTargets()) : null);
         }
+    }
+
+    /**
+     * The shadow window in its two phases around the shadowtex1 snapshot
+     * (BH10-3): the opaque casters draw, the snapshot copies shadowtex0 into
+     * shadowtex1 - the copy the compiler's contract defines as opaque depth -
+     * and only then do the translucent casters draw, so their depth cannot
+     * reach shadowtex1. The order mirrors the terrain side's, whose snapshot
+     * likewise precedes its SHADOW_TRANSLUCENT kind; both window phases keep
+     * the seat the single window had, ahead of that kind. Returns the first
+     * flag after the window: the opaque phase takes the stage clear when it
+     * is the stage's first writer, the translucent phase always loads.
+     */
+    private boolean runShadowWindowAroundSnapshot(VkCommandBuffer cmd, boolean first,
+                                                  ActiveRenderTargets clear,
+                                                  ActiveRenderTargets load,
+                                                  int slot, PackFrameEnvironment env,
+                                                  float[][] clearColors) {
+        runShadowWindow(cmd, first ? clear : load, slot, env,
+                first ? clearColors : null, false);
+        snapshotShadowDepth(cmd);
+        runShadowWindow(cmd, load, slot, env, null, true);
+        return false;
     }
 
     private void snapshotShadowDepth(VkCommandBuffer cmd) {
@@ -678,16 +709,22 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void runShadowWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
-                                 int slot, PackFrameEnvironment env, float[][] clearColors) {
+                                 int slot, PackFrameEnvironment env, float[][] clearColors,
+                                 boolean translucentPhase) {
+        // The gather is a world walk for the census pair the window reports;
+        // it belongs to the opaque phase's call alone - the window reads only
+        // the gathered count, and reports it on that call (BH10-3).
         List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
-        terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
-                (x, y, z, typeId) -> entities.add(
-                        new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
+        if (!translucentPhase) {
+            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
+                    (x, y, z, typeId) -> entities.add(
+                            new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             beginRendering(cmd, stack, targets, clearColors);
             try {
                 env.lane2().drawShadow(cmd,
-                        stageTarget("shadow", targets, slot), entities);
+                        stageTarget("shadow", targets, slot), entities, translucentPhase);
             } finally {
                 endRendering(cmd);
             }
@@ -1398,7 +1435,12 @@ public final class PackFrameExecutor implements AutoCloseable {
     // finds a ring full is a counted staging skip in the capture ledger, never a
     // reuse of a live allocation.
 
-    /** Window draws per frame slot the uniform ring holds slices for. */
+    /**
+     * Window draws per frame slot the uniform ring holds slices for, as a
+     * floor: the ring grows to the frame's own demand (see
+     * {@link #beginWindowFrame}), so this is the capacity of a quiet frame,
+     * not a budget the windows share (BH10-4).
+     */
     private static final int WINDOW_UBO_DRAWS = 1024;
     /** Vertex staging bytes per frame slot. */
     private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
@@ -1408,6 +1450,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     private PackGpuBuffer windowUboRing;
     private long windowUboStride;
     private int windowUboCursor;
+    private int windowUboCapacity = WINDOW_UBO_DRAWS;
+    private long windowFrameSerial;
+    private final List<RetiredWindowUboRing> retiredWindowUboRings = new ArrayList<>();
+
+    /** A uniform ring replaced by a larger one, with the frame serial at its retirement. */
+    private record RetiredWindowUboRing(PackGpuBuffer ring, long retiredAtSerial) {
+    }
     private final Map<String, List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute>>
             windowAttributeCache = new HashMap<>();
     private Map<String, Integer> windowUniformOffsets;
@@ -1420,13 +1469,46 @@ public final class PackFrameExecutor implements AutoCloseable {
     record WindowVertices(long buffer, long offset) {
     }
 
-    /** Resets the window rings of one slot at the head of its frame recording. */
-    private void beginWindowFrame(int slot) {
+    /**
+     * Resets the window rings of one slot at the head of its frame recording.
+     * {@code windowDrawDemand} is this frame's exact window-draw count, read
+     * from the sealed capture at the recording head, and the uniform ring is
+     * sized to it (BH10-4): as a fixed shared budget of 1024 slices, the ring
+     * let the shadow window - which runs first - consume the whole frame's
+     * slices, and dense scenes lost their later windows' draws one counted
+     * skip at a time, the translucent tail first. Growth retires the old ring
+     * instead of destroying it: submissions still in flight hold descriptor
+     * sets pointing into it, so a retired ring is destroyed only after more
+     * than framesInFlight further frames have begun - by then every slot has
+     * been waited and re-recorded, the same discipline the cursor reset here
+     * already relies on.
+     */
+    private void beginWindowFrame(int slot, int windowDrawDemand) {
         descriptors.beginWindowFrame(slot);
         if (windowStagingCursors != null) {
             windowStagingCursors[Math.floorMod(slot, framesInFlight)] = 0L;
         }
         windowUboCursor = 0;
+        windowFrameSerial++;
+        retiredWindowUboRings.removeIf(retired -> {
+            if (windowFrameSerial - retired.retiredAtSerial() > framesInFlight) {
+                retired.ring().close();
+                return true;
+            }
+            return false;
+        });
+        if (windowDrawDemand > windowUboCapacity) {
+            if (windowUboRing != null) {
+                retiredWindowUboRings.add(
+                        new RetiredWindowUboRing(windowUboRing, windowFrameSerial));
+                windowUboRing = null;
+            }
+            int grown = windowUboCapacity;
+            while (grown < windowDrawDemand) {
+                grown <<= 1;
+            }
+            windowUboCapacity = grown;
+        }
     }
 
     /**
@@ -1497,14 +1579,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (windowUboRing == null) {
             windowUboStride = (blockSize + 255L) & ~255L;
             windowUboRing = new PackGpuBuffer(context.physicalDevice(), context.device(),
-                    windowUboStride * WINDOW_UBO_DRAWS * framesInFlight,
+                    windowUboStride * windowUboCapacity * framesInFlight,
                     PackGpuBuffer.USAGE_UNIFORM);
         }
         int index = windowUboCursor++;
-        if (index >= WINDOW_UBO_DRAWS) {
+        if (index >= windowUboCapacity) {
             return null;
         }
-        long offset = (Math.floorMod(slot, framesInFlight) * (long) WINDOW_UBO_DRAWS + index)
+        long offset = (Math.floorMod(slot, framesInFlight) * (long) windowUboCapacity + index)
                 * windowUboStride;
         java.lang.foreign.MemorySegment slice = windowUboRing.slice(offset, blockSize);
         java.lang.foreign.MemorySegment.copy(
@@ -1692,5 +1774,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             windowUboRing.close();
             windowUboRing = null;
         }
+        for (RetiredWindowUboRing retired : retiredWindowUboRings) {
+            retired.ring().close();
+        }
+        retiredWindowUboRings.clear();
     }
 }

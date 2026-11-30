@@ -811,6 +811,21 @@ final class CopyReadSide {
     }
 
     /**
+     * The same pair {@link #facet$lightmapForGroup()} returns, without the census
+     * note: the Lane 2 capture seat reads the live decision for the batch it is
+     * registering, and that batch's own group seat notes the decision when the
+     * group opens later in the same submission. Noting here too would count one
+     * batch's full-bright decision twice in every pack frame, and the census
+     * counter's unit is the group.
+     */
+    float[] facet$lightmapForCapture() {
+        if (!funnel.lightmapUnitEnabled && LIGHTMAP_FULL_BRIGHT_GUI) {
+            return FULL_BRIGHT_LIGHTMAP;
+        }
+        return lightmapCoordKnown() ? lightmapCoords() : null;
+    }
+
+    /**
      * Points the game's main framebuffer at the shared images so the frame is produced in Vulkan-owned memory.
      * <p>
      * On by default since both GPUs accepted it with the same picture: AMD 0.001 mean absolute difference and 0.00 % of
