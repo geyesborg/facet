@@ -586,6 +586,25 @@ final class DirectGlDrawAssembler {
             return;
         }
         this.shell.programStore.flushUniforms(program);
+        // The same two pushes a draw makes in submit(): the sampler textures and the
+        // block buffers are resolved against the bindings as they stand for this
+        // dispatch, so a rebind since the last dispatch is what the sink sees.
+        if (program.samplerUnits.length > 0) {
+            long[] samplerTextures = new long[program.samplerUnits.length];
+            for (int i = 0; i < samplerTextures.length; i++) {
+                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                if (name != null) {
+                    long texture = this.shell.framebufferController.sinkTextureId(name);
+                    samplerTextures[i] = texture == 0 ? name : texture;
+                }
+            }
+            this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
+        }
+        if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
+            this.shell.sink().shaderOps().setProgramBlockBuffers(program.sinkHandle,
+                    DirectGlBlockBuffers.resolve(program, this.shell.resourceStore));
+        }
         this.shell.sink().dispatchCompute(new ComputeProgramHandle(program.sinkHandle),
                 numGroupsX, numGroupsY, numGroupsZ);
     }
