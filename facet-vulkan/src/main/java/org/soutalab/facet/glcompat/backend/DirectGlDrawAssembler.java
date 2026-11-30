@@ -45,7 +45,8 @@ final class DirectGlDrawAssembler {
     int boundVertexArray;
     final float[][] genericAttribs = new float[16][4];
     // The most recent streamed upload's sink buffer, retired by the next streamed upload
-    // (see freshStreamBuffer); 0 before the first.
+    // (see freshStreamBuffer); 0 before the first, and forgotten when the sink is
+    // replaced (see forgetStreamBuffers).
     private long streamVertexSinkId;
     private long streamIndexSinkId;
     int droppedDraws;
@@ -953,6 +954,18 @@ final class DirectGlDrawAssembler {
      * it executes (glprobe seat 3). Retiring the previous buffer here is safe mid-frame -
      * the sink defers the freed range past the frame's timeline completion.
      */
+    /**
+     * Forgets the streamed uploads' sink buffers when the runtime's sink is replaced:
+     * the ids are handles issued by the sink they were created against, so retiring
+     * one against the incoming sink could destroy one of its own buffers under the
+     * same number. Production connects one sink for the process lifetime, so this
+     * only ever fires across test sink swaps.
+     */
+    void forgetStreamBuffers() {
+        this.streamVertexSinkId = 0L;
+        this.streamIndexSinkId = 0L;
+    }
+
     private long freshStreamBuffer(long previous, long needed) {
         long fresh = this.shell.sink().bufferOps().createBuffer(Math.max(needed, 1L << 16), 0);
         if (previous != 0L) {
