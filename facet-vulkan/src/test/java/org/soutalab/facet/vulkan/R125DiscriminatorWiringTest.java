@@ -127,7 +127,7 @@ class R125DiscriminatorWiringTest {
     void poisonDoorFiresAfterTheEstablishmentMark() throws IOException {
         String readSide = read(READ_SIDE);
         int mark = readSide.indexOf("AtlasWriteJournal.markEstablished();");
-        int fire = readSide.indexOf("AtlasWriteJournal.firePoisonIfArmed(image, atlasId);");
+        int fire = readSide.indexOf("AtlasWriteJournal.firePoisonIfArmed(image, atlasId, frame.frameId);");
         assertTrue(mark >= 0 && fire > mark, "mark=" + mark + " fire=" + fire);
     }
 }

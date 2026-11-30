@@ -155,6 +155,39 @@ class AtlasWriteJournalTest {
     }
 
     @Test
+    void poisonFiresOncePerInstanceSerial() {
+        VulkanGlTexture tex = VulkanGlTexture.uncreatedForTest();
+        VulkanTextureImage image = tex.getImage();
+        image.begin();
+        assertTrue(AtlasWriteJournal.poisonFireAvailable(image));
+        AtlasWriteJournal.notePoisonFired(image);
+        // Same instance, next periodic window: the gate is spent. The per-frame
+        // re-poisoning of the live atlas was the instrument's own artifact seat
+        // (ruling 2026-11-30 section 3B): every 401 frames a fresh green window opened.
+        assertFalse(AtlasWriteJournal.poisonFireAvailable(image));
+        // A new instance (new serial) is a fresh seat: the probe may fire once there.
+        VulkanGlTexture other = VulkanGlTexture.uncreatedForTest();
+        VulkanTextureImage otherImage = other.getImage();
+        otherImage.begin();
+        assertTrue(AtlasWriteJournal.poisonFireAvailable(otherImage));
+    }
+
+    @Test
+    void poisonRepeatIsAnExplicitOptInOnly() {
+        System.setProperty("facet.debug.atlasPoisonRepeat", "true");
+        try {
+            VulkanGlTexture tex = VulkanGlTexture.uncreatedForTest();
+            VulkanTextureImage image = tex.getImage();
+            image.begin();
+            AtlasWriteJournal.notePoisonFired(image);
+            assertTrue(AtlasWriteJournal.poisonFireAvailable(image),
+                    "the explicit repeat opt-in re-arms the same instance");
+        } finally {
+            System.clearProperty("facet.debug.atlasPoisonRepeat");
+        }
+    }
+
+    @Test
     void rearmingClearsThePreviousRun() {
         AtlasWriteJournal.facet$watchTokenForTest(new Object(), 13);
         AtlasWriteJournal.facet$recordForTest("copy", 0, 0, 512, 512, 0);

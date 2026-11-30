@@ -1796,7 +1796,23 @@ public final class VulkanTextureRegistry {
      *
      * @return whether the mirror was updated from these pixels
      */
+    /**
+     * The patch seat's own answer for the most recent {@link #announceFullPixels} call:
+     * 1 when the levels upload (or the whole-image upload) applied, 0 when it refused, and
+     * -1 when the call ended before any upload was attempted - the external-image answer
+     * above all, which returns {@code true} without applying anything. The announce's own
+     * boolean cannot carry this distinction, and the R-161 ring's ANN line reads it
+     * separately (NEON-PORTAL-B2-RULING-2026-11-30 section 3).
+     */
+    private int lastAnnouncePatchResult = -1;
+
+    /** See {@link #lastAnnouncePatchResult}. */
+    public int lastAnnouncePatchResult() {
+        return this.lastAnnouncePatchResult;
+    }
+
     public boolean announceFullPixels(int glTextureId, int[][] data, int width, int height, int x, int y) {
+        this.lastAnnouncePatchResult = -1;
         if (this.externalImages.containsKey((int) (glTextureId))) {
             // Same rule as announceImage: the pixels of a published image are the ones its owner rendered into it,
             // and an upload the game makes to the same GL name is not that content. Answered as "nothing to do" so
@@ -1943,9 +1959,14 @@ public final class VulkanTextureRegistry {
             }
             long applicationStart = System.nanoTime();
             if (wholeTexture) {
-                entry.texture.uploadFromNamedImage(glTextureId, width, height, levelBytes[0]);
+                this.lastAnnouncePatchResult =
+                        entry.texture.uploadFromNamedImage(glTextureId, width, height, levelBytes[0]) ? 1 : 0;
             } else {
-                entry.texture.uploadPatchedLevels(width, height, x, y, levelBytes, appliedLevels, glTextureId);
+                // The patch seat's own answer, kept: this call's caller (and the R-161 ring
+                // through it) reads whether the levels actually landed, which the announce's
+                // aggregate boolean does not say.
+                this.lastAnnouncePatchResult = entry.texture.uploadPatchedLevels(
+                        width, height, x, y, levelBytes, appliedLevels, glTextureId) ? 1 : 0;
             }
             long applicationNanos = System.nanoTime() - applicationStart;
             if (wholeTexture) {

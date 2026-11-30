@@ -5385,6 +5385,17 @@ public final class Lane2ImmediateRecorder {
     /** The mirror whose patch batch {@link #beginAnimationUploads(int)} opened, closed by the matching end. */
     VulkanGlTexture animationBatchTexture;
 
+    /**
+     * The GL id {@link #beginAnimationUploads(int)} was handed, kept beside the mirror it opened:
+     * inside the batch this id is authoritative for {@link #announceAnimatedUpload} - the batch
+     * was opened on the atlas the sprites belong to, whatever the binding ledger happens to say
+     * by the time each sprite's upload announces (the seam NEON-PORTAL-B2-RULING-2026-11-30
+     * section 4.2 closes; the ruling rejected the seam as R-161's cause, and it is closed as
+     * hygiene, with divergences recorded on the ring). Zero outside a batch, where the binding
+     * is the only name an upload has.
+     */
+    int animationBatchGlId;
+
     public void beginAnimationUploads(int glTextureId) {
         PortalRingTrace.noteAnimBatch();
         if (this.animationBatchTexture != null || glTextureId <= 0) {
@@ -5396,6 +5407,7 @@ public final class Lane2ImmediateRecorder {
         VulkanGlTexture texture = this.textureRegistry.existing(glTextureId);
         if (texture != null && texture.beginPatchBatch()) {
             this.animationBatchTexture = texture;
+            this.animationBatchGlId = glTextureId;
         }
     }
 
@@ -5403,6 +5415,7 @@ public final class Lane2ImmediateRecorder {
         VulkanGlTexture texture = this.animationBatchTexture;
         if (texture != null) {
             this.animationBatchTexture = null;
+            this.animationBatchGlId = 0;
             // The patch batch's submission: one submit per tick, and the only Vulkan call the animation pass makes
             // that can block. `anim` holds the whole pass, so this name says whether the submit is the pass's cost.
             FramePassTimings.begin("animBatchEnd");
@@ -5414,6 +5427,20 @@ public final class Lane2ImmediateRecorder {
         }
     }
 
+
+    /**
+     * The id an animated upload is filed under. Inside the batch
+     * {@link #beginAnimationUploads(int)} opened, the id that call was handed is authoritative:
+     * the batch's mirror is the texture the sprites' pixels belong to, so an interposed
+     * {@code bindTexture2d} or unit switch between the batch's open and this announce cannot
+     * file the patch under another name. Outside a batch - a mod calling the upload entry
+     * directly - there is no batch id, and the binding is the only name there is, exactly as
+     * before. Package-private as the contract test's seam.
+     */
+    int animationAnnounceTarget(int bound) {
+        return this.animationBatchGlId > 0 && this.animationBatchTexture != null
+                ? this.animationBatchGlId : bound;
+    }
 
     /**
      * Announces a whole-texture write made through the animation path, which writes into whatever texture is bound.
@@ -5428,6 +5455,13 @@ public final class Lane2ImmediateRecorder {
         }
         int bound = NativeTextureBindings.current().texture2d();
         int boundUnit = NativeTextureBindings.current().activeUnit();
+        int target = animationAnnounceTarget(bound);
+        if (target != bound) {
+            // The binding left the batch this upload belongs to: the patch is still filed
+            // under the batch's authoritative id, and the divergence is on the ring's record
+            // rather than silently absorbed (ruling section 4.2).
+            PortalRingTrace.noteBatchDivergence(bound, target);
+        }
         compareBoundTextureWithGl(bound);
         if (!SKIP_ANIMATED_FLUSH && !this.immediateWindowBusy && queuedGroupUsesTexture(bound)) {
             this.animatedUploadFlushes++;
@@ -5448,7 +5482,8 @@ public final class Lane2ImmediateRecorder {
         // announced against something else and its refreshes will keep reading back.
         if (this.animatedAnnounceDiagnostics < 5) {
             this.animatedAnnounceDiagnostics++;
-            System.out.println("[Facet] FACET_ANIM_ANNOUNCE bound=" + bound + " region=" + width + "x" + height
+            System.out.println("[Facet] FACET_ANIM_ANNOUNCE bound=" + bound + " target=" + target
+                    + " region=" + width + "x" + height
                     + " at " + x + "," + y + " lightmapGlId=" + this.lightmapSourceGlId
                     + " atlasGlId=" + this.atlasSourceGlId);
         }
@@ -5460,15 +5495,17 @@ public final class Lane2ImmediateRecorder {
         boolean announced = false;
         FramePassTimings.begin("animMirror");
         try {
-            announced = this.textureRegistry.announceFullPixels(bound, data, width, height, x, y);
+            announced = this.textureRegistry.announceFullPixels(target, data, width, height, x, y);
             if (announced) {
                 this.textureStats.noteAnimatedImageFill();
                 // The original body of func_147955_a issues the glTexSubImage2D for this same region next, and the
                 // stub would convert those pixels a second time to write a capture the mirror no longer needs. The
                 // token is one shot and matched on the region, so a body that uploads something else drops it. A
                 // published image is excluded: announceFullPixels answers true for one without applying anything,
-                // and skipping the capture there would lose the only copy of the pixels.
-                if (!this.textureRegistry.isExternalImage(bound)) {
+                // and skipping the capture there would lose the only copy of the pixels. The exclusion
+                // asks about the id the patch was filed under - the target - not the binding's
+                // possibly-stale reading.
+                if (!this.textureRegistry.isExternalImage(target)) {
                     VulkanTextureRegistry.captureStore().facet$noteAnnouncedPatch(0, x, y, width, height);
                 }
             }
@@ -5478,10 +5515,15 @@ public final class Lane2ImmediateRecorder {
         if (PortalRingTrace.ENABLED) {
             // The R-161 ring's announce seat: which name this portal upload was filed under, which
             // registry instance that name resolves to now, and the patch's own answer - the three
-            // values candidate 1 separates. Filtered to the portal rect inside the trace.
+            // values candidate 1 separates, joined by the batch's authoritative identity and the
+            // patch seat's own result (ruling section 3). Filtered to the portal rect inside
+            // the trace.
             PortalRingTrace.announce(bound, boundUnit, this.atlasSourceGlId,
-                    this.textureRegistry.existing(bound), this.textureRegistry.isExternalImage(bound),
-                    announced, x, y, width, height);
+                    this.textureRegistry.existing(target), this.textureRegistry.isExternalImage(target),
+                    announced, x, y, width, height,
+                    this.animationBatchGlId,
+                    this.animationBatchTexture == null ? -1L : this.animationBatchTexture.instanceSerial(),
+                    this.textureRegistry.lastAnnouncePatchResult());
         }
         if (mirrorStart != 0L) {
             long took = System.nanoTime() - mirrorStart;

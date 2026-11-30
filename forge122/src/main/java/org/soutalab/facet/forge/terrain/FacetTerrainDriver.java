@@ -628,7 +628,6 @@ public final class FacetTerrainDriver {
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stUpdate");
             }
-            markAnimatedTexturesActive();
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.pollDirty(world, (sx, sy, sz) -> {
                     long k = key(sx, sy, sz);
@@ -1160,12 +1159,21 @@ public final class FacetTerrainDriver {
      * sprite the resident sections sample, so the gate's consume-once activity flags are
      * fed for as long as the geometry using them is in the store. Without this feed the
      * flags were set only as a side effect of building (UV queries), and terrain
-     * animation froze once building settled. Marking happens on the tick, ahead of the
-     * animation pass of the same or the next tick; the flags are idempotent, so the
-     * exact hand-off tick does not matter. With the option off the vanilla pass ticks
-     * every sprite and the flags are never read, so nothing is marked.
+     * animation froze once building settled.
+     * <p>
+     * The feed's owner is the tick consumption side, not the render frame:
+     * {@code TextureAtlasMixin.facet$animateOnlyVisible} calls this at the head of every
+     * animation pass. It used to be called from {@code setupTerrain} when the frame's
+     * tick gate advanced - once per render frame at most - while the gate consumes one
+     * flag per client tick, so a frame that ran {@code m >= 2} catch-up ticks dropped
+     * the resident sprites on {@code m - 1} of them (seat 3A of NEON-PORTAL-B2-RULING
+     * 2026-11-30 section 4.1: the dropped ticks are what the portal's 32-frame cycle
+     * aliased into the R-161 "freeze"). Fed per pass, every pass finds the flags set,
+     * however many ticks one frame runs. The flags are idempotent, and with the option
+     * off the vanilla pass ticks every sprite and the flags are never read, so nothing
+     * is marked.
      */
-    private void markAnimatedTexturesActive() {
+    public void markAnimatedTexturesActive() {
         if (spriteIndex == null || animatedTextures.activeCount() == 0
                 || !FacetMod.options().performance.animateOnlyVisibleTextures) {
             return;
