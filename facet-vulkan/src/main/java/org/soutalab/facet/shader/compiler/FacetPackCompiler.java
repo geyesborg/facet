@@ -919,10 +919,13 @@ public final class FacetPackCompiler {
         // entities) renders first; depthtex0 is then snapshotted into depthtex1, so
         // the deferred passes - and everything after them - read the depth of the
         // opaque scene only; the deferred passes light that scene; and only then does
-        // the translucent half (water terrain, hand/weather/particle tail) draw over
-        // it, followed by the depthtex2 snapshot the composite passes sample. Both
-        // halves declare the same input/output lists: the stage's attachment scope
-        // is one contract, split in time, not in scope.
+        // the translucent half (water terrain, weather/particle tail) draw over
+        // it, followed by the depthtex2 snapshot the composite passes sample. The
+        // hand is seated after that snapshot, in its own pass (EXE-04): Iris defines
+        // depthtex2 as the depth before the hand is drawn, so a hand riding inside
+        // the translucent half would leak into every composite sample of depthtex2.
+        // Both G-buffer halves declare the same input/output lists: the stage's
+        // attachment scope is one contract, split in time, not in scope.
         List<TerrainPassKind> opaqueKinds = List.of(
                 TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT);
         List<TerrainPassKind> translucentKinds = List.of(TerrainPassKind.MAIN_TRANSLUCENT);
@@ -972,6 +975,22 @@ public final class FacetPackCompiler {
                 true));
         passes.add(new OrderedPass.DepthCopyPass(
                 "depthtex2-copy", "depthtex0", "depthtex2", BarrierSpec.NONE));
+
+        // The hand pass (EXE-04), seated between the depthtex2 snapshot and the
+        // composite passes over the G-buffer stage's attachment scope. Its input
+        // list is the hand program's own sampled targets (over the same shadow
+        // floor the G-buffer halves declare), not the stage union: the executor's
+        // feedback isolation engages for exactly the targets the hand samples,
+        // and every other output accumulates on the read image the translucent
+        // half produced.
+        List<String> handInputs = new ArrayList<>(
+                hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of());
+        addSampledTargets(handInputs, namedBindings.get("gbuffers_hand"), renderTargetNames);
+        passes.add(new OrderedPass.HandPass(
+                "gbuffers_hand",
+                List.copyOf(handInputs),
+                List.copyOf(gbufferOutputs),
+                BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
 
         // Composite passes, each followed by its own compute companions.
         ProgramSource[] compositeSources = programSet.getComposite();
