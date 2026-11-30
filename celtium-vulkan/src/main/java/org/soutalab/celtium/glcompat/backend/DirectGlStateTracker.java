@@ -27,6 +27,8 @@ import org.soutalab.celtium.core.state.LightStateRegister;
 import org.soutalab.celtium.core.state.RenderStateKey;
 import org.soutalab.celtium.glcompat.GLSMMatrices;
 import org.soutalab.celtium.vulkan.FramebufferBindings;
+import org.soutalab.celtium.vulkan.FramebufferViewportState;
+import org.soutalab.celtium.vulkan.GlsmImmediateState;
 import org.soutalab.celtium.vulkan.NativeRasterState;
 import org.soutalab.celtium.vulkan.lane2.Lane2ImmediateState;
 import org.soutalab.celtium.vulkan.lane2.Lane2StateMirror;
@@ -64,6 +66,12 @@ final class DirectGlStateTracker {
     double clearDepth = 1.0;
     int clearStencil;
     float lineWidth = 1.0f;
+    // Whether the tracked scissor rectangle was ever explicitly set - by the
+    // household seed in syncFromRegister or by a GLSM-face call during the
+    // excursion. syncToRegister writes the scissor back only when this holds,
+    // because the tracker's all-zero initial rectangle cannot be told apart from
+    // a guest-set one (seam census C-7).
+    private boolean scissorSet;
     float pointSize = 1.0f;
     int logicOp = 0x1503; // GL_COPY
     final Map<Integer, Integer> pixelStore = new HashMap<>();
@@ -130,6 +138,42 @@ final class DirectGlStateTracker {
                     immediate.matrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW)));
             GLSMMatrices.setProjectionMatrix(new Matrix4f().set(
                     immediate.matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION)));
+            // The extended fixed state the key cannot carry (seam census C-7). The
+            // raw-GL routes write these five groups to the household holders and
+            // never to this tracker - blend factors and equations and the scissor
+            // rectangle to NativeRasterState, the depth function to the funnel's
+            // immediate state, the viewport to FramebufferViewportState, the line
+            // width to GlsmImmediateState - so a converter draw after a mod
+            // assembled its state through raw GL11 read whatever the GLSM face last
+            // left in this tracker, usually the defaults. Seed from the household,
+            // the same bridge the matrices above cross: the household stays the
+            // single ledger for Lane 2's truth and this tracker is the excursion's
+            // working copy, not a second ledger. The two rectangles seed only when
+            // the game actually set them (the viewport's seen flag, the scissor's
+            // called flag): their holders' initial rectangles are window-size
+            // placeholders, and seeding one would replace the draw's whole-target
+            // fallback with a rectangle nobody chose.
+            NativeRasterState raster = NativeRasterState.current();
+            this.blendSrcRgb = raster.blendSrcRgb();
+            this.blendDstRgb = raster.blendDstRgb();
+            this.blendSrcAlpha = raster.blendSrcAlpha();
+            this.blendDstAlpha = raster.blendDstAlpha();
+            this.blendEquationRgb = raster.blendEquationRgb();
+            this.blendEquationAlpha = raster.blendEquationAlpha();
+            this.depthFunc = immediate.depthFunc();
+            FramebufferViewportState viewportState = FramebufferViewportState.current();
+            if (viewportState.seen()) {
+                this.viewport[0] = viewportState.x();
+                this.viewport[1] = viewportState.y();
+                this.viewport[2] = viewportState.width();
+                this.viewport[3] = viewportState.height();
+            }
+            int[] scissorBox = raster.scissorBox();
+            if (scissorBox != null) {
+                System.arraycopy(scissorBox, 0, this.scissor, 0, 4);
+                this.scissorSet = true;
+            }
+            this.lineWidth = GlsmImmediateState.current().lineWidth();
         } else {
             float[] matrix = new float[16];
             register.currentMatrix(matrix);
@@ -153,6 +197,38 @@ final class DirectGlStateTracker {
             // from the mirror's own fields - the excursion key must be the last write.
             NativeRasterState.current().cullEnabled(this.enabledCaps.contains(GL_CULL_FACE));
             NativeRasterState.current().cullFace(this.cullFaceMode);
+            // The extended-state write-back (seam census C-7), the cull write-back's
+            // sibling: an excursion that moved the blend factors, the depth function
+            // or the line width through the GLSM face leaves its outcome in the
+            // household holders Lane 2's draws read, so the state the guest left is
+            // the state Lane 2 continues with. The household setters are
+            // value-guarded, so an unchanged outcome fires neither the flush hook
+            // nor a version bump. The two rectangles carry the seed's caveat in
+            // reverse: the scissor goes back only where it was explicitly set
+            // (seeded or guest-set - an untouched all-zero tracker scissor must
+            // not mark a rectangle as game-set in the ledger), and the viewport
+            // only when it names a real area - the all-zero rectangle is this
+            // tracker's "never set" form, whose draw-time meaning is the whole
+            // target.
+            NativeRasterState raster = NativeRasterState.current();
+            raster.blendFunc(this.blendSrcRgb, this.blendDstRgb, this.blendSrcAlpha, this.blendDstAlpha);
+            raster.blendEquation(this.blendEquationRgb, this.blendEquationAlpha);
+            if (this.scissorSet) {
+                int[] box = raster.scissorBox();
+                if (box == null || box[0] != this.scissor[0] || box[1] != this.scissor[1]
+                        || box[2] != this.scissor[2] || box[3] != this.scissor[3]) {
+                    raster.scissor(this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3]);
+                }
+            }
+            mirror.immediate().depthFunc(this.depthFunc);
+            if (this.viewport[2] > 0 && this.viewport[3] > 0) {
+                FramebufferViewportState.current().set(
+                        this.viewport[0], this.viewport[1], this.viewport[2], this.viewport[3]);
+            }
+            GlsmImmediateState glsmState = GlsmImmediateState.current();
+            if (glsmState.lineWidth() != this.lineWidth) {
+                glsmState.lineWidth(this.lineWidth);
+            }
         }
         register.setKey(stateKey());
         // The register contract is the guest's program, not the converter's current one:
@@ -487,6 +563,7 @@ final class DirectGlStateTracker {
         this.scissor[1] = y;
         this.scissor[2] = width;
         this.scissor[3] = height;
+        this.scissorSet = true;
     }
 
     public void clearColor(float red, float green, float blue, float alpha) {
