@@ -1827,15 +1827,23 @@ public final class FacetGllessHint {
     /**
      * Binds a texture, as {@code glBindTexture(target, name)} does. The call used to be dropped whole by the no-op
      * trampoline, so a mod's raw {@code GL11.glBindTexture} left no record anywhere: the upload that followed was
-     * filed under whatever texture the game last bound, and the name was later refused "no mirror".
+     * filed under whatever texture the game last bound, and the name was later refused "no mirror". Recording it
+     * in the Native ledger alone was the next, still incomplete form: the converter's fragment key and sampler
+     * resolution read the GLSM unit state and the excursion-seeded binding map, neither of which a Native-only
+     * record reaches, so the draw that followed sampled the seed's stale name (the glprobe checker, bound as one
+     * name and drawn against another). The route writes every ledger from the one seat.
      */
     public static void glBindTexture(int target, int texture) {
-        org.soutalab.facet.vulkan.NativeTextureBindings.current().noteBoundTexture(target, texture);
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bindTextureRoute(target, texture);
     }
 
-    /** Selects the active texture unit, as {@code glActiveTexture(unit)} does. */
+    /**
+     * Selects the active texture unit, as {@code glActiveTexture(unit)} does. The Native-only record this used
+     * to make left the converter's unit where the last excursion seeded it, so a raw caller's binds landed on a
+     * unit its draws never read; the route crosses with the bind.
+     */
     public static void glActiveTexture(int unit) {
-        org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit(unit - 0x84C0);
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.activeTextureRoute(unit);
     }
 
     /** Deletes texture names, as {@code glDeleteTextures(count, namesPointer)} does. */
