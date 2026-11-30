@@ -246,9 +246,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             samplers = resolveSamplers(cmd, program, fbo);
             if (samplers == null) return;
         }
+        ExtendedFixedState drawState = this.extendedState;
         long pipeline;
         try {
-            pipeline = pipelineFor(state, program, targets, vertices);
+            pipeline = pipelineFor(state, drawState, program, targets, vertices);
         } catch (RuntimeException | LinkageError failure) {
             refuseDraw(PIPELINE_FAILED, failure.toString());
             return;
@@ -278,7 +279,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 // The Lane 2 capture hold (Sol ruling): a main-target draw inside the
                 // capture zone is held with everything it resolved to - pipeline, the
                 // uniform snapshot (a dynamic-offset set over the frame ring, valid
-                // for the frame), the sampler set - and emitted once at the settle:
+                // for the frame), the sampler set and the immutable draw state. It is
+                // emitted once at the settle:
                 // on pack success as an overlay over the final (the Q-B overlay
                 // contract), on failure in capture order at this draw's own position.
                 final long heldPipeline = pipeline;
@@ -298,7 +300,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     public void onPackSuccess() {
                         try {
                             emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw, drawState);
                         } finally {
                             releaseHeldBuffer(heldVertexBuffer);
                             if (heldIndexBuffer != null) {
@@ -312,7 +314,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     public void onPackFailure() {
                         try {
                             emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw);
+                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw, drawState);
                         } finally {
                             releaseHeldBuffer(heldVertexBuffer);
                             if (heldIndexBuffer != null) {
@@ -368,7 +370,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                applyDynamicState(cmd, stack, targets);
+                applyDynamicState(cmd, stack, targets, drawState);
                 if (programSet != null) {
                     VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
                             UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
@@ -422,7 +424,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                   long layout, long samplerSet,
                                   BufferRec vertexBuffer, BufferRec indexBuffer,
                                   VertexBindingSpan vertices, IndexSpan indices,
-                                  DrawCommand draw) {
+                                  DrawCommand draw, ExtendedFixedState drawState) {
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         ActiveRenderTargets main = DirectGlFrameBridge.mainTargets();
         if (cmd == null || main == null) {
@@ -446,7 +448,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             beginMainRendering(cmd, stack, main);
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                applyDynamicState(cmd, stack, main);
+                applyDynamicState(cmd, stack, main, drawState);
                 if (programSet != null) {
                     VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                             UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
@@ -802,25 +804,35 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         BackendCallCounters.noteBarrier();
     }
 
-    private void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets) {
+    private static void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
+                                          ExtendedFixedState state) {
         VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
         viewport.get(0)
-                .x(this.extendedState.viewportX()).y(this.extendedState.viewportY())
-                .width(this.extendedState.viewportWidth() > 0
-                        ? this.extendedState.viewportWidth() : targets.width())
-                .height(this.extendedState.viewportHeight() > 0
-                        ? this.extendedState.viewportHeight() : targets.height())
+                .x(state.viewportX()).y(state.viewportY())
+                .width(state.viewportWidth() > 0
+                        ? state.viewportWidth() : targets.width())
+                .height(state.viewportHeight() > 0
+                        ? state.viewportHeight() : targets.height())
                 .minDepth(0.0f).maxDepth(1.0f);
         VK10.vkCmdSetViewport(cmd, 0, viewport);
-        int scissorWidth = this.extendedState.scissorWidth() > 0
-                ? this.extendedState.scissorWidth() : targets.width();
-        int scissorHeight = this.extendedState.scissorHeight() > 0
-                ? this.extendedState.scissorHeight() : targets.height();
         VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
-        scissor.get(0).offset().set(this.extendedState.scissorX(), this.extendedState.scissorY());
-        scissor.get(0).extent().set(scissorWidth, scissorHeight);
+        writeDrawScissor(scissor.get(0), state, targets.width(), targets.height());
         VK10.vkCmdSetScissor(cmd, 0, scissor);
-        VK10.vkCmdSetLineWidth(cmd, Math.max(1.0f, this.extendedState.lineWidth()));
+    }
+
+    static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
+        if (!state.scissorTestEnabled() || state.scissorWidth() < 0 || state.scissorHeight() < 0) {
+            rect.offset().set(0, 0);
+            rect.extent().set(width, height);
+            return;
+        }
+
+        int x = Math.clamp(state.scissorX(), 0, width);
+        int y = Math.clamp(state.scissorY(), 0, height);
+        int right = Math.clamp((long) state.scissorX() + state.scissorWidth(), x, width);
+        int bottom = Math.clamp((long) state.scissorY() + state.scissorHeight(), y, height);
+        rect.offset().set(x, y);
+        rect.extent().set(right - x, bottom - y);
     }
 
     // -- pipeline cache --------------------------------------------------------
@@ -829,7 +841,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                int colorFormat, int depthFormat, boolean stencilAttached, long pipelineLayout) {
     }
 
-    private long pipelineFor(DirectGlDrawState state, ProgramRec program, ActiveRenderTargets targets,
+    private long pipelineFor(DirectGlDrawState state, ExtendedFixedState ext,
+                             ProgramRec program, ActiveRenderTargets targets,
                              VertexBindingSpan vertices) {
         int colorFormat = targets.colorAttachments().isEmpty()
                 ? VK10.VK_FORMAT_UNDEFINED
@@ -847,13 +860,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         DirectGlFrameBridge.MainImages main = DirectGlFrameBridge.mainImages();
         boolean stencil = fbo == null ? main != null && main.stencilAttached() : hasStencil(fbo.depth);
         long pipelineLayout = programLayoutFor(program);
-        PipelineKey key = new PipelineKey(state, this.extendedState.hash(), layoutHash, colorFormat, depthFormat,
+        PipelineKey key = new PipelineKey(state, ext.hash(), layoutHash, colorFormat, depthFormat,
                 stencil, pipelineLayout);
         Long cached = this.pipelineCache.get(key);
         if (cached != null) {
             return cached;
         }
-        long created = createPipeline(state, program, targets, vertices, colorFormat, depthFormat, stencil,
+        long created = createPipeline(state, ext, program, targets, vertices, colorFormat, depthFormat, stencil,
                 pipelineLayout);
         if (created != VK_NULL_HANDLE) {
             this.pipelineCache.put(key, created);
@@ -861,11 +874,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return created;
     }
 
-    private long createPipeline(DirectGlDrawState state, ProgramRec program, ActiveRenderTargets targets,
+    private long createPipeline(DirectGlDrawState state, ExtendedFixedState ext,
+                                ProgramRec program, ActiveRenderTargets targets,
                                 VertexBindingSpan vertices, int colorFormat, int depthFormat, boolean stencilAttached,
                                 long pipelineLayout) {
         RenderStateKey key = state.renderState();
-        ExtendedFixedState ext = this.extendedState;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
             stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT)
@@ -906,8 +919,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .polygonMode(polygonOf(key.polygonMode()))
                     .cullMode(cullOf(key.cullMode()))
                     .frontFace(frontFaceOf(ext.frontFaceCcw()))
+                    // The device leaves wideLines disabled (VUID-00788).
                     .lineWidth(1.0f)
-                    .depthBiasEnable(ext.polygonOffsetFactor() != 0.0f || ext.polygonOffsetUnits() != 0.0f)
+                    .depthBiasEnable(useFillDepthBias(ext, key, state.topology()))
                     .depthBiasConstantFactor(ext.polygonOffsetUnits())
                     .depthBiasSlopeFactor(ext.polygonOffsetFactor());
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo
@@ -949,7 +963,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType$Default().pDynamicStates(stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_LINE_WIDTH));
+                            VK10.VK_DYNAMIC_STATE_SCISSOR));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
                     .colorAttachmentCount(colorFormat == VK10.VK_FORMAT_UNDEFINED ? 0 : 1)
@@ -980,6 +994,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             return pipelines.get(0);
         }
+    }
+
+    static boolean useFillDepthBias(ExtendedFixedState state, RenderStateKey key, PrimitiveTopology topology) {
+        return state.polygonOffsetFillEnabled() && key.polygonMode() == RenderStateKey.POLYGON_FILL
+                && switch (topology) {
+                    case TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN -> true;
+                    default -> false;
+                };
     }
 
     private static int topologyOf(PrimitiveTopology topology) {
