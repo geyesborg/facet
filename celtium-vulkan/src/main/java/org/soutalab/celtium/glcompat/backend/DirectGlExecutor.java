@@ -1283,8 +1283,12 @@ public final class DirectGlExecutor {
     public int disableDebugOutput() { return 0; }
 
     public void drawArraysInstanced(int mode, int first, int count, int primcount) {
-            throw new UnsupportedOperationException("drawArraysInstanced is only supported by the LWJGL3 backend");
-        }
+        // This backend does not serve instanced arrays draws (the sink's vertex input
+        // is per-vertex only). The draw is refused and counted in the drop census, not
+        // thrown at the caller: an exception here escaped through the capture route
+        // into the mod that issued the draw (R-165).
+        this.runtime.drawAssembler.noteRefusedDraw(DirectGlDropCensus.Reason.INSTANCED_DRAW_REFUSED);
+    }
 
     public void drawRangeElements(int mode, int start, int end, int count, int type, long indices) {
             drawElements(mode, count, type, indices);
@@ -1391,9 +1395,17 @@ public final class DirectGlExecutor {
             return buf == null ? 0L : MemoryUtilities.memAddress0(buf);
         }
 
-    public void multiDrawArraysIndirectCount(int mode, long indirect, long drawcount, int maxdrawcount, int stride) { throw new UnsupportedOperationException(getName() + ": indirect draw-count buffers unsupported"); }
+    public void multiDrawArraysIndirectCount(int mode, long indirect, long drawcount, int maxdrawcount, int stride) {
+        // Indirect draw-count buffers are not served; counted refusal, not a throw
+        // (same family as drawArraysInstanced, R-165).
+        this.runtime.drawAssembler.noteRefusedDraw(DirectGlDropCensus.Reason.INDIRECT_COUNT_REFUSED);
+    }
 
-    public void multiDrawElementsIndirectCount(int mode, int type, long indirect, long drawcount, int maxdrawcount, int stride) { throw new UnsupportedOperationException(getName() + ": indirect draw-count buffers unsupported"); }
+    public void multiDrawElementsIndirectCount(int mode, int type, long indirect, long drawcount, int maxdrawcount, int stride) {
+        // Indirect draw-count buffers are not served; counted refusal, not a throw
+        // (same family as drawArraysInstanced, R-165).
+        this.runtime.drawAssembler.noteRefusedDraw(DirectGlDropCensus.Reason.INDIRECT_COUNT_REFUSED);
+    }
 
     public void objectLabel(int identifier, int name, CharSequence label) {}
 

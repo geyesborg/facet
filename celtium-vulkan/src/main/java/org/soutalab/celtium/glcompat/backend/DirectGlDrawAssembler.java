@@ -94,6 +94,18 @@ final class DirectGlDrawAssembler {
                 repackRangeStart, repackRangeCount);
     }
 
+    /**
+     * Counts a draw the executor's own entry refused outright - an entry this backend
+     * does not serve at all (instanced arrays draws, indirect-count draws). The refusal
+     * lands in the same total and reason census as every assembler drop, with this
+     * assembler's context, instead of escaping to the mod caller as an
+     * {@code UnsupportedOperationException}: a refused draw is a missing batch, and the
+     * census is where missing batches are read (R-165).
+     */
+    void noteRefusedDraw(DirectGlDropCensus.Reason reason) {
+        noteDrop(reason);
+    }
+
     DirectGlDrawAssembler(DirectGlRuntime shell) {
         this.shell = shell;
     }
