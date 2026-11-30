@@ -79,21 +79,36 @@ public final class FacetPackCompiler {
             VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_READ_BIT);
 
-    private static final BarrierSpec BARRIER_GRAPHICS_TO_COMPUTE = new BarrierSpec(
+    // The compute-entry edge (EXE-02): a compute pass consumes whatever the
+    // recorded stream before it produced - graphics attachment writes AND the
+    // shader writes of any earlier compute pass. Naming only the graphics
+    // stages here left consecutive compute passes unordered against each
+    // other: a later dispatch could read storage images / buffers while an
+    // earlier dispatch's writes were still in flight.
+    private static final BarrierSpec BARRIER_TO_COMPUTE = new BarrierSpec(
             VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
                     | VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
-                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
             VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
 
+    // The shadow stage's exit edge (EXE-02): the gbuffer stage samples the
+    // shadow targets, which the shadow stage produces through BOTH its
+    // graphics pass (attachment writes) and its compute companions
+    // (shadowcomp shader writes). The source mask must name the compute
+    // stage and its shader writes, or the shadowcomp half is never waited on.
     private static final BarrierSpec BARRIER_SHADOW_TO_GBUFFER = new BarrierSpec(
             VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
                     | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
-                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
@@ -1011,13 +1026,17 @@ public final class FacetPackCompiler {
                 if (cs.getIndirectPointer() != null) {
                     computeIndirectPointers.put(cs.getName(), cs.getIndirectPointer());
                 }
+                // Every compute pass carries the compute-entry barrier,
+                // BEGIN included (EXE-02): the executor records frame setup
+                // into the same command buffer ahead of the pass loop, and a
+                // NONE here recorded no barrier at all, leaving the frame's
+                // first dispatch unordered against that work.
                 passes.add(new OrderedPass.ComputePass(
                         cs.getName(),
                         null,
                         inputs,
                         outputs,
-                        stage == PackExecutionPlan.OrderedPass.ComputeStage.BEGIN
-                                ? BarrierSpec.NONE : BARRIER_GRAPHICS_TO_COMPUTE,
+                        BARRIER_TO_COMPUTE,
                         stage));
             }
         }
