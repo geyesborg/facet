@@ -76,12 +76,18 @@ class Lane2StateMirrorTest {
         this.mirror.setColorMask(true, false, true, false);
         assertEquals(0b0101, this.mirror.register().key().colorWriteMask());
 
+        // Single-ledger cull semantics (C-4 ruling): after reset the ledger is GL's initial
+        // (off, BACK), so a face set first is remembered, not presented; enabling presents
+        // it, and a disable/enable cycle restores the remembered face instead of forgetting
+        // it back to BACK (the old one-field mirror's behaviour).
         this.mirror.setCullFace(Lane2StateMirror.GL_FRONT);
+        assertEquals(RenderStateKey.CULL_OFF, this.mirror.register().key().cullMode());
+        this.mirror.setCullEnabled(true);
         assertEquals(RenderStateKey.CULL_FRONT, this.mirror.register().key().cullMode());
         this.mirror.setCullEnabled(false);
         assertEquals(RenderStateKey.CULL_OFF, this.mirror.register().key().cullMode());
         this.mirror.setCullEnabled(true);
-        assertEquals(RenderStateKey.CULL_BACK, this.mirror.register().key().cullMode());
+        assertEquals(RenderStateKey.CULL_FRONT, this.mirror.register().key().cullMode());
 
         this.mirror.setActiveTextureUnit(3);
         assertEquals(3, this.mirror.register().key().activeTextureUnit());

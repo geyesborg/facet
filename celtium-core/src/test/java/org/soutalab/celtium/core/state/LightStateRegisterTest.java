@@ -19,7 +19,9 @@ class LightStateRegisterTest {
         assertFalse(key.blendEnabled());
         assertTrue(key.depthTestEnabled());
         assertTrue(key.depthWriteEnabled());
-        assertEquals(RenderStateKey.CULL_BACK, key.cullMode());
+        // Culling off: GL's own initial state, matching the raster ledger's (off, BACK)
+        // pair the key's cull bits project (C-4 single-ledger ruling; was CULL_BACK).
+        assertEquals(RenderStateKey.CULL_OFF, key.cullMode());
         assertEquals(RenderStateKey.POLYGON_FILL, key.polygonMode());
         assertEquals(0xF, key.colorWriteMask());
         assertEquals(0, key.activeTextureUnit());

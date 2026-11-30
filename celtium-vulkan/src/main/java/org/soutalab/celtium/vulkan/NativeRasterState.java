@@ -51,6 +51,15 @@ public final class NativeRasterState {
     private Runnable beforeChange;
     private boolean notifying;
     /**
+     * The one projection listener for the cull pair (C-4 single-ledger ruling, NEON-SEAM-ESCALATION
+     * section 2, option B): the Lane 2 state mirror registers here so that every write to
+     * {@link #cullEnabled} / {@link #cullFace} - the GlStateManager route through the mirror, the raw
+     * capability route, and the transformer's direct {@link #glCullFace} route alike - republishes the
+     * register key the converter syncs from. Fired only on an actual value change, after the new value
+     * and the version bump are in place; the listener must not write raster state back.
+     */
+    private Runnable cullChangeListener;
+    /**
      * Bumped by each setter whose value a model replay's tuple carries, and only when the value actually changes.
      * <p>
      * The state model wraps this owner but is not its only writer: the raw-GL adapter writes blend factors, equations,
@@ -62,6 +71,16 @@ public final class NativeRasterState {
 
     /** The callback submits deferred glyph geometry under the OLD state. It must run before changing any value. */
     public void beforeChange(Runnable callback) { this.beforeChange = callback; }
+
+    /** Registers the single cull-projection listener; see {@link #cullChangeListener}. */
+    public void onCullChanged(Runnable listener) { this.cullChangeListener = listener; }
+
+    private void cullChanged() {
+        Runnable listener = this.cullChangeListener;
+        if (listener != null) {
+            listener.run();
+        }
+    }
 
     /** Also used by adapter state that has not yet moved into this owner (for example depth-test capability). */
     public void flushBeforeChange() { changing(); }
@@ -135,6 +154,7 @@ public final class NativeRasterState {
         changing();
         this.cullEnabled = enabled;
         this.version++;
+        cullChanged();
     }
     public int cullFace() { return this.cullFace; }
     public void cullFace(int face) {
@@ -146,6 +166,7 @@ public final class NativeRasterState {
         // face between two frames kept serving the previous tuple - and with it the previous cull mode - while the
         // mirror and every glGet answered the new one.
         this.version++;
+        cullChanged();
     }
     public int frontFace() { return this.frontFace; }
     public void frontFace(int face) {

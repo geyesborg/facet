@@ -1,6 +1,7 @@
 package org.soutalab.celtium.glcompat.backend;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -30,6 +31,8 @@ import org.soutalab.celtium.core.glcompat.VertexBindingSpan;
 import org.soutalab.celtium.core.shader.SpirvModuleBundle;
 import org.soutalab.celtium.core.state.LightStateRegister;
 import org.soutalab.celtium.core.state.RenderStateKey;
+import org.soutalab.celtium.vulkan.NativeRasterState;
+import org.soutalab.celtium.vulkan.lane2.Lane2StateMirror;
 
 /**
  * Headless tests for the direct-GL converter's executor: object records, the fixed-function
@@ -66,6 +69,7 @@ final class DirectGlExecutorTest {
     private static final int GL_FRAGMENT_SHADER = 0x8B30;
     private static final int GL_LINK_STATUS = 0x8B82;
     private static final int GL_BLEND = 0x0BE2;
+    private static final int GL_CULL_FACE = 0x0B44;
     private static final int GL_FRONT = 0x0404;
 
     /** A recording fake implementing the sink surface. */
@@ -306,6 +310,39 @@ final class DirectGlExecutorTest {
             assertEquals(false, register.key().blendEnabled());
             assertTrue(register.key().depthWriteEnabled());
             assertEquals(RenderStateKey.CULL_BACK, register.key().cullMode());
+        }
+    }
+
+    @Test
+    void syncToRegisterWritesTheExcursionCullOutcomeBackToTheLedger() {
+        // C-4 single-ledger ruling, contract point 4: an excursion against the mirror's
+        // own register leaves its cull outcome in NativeRasterState - the one ledger
+        // Lane 2's draws and the mirror's key both read - and an unchanged outcome does
+        // not move the ledger's version.
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        mirror.reset();
+        NativeRasterState raster = NativeRasterState.current();
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        try {
+            executor.enable(GL_CULL_FACE);
+            executor.cullFace(GL_FRONT);
+            executor.syncToRegister(mirror.register());
+            assertTrue(raster.cullEnabled());
+            assertEquals(GL_FRONT, raster.cullFace());
+            assertEquals(RenderStateKey.CULL_FRONT, mirror.register().key().cullMode());
+
+            long version = raster.version();
+            executor.syncToRegister(mirror.register());
+            assertEquals(version, raster.version(),
+                    "an unchanged excursion outcome must not move the ledger");
+
+            executor.disable(GL_CULL_FACE);
+            executor.syncToRegister(mirror.register());
+            assertFalse(raster.cullEnabled());
+            assertEquals(RenderStateKey.CULL_OFF, mirror.register().key().cullMode());
+        } finally {
+            mirror.reset();
         }
     }
 

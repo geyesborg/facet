@@ -27,7 +27,13 @@ public record RenderStateKey(int value) {
     public static final int POLYGON_LINE = 1;
     public static final int POLYGON_POINT = 2;
 
-    /** The shipping default state: depth test+write on, back-face culling, fill, all writes, unit 0. */
+    /**
+     * The shipping default state: depth test+write on, culling off, fill, all writes, unit 0.
+     * Culling starts off because that is GL's own initial state (GL_CULL_FACE disabled, face
+     * GL_BACK): the key's cull bits are a projection of the raster ledger, whose initial pair
+     * is (off, BACK), and a default that claimed CULL_BACK disagreed with the ledger until the
+     * first cull write (the C-13 initial window, closed by the C-4 single-ledger ruling).
+     */
     public static final RenderStateKey DEFAULT = new Builder().build();
 
     public RenderStateKey {
@@ -92,7 +98,7 @@ public record RenderStateKey(int value) {
         private boolean stencilTestEnabled;
         private boolean scissorTestEnabled;
         private boolean logicOpEnabled;
-        private int cullMode = CULL_BACK;
+        private int cullMode = CULL_OFF;
         private int polygonMode = POLYGON_FILL;
         private int colorWriteMask = 0xF;
         private int activeTextureUnit;
