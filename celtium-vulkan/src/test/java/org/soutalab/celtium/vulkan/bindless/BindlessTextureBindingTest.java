@@ -115,6 +115,54 @@ class BindlessTextureBindingTest {
     }
 
     @Test
+    void registrationWithAReleasedViewIsRefusedAndCounted() {
+        Writes writes = new Writes();
+        BindlessTextureBinding binding = binding(writes, new AtomicLong(0L));
+        // Row X8: a mirror whose view was already released must not be written into the
+        // descriptor array - the slot would name a destroyed handle and a draw sampling it
+        // faults the device. The name stays unregistered, so its draws take the per-texture
+        // fallback exactly as for a full table.
+        int refused = binding.onTextureRegistered(7, 0L, 222L);
+        assertEquals(BindlessTextureTable.INVALID_HANDLE, refused);
+        assertEquals(BindlessTextureTable.INVALID_HANDLE, binding.handleOf(7));
+        assertEquals(0, binding.registeredCount());
+        assertEquals(0, writes.calls.size());
+        assertEquals(1, binding.deadRegistrations());
+    }
+
+    @Test
+    void registrationWithAReleasedSamplerIsRefusedAndCounted() {
+        Writes writes = new Writes();
+        BindlessTextureBinding binding = binding(writes, new AtomicLong(0L));
+        int refused = binding.onTextureRegistered(7, 111L, 0L, 999L);
+        assertEquals(BindlessTextureTable.INVALID_HANDLE, refused);
+        assertEquals(0, binding.registeredCount());
+        assertEquals(0, writes.calls.size());
+        assertEquals(1, binding.deadRegistrations());
+    }
+
+    @Test
+    void aRefusedRewriteLeavesTheStandingSlotUntouched() {
+        Writes writes = new Writes();
+        BindlessTextureBinding binding = binding(writes, new AtomicLong(0L));
+        int handle = binding.onTextureRegistered(7, 111L, 222L);
+        // The mirror's replacement image was released before the rewrite arrived: the slot
+        // keeps the standing handles and the standing handle is the answer.
+        int again = binding.onTextureRegistered(7, 0L, 0L);
+        assertEquals(handle, again);
+        assertEquals(1, binding.registeredCount());
+        assertEquals(1, writes.calls.size());
+        assertEquals(111L, writes.calls.get(0)[1]);
+        assertEquals(222L, writes.calls.get(0)[2]);
+        assertEquals(1, binding.deadRegistrations());
+        // A later live rewrite still lands on the same slot.
+        int third = binding.onTextureRegistered(7, 333L, 444L);
+        assertEquals(handle, third);
+        assertEquals(2, writes.calls.size());
+        assertEquals(333L, writes.calls.get(1)[1]);
+    }
+
+    @Test
     void aFullTableRefusesAndCountsTheOverflow() {
         Writes writes = new Writes();
         BindlessTextureBinding binding = binding(writes, new AtomicLong(0L));
