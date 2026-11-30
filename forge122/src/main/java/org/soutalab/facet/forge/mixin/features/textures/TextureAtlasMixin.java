@@ -1,12 +1,16 @@
 package org.soutalab.facet.forge.mixin.features.textures;
 
 import com.llamalad7.mixinextras.sugar.Local;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.Stitcher;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.texture.TextureMap;
+import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
+import org.soutalab.facet.forge.terrain.RenderGlobalDriverHolder;
 import org.soutalab.facet.forge.util.QuadTree;
 import org.soutalab.facet.forge.util.Rect2i;
+import org.soutalab.facet.vulkan.PortalRingTrace;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -128,6 +132,33 @@ public class TextureAtlasMixin implements TextureMapExtension {
     }
 
     /**
+     * Seat 3A's feed (NEON-PORTAL-B2-RULING-2026-11-30 section 4.1): the resident terrain
+     * sprites' consume-once activity flags are re-marked here, at the head of every
+     * animation pass, by the terrain driver that owns the residency ledger. The feed used
+     * to ride the render frame ({@code setupTerrain}'s tick gate, once per frame at
+     * most) while this pass consumes one flag per client tick, so a frame running
+     * {@code m >= 2} catch-up ticks left {@code m - 1} of them with every resident sprite
+     * unmarked - the tick drops behind R-161. Only the block atlas is fed (this mixin
+     * serves every TextureMap a mod builds), and only through the game's own
+     * RenderGlobal's driver - a mod's private RenderGlobal owns no residency ledger for
+     * the game's terrain. {@code updateAnimations} and the driver's ledger are both
+     * render-thread confined, so the hand-off keeps the thread contract.
+     */
+    @Unique
+    private void facet$feedResidentTerrainSprites() {
+        if ((Object) this != Minecraft.getMinecraft().getTextureMapBlocks()) {
+            return;
+        }
+        Object renderGlobal = Minecraft.getMinecraft().renderGlobal;
+        if (renderGlobal instanceof RenderGlobalDriverHolder) {
+            FacetTerrainDriver driver = ((RenderGlobalDriverHolder) renderGlobal).facet$terrainDriver();
+            if (driver != null) {
+                driver.markAnimatedTexturesActive();
+            }
+        }
+    }
+
+    /**
      * The visible-only animation gate. When the option is on, this handler runs the animation pass
      * itself - bind the atlas, tick exactly the sprites the visibility predicate accepts, with the
      * FACET_ANIM_TICK counting inline - and cancels the method body, whoever wrote it. With the
@@ -159,16 +190,30 @@ public class TextureAtlasMixin implements TextureMapExtension {
         // The body's own bind is TextureUtil.bindTexture, a package-private one-liner over
         // GlStateManager.bindTexture (decompiled original) - call the public form directly.
         GlStateManager.bindTexture(((TextureMap) (Object) this).getGlTextureId());
+        facet$feedResidentTerrainSprites();
         facet$beginAnimationCount(true);
+        boolean portalSeen = false;
+        boolean portalTicked = false;
         for (TextureAtlasSprite sprite : this.listAnimatedSprites) {
             facet$animTotal++;
-            if (((SpriteExtension) sprite).celeritas$shouldUpdate()) {
+            boolean shouldUpdate = ((SpriteExtension) sprite).celeritas$shouldUpdate();
+            if (shouldUpdate) {
                 facet$animTicked++;
                 if (facet$animTickedNames.size() < 24) {
                     facet$animTickedNames.add(sprite.getIconName());
                 }
                 sprite.updateAnimation();
             }
+            if (PortalRingTrace.ENABLED && "minecraft:blocks/portal".equals(sprite.getIconName())) {
+                portalSeen = true;
+                portalTicked = shouldUpdate;
+            }
+        }
+        if (PortalRingTrace.ENABLED && portalSeen) {
+            // The R-161 ring's tick-skip seat (NEON-PORTAL-B2-RULING section 3): whether the
+            // portal's flag survived to this pass, per pass - the drop count seat 3A is
+            // measured by, read on the consumption side where the drop happens.
+            PortalRingTrace.noteAnimOutcome(portalTicked);
         }
         // The cancel above skips the RETURN batch close along with the body, so the bracket the
         // HEAD begin opened for this pass is closed here, at the end of the pass that replaced
