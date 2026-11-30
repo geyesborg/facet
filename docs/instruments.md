@@ -99,7 +99,7 @@
 | `celtium.debug.ffpMatrixDump` | `DebugProps.bool` | [FfpMatrixDump.java:46](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/ffp/FfpMatrixDump.java#L46>) |
 | `celtium.debug.ffpMatrixDumpFrame` | `Integer.getInteger` | [FfpMatrixDump.java:48](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/ffp/FfpMatrixDump.java#L48>) |
 | `celtium.debug.ffpMatrixDumpFrames` | `Integer.getInteger` | [FfpMatrixDump.java:50](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/ffp/FfpMatrixDump.java#L50>) |
-| `celtium.debug.flickerArm` | `DebugProps.bool`, `System.getProperty` | [VulkanSwapchain.java:563](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L563>), [VulkanSwapchain.java:2240](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2240>) |
+| `celtium.debug.flickerArm` | `DebugProps.bool`, `System.getProperty` | [VulkanSwapchain.java:563](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L563>), [VulkanSwapchain.java:2252](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2252>) |
 | `celtium.debug.flickerDump` | `DebugProps.bool` | [VulkanSwapchain.java:499](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L499>) |
 | `celtium.debug.flickerEvery` | `Integer.getInteger` | [VulkanSwapchain.java:505](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L505>) |
 | `celtium.debug.flickerFrom` | `Integer.getInteger` | [VulkanSwapchain.java:501](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L501>) |
@@ -232,9 +232,9 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
-| `celtium.glless.callerCensus` | `DebugProps.bool` | [CeltiumGllessNativeTransformer.java:605](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L605>) |
-| `celtium.glless.census` | `DebugProps.bool` | [CeltiumGllessNativeTransformer.java:599](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L599>) |
-| `celtium.glless.modMatrixRoutes` | `DebugProps.bool` | [CeltiumGllessHint.java:2112](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2112>), [CeltiumGllessNativeTransformer.java:422](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L422>) |
+| `celtium.glless.callerCensus` | `DebugProps.bool` | [CeltiumGllessNativeTransformer.java:645](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L645>) |
+| `celtium.glless.census` | `DebugProps.bool` | [CeltiumGllessNativeTransformer.java:639](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L639>) |
+| `celtium.glless.modMatrixRoutes` | `DebugProps.bool` | [CeltiumGllessHint.java:2149](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2149>), [CeltiumGllessNativeTransformer.java:462](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L462>) |
 
 <a id="group-celtium-glstub"></a>
 ## `celtium.glstub.*`
@@ -357,7 +357,7 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
-| `celtium.terrain.greedy` | `System.getProperty` | [CeltiumTerrainDriver.java:80](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L80>), [MesherOptions.java:44](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/MesherOptions.java#L44>) |
+| `celtium.terrain.greedy` | `System.getProperty` | [CeltiumTerrainDriver.java:83](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L83>), [MesherOptions.java:44](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/MesherOptions.java#L44>) |
 
 <a id="group-celtium-validation"></a>
 ## `celtium.validation.*`
@@ -448,7 +448,7 @@
 | `celtium.vulkan.frameAtWindowFrame` | `Long.getLong` | [Lane2ImmediateRecorder.java:16952](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16952>) |
 | `celtium.vulkan.frameAtWindowLines` | `Integer.getInteger` | [Lane2ImmediateRecorder.java:16956](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16956>) |
 | `celtium.vulkan.frameClearMark` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:16931](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16931>) |
-| `celtium.vulkan.frameRingSlotMiB` | `Integer.getInteger` | [FrameLinearRing.java:68](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/hal/FrameLinearRing.java#L68>) |
+| `celtium.vulkan.frameRingSlotMiB` | `Integer.getInteger` | [FrameLinearRing.java:83](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/hal/FrameLinearRing.java#L83>) |
 | `celtium.vulkan.frameSignature` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:18680](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L18680>) |
 | `celtium.vulkan.frameSlots` | `Integer.getInteger` | [FrameSubmissionScheduler.java:43](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameSubmissionScheduler.java#L43>) |
 | `celtium.vulkan.freshPresentSemaphores` | `DebugProps.bool` | [VulkanSwapchain.java:596](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L596>) |
@@ -492,7 +492,7 @@
 | `celtium.vulkan.lightmapFullBrightGui` | `System.getProperty` | [CopyReadSide.java:775](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CopyReadSide.java#L775>) |
 | `celtium.vulkan.mainClearInQueue` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:6496](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L6496>) |
 | `celtium.vulkan.matrixDiagnostics` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:2557](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L2557>) |
-| `celtium.vulkan.matrixTrace` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:6225](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L6225>), [CeltiumGllessHint.java:2091](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2091>) |
+| `celtium.vulkan.matrixTrace` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:6225](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L6225>), [CeltiumGllessHint.java:2128](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2128>) |
 | `celtium.vulkan.memoPerName` | `System.getProperty` | [VulkanTextureRegistry.java:128](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L128>) |
 | `celtium.vulkan.mergeCensus` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:18861](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L18861>) |
 | `celtium.vulkan.mergeCensusPipelines` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:18942](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L18942>) |
@@ -520,7 +520,7 @@
 | `celtium.vulkan.noTerrainDepth` | `DebugProps.bool` | [VulkanTerrainPipeline.java:202](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTerrainPipeline.java#L202>) |
 | `celtium.vulkan.nullRenderer` | `DebugProps.bool` | [NullRenderer.java:29](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/NullRenderer.java#L29>) |
 | `celtium.vulkan.paceToRefresh` | `System.getProperty` | [CeltiumFramePacing.java:48](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumFramePacing.java#L48>), [CeltiumFramePacing.java:63](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumFramePacing.java#L63>) |
-| `celtium.vulkan.packFaultInject` | `Integer.getInteger` | [ShaderPackRuntime.java:160](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/ShaderPackRuntime.java#L160>) |
+| `celtium.vulkan.packFaultInject` | `Integer.getInteger` | [ShaderPackRuntime.java:185](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/ShaderPackRuntime.java#L185>) |
 | `celtium.vulkan.packFinalPoison` | `System.getProperty` | [PackFinalPoison.java:83](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackFinalPoison.java#L83>) |
 | `celtium.vulkan.packFrameCorrespondence` | `DebugProps.bool` | [PackFrameCorrespondence.java:32](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackFrameCorrespondence.java#L32>) |
 | `celtium.vulkan.packPipelineRecord` | `DebugProps.bool` | [PackPipelineCreationLog.java:40](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackPipelineCreationLog.java#L40>) |
@@ -557,7 +557,7 @@
 | `celtium.vulkan.rawWriteSampleGate` | `System.getProperty` | [Lane2ImmediateRecorder.java:12617](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L12617>) |
 | `celtium.vulkan.readResolveLog` | `Integer.getInteger` | [TextureCopyService.java:203](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TextureCopyService.java#L203>) |
 | `celtium.vulkan.rebuildDescriptors` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:16991](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16991>) |
-| `celtium.vulkan.recordsDedicatedPool` | `DebugProps.bool` | [InstanceDataStore.java:362](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/InstanceDataStore.java#L362>) |
+| `celtium.vulkan.recordsDedicatedPool` | `DebugProps.bool` | [InstanceDataStore.java:374](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/InstanceDataStore.java#L374>) |
 | `celtium.vulkan.recordsRingSlotMiB` | `Integer.getInteger`, `System.getProperty` | [RecordsRing.java:71](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/hal/RecordsRing.java#L71>), [RecordsRing.java:92](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/hal/RecordsRing.java#L92>) |
 | `celtium.vulkan.referenceRender` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:2474](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L2474>) |
 | `celtium.vulkan.refuseImmediateFormat` | `Integer.getInteger` | [Lane2ImmediateRecorder.java:4054](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4054>) |
@@ -565,7 +565,7 @@
 | `celtium.vulkan.replayValueVersions` | `System.getProperty` | [ModelReplayFastPath.java:47](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/ModelReplayFastPath.java#L47>) |
 | `celtium.vulkan.retainedIndexFlushExempt` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:4046](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4046>) |
 | `celtium.vulkan.retireRecordingGuard` | `DebugProps.bool` | [Lane2ImmediateRecorder.java:15558](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L15558>) |
-| `celtium.vulkan.samplerConfirmEarly` | `System.getProperty` | [VulkanTextureRegistry.java:2729](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2729>) |
+| `celtium.vulkan.samplerConfirmEarly` | `System.getProperty` | [VulkanTextureRegistry.java:2739](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2739>) |
 | `celtium.vulkan.scratchZero` | `System.getProperty` | [Lane2ImmediateRecorder.java:4627](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L4627>) |
 | `celtium.vulkan.shaderModules` | `DebugProps.bool` | [SpirvShaders.java:34](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/SpirvShaders.java#L34>) |
 | `celtium.vulkan.skipAnimatedUploads` | `System.getProperty` | [Lane2ImmediateRecorder.java:5353](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L5353>) |
@@ -632,7 +632,7 @@
 | `CELTIUM_ANIMATION_BATCH_FAILURE` | [TextureAtlasMixin.java:125](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java#L125>) |
 | `CELTIUM_ANIM_ANNOUNCE` | [Lane2ImmediateRecorder.java:5440](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L5440>) |
 | `CELTIUM_ANIM_TICK` | [TextureAtlasMixin.java:234](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/features/textures/TextureAtlasMixin.java#L234>) |
-| `CELTIUM_ANNOUNCE_EXTENT` | [VulkanTextureRegistry.java:1673](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1673>) |
+| `CELTIUM_ANNOUNCE_EXTENT` | [VulkanTextureRegistry.java:1678](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1678>) |
 | `CELTIUM_ARENA_FRAGMENTATION` | [VulkanArena.java:815](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanArena.java#L815>) |
 | `CELTIUM_ARENA_UPLOAD` | [VulkanArena.java:633](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanArena.java#L633>) |
 | `CELTIUM_ARENA_VERIFY` | [VulkanArena.java:848](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanArena.java#L848>), [VulkanArena.java:857](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanArena.java#L857>), [VulkanArena.java:868](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanArena.java#L868>) |
@@ -660,7 +660,7 @@
 | `CELTIUM_BOX_PRE` | [Lane2ImmediateRecorder.java:14202](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L14202>) |
 | `CELTIUM_BOX_PROBE` | [TextureCopyService.java:952](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TextureCopyService.java#L952>) |
 | `CELTIUM_BUFFER_CENSUS` | [FrameStatsReport.java:151](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameStatsReport.java#L151>) |
-| `CELTIUM_BUFFER_RETIRED` | [VulkanContext.java:5844](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5844>), [VulkanContext.java:6247](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L6247>) |
+| `CELTIUM_BUFFER_RETIRED` | [VulkanContext.java:5911](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5911>), [VulkanContext.java:6314](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L6314>) |
 | `CELTIUM_CAMERA_EVENT_PROBE` | [CameraEventProbe.java:26](<../validation/client/src/main/java/org/soutalab/celtium/validation/CameraEventProbe.java#L26>) |
 | `CELTIUM_CANCEL_NOT_CANCELLABLE` | [GlStateManagerMixin.java:86](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/GlStateManagerMixin.java#L86>) |
 | `CELTIUM_CANCEL_STATE` | [GlStateManagerMixin.java:74](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/GlStateManagerMixin.java#L74>) |
@@ -679,7 +679,7 @@
 | `CELTIUM_CHAIN_SKIP` | [ShaderGroupMixin.java:206](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/ShaderGroupMixin.java#L206>) |
 | `CELTIUM_CHANGE_DIM` | [EntityPlayerMPMixin.java:32](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/EntityPlayerMPMixin.java#L32>) |
 | `CELTIUM_CHURN` | [ValidationClient.java:13589](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L13589>) |
-| `CELTIUM_CLEANUP_RETIRED` | [VulkanContext.java:5677](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5677>) |
+| `CELTIUM_CLEANUP_RETIRED` | [VulkanContext.java:5744](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5744>) |
 | `CELTIUM_CLEAR_LATCH` | [Lane2ImmediateRecorder.java:18246](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L18246>) |
 | `CELTIUM_CLIENT_CHUNKS` | [ValidationClient.java:5166](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L5166>) |
 | `CELTIUM_CLOUD_CELLS` | [ForgeCloudCellsMixin.java:190](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/ForgeCloudCellsMixin.java#L190>), [ForgeCloudCellsMixin.java:297](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/ForgeCloudCellsMixin.java#L297>) |
@@ -705,7 +705,7 @@
 | `CELTIUM_DEBUG_RESIZE` | [Lane2ImmediateRecorder.java:3290](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L3290>) |
 | `CELTIUM_DELETE_SETTLED_SLOW` | [VulkanBackendAdapter.java:1164](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanBackendAdapter.java#L1164>) |
 | `CELTIUM_DEPTH_COPY` | [CopyReadSide.java:295](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CopyReadSide.java#L295>) |
-| `CELTIUM_DEPTH_COPY_SKIPPED` | [CeltiumGllessHint.java:1580](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1580>) |
+| `CELTIUM_DEPTH_COPY_SKIPPED` | [CeltiumGllessHint.java:1617](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1617>) |
 | `CELTIUM_DEPTH_END` | [TextureCopyService.java:698](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TextureCopyService.java#L698>) |
 | `CELTIUM_DEPTH_JUDGE` | [Lane2ImmediateRecorder.java:17372](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L17372>) |
 | `CELTIUM_DEPTH_NOTE` | [Lane2ImmediateRecorder.java:6948](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L6948>) |
@@ -713,11 +713,11 @@
 | `CELTIUM_DESCRIPTOR_FAULT` | [VulkanDescriptorFault.java:56](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanDescriptorFault.java#L56>) |
 | `CELTIUM_DESCRIPTOR_VK_RESULT` | [VulkanImmediateTextureRecordsPipeline.java:809](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanImmediateTextureRecordsPipeline.java#L809>) |
 | `CELTIUM_DESC_LAYOUT_WRITE` | [VulkanDescriptorWrites.java:91](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanDescriptorWrites.java#L91>) |
-| `CELTIUM_DESC_POOL_DESTROYED_WHILE_RECORDING` | [VulkanContext.java:5606](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5606>) |
+| `CELTIUM_DESC_POOL_DESTROYED_WHILE_RECORDING` | [VulkanContext.java:5673](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5673>) |
 | `CELTIUM_DESC_WRITE` | [VulkanImmediateBlockRecordsPipeline.java:60](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanImmediateBlockRecordsPipeline.java#L60>), [VulkanImmediateItemRecordsPipeline.java:80](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanImmediateItemRecordsPipeline.java#L80>), [VulkanImmediateParticleRecordsPipeline.java:67](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanImmediateParticleRecordsPipeline.java#L67>), [VulkanImmediateTextureRecordsPipeline.java:68](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanImmediateTextureRecordsPipeline.java#L68>) |
-| `CELTIUM_DEVICE_CONTRACT` | [VulkanContext.java:4415](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4415>) |
-| `CELTIUM_DEVICE_DESCRIPTOR_LIMITS` | [VulkanContext.java:4758](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4758>) |
-| `CELTIUM_DEVICE_FEATURES` | [VulkanContext.java:4966](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4966>) |
+| `CELTIUM_DEVICE_CONTRACT` | [VulkanContext.java:4473](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4473>) |
+| `CELTIUM_DEVICE_DESCRIPTOR_LIMITS` | [VulkanContext.java:4825](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4825>) |
+| `CELTIUM_DEVICE_FEATURES` | [VulkanContext.java:5033](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5033>) |
 | `CELTIUM_DEVICE_LOST` | [FrameCoordinator.java:2654](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L2654>), [FrameCoordinator.java:2745](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L2745>) |
 | `CELTIUM_DIM_ARRIVED` | [ValidationClient.java:4882](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L4882>) |
 | `CELTIUM_DIM_BACK_ARRIVED` | [ValidationClient.java:4899](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L4899>) |
@@ -743,7 +743,7 @@
 | `CELTIUM_DRAW_KEY_CENSUS` | [FrameStatsReport.java:179](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameStatsReport.java#L179>) |
 | `CELTIUM_DRAW_SITE` | [Lane2ImmediateRecorder.java:21972](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L21972>) |
 | `CELTIUM_DRAW_STATE` | [Lane2ImmediateRecorder.java:22370](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L22370>) |
-| `CELTIUM_DRIVER_INFO` | [VulkanContext.java:4558](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4558>) |
+| `CELTIUM_DRIVER_INFO` | [VulkanContext.java:4616](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4616>) |
 | `CELTIUM_DUMP_WRITE` | [VulkanSwapchain.java:713](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L713>) |
 | `CELTIUM_DYNAMIC_LIGHT_ITEM_SPAWNED` | [ValidationClient.java:4050](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L4050>) |
 | `CELTIUM_EFFECT_PAIR_SPAWNED` | [ValidationClient.java:3973](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L3973>) |
@@ -758,7 +758,7 @@
 | `CELTIUM_ENTITY_REFUSED_SITE` | [Lane2ImmediateRecorder.java:11136](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L11136>) |
 | `CELTIUM_EXTERNAL_DEPTH_IMAGE` | [VulkanTextureRegistry.java:807](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L807>) |
 | `CELTIUM_EXTERNAL_IMAGE` | [VulkanTextureRegistry.java:693](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L693>), [VulkanTextureRegistry.java:878](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L878>) |
-| `CELTIUM_EXT_ANSWER` | [CeltiumGllessHint.java:205](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L205>), [CeltiumGllessHint.java:965](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L965>) |
+| `CELTIUM_EXT_ANSWER` | [CeltiumGllessHint.java:205](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L205>), [CeltiumGllessHint.java:1002](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1002>) |
 | `CELTIUM_F3_EVENT` | [CeltiumF3Overlay.java:135](<../forge122/src/main/java/org/soutalab/celtium/forge/ui/CeltiumF3Overlay.java#L135>) |
 | `CELTIUM_F3_SECTION` | [CeltiumF3Overlay.java:167](<../forge122/src/main/java/org/soutalab/celtium/forge/ui/CeltiumF3Overlay.java#L167>) |
 | `CELTIUM_F3_SECTION_REBUILD` | [CeltiumF3Overlay.java:123](<../forge122/src/main/java/org/soutalab/celtium/forge/ui/CeltiumF3Overlay.java#L123>) |
@@ -771,8 +771,8 @@
 | `CELTIUM_FENCE_TIMEOUT` | [FrameCoordinator.java:2645](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L2645>), [FrameCoordinator.java:2681](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L2681>), [FrameCoordinator.java:2737](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L2737>), [FrameCoordinator.java:2769](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L2769>) |
 | `CELTIUM_FIXTURE_FRAME` | [ValidationClient.java:7252](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L7252>), [ValidationClient.java:7266](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L7266>) |
 | `CELTIUM_FIXTURE_TICK` | [ValidationClient.java:4596](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L4596>) |
-| `CELTIUM_FLICKER` | [VulkanSwapchain.java:2289](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2289>) |
-| `CELTIUM_FLICKER_ARMED` | [VulkanSwapchain.java:2249](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2249>) |
+| `CELTIUM_FLICKER` | [VulkanSwapchain.java:2301](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2301>) |
+| `CELTIUM_FLICKER_ARMED` | [VulkanSwapchain.java:2261](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2261>) |
 | `CELTIUM_FLUSH_REASONS` | [Lane2ImmediateRecorder.java:12586](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L12586>) |
 | `CELTIUM_FLUSH_SITES` | [Lane2ImmediateRecorder.java:17098](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L17098>) |
 | `CELTIUM_FLUSH_SOURCES` | [Lane2ImmediateRecorder.java:17110](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L17110>) |
@@ -829,17 +829,17 @@
 | `CELTIUM_GLPROBE_FFP_MATRIX` | [FfpMatrixDump.java:198](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/ffp/FfpMatrixDump.java#L198>) |
 | `CELTIUM_GLPROBE_LIST_COMPILE` | [GlProbeDiscriminatorLog.java:58](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/backend/GlProbeDiscriminatorLog.java#L58>) |
 | `CELTIUM_GLPROBE_LIST_PLAYBACK` | [GlProbeDiscriminatorLog.java:80](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/backend/GlProbeDiscriminatorLog.java#L80>) |
-| `CELTIUM_GLSTUB` | [DirectGlCaptureEntry.java:321](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L321>), [DirectGlCaptureEntry.java:324](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L324>), [CeltiumGllessHint.java:3456](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3456>), [CeltiumGllessHint.java:3460](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3460>), [CeltiumGllessNativeTransformer.java:152](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L152>), [CeltiumGllessSdlSwapTransformer.java:49](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessSdlSwapTransformer.java#L49>), [CeltiumGllessSplashTransformer.java:81](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessSplashTransformer.java#L81>), [CeltiumGllessSplashTransformer.java:115](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessSplashTransformer.java#L115>), [CeltiumGllessWindowGlTransformer.java:125](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessWindowGlTransformer.java#L125>), [CeltiumGllessWindowTransformer.java:81](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessWindowTransformer.java#L81>), [CeltiumLoadingPlugin.java:59](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java#L59>), [CeltiumMixinPlugin.java:53](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L53>), [CeltiumMixinPlugin.java:55](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L55>), [MinecraftMixin.java:447](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.java#L447>), [MinecraftMixin.java:453](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.java#L453>) |
+| `CELTIUM_GLSTUB` | [DirectGlCaptureEntry.java:321](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L321>), [DirectGlCaptureEntry.java:324](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L324>), [CeltiumGllessHint.java:3495](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3495>), [CeltiumGllessHint.java:3499](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3499>), [CeltiumGllessNativeTransformer.java:152](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L152>), [CeltiumGllessSdlSwapTransformer.java:49](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessSdlSwapTransformer.java#L49>), [CeltiumGllessSplashTransformer.java:81](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessSplashTransformer.java#L81>), [CeltiumGllessSplashTransformer.java:115](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessSplashTransformer.java#L115>), [CeltiumGllessWindowGlTransformer.java:125](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessWindowGlTransformer.java#L125>), [CeltiumGllessWindowTransformer.java:81](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessWindowTransformer.java#L81>), [CeltiumLoadingPlugin.java:59](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java#L59>), [CeltiumMixinPlugin.java:53](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L53>), [CeltiumMixinPlugin.java:55](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L55>), [MinecraftMixin.java:447](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.java#L447>), [MinecraftMixin.java:453](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.java#L453>) |
 | `CELTIUM_GLUPERSPECTIVE` | [Lane2ImmediateRecorder.java:6139](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L6139>) |
 | `CELTIUM_GLUPERSPECTIVE_SKIP` | [Lane2ImmediateRecorder.java:6168](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L6168>) |
 | `CELTIUM_GLYPH` | [CeltiumFontGlyphCapture.java:632](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontGlyphCapture.java#L632>), [CeltiumFontGlyphCapture.java:720](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontGlyphCapture.java#L720>) |
 | `CELTIUM_GLYPHEND` | [CeltiumFontGlyphCapture.java:1120](<../forge122/src/main/java/org/soutalab/celtium/impl/font/CeltiumFontGlyphCapture.java#L1120>) |
-| `CELTIUM_GL_CALLERS` | [CeltiumGllessHint.java:1511](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1511>) |
-| `CELTIUM_GL_CONTEXT_TERMS` | [CeltiumGllessContextTermsTransformer.java:88](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessContextTermsTransformer.java#L88>), [CeltiumGllessHint.java:3419](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3419>), [CeltiumGllessHint.java:3426](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3426>), [CeltiumGllessHint.java:3432](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3432>) |
+| `CELTIUM_GL_CALLERS` | [CeltiumGllessHint.java:1548](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1548>) |
+| `CELTIUM_GL_CONTEXT_TERMS` | [CeltiumGllessContextTermsTransformer.java:88](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessContextTermsTransformer.java#L88>), [CeltiumGllessHint.java:3458](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3458>), [CeltiumGllessHint.java:3465](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3465>), [CeltiumGllessHint.java:3471](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L3471>) |
 | `CELTIUM_GL_DISPATCH_FAILURE` | [DirectGlCaptureEntry.java:519](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L519>) |
-| `CELTIUM_GL_SURFACE` | [CeltiumGllessNativeTransformer.java:752](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L752>) |
-| `CELTIUM_GL_SURFACE_DRAWING` | [CeltiumGllessNativeTransformer.java:782](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L782>) |
-| `CELTIUM_GL_SURFACE_NOOP` | [CeltiumGllessNativeTransformer.java:821](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L821>) |
+| `CELTIUM_GL_SURFACE` | [CeltiumGllessNativeTransformer.java:792](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L792>) |
+| `CELTIUM_GL_SURFACE_DRAWING` | [CeltiumGllessNativeTransformer.java:822](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L822>) |
+| `CELTIUM_GL_SURFACE_NOOP` | [CeltiumGllessNativeTransformer.java:861](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L861>) |
 | `CELTIUM_GPU_VERTEX` | [FrameCoordinator.java:3116](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameCoordinator.java#L3116>) |
 | `CELTIUM_GREGTECH_STAGE` | [ValidationClient.java:15424](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L15424>) |
 | `CELTIUM_GROUPS` | [Lane2ImmediateRecorder.java:5724](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L5724>) |
@@ -852,9 +852,9 @@
 | `CELTIUM_GROUP_VIEWPORT` | [Lane2ImmediateRecorder.java:22330](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L22330>) |
 | `CELTIUM_GUI_CLICK_FAILED` | [ValidationClient.java:10491](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L10491>) |
 | `CELTIUM_GVC_A4_PROBE` | [GvcA4Probe.java:38](<../validation/client/src/main/java/org/soutalab/celtium/validation/GvcA4Probe.java#L38>), [GvcA4Probe.java:41](<../validation/client/src/main/java/org/soutalab/celtium/validation/GvcA4Probe.java#L41>) |
-| `CELTIUM_HINT_DISPLAY_LISTS` | [CeltiumGllessHint.java:1506](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1506>) |
-| `CELTIUM_HINT_MATRIXMODE` | [CeltiumGllessHint.java:2132](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2132>) |
-| `CELTIUM_HINT_MULTMATRIX` | [CeltiumGllessHint.java:2160](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2160>) |
+| `CELTIUM_HINT_DISPLAY_LISTS` | [CeltiumGllessHint.java:1543](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1543>) |
+| `CELTIUM_HINT_MATRIXMODE` | [CeltiumGllessHint.java:2169](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2169>) |
+| `CELTIUM_HINT_MULTMATRIX` | [CeltiumGllessHint.java:2197](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2197>) |
 | `CELTIUM_HUD_CENSUS` | [HudCensus.java:237](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/HudCensus.java#L237>), [HudCensus.java:240](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/HudCensus.java#L240>) |
 | `CELTIUM_HUD_GROUP` | [Lane2ImmediateRecorder.java:7543](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L7543>) |
 | `CELTIUM_HUD_P0` | [Lane2ImmediateRecorder.java:7609](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L7609>) |
@@ -863,7 +863,7 @@
 | `CELTIUM_ICONIFY` | [ValidationClient.java:5156](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L5156>) |
 | `CELTIUM_IDLE_CAP` | [CeltiumFramePacing.java:124](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumFramePacing.java#L124>) |
 | `CELTIUM_IMAGE_RELEASED` | [VulkanGlTexture.java:3206](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L3206>) |
-| `CELTIUM_IMGUNIT_ANSWER` | [DirectGlCaptureEntry.java:1314](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L1314>), [CeltiumGllessHint.java:970](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L970>) |
+| `CELTIUM_IMGUNIT_ANSWER` | [DirectGlCaptureEntry.java:1314](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L1314>), [CeltiumGllessHint.java:1007](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1007>) |
 | `CELTIUM_IMMEDIATE_DESCRIPTORS` | [VulkanImmediateItemRecordsPipeline.java:619](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanImmediateItemRecordsPipeline.java#L619>), [VulkanImmediateTextureRecordsPipeline.java:1017](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanImmediateTextureRecordsPipeline.java#L1017>) |
 | `CELTIUM_IMMEDIATE_ENQ` | [Lane2ImmediateRecorder.java:16676](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16676>) |
 | `CELTIUM_IMMEDIATE_FOG` | [ImmediateFogState.java:349](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/ImmediateFogState.java#L349>) |
@@ -876,12 +876,12 @@
 | `CELTIUM_ITEM_MESH_EMPTY` | [RenderItemMixin.java:336](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/RenderItemMixin.java#L336>) |
 | `CELTIUM_K6` | [WorldVertexBufferUploaderMixin.java:467](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L467>) |
 | `CELTIUM_LANE1_ATLAS_SAMPLER` | [Lane1TerrainFrontend.java:2033](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L2033>) |
-| `CELTIUM_LANE1_SETUP_STATS` | [CeltiumTerrainDriver.java:571](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L571>) |
+| `CELTIUM_LANE1_SETUP_STATS` | [CeltiumTerrainDriver.java:586](<../forge122/src/main/java/org/soutalab/celtium/forge/terrain/CeltiumTerrainDriver.java#L586>) |
 | `CELTIUM_LANE1_SINK` | [Lane1SinkTrace.java:290](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/terrain/lane1/Lane1SinkTrace.java#L290>) |
-| `CELTIUM_LARGE_MIRROR_REMOVED` | [VulkanTextureRegistry.java:2976](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2976>) |
+| `CELTIUM_LARGE_MIRROR_REMOVED` | [VulkanTextureRegistry.java:2986](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2986>) |
 | `CELTIUM_LARGE_WINDOWS` | [BackendDiagnostics.java:1249](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1249>) |
 | `CELTIUM_LAYOUT_TRACE` | [VulkanGlTexture.java:4745](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L4745>), [VulkanGlTexture.java:4748](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L4748>), [VulkanGlTexture.java:4750](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L4750>) |
-| `CELTIUM_LIFECYCLE` | [VulkanTextureRegistry.java:1301](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1301>), [VulkanTextureRegistry.java:2480](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2480>) |
+| `CELTIUM_LIFECYCLE` | [VulkanTextureRegistry.java:1306](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1306>), [VulkanTextureRegistry.java:2485](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2485>) |
 | `CELTIUM_LIGHTCOORD` | [Lane2ImmediateRecorder.java:9877](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L9877>) |
 | `CELTIUM_LIGHTMAP` | [Lane2ImmediateRecorder.java:14516](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L14516>) |
 | `CELTIUM_LIGHTMAP_EXTENT` | [Lane2ImmediateRecorder.java:14506](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L14506>) |
@@ -906,9 +906,9 @@
 | `CELTIUM_MARK_CALLER` | [RenderGlobalMixin.java:303](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/terrain/RenderGlobalMixin.java#L303>) |
 | `CELTIUM_MARK_TRACE` | [RenderGlobalMixin.java:321](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/terrain/RenderGlobalMixin.java#L321>) |
 | `CELTIUM_MATRIX_DUMP` | [Lane2ImmediateRecorder.java:16660](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16660>) |
-| `CELTIUM_MATRIX_NATIVE` | [CeltiumGllessHint.java:1223](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1223>) |
+| `CELTIUM_MATRIX_NATIVE` | [CeltiumGllessHint.java:1260](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1260>) |
 | `CELTIUM_MATRIX_TRACE` | [Lane2ImmediateRecorder.java:6256](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L6256>) |
-| `CELTIUM_MEMORY_PROFILE` | [VulkanContext.java:4960](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4960>) |
+| `CELTIUM_MEMORY_PROFILE` | [VulkanContext.java:5027](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5027>) |
 | `CELTIUM_MENU_GROUP` | [Lane2ImmediateRecorder.java:21424](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L21424>) |
 | `CELTIUM_MENU_REGION_GATE` | [ValidationClient.java:13027](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L13027>) |
 | `CELTIUM_MERGE_CENSUS` | [Lane2ImmediateRecorder.java:22057](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L22057>) |
@@ -919,12 +919,12 @@
 | `CELTIUM_MIRROR_DRAW` | [Lane2ImmediateRecorder.java:21434](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L21434>) |
 | `CELTIUM_MIRROR_DUMP` | [VulkanGlTexture.java:3760](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L3760>) |
 | `CELTIUM_MIRROR_LEVEL` | [VulkanGlTexture.java:3774](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L3774>) |
-| `CELTIUM_MIRROR_MATERIALIZED` | [VulkanTextureRegistry.java:1150](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1150>) |
-| `CELTIUM_MIRROR_PATCH` | [VulkanTextureRegistry.java:2028](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2028>) |
+| `CELTIUM_MIRROR_MATERIALIZED` | [VulkanTextureRegistry.java:1155](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1155>) |
+| `CELTIUM_MIRROR_PATCH` | [VulkanTextureRegistry.java:2033](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2033>) |
 | `CELTIUM_MIRROR_PATCH_BEYOND_MIRROR` | [VulkanGlTexture.java:2327](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L2327>) |
 | `CELTIUM_MIRROR_PATCH_REFUSED` | [VulkanGlTexture.java:2466](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L2466>) |
 | `CELTIUM_MIRROR_RECREATE` | [VulkanGlTexture.java:3325](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L3325>) |
-| `CELTIUM_MIRROR_SOURCE` | [VulkanTextureRegistry.java:2251](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2251>) |
+| `CELTIUM_MIRROR_SOURCE` | [VulkanTextureRegistry.java:2256](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2256>) |
 | `CELTIUM_MIRROR_UPLOAD` | [VulkanGlTexture.java:1779](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L1779>) |
 | `CELTIUM_MODELVIEW_EXACT` | [BackendDiagnostics.java:1508](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1508>) |
 | `CELTIUM_MODEL_BOUNDS` | [ModelReplay.java:456](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/ModelReplay.java#L456>) |
@@ -960,7 +960,7 @@
 | `CELTIUM_MOD_SHADERC_TIMEOUT` | [ModShaderCompiler.java:152](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/shader/ModShaderCompiler.java#L152>) |
 | `CELTIUM_MOUSEOVER` | [ValidationClient.java:15113](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L15113>) |
 | `CELTIUM_MULT_MATRIX` | [DirectGlCaptureEntry.java:2229](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L2229>) |
-| `CELTIUM_NATIVE_DEVICE` | [VulkanContext.java:4039](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4039>) |
+| `CELTIUM_NATIVE_DEVICE` | [VulkanContext.java:4097](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L4097>) |
 | `CELTIUM_NATIVE_DRAW_REFUSED` | [CeltiumNativeDraw.java:85](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumNativeDraw.java#L85>) |
 | `CELTIUM_NATIVE_PASS` | [NativePassRegistry.java:302](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/NativePassRegistry.java#L302>) |
 | `CELTIUM_NULLFORMAT` | [WorldVertexBufferUploaderMixin.java:368](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L368>), [WorldVertexBufferUploaderMixin.java:381](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L381>) |
@@ -975,7 +975,7 @@
 | `CELTIUM_PACK_FRAME` | [PackFrameCorrespondence.java:104](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackFrameCorrespondence.java#L104>) |
 | `CELTIUM_PACK_PIPELINE_ENTRY` | [PackPipelineFactory.java:476](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackPipelineFactory.java#L476>), [PackPipelineFactory.java:521](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackPipelineFactory.java#L521>) |
 | `CELTIUM_PACK_PIPELINE_RETURN` | [PackPipelineFactory.java:452](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackPipelineFactory.java#L452>), [PackPipelineFactory.java:531](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/PackPipelineFactory.java#L531>) |
-| `CELTIUM_PACK_STATE` | [ShaderPackRuntime.java:78](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/ShaderPackRuntime.java#L78>) |
+| `CELTIUM_PACK_STATE` | [ShaderPackRuntime.java:87](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/pack/ShaderPackRuntime.java#L87>) |
 | `CELTIUM_PAIR_CLEAR_REFUSED` | [Lane2ImmediateRecorder.java:18432](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L18432>) |
 | `CELTIUM_PAIR_PROBE_CLEAR` | [Lane2ImmediateRecorder.java:16256](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16256>) |
 | `CELTIUM_PAIR_SKIP` | [PresentSwapchain.java:1600](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java#L1600>) |
@@ -987,7 +987,7 @@
 | `CELTIUM_PATCH_QUARANTINED` | [PatchErrorRecorder.java:110](<../celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchErrorRecorder.java#L110>) |
 | `CELTIUM_PATCH_RECORD_FAILED` | [PatchErrorRecorder.java:114](<../celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchErrorRecorder.java#L114>) |
 | `CELTIUM_PATCH_REGISTERED` | [CeltiumMixinPlugin.java:211](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L211>) |
-| `CELTIUM_PATCH_REJECTED` | [VulkanTextureRegistry.java:2051](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2051>) |
+| `CELTIUM_PATCH_REJECTED` | [VulkanTextureRegistry.java:2056](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L2056>) |
 | `CELTIUM_PATCH_SKIPPED` | [PatchLedger.java:270](<../celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchLedger.java#L270>), [PatchLedger.java:273](<../celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchLedger.java#L273>), [PatchLedger.java:276](<../celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchLedger.java#L276>) |
 | `CELTIUM_PATCH_TABLE` | [PatchLedger.java:306](<../celtium-vulkan/src/main/java/org/soutalab/celtium/patch/PatchLedger.java#L306>), [CeltiumMixinPlugin.java:166](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L166>), [CeltiumMixinPlugin.java:173](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L173>), [CeltiumMixinPlugin.java:219](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java#L219>) |
 | `CELTIUM_PBO_REFUSED` | [DirectGlCaptureEntry.java:1410](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L1410>), [TextureCaptureStore.java:920](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TextureCaptureStore.java#L920>) |
@@ -996,7 +996,7 @@
 | `CELTIUM_PIPELINE_CACHE` | [VulkanContext.java:3731](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3731>), [VulkanContext.java:3750](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3750>), [VulkanContext.java:3786](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3786>) |
 | `CELTIUM_PIPELINE_CREATE` | [CeltiumLogLimiter.java:76](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/CeltiumLogLimiter.java#L76>), [VulkanContext.java:3476](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3476>) |
 | `CELTIUM_PIPELINE_CREATE_CENSUS` | [PipelineCreateCensus.java:176](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PipelineCreateCensus.java#L176>) |
-| `CELTIUM_PIPELINE_DESTROYED_WHILE_RECORDING` | [VulkanContext.java:5579](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5579>) |
+| `CELTIUM_PIPELINE_DESTROYED_WHILE_RECORDING` | [VulkanContext.java:5646](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5646>) |
 | `CELTIUM_PIPELINE_SLOW` | [VulkanContext.java:3486](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3486>) |
 | `CELTIUM_POSITIONTEX_REFUSED` | [WorldVertexBufferUploaderMixin.java:567](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L567>) |
 | `CELTIUM_POSITION_NORMAL_REFUSED` | [WorldVertexBufferUploaderMixin.java:548](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L548>) |
@@ -1007,20 +1007,20 @@
 | `CELTIUM_PRESENTED_DUMP_HELD` | [PresentSwapchain.java:108](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java#L108>) |
 | `CELTIUM_PRESENTED_IMAGE` | [ValidationClient.java:12446](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L12446>) |
 | `CELTIUM_PRESENT_COUNTER_RESTART` | [ValidationClient.java:5275](<../validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java#L5275>) |
-| `CELTIUM_PRESENT_DIAGNOSTICS_FAILED` | [VulkanSwapchain.java:2152](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2152>) |
+| `CELTIUM_PRESENT_DIAGNOSTICS_FAILED` | [VulkanSwapchain.java:2164](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2164>) |
 | `CELTIUM_PRESENT_INTERVAL` | [FrameBudgetTimings.java:408](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameBudgetTimings.java#L408>) |
 | `CELTIUM_PRESENT_INTERVAL_SUMMARY` | [FrameBudgetTimings.java:718](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/FrameBudgetTimings.java#L718>) |
-| `CELTIUM_PRESENT_MODE` | [VulkanSwapchain.java:3275](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3275>) |
+| `CELTIUM_PRESENT_MODE` | [VulkanSwapchain.java:3287](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3287>) |
 | `CELTIUM_PRESENT_MODE_REQUEST` | [VulkanSwapchain.java:205](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L205>), [VulkanSwapchain.java:246](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L246>), [VulkanSwapchain.java:272](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L272>) |
 | `CELTIUM_PRESENT_PATCH` | [PresentSwapchain.java:872](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java#L872>) |
 | `CELTIUM_PRESENT_SLOW` | [PresentSwapchain.java:719](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java#L719>) |
-| `CELTIUM_PRESENT_TIMING` | [VulkanSwapchain.java:1570](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L1570>) |
+| `CELTIUM_PRESENT_TIMING` | [VulkanSwapchain.java:1582](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L1582>) |
 | `CELTIUM_PREWARM_TEARDOWN` | [VulkanContext.java:3844](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3844>) |
 | `CELTIUM_PROBE_BORROW` | [HighlightProbe.java:166](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/HighlightProbe.java#L166>) |
 | `CELTIUM_PROBE_DRAW` | [HighlightProbe.java:128](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/HighlightProbe.java#L128>) |
 | `CELTIUM_PROBE_POISON` | [HighlightProbe.java:99](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/HighlightProbe.java#L99>) |
 | `CELTIUM_PROJ_PROBE` | [Lane2ImmediateRecorder.java:16619](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16619>) |
-| `CELTIUM_RAW_ATTACH` | [CeltiumGllessHint.java:1983](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1983>) |
+| `CELTIUM_RAW_ATTACH` | [CeltiumGllessHint.java:2020](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L2020>) |
 | `CELTIUM_RAW_BIND_GAME_FRAMEBUFFER` | [Lane2ImmediateRecorder.java:7096](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L7096>) |
 | `CELTIUM_RAW_BIND_REGISTER` | [Lane2ImmediateRecorder.java:7120](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L7120>) |
 | `CELTIUM_RAW_DEPTH_REGISTER` | [Lane2ImmediateRecorder.java:7187](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L7187>) |
@@ -1082,7 +1082,7 @@
 | `CELTIUM_SHARED_LAYOUT_DECLARED` | [VulkanGlTexture.java:805](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L805>) |
 | `CELTIUM_SHARED_LAYOUT_UNBOUND` | [VulkanGlTexture.java:948](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L948>) |
 | `CELTIUM_SIGN_TEXT_CACHE` | [SignTextCache.java:57](<../forge122/src/main/java/org/soutalab/celtium/impl/render/producer/SignTextCache.java#L57>) |
-| `CELTIUM_SKIP_DECISION` | [VulkanTextureRegistry.java:1238](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1238>) |
+| `CELTIUM_SKIP_DECISION` | [VulkanTextureRegistry.java:1243](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanTextureRegistry.java#L1243>) |
 | `CELTIUM_SKY_DRAW` | [Lane2ImmediateRecorder.java:21824](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L21824>) |
 | `CELTIUM_SKY_FAN` | [Lane2ImmediateRecorder.java:8760](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L8760>) |
 | `CELTIUM_SKY_FRAME` | [Lane2ImmediateRecorder.java:8747](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L8747>) |
@@ -1105,12 +1105,12 @@
 | `CELTIUM_SUBMIT_FAULT` | [VulkanSubmitFault.java:41](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSubmitFault.java#L41>) |
 | `CELTIUM_SURFACE_WAYLAND` | [VulkanSwapchain.java:1123](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L1123>) |
 | `CELTIUM_SURFACE_WIN32` | [VulkanSwapchain.java:1063](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L1063>) |
-| `CELTIUM_SWAPCHAIN` | [VulkanSwapchain.java:3384](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3384>) |
-| `CELTIUM_SWAPCHAIN_ACQUIRE_ABANDONED` | [VulkanSwapchain.java:2887](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2887>) |
-| `CELTIUM_SWAPCHAIN_DRAIN_UNCONFIRMED` | [VulkanSwapchain.java:2916](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2916>) |
+| `CELTIUM_SWAPCHAIN` | [VulkanSwapchain.java:3396](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3396>) |
+| `CELTIUM_SWAPCHAIN_ACQUIRE_ABANDONED` | [VulkanSwapchain.java:2899](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2899>) |
+| `CELTIUM_SWAPCHAIN_DRAIN_UNCONFIRMED` | [VulkanSwapchain.java:2928](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L2928>) |
 | `CELTIUM_SWAPCHAIN_FAILED` | [PresentSwapchain.java:318](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/PresentSwapchain.java#L318>) |
-| `CELTIUM_SWAPCHAIN_IMAGE_INIT` | [VulkanSwapchain.java:3545](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3545>), [VulkanSwapchain.java:3557](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3557>), [VulkanSwapchain.java:3569](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3569>) |
-| `CELTIUM_SWAPCHAIN_INIT` | [VulkanSwapchain.java:3440](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3440>) |
+| `CELTIUM_SWAPCHAIN_IMAGE_INIT` | [VulkanSwapchain.java:3557](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3557>), [VulkanSwapchain.java:3569](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3569>), [VulkanSwapchain.java:3581](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3581>) |
+| `CELTIUM_SWAPCHAIN_INIT` | [VulkanSwapchain.java:3452](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanSwapchain.java#L3452>) |
 | `CELTIUM_SWAPPOINT` | [MinecraftMixin.java:644](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/MinecraftMixin.java#L644>) |
 | `CELTIUM_SWAPPOINT_EXCEPTION` | [VulkanBackendAdapter.java:816](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanBackendAdapter.java#L816>) |
 | `CELTIUM_TARGET_FORMAT` | [TargetFormatCensus.java:270](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TargetFormatCensus.java#L270>) |
@@ -1135,20 +1135,20 @@
 | `CELTIUM_TEX_VERTICES` | [BackendDiagnostics.java:1196](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1196>) |
 | `CELTIUM_TICK_SPLIT` | [TickTimings.java:361](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TickTimings.java#L361>), [TickTimings.java:376](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TickTimings.java#L376>) |
 | `CELTIUM_TICK_SPLIT2` | [TickTimings.java:365](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TickTimings.java#L365>), [TickTimings.java:419](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/TickTimings.java#L419>) |
-| `CELTIUM_TRANSFORM_CENSUS` | [CeltiumGllessHint.java:1508](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1508>) |
+| `CELTIUM_TRANSFORM_CENSUS` | [CeltiumGllessHint.java:1545](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1545>) |
 | `CELTIUM_UNIT_BIND` | [Lane2ImmediateState.java:989](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/lane2/Lane2ImmediateState.java#L989>) |
 | `CELTIUM_UNIT_SWITCH` | [Lane2ImmediateState.java:1131](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/lane2/Lane2ImmediateState.java#L1131>) |
 | `CELTIUM_UNKNOWN_SYMBOLS` | [DirectGlCaptureEntry.java:280](<../celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java#L280>) |
 | `CELTIUM_UNMAPPED` | [Lane2ImmediateRecorder.java:10020](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L10020>), [WorldVertexBufferUploaderMixin.java:354](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L354>) |
 | `CELTIUM_UNMAPPED_LAYOUT` | [Lane2ImmediateRecorder.java:10021](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L10021>), [WorldVertexBufferUploaderMixin.java:798](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L798>) |
 | `CELTIUM_UNMAPPED_REFUSED` | [WorldVertexBufferUploaderMixin.java:558](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L558>) |
-| `CELTIUM_UNSUPPORTED_INSTANCED` | [CeltiumGllessHint.java:1637](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1637>), [CeltiumGllessNativeTransformer.java:830](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L830>) |
+| `CELTIUM_UNSUPPORTED_INSTANCED` | [CeltiumGllessHint.java:1674](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1674>), [CeltiumGllessNativeTransformer.java:870](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java#L870>) |
 | `CELTIUM_UPLOAD_CALLER` | [TextureUtilMixin.java:181](<../forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/TextureUtilMixin.java#L181>) |
 | `CELTIUM_UPLOAD_EXTENT` | [VulkanGlTexture.java:4441](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanGlTexture.java#L4441>) |
-| `CELTIUM_UPLOAD_FLUSH` | [VulkanContext.java:5510](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5510>) |
+| `CELTIUM_UPLOAD_FLUSH` | [VulkanContext.java:5577](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L5577>) |
 | `CELTIUM_UPSTREAM` | [UpstreamArrivalCensus.java:144](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/UpstreamArrivalCensus.java#L144>) |
 | `CELTIUM_VALIDATION` | [ValidationSupport.java:97](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/ValidationSupport.java#L97>) |
-| `CELTIUM_VALIDATION_UNAVAILABLE` | [VulkanContext.java:3890](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3890>), [VulkanContext.java:3899](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3899>) |
+| `CELTIUM_VALIDATION_UNAVAILABLE` | [VulkanContext.java:3945](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3945>), [VulkanContext.java:3954](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3954>) |
 | `CELTIUM_VERIFY` | [BackendReport.java:35](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendReport.java#L35>), [CeltiumF3Overlay.java:100](<../forge122/src/main/java/org/soutalab/celtium/forge/ui/CeltiumF3Overlay.java#L100>) |
 | `CELTIUM_VULKAN` | [CeltiumPackCompiler.java:350](<../celtium-vulkan/src/main/java/org/soutalab/celtium/shader/compiler/CeltiumPackCompiler.java#L350>) |
 | `CELTIUM_VULKAN_DEVICE_LOST` | [VulkanContext.java:2535](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L2535>), [VulkanContext.java:2695](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L2695>), [VulkanContext.java:3121](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3121>), [VulkanContext.java:3133](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3133>), [VulkanContext.java:3180](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3180>), [VulkanContext.java:3188](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3188>), [VulkanContext.java:3236](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3236>), [VulkanContext.java:3241](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3241>), [VulkanContext.java:3257](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3257>), [VulkanContext.java:3265](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanContext.java#L3265>) |
@@ -1158,7 +1158,7 @@
 | `CELTIUM_WINDOW_CENSUS` | [BackendDiagnostics.java:1231](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1231>) |
 | `CELTIUM_WINDOW_DESCRIPTORS` | [BackendDiagnostics.java:1470](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1470>) |
 | `CELTIUM_WINDOW_DRAW` | [BackendDiagnostics.java:1244](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1244>), [Lane2ImmediateRecorder.java:16216](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L16216>) |
-| `CELTIUM_WINDOW_GL` | [CeltiumGllessHint.java:1416](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1416>), [CeltiumGllessHint.java:1514](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1514>) |
+| `CELTIUM_WINDOW_GL` | [CeltiumGllessHint.java:1453](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1453>), [CeltiumGllessHint.java:1551](<../forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java#L1551>) |
 | `CELTIUM_WINDOW_IMAGES` | [BackendDiagnostics.java:1468](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1468>) |
 | `CELTIUM_WINDOW_IMAGE_MEANS` | [BackendDiagnostics.java:1466](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/BackendDiagnostics.java#L1466>) |
 | `CELTIUM_WINDOW_ORDER` | [Lane2ImmediateRecorder.java:13900](<../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java#L13900>) |

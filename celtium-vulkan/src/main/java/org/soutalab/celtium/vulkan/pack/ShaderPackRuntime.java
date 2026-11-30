@@ -71,6 +71,15 @@ public final class ShaderPackRuntime {
     /** The machine the verification summary reads; the process has one live runtime. */
     private static volatile PackActivationMachine reportedMachine;
 
+    /**
+     * Listeners registered through {@link #addTransitionListener} - the user-facing
+     * seats (the forge side's chat notification). Forwarded to after the built-in
+     * log line, each guarded: a broken user listener must never take the frame
+     * path down with it, the same doctrine the runtime keeps for broken packs.
+     */
+    private final List<PackActivationMachine.TransitionListener> userListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
     public ShaderPackRuntime(Path shaderpacksRoot) {
         this.shaderpacksRoot = shaderpacksRoot;
         this.machine = new PackActivationMachine((packName, from, to, reason, failures, frame) -> {
@@ -79,8 +88,24 @@ public final class ShaderPackRuntime {
                     + (packName == null ? "none" : packName.replace(' ', '_'))
                     + " from=" + from + " to=" + to + " reason=" + reason
                     + " failures=" + failures + " frame=" + frame);
+            for (PackActivationMachine.TransitionListener listener : userListeners) {
+                try {
+                    listener.onTransition(packName, from, to, reason, failures, frame);
+                } catch (RuntimeException ignored) {
+                    // A user-facing listener is a notification seat, never a gate.
+                }
+            }
         });
         reportedMachine = this.machine;
+    }
+
+    /**
+     * Registers a listener for activation transitions, in addition to the built-in
+     * {@code CELTIUM_PACK_STATE} log line. The forge side uses this for the ruling
+     * Q-A section 7 chat notification on the terminal FAILED transition.
+     */
+    public void addTransitionListener(PackActivationMachine.TransitionListener listener) {
+        userListeners.add(java.util.Objects.requireNonNull(listener, "listener"));
     }
 
     /** The activation state machine driving this runtime (state, budget, counters). */

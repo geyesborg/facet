@@ -1055,6 +1055,11 @@ public final class VulkanTextureRegistry {
     int createTexture2d(int width, int height, boolean nearestFilter, java.nio.ByteBuffer rgba,
             boolean colorAttachment) {
         int id = RenderObjectIds.reserve(1);
+        // This door mints a name itself instead of mirroring a generated one, so it owes
+        // the name ledger its registration like every generate seat: without it the
+        // renderer's own textures answer glIsTexture false while they are alive
+        // (id-collision census 2026-11-30, section A). forgetTexture retires the name.
+        GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.TEXTURE);
         VulkanGlTexture texture = VulkanGlTexture.create(this.context, width, height, nearestFilter,
                 false, false, colorAttachment);
         // Every door that creates or fills a mirror arms the R-125 write journal before the
@@ -2491,6 +2496,11 @@ public final class VulkanTextureRegistry {
             retireExternal(glTextureId, external, "GL texture " + glTextureId + " was forgotten by its owner");
         }
         Entry entry = this.entries.remove(glTextureId);
+        // The name is going away: retire it in the name ledger too, so the existence
+        // answers stop calling it live. For names the stub's delete seat already
+        // retired this is a no-op; for names this registry minted (createTexture2d)
+        // it is the only retirement.
+        GlsmNameLedger.current().removeName(glTextureId);
         celtium$noteLargeRemoval(glTextureId, entry, "forgetTexture");
         celtium$dropMemoFor(glTextureId);
         // A deleted name's id is free for reuse, and the deferral is an answer about the content the previous owner

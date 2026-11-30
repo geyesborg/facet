@@ -202,6 +202,112 @@ class InstanceDataStoreTest {
         }
     }
 
+    /**
+     * An in-memory model of the shared frame ring with its records window reserved (the A/B
+     * arm's source in its fixed form): every slot is its own buffer of the full slot
+     * capacity, but the records carve only from the reserved head window - descriptor base 0,
+     * the window's size as the range {@link #slotCapacity} reports, slices confined to the
+     * window while the buffer behind it is larger. The bytes past the window belong to the
+     * ring's other tenants and are never handed to the records.
+     */
+    private static final class WindowedSharedRing implements InstanceDataStore.RingSource {
+        private final ByteBuffer[] memory;
+        private final long[] cursors;
+        private final long capacity;
+        private final long window;
+
+        WindowedSharedRing(int slots, long capacityBytes, long windowBytes) {
+            this.memory = new ByteBuffer[slots];
+            this.cursors = new long[slots];
+            this.capacity = capacityBytes;
+            this.window = windowBytes;
+            for (int slot = 0; slot < slots; slot++) {
+                this.memory[slot] = MemoryUtil.memAlloc((int) capacityBytes);
+            }
+        }
+
+        /** {@return the size of one slot's whole buffer, window included} */
+        long bufferSize() {
+            return this.capacity;
+        }
+
+        /** {@return the reserved window's size - the records' whole home in a slot} */
+        long windowBytes() {
+            return this.window;
+        }
+
+        @Override
+        public int slots() {
+            return this.memory.length;
+        }
+
+        @Override
+        public long slotCapacity(int slot) {
+            return this.window;
+        }
+
+        @Override
+        public long alloc(int slot, long size, long alignment) {
+            long mask = alignment - 1L;
+            long offset = (this.cursors[slot] + mask) & ~mask;
+            if (offset + size > this.window) {
+                return -1L;
+            }
+            this.cursors[slot] = offset + size;
+            return offset;
+        }
+
+        @Override
+        public long mappedAddress(int slot, long offset) {
+            return MemoryUtil.memAddress(this.memory[slot]) + offset;
+        }
+
+        @Override
+        public long buffer(int slot) {
+            return 100L + slot;
+        }
+
+        @Override
+        public long descriptorBase(int slot) {
+            return 0L;
+        }
+
+        @Override
+        public String kind() {
+            return "test-windowed-shared";
+        }
+
+        @Override
+        public long usedBytes(int slot) {
+            return this.cursors[slot];
+        }
+
+        @Override
+        public void beginSlot(int slot) {
+            // The shared ring's rewind is the frame scheduler's, not the store's.
+        }
+
+        @Override
+        public void delete() {
+            // Idempotent, like the production sources: the store's delete reaches here too.
+            for (int slot = 0; slot < this.memory.length; slot++) {
+                if (this.memory[slot] != null) {
+                    MemoryUtil.memFree(this.memory[slot]);
+                    this.memory[slot] = null;
+                }
+            }
+        }
+
+        /** Simulates records bytes already carved from the slot's window. */
+        void consume(int slot, long bytes) {
+            this.cursors[slot] += bytes;
+        }
+
+        int byteAt(int slot, long offset) {
+            return MemoryUtil.memGetByte(MemoryUtil.memAddress(this.memory[slot]) + offset) & 0xFF;
+        }
+    }
+
     /** A direct push block of the given size, filled with a marker byte. */
     private static ByteBuffer pushBlock(int bytes, int marker) {
         ByteBuffer block = ByteBuffer.allocateDirect(bytes);
@@ -216,6 +322,10 @@ class InstanceDataStoreTest {
     }
 
     private static InstanceDataStore store(SharedRegionRing ring) {
+        return new InstanceDataStore(ring, 1L);
+    }
+
+    private static InstanceDataStore store(WindowedSharedRing ring) {
         return new InstanceDataStore(ring, 1L);
     }
 
@@ -338,6 +448,56 @@ class InstanceDataStoreTest {
                 "base + dynamic offset + range must stay within the buffer (VUID-01979)");
         assertTrue(sum > 2L * region,
                 "without the tail region the same bind would overrun the carved size");
+        store.delete();
+        ring.delete();
+    }
+
+    /**
+     * VUID-vkCmdBindDescriptorSets-pDescriptorSets-01979 on the shared arm: the descriptor
+     * names the reserved window (base 0, range = the window's size) of a per-slot buffer,
+     * and a dynamic offset is always smaller than the window, so the sum stays under twice
+     * the window - and the window is at most half the slot. Before the window, the range
+     * was the whole slot and every slice past the slot's first broke the sum by exactly its
+     * offset. This pins the sum at the deepest slice the window can hand out.
+     */
+    @Test
+    void sharedArmBindSumStaysInsideTheSlotAtTheDeepestWindowSlice() {
+        long window = 1L << 20;
+        WindowedSharedRing ring = new WindowedSharedRing(2, 4L * window, window);
+        InstanceDataStore store = store(ring);
+        // Push slot 1's window cursor to the deepest slice the initial demand can occupy.
+        ring.consume(1, window - 65536L);
+        store.selectSlot(1);
+        long dynamicOffset = store.descriptorDynamicOffset();
+        assertEquals(window - 65536L, dynamicOffset);
+        long sum = ring.descriptorBase(1) + dynamicOffset + ring.slotCapacity(1);
+        assertTrue(sum <= ring.bufferSize(),
+                "base + dynamic offset + range must stay within the slot buffer (VUID-01979)");
+        assertTrue(sum <= 2L * window,
+                "the sum is bounded by twice the window, not by the slot's size");
+        store.delete();
+        ring.delete();
+    }
+
+    @Test
+    void sharedArmSlicesStayInsideTheWindowHoweverLargeTheSlotIs() {
+        // The window, not the slot, bounds the records on the shared arm: a growth that
+        // would cross the window's end is refused even though the slot buffer has room past
+        // it - those bytes are the ring's other tenants', and a slice handed across the
+        // boundary would also break the descriptor sum the window exists to keep legal.
+        WindowedSharedRing ring = new WindowedSharedRing(2, 1L << 20, 64L << 10);
+        InstanceDataStore store = store(ring);
+        store.selectSlot(0);
+        for (int i = 0; i < 256; i++) {
+            assertEquals(i, store.record(pushBlock(256, i & 0xFF), -1));
+        }
+        // The initial slice fills the window exactly; the 257th record cannot grow.
+        assertEquals(-1, store.record(pushBlock(256, 0xAB), -1));
+        assertEquals(1L, store.refusalsGrow());
+        assertEquals(0L, store.descriptorDynamicOffset());
+        // The records the window did serve are intact at their window offsets.
+        assertEquals(1, ring.byteAt(0, InstanceDataStore.RECORD_BYTES));
+        assertEquals(0xFF, ring.byteAt(0, 255L * InstanceDataStore.RECORD_BYTES));
         store.delete();
         ring.delete();
     }
