@@ -107,9 +107,9 @@ public final class FacetLogLimiter extends PrintStream {
         }
         int start;
         if (line.startsWith("[Facet] ")) {
-            start = 10;
-        } else if (line.startsWith("facet ")) {
             start = 8;
+        } else if (line.startsWith("facet ")) {
+            start = 6;
         } else {
             return null;
         }
