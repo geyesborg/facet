@@ -847,17 +847,56 @@ public final class FacetPackCompiler {
         }
 
         // Final pass -> Swapchain directly (P5), then its compute companions.
-        programSet.getCompositeFinal().ifPresent(src ->
-                compileFullscreenPass(src, directives, caps, uniformLayout,
-                        TextureStage.COMPOSITE_AND_FINAL, enablement).ifPresent(compiled -> {
-                    namedBindings.put(src.getName(), compiled.namedBindings());
-                    passes.add(new OrderedPass.FinalPass(
-                            src.getName(),
-                            compiled.spirv(),
-                            unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
-                            BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
-                            viewportOf(src)));
-                }));
+        boolean finalPlanned = false;
+        Optional<ProgramSource> packFinal = programSet.getCompositeFinal();
+        if (packFinal.isPresent()) {
+            ProgramSource src = packFinal.get();
+            Optional<PackSpirvCompiler.CompiledProgram> compiled = compileFullscreenPass(
+                    src, directives, caps, uniformLayout,
+                    TextureStage.COMPOSITE_AND_FINAL, enablement);
+            if (compiled.isPresent()) {
+                namedBindings.put(src.getName(), compiled.get().namedBindings());
+                passes.add(new OrderedPass.FinalPass(
+                        src.getName(),
+                        compiled.get().spirv(),
+                        unionInputs(List.of("colortex0"), compiled.get().namedBindings(), renderTargetNames),
+                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        viewportOf(src)));
+                finalPlanned = true;
+            }
+        }
+        if (!finalPlanned) {
+            // The present fallback (BH19-1): in the Iris/OptiFine model the
+            // final program is optional - a pack without one presents the
+            // composite chain's output (colortex0) directly. A plan with no
+            // FinalPass at all made the executor report every frame's final
+            // as skipped, so the runtime settled each attempt as a frame
+            // failure and the activation machine terminally FAILED the pack
+            // after three strikes, at full recording cost per attempt. The
+            // compiler therefore synthesizes the missing final from the
+            // built-in passthrough program (compilePresentFinal below),
+            // under the pack final's own name, whenever the pack's final did
+            // not enter the plan - no final source, an invalid source, or
+            // the final disabled through program.final.enabled=false. A
+            // final that is present but fails to compile still fails the
+            // whole pack compile, as before: compilation errors throw out of
+            // compileFullscreenPass and never reach this fallback.
+            Optional<PackSpirvCompiler.CompiledProgram> present = compilePresentFinal(
+                    directives, caps, uniformLayout);
+            if (present.isPresent()) {
+                namedBindings.put(PRESENT_FINAL_NAME, present.get().namedBindings());
+                passes.add(new OrderedPass.FinalPass(
+                        PRESENT_FINAL_NAME,
+                        present.get().spirv(),
+                        unionInputs(List.of("colortex0"), present.get().namedBindings(), renderTargetNames),
+                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        PackExecutionPlan.PassViewport.FULL));
+            } else {
+                ShaderLogger.LOGGER.warn(
+                        "The built-in present program did not compile; this pack's plan"
+                                + " carries no final pass and its frames cannot be presented");
+            }
+        }
         addComputePasses(passes, new ComputeSource[][]{programSet.getFinalCompute()},
                 PackExecutionPlan.OrderedPass.ComputeStage.FINAL, directives,
                 namedBindings, computeModules, computeIndirectPointers,
@@ -1387,6 +1426,67 @@ public final class FacetPackCompiler {
         return patchFullscreenSource(src, directives, caps, stage, enablement).map(patched -> trimToLimits(src.getName(),
                 spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
                         patched.geometry(), uniformLayout),
+                caps));
+    }
+
+    /** The plan name of the synthesized present final: the pack final's own name. */
+    private static final String PRESENT_FINAL_NAME = "final";
+
+    /**
+     * The built-in present program's vertex stage, in the Iris fullscreen form
+     * every pack final uses: the quad's texcoord varying and the fixed-function
+     * transform the patcher lowers.
+     */
+    private static final String PRESENT_FINAL_VERTEX = """
+            #version 120
+            varying vec2 texcoord;
+            void main() {
+                texcoord = gl_MultiTexCoord0.xy;
+                gl_Position = ftransform();
+            }
+            """;
+
+    /**
+     * The built-in present program's fragment stage: the composite chain's
+     * output, sampled unchanged - the Iris meaning of an absent final.
+     */
+    private static final String PRESENT_FINAL_FRAGMENT = """
+            #version 120
+            uniform sampler2D colortex0;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(colortex0, texcoord);
+            }
+            """;
+
+    /**
+     * Compiles the built-in present program (BH19-1) through the same patch and
+     * compile machinery a pack's own fullscreen programs take, against the
+     * pack's texture map and uniform layout. The program declares no uniform
+     * beyond its colortex0 sampler, so it lowers against any pack's layout.
+     * Deliberately NOT routed through {@link #patchFullscreenSource}: that
+     * seat applies the pack's enablement gate, and a final the pack disabled
+     * is exactly one of the shapes this fallback exists to present. Returns
+     * empty only when the transform refuses the built-in sources themselves.
+     */
+    private Optional<PackSpirvCompiler.CompiledProgram> compilePresentFinal(
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout) {
+        Map<PatchShaderType, String> transformed = TransformPatcher.patchComposite(
+                PRESENT_FINAL_VERTEX, null, PRESENT_FINAL_FRAGMENT,
+                TextureStage.COMPOSITE_AND_FINAL, directives.getTextureMap());
+        if (transformed == null) {
+            return Optional.empty();
+        }
+        String patchedVertex = transformed.get(PatchShaderType.VERTEX);
+        String patchedFragment = transformed.get(PatchShaderType.FRAGMENT);
+        if (patchedVertex == null || patchedFragment == null) {
+            return Optional.empty();
+        }
+        return Optional.of(trimToLimits(PRESENT_FINAL_NAME,
+                spirvCompiler.compileGraphics(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
+                        transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
                 caps));
     }
 
