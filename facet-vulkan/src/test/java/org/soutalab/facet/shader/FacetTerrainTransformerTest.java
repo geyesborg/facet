@@ -146,6 +146,88 @@ class FacetTerrainTransformerTest {
                 "the chunkOffset uniform declaration is removed, not zero-written");
     }
 
+    private static final String TANGENT_FSH = """
+            #version 120
+            uniform sampler2D texture;
+            varying vec3 binormal;
+            void main() {
+                gl_FragData[0] = texture2D(texture, vec2(0.5)) + vec4(binormal, 0.0);
+            }
+            """;
+
+    /**
+     * The at_tangent supply (Neon at_tangent ruling, Wave 3): a terrain vertex
+     * shader declaring at_tangent must come out of the terrain patch with the
+     * declaration gone and every use lowered to iris_Tangent(), which reads the
+     * fetch header's in-shader derivation - in every declaration spelling and on
+     * both quad streams. A live location-13 vertex input would be an input no
+     * Lane 1 draw ever binds (VUID-vkCmdDraw-None-04007).
+     */
+    @Test
+    void tangentDeclarationsLowerToTheFetchDerivation() {
+        String[] declarations = {
+                "attribute vec4 at_tangent;",
+                "in vec4 at_tangent;",
+                "attribute vec3 at_tangent;",
+        };
+        String[] uses = {
+                "binormal = normalize(gl_NormalMatrix * cross(at_tangent.xyz, gl_Normal.xyz) * at_tangent.w);",
+                "binormal = normalize(gl_NormalMatrix * cross(at_tangent.xyz, gl_Normal.xyz) * at_tangent.w);",
+                "binormal = at_tangent;",
+        };
+        for (int form = 0; form < declarations.length; form++) {
+            String vsh = "#version 120\n" + declarations[form] + "\n"
+                    + "varying vec3 binormal;\n"
+                    + "void main() {\n"
+                    + "    " + uses[form] + "\n"
+                    + "    gl_Position = ftransform();\n"
+                    + "}\n";
+            for (var stream : new org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream[]{
+                    org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.AXIS,
+                    org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.GENERAL}) {
+                String patched = TransformPatcher.patchFacetTerrain(vsh, null, TANGENT_FSH, null, stream)
+                        .get(PatchShaderType.VERTEX);
+                assertFalse(patched.contains("at_tangent"),
+                        "no at_tangent declaration or use may survive (" + declarations[form]
+                                + ", " + stream + "): " + patched);
+                assertTrue(patched.contains("iris_Tangent()"),
+                        "uses lower to the lazy tangent function (" + declarations[form]
+                                + ", " + stream + ")");
+                assertTrue(patched.contains("facet_fetchTangent()"),
+                        "the tangent function reads the fetch derivation (" + declarations[form]
+                                + ", " + stream + ")");
+            }
+        }
+        // The vec4 spelling injects the full-width function.
+        String vsh = "#version 120\n" + declarations[0] + "\n"
+                + "varying vec3 binormal;\n"
+                + "void main() {\n"
+                + "    " + uses[0] + "\n"
+                + "    gl_Position = ftransform();\n"
+                + "}\n";
+        String patched = TransformPatcher.patchFacetTerrain(vsh, null, TANGENT_FSH)
+                .get(PatchShaderType.VERTEX);
+        assertTrue(patched.contains("vec4 iris_Tangent() { return facet_fetchTangent(); }"),
+                "the vec4 form injects the unswizzled tangent function: " + patched);
+    }
+
+    /** A terrain shader that never declares at_tangent gets no tangent injection. */
+    @Test
+    void tangentIsNotInjectedWhenUndeclared() {
+        String vsh = """
+                #version 120
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    gl_Position = ftransform();
+                }
+                """;
+        String patched = TransformPatcher.patchFacetTerrain(vsh, null, TANGENT_FSH)
+                .get(PatchShaderType.VERTEX);
+        assertFalse(patched.contains("iris_Tangent"),
+                "no iris_Tangent may be injected into a shader that never declared at_tangent");
+    }
+
     @Test
     void transformsCompositeAndAttributesStages() {
         String compVsh = """

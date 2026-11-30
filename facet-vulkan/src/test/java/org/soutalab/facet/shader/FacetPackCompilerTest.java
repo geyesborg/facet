@@ -249,6 +249,73 @@ class FacetPackCompilerTest {
         }
     }
 
+    private static final String WATER_VSH = """
+            #version 120
+            attribute vec4 at_tangent;
+            varying vec2 texcoord;
+            varying vec3 binormal;
+            varying vec3 tangentv;
+            void main() {
+                texcoord = gl_MultiTexCoord0.xy;
+                binormal = normalize(gl_NormalMatrix * cross(at_tangent.xyz, gl_Normal.xyz) * at_tangent.w);
+                tangentv = normalize(gl_NormalMatrix * at_tangent.xyz);
+                gl_Position = ftransform();
+            }
+            """;
+
+    private static final String WATER_FSH = """
+            #version 120
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            varying vec3 binormal;
+            varying vec3 tangentv;
+            void main() {
+                gl_FragData[0] = texture2D(gtexture, texcoord)
+                        + vec4(binormal * 0.001 + tangentv * 0.001, 0.0);
+            }
+            """;
+
+    /**
+     * The at_tangent contract (Neon at_tangent ruling, Wave 3): a water program in
+     * the BSL/Complementary shape - at_tangent declared and used unguarded, as both
+     * yardstick packs do at default settings - must compile through the production
+     * compiler to vertex stages with NO inputs at all, on both quad streams. Before
+     * the fix the declaration survived as a location-13 vertex input no Lane 1 draw
+     * binds (VUID-vkCmdDraw-None-04007 on every water frame, and a zero tangent
+     * collapsing the water TBN to NaN in BSL).
+     */
+    @Test
+    void waterProgramWithTangentCompilesToZeroVertexInputs(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.vsh"), WATER_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.fsh"), WATER_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            TerrainPackProgramSet terrain = compiled.terrainPrograms();
+            for (TerrainPassKind kind : TerrainPassKind.values()) {
+                TerrainStageProgram axisProgram = terrain.programFor(kind).orElseThrow(
+                        () -> new AssertionError("Missing compiled terrain stage: " + kind));
+                TerrainStageProgram generalProgram = terrain.generalProgramFor(kind).orElseThrow(
+                        () -> new AssertionError("Missing general-stream variant: " + kind));
+                for (TerrainStageProgram program : List.of(axisProgram, generalProgram)) {
+                    var vertexInfo = org.soutalab.facet.vulkan.pack.SpirvReflection.reflect(
+                            program.spirv().vertexWords());
+                    assertTrue(vertexInfo.inputs().isEmpty(),
+                            kind + " (general=" + program.generalStream()
+                                    + ") vertex stage must declare no inputs - no location 13 - got "
+                                    + vertexInfo.inputs());
+                }
+            }
+        }
+    }
+
     /**
      * Complementary's sky programs compare the pack-declared renderStage uniform
      * against Iris's MC_RENDER_STAGE_* preprocessor macros under #ifdef IS_IRIS.
