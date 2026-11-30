@@ -121,9 +121,11 @@ public final class FacetPackCompiler {
             ProgramId.Block,
             ProgramId.BlockTrans,
             // The destroy-progress tail's own program (BH10-2): Iris's DESTROY
-            // render condition selects DamagedBlock, whose fallback is Terrain -
-            // a pack that omits gbuffers_damagedblock resolves to the terrain
-            // source compiled through this catalog, exactly as Iris serves it.
+            // render condition selects DamagedBlock. A pack that omits
+            // gbuffers_damagedblock is served by ProgramSet's inherited
+            // substitution - the terrain-family source with its draw buffers
+            // overridden to {0} - whose writes past buffer 0 the fragment
+            // remap discards into noWrite union slots (see remapFragOutputs).
             // Without the id in this list the catalog carried no entry under
             // that name and the capture's destroy inputs had no program.
             ProgramId.DamagedBlock,
@@ -329,7 +331,7 @@ public final class FacetPackCompiler {
             List<String> union = isShadowKind ? shadowUnion : gbufferUnion;
             AttachmentFormatKey formats = isShadowKind ? shadowFormats : gbufferFormats;
             int[] remap = slotRemap(terrainDrawTargets.get(kind), union, src.getName());
-            String fragment = remapFragOutputs(patched.fragment(), remap, src.getName());
+            String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
 
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
                     spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
@@ -386,7 +388,7 @@ public final class FacetPackCompiler {
             List<String> union = patch.shadow() ? shadowUnion : gbufferUnion;
             AttachmentFormatKey formats = patch.shadow() ? shadowFormats : gbufferFormats;
             int[] remap = slotRemap(nonTerrainDrawTargets.get(id.getSourceName()), union, src.getName());
-            String fragment = remapFragOutputs(patched.fragment(), remap, src.getName());
+            String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(id.getSourceName(),
                     spirvCompiler.compileGraphics(id.getSourceName(), patched.vertex(), fragment,
                             patched.geometry(), uniformPacker.layout()),
@@ -1571,12 +1573,28 @@ public final class FacetPackCompiler {
      * stage program's targets, so an unremapped write lands on a different
      * colortex than the program declared. Only declarations whose location equals
      * their buffer index - the transform's own shape - are rewritten; anything
-     * else is left untouched. A write past the declared list has no slot and fails
-     * loudly rather than silently targeting a wrong attachment.
+     * else is left untouched.
+     * <p>
+     * A write past the declared list is discarded, as GL discards it: the
+     * program's draw-buffer routing never attached that buffer. The standing
+     * case is the inherited damagedblock substitution in ProgramSet - a pack
+     * without gbuffers_damagedblock gets the terrain-family source with its
+     * draw buffers overridden to {0}, while the source's fragment still
+     * writes its own buffers (BH10-2). Such a write is routed to a union
+     * slot outside the program's remap, a slot whose blend entry for this
+     * program is noWrite by the scatter's construction, so the value is
+     * never stored; only a stage with no free slot left fails loudly, as
+     * before, rather than silently targeting a live attachment.
      */
-    private static String remapFragOutputs(String fragment, int[] remap, String programName) {
+    private static String remapFragOutputs(String fragment, int[] remap, int unionSize,
+                                           String programName) {
         java.util.regex.Matcher matcher = FRAG_OUTPUT_DECLARATION.matcher(fragment);
         StringBuffer out = new StringBuffer(fragment.length());
+        boolean[] claimed = new boolean[unionSize];
+        for (int slot : remap) {
+            claimed[slot] = true;
+        }
+        int nextFree = 0;
         while (matcher.find()) {
             int declared = Integer.parseInt(matcher.group(1));
             int index = Integer.parseInt(matcher.group(2));
@@ -1584,13 +1602,23 @@ public final class FacetPackCompiler {
                 matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
                 continue;
             }
-            if (index >= remap.length) {
-                throw new IllegalStateException("program '" + programName + "' writes gl_FragData[" + index
-                        + "] but declares only " + remap.length
-                        + " draw buffers; no stage slot exists for that write");
+            int slot;
+            if (index < remap.length) {
+                slot = remap[index];
+            } else {
+                while (nextFree < unionSize && claimed[nextFree]) {
+                    nextFree++;
+                }
+                if (nextFree >= unionSize) {
+                    throw new IllegalStateException("program '" + programName + "' writes gl_FragData[" + index
+                            + "] but declares only " + remap.length
+                            + " draw buffers and the stage union has no free slot to discard it into");
+                }
+                slot = nextFree;
+                claimed[slot] = true;
             }
             matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
-                    "layout (location = " + remap[index] + ") out vec4 iris_FragData" + index + ";"));
+                    "layout (location = " + slot + ") out vec4 iris_FragData" + index + ";"));
         }
         matcher.appendTail(out);
         return out.toString();

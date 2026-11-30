@@ -57,6 +57,9 @@ class BugHunt10FixContractTest {
         String compiler = source("org/soutalab/facet/shader/compiler/FacetPackCompiler.java");
         assertTrue(compiler.contains("ProgramId.DamagedBlock"),
                 "BH10-2: the catalog carries the damaged-block program id");
+        assertTrue(compiler.contains("no free slot to discard it into"),
+                "BH10-2: writes past a program's declared draw buffers are discarded "
+                        + "into noWrite union slots (the damagedblock substitution's shape)");
     }
 
     @Test
