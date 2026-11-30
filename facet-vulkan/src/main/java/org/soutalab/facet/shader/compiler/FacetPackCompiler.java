@@ -112,11 +112,19 @@ public final class FacetPackCompiler {
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
+    // The src side also covers compute writes: a stage's compute companions write
+    // render targets through storage images, and the next graphics pass samples
+    // them - without the compute stage/access in the src mask that edge has no
+    // barrier at all (hunt C4-06, the COMPUTE->GRAPHICS direction; the edge fires
+    // every frame in Complementary, whose shadowcomp flood-fill output is sampled
+    // by the gbuffer and composite stages).
     private static final BarrierSpec BARRIER_COLOR_TO_FRAGMENT_SAMPLE = new BarrierSpec(
             VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
-                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
-                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
@@ -536,6 +544,12 @@ public final class FacetPackCompiler {
                     .filter(ProgramSource::isValid)
                     .ifPresent(src -> mipmapped.addAll(src.getDirectives().getMipmappedBuffers()));
         }
+        for (ProgramSource src : programSet.getBegin()) {
+            mipmapped.addAll(src.getDirectives().getMipmappedBuffers());
+        }
+        for (ProgramSource src : programSet.getShadowComposite()) {
+            mipmapped.addAll(src.getDirectives().getMipmappedBuffers());
+        }
         for (ProgramSource src : programSet.getPrepare()) {
             mipmapped.addAll(src.getDirectives().getMipmappedBuffers());
         }
@@ -715,11 +729,40 @@ public final class FacetPackCompiler {
             EnablementFilter enablement) {
         List<OrderedPass> passes = new ArrayList<>();
 
-        // Begin compute passes
-        addComputePasses(passes, programSet.getBeginCompute(),
-                PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives,
-                namedBindings, computeModules, computeIndirectPointers,
-                renderTargetNames, uniformLayout, enablement);
+        // Begin passes at the head of the frame, each graphics program ahead of
+        // its own compute companions (hunt H2-05: the begin graphics programs
+        // were never planned at all - only their compute companions were, so a
+        // pack's begin.fsh silently never ran).
+        ProgramSource[] beginSources = programSet.getBegin();
+        ComputeSource[][] beginCompute = programSet.getBeginCompute();
+        for (int i = 0; i < Math.max(beginSources.length, beginCompute.length); i++) {
+            if (i < beginSources.length) {
+                ProgramSource src = beginSources[i];
+                compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.BEGIN,
+                        enablement).ifPresent(compiled -> {
+                    namedBindings.put(src.getName(), compiled.namedBindings());
+                    List<String> outputs = drawBufferNames(src.getDirectives());
+                    passes.add(new OrderedPass.BeginPass(
+                            src.getName(),
+                            compiled.spirv(),
+                            unionInputs(List.of("colortex0"), compiled.namedBindings(),
+                                    renderTargetNames),
+                            outputs,
+                            // Only begin compute can precede a begin graphics pass:
+                            // the frame head is empty for the first, compute-written
+                            // for the rest.
+                            passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
+                            fullscreenFlips(src, outputs, renderTargetNames),
+                            viewportOf(src)));
+                });
+            }
+            if (i < beginCompute.length) {
+                addComputePasses(passes, new ComputeSource[][]{beginCompute[i]},
+                        PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives,
+                        namedBindings, computeModules, computeIndirectPointers,
+                        renderTargetNames, uniformLayout, enablement);
+            }
+        }
 
         // Shadow stage
         if (hasShadowPass) {
@@ -772,10 +815,55 @@ public final class FacetPackCompiler {
                     PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
                     namedBindings, computeModules, computeIndirectPointers,
                     renderTargetNames, uniformLayout, enablement);
-            addComputePasses(passes, programSet.getShadowCompCompute(),
-                    PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
-                    namedBindings, computeModules, computeIndirectPointers,
-                    renderTargetNames, uniformLayout, enablement);
+        }
+
+        // The shadowcomp programs, graphics ahead of their compute companions,
+        // planned whether or not the pack has a shadow graphics pass (hunt
+        // C4-05: the group sat inside the hasShadowPass branch, so a pack
+        // shipping shadowcomp without a shadow program lost it whole - and
+        // hunt H2-05: the shadowcomp graphics programs were never planned at
+        // all). A graphics program whose declared shadow colours do not exist
+        // as render targets stays unplanned, the same end state the compute
+        // side reaches by intersecting its edges with the target table.
+        ProgramSource[] shadowCompSources = programSet.getShadowComposite();
+        ComputeSource[][] shadowCompCompute = programSet.getShadowCompCompute();
+        for (int i = 0; i < Math.max(shadowCompSources.length, shadowCompCompute.length); i++) {
+            if (i < shadowCompSources.length) {
+                ProgramSource src = shadowCompSources[i];
+                compileFullscreenPass(src, directives, caps, uniformLayout, TextureStage.SHADOWCOMP,
+                        enablement).ifPresent(compiled -> {
+                    List<String> outputs = new ArrayList<>(
+                            drawTargetNames(src.getDirectives(), true));
+                    outputs.retainAll(renderTargetNames);
+                    if (outputs.isEmpty()) {
+                        return;
+                    }
+                    namedBindings.put(src.getName(), compiled.namedBindings());
+                    List<String> floor = new ArrayList<>();
+                    for (String target : List.of("shadowtex0", "shadowcolor0")) {
+                        if (renderTargetNames.contains(target)) {
+                            floor.add(target);
+                        }
+                    }
+                    passes.add(new OrderedPass.ShadowCompositePass(
+                            src.getName(),
+                            compiled.spirv(),
+                            unionInputs(floor, compiled.namedBindings(), renderTargetNames),
+                            List.copyOf(outputs),
+                            BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                            // The implicit draw-buffer flips only: resolving the
+                            // explicit flip.* directives against the shadow colour
+                            // namespace is the flip seat's own work (bundle L-F).
+                            List.copyOf(outputs),
+                            viewportOf(src)));
+                });
+            }
+            if (i < shadowCompCompute.length) {
+                addComputePasses(passes, new ComputeSource[][]{shadowCompCompute[i]},
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
+                        namedBindings, computeModules, computeIndirectPointers,
+                        renderTargetNames, uniformLayout, enablement);
+            }
         }
 
         // Prepare passes, each followed by its own compute companions.
@@ -1335,6 +1423,14 @@ public final class FacetPackCompiler {
         }
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
             patchCatalogSource(resolver, id, caps, enablement).ifPresent(patchedPrograms::add);
+        }
+        for (ProgramSource src : programSet.getBegin()) {
+            patchFullscreenSource(src, directives, caps, TextureStage.BEGIN, enablement)
+                    .ifPresent(patchedPrograms::add);
+        }
+        for (ProgramSource src : programSet.getShadowComposite()) {
+            patchFullscreenSource(src, directives, caps, TextureStage.SHADOWCOMP, enablement)
+                    .ifPresent(patchedPrograms::add);
         }
         for (ProgramSource src : programSet.getPrepare()) {
             patchFullscreenSource(src, directives, caps, TextureStage.PREPARE, enablement)
