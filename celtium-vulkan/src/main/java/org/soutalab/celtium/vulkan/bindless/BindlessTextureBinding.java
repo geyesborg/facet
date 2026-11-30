@@ -43,6 +43,7 @@ public final class BindlessTextureBinding {
     private final SlotWriter slotWriter;
     private final LongSupplier retireValueSource;
     private int overflowRegistrations;
+    private int deadRegistrations;
 
     // ------------------------------------------------------------------
     // Slot-content dump instrument (panel-background array-form defect,
@@ -133,9 +134,24 @@ public final class BindlessTextureBinding {
      * The same registration, with the image behind the view named as well. The image handle is
      * not used by the binding itself; the slot dump instrument records it so a slot's content can
      * be compared against the owning texture's current image (see the instrument note above).
+     * <p>
+     * A registration naming a released view or sampler (either handle zero) is refused and
+     * counted in {@link #deadRegistrations()}: nothing is written and no name is registered,
+     * and a refused rewrite of a standing registration leaves its slot untouched and returns
+     * its handle.
      */
     public int onTextureRegistered(int glId, long imageView, long sampler, long image) {
         int existing = this.table.handleOf(glId);
+        if (imageView == VK_NULL_HANDLE || sampler == VK_NULL_HANDLE) {
+            // The freed-image guard (audit row X8): a registration whose view or sampler has
+            // already been released must not reach the descriptor array - the array would name
+            // a destroyed handle, and a draw sampling the slot faults the device (the rc.4
+            // RADV GPUVM case). Registrations are refused and counted instead: a new name
+            // stays unregistered, so its draws take the per-texture fallback, and a rewrite
+            // refusal leaves the slot's standing handles untouched.
+            this.deadRegistrations++;
+            return existing;
+        }
         if (existing != BindlessTextureTable.INVALID_HANDLE) {
             int slot = this.table.slotOf(existing);
             this.slotWriter.writeSlot(slot, imageView, sampler);
@@ -243,6 +259,11 @@ public final class BindlessTextureBinding {
     /** Registrations refused because the 4096-slot table was full. */
     public int overflowRegistrations() {
         return this.overflowRegistrations;
+    }
+
+    /** Registrations refused because the view or sampler was already released (row X8). */
+    public int deadRegistrations() {
+        return this.deadRegistrations;
     }
 
     public long descriptorSet() {
