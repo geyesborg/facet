@@ -39,8 +39,20 @@ final class DirectGlProgramStore {
 
     private final DirectGlRuntime shell;
 
-    private int nextShader = 1;
-    private int nextProgram = 1;
+    /**
+     * The one name space for shader and program objects. Real GL draws both from a
+     * single pool of names, so an id names at most one object of either kind; two
+     * independent counters let a shader and a program share a number, and every
+     * query that resolves an id by asking the maps - or, worse, by asking the
+     * program side first, as the capture entry's shared status answer does - then
+     * answers for the wrong kind. The empty {@code Shader lux:terrain error:} was
+     * exactly that: a vertex shader whose id collided with a program's was
+     * answered compile status 0 with an empty info log, so the guest discarded a
+     * program that had in fact linked. 0 stays reserved as the no-object
+     * sentinel and ids are never recycled (the lifetime-generation guard in the
+     * retained-state stacks relies on monotonicity).
+     */
+    private int nextObject = 1;
     final Map<Integer, DirectGlRecords.Shader> shaders = new HashMap<>();
     final Map<Integer, DirectGlRecords.Program> programs = new HashMap<>();
     int currentProgram;
@@ -68,7 +80,7 @@ final class DirectGlProgramStore {
     // -- shaders / programs / uniforms --------------------------------------------------------------
 
     public int createShader(int type) {
-        int id = this.nextShader++;
+        int id = this.nextObject++;
         DirectGlRecords.Shader rec = new DirectGlRecords.Shader();
         rec.type = type;
         this.shaders.put(id, rec);
@@ -184,7 +196,7 @@ final class DirectGlProgramStore {
     }
 
     public int createProgram() {
-        int id = this.nextProgram++;
+        int id = this.nextObject++;
         this.programs.put(id, new DirectGlRecords.Program());
         return id;
     }
