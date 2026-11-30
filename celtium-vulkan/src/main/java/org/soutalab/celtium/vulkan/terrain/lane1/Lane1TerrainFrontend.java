@@ -828,11 +828,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         .reinterpret(INDIRECT_BYTES);
                 for (int i = 0; i < count; i++) {
                     int command = (index + i) * 4;
-                    long offset = (long) (base + i) * 16L;
-                    segment.set(ValueLayout.JAVA_INT, offset, packed[command]);
-                    segment.set(ValueLayout.JAVA_INT, offset + 4L, 1);
-                    segment.set(ValueLayout.JAVA_INT, offset + 8L, packed[command + 1] * 6);
-                    segment.set(ValueLayout.JAVA_INT, offset + 12L, packed[command + 2]);
+                    long byteOffset = (long) (base + i) * 16L;
+                    segment.set(ValueLayout.JAVA_INT, byteOffset, packed[command]);
+                    segment.set(ValueLayout.JAVA_INT, byteOffset + 4L, 1);
+                    segment.set(ValueLayout.JAVA_INT, byteOffset + 8L, packed[command + 1] * 6);
+                    segment.set(ValueLayout.JAVA_INT, byteOffset + 12L, packed[command + 2]);
                 }
                 if (sampleCaptureArmed) {
                     anyIndirect = true;
