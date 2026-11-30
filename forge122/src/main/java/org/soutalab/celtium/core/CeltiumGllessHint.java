@@ -3252,10 +3252,6 @@ public final class CeltiumGllessHint {
         return org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry.shaderProgramQueryAnswer(object, pname);
     }
 
-    /** Fence tokens for the GL-less path; 0 means "no object" to every caller, as with the names. */
-    private static final java.util.concurrent.atomic.AtomicLong NEXT_FENCE =
-            new java.util.concurrent.atomic.AtomicLong(1);
-
     /**
      * Returns a fence token for {@code glFenceSync}, which cannot exist without a GL context.
      * <p>
@@ -3273,9 +3269,15 @@ public final class CeltiumGllessHint {
      * flight, waits on that slot's own {@code vkWaitForFences} before it may reset and re-record it (the slot-reuse
      * wait, "OPT-08's retirement rule"), with a fixed number of slots. So at most {@code FRAME_SLOTS} submissions can
      * be in flight, which is the same bound the GL fence pair enforced.
+     * <p>
+     * The token itself comes from the shared ledger window ({@code GlsmNameLedger.newSync}),
+     * not a private counter: this class's own {@code glIsSync} and {@code glDeleteSync} consult
+     * that ledger, and a private window starting at 1 handed out numbers the ledger had also
+     * given to converter-path syncs - a hint fence answered {@code glIsSync} false for itself
+     * and could be retired by another path's delete of the same number.
      */
     public static long glFenceSyncId(int condition, int flags) {
-        return NEXT_FENCE.getAndIncrement();
+        return org.soutalab.celtium.vulkan.GlsmNameLedger.current().newSync();
     }
 
     /**

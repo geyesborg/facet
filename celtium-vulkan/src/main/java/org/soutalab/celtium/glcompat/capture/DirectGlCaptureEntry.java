@@ -2761,9 +2761,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return scalar;
         }
         if (fn.ret == R_LONG) {
-            // Sync object (glFenceSync): ids come from the 64-bit space.
+            // Sync object (glFenceSync): ids come from the 64-bit space, and ONLY from
+            // there. This seat used to also register the truncated int in the name ledger;
+            // isObject's isLiveSync branch already answers for a sync, so the int entry
+            // only made the type-specific answers (glIsTexture and kin, which read the
+            // int set) true for a sync object - and it was never removed on glDeleteSync,
+            // leaking the name for the rest of the run.
             long sync = GlsmNameLedger.current().newSync();
-            GlsmNameLedger.current().addName((int) sync);
             return sync;
         }
         // Array form (glGenTextures, glCreateTextures...): the out[] is the LAST pointer arg; the count is the
