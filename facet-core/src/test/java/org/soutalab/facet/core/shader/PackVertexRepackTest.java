@@ -49,6 +49,163 @@ class PackVertexRepackTest {
         return ByteBuffer.wrap(result.vertices()).order(ByteOrder.LITTLE_ENDIAN);
     }
 
+    private static final PackVertexRepack.Attribute TANGENT4 =
+            new PackVertexRepack.Attribute("at_tangent", 4, PackVertexRepack.Scalar.FLOAT);
+
+    /** ITEM vertices (format 4) from explicit corners: positions, uvs, normal bytes. */
+    private static byte[] itemVertices(float[][] pos, float[][] uv, byte[][] nrm) {
+        ByteBuffer buffer = ByteBuffer.allocate(28 * pos.length).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < pos.length; i++) {
+            buffer.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]);
+            buffer.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255);
+            buffer.putFloat(uv[i][0]).putFloat(uv[i][1]);
+            buffer.put(nrm[i][0]).put(nrm[i][1]).put(nrm[i][2]).put((byte) 0);
+        }
+        return buffer.array();
+    }
+
+    /** The tangent of output vertex {@code vertex} of a tangent-only repack. */
+    private static float[] tangentAt(PackVertexRepack.Result result, int vertex) {
+        ByteBuffer out = out(result);
+        int at = vertex * result.strideBytes();
+        return new float[]{out.getFloat(at), out.getFloat(at + 4),
+                out.getFloat(at + 8), out.getFloat(at + 12)};
+    }
+
+    private static void assertTangent(PackVertexRepack.Result result, int vertex,
+                                      float x, float y, float z, float w) {
+        float[] tangent = tangentAt(result, vertex);
+        assertEquals(x, tangent[0], 1e-6f, "vertex " + vertex + " tangent x");
+        assertEquals(y, tangent[1], 1e-6f, "vertex " + vertex + " tangent y");
+        assertEquals(z, tangent[2], 1e-6f, "vertex " + vertex + " tangent z");
+        assertEquals(w, tangent[3], 0.0f, "vertex " + vertex + " tangent w");
+    }
+
+    /** The standard CCW up face: positions on y=1, u along +X, v along +Z, normals +Y. */
+    private static byte[] upFaceQuad(float[][] uv) {
+        float[][] pos = {{0f, 1f, 0f}, {0f, 1f, 1f}, {1f, 1f, 1f}, {1f, 1f, 0f}};
+        byte[][] nrm = {{0, 127, 0}, {0, 127, 0}, {0, 127, 0}, {0, 127, 0}};
+        return itemVertices(pos, uv, nrm);
+    }
+
+    @Test
+    void tangentOfStandardUpFaceCarriesPositiveHandedness() {
+        // The ruling's section 3.3 example: the pre-fix code wrote w = -1 here
+        // (it read the sign off the UV determinant, the negation of the rule).
+        float[][] uv = {{0f, 0f}, {0f, 1f}, {1f, 1f}, {1f, 0f}};
+        var result = PackVertexRepack.repackExpanded(upFaceQuad(uv), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        assertEquals(6, result.vertexCount());
+        for (int v = 0; v < 6; v++) {
+            assertTangent(result, v, 1f, 0f, 0f, 1f);
+        }
+    }
+
+    @Test
+    void tangentOfMirroredQuadFlipsDirectionAndHandedness() {
+        float[][] uv = {{1f, 0f}, {1f, 1f}, {0f, 1f}, {0f, 0f}};
+        var result = PackVertexRepack.repackExpanded(upFaceQuad(uv), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        for (int v = 0; v < 6; v++) {
+            assertTangent(result, v, -1f, 0f, 0f, -1f);
+        }
+    }
+
+    @Test
+    void tangentIsComputedForTriangleModesNotTheConstantFallback() {
+        // The pre-fix code returned the constant (1,0,0,1) for every non-quad mode.
+        float[][] triPos = {{0f, 0f, 0f}, {0f, 0f, 1f}, {1f, 0f, 0f}};
+        float[][] triUv = {{0f, 0f}, {1f, 0f}, {0f, 1f}};
+        byte[][] triNrm = {{0, 127, 0}, {0, 127, 0}, {0, 127, 0}};
+        var triangles = PackVertexRepack.repackExpanded(
+                itemVertices(triPos, triUv, triNrm), 4, 3,
+                PackVertexRepack.GL_TRIANGLES, List.of(TANGENT4), 0, NONE);
+        assertNotNull(triangles);
+        assertEquals(3, triangles.vertexCount());
+        for (int v = 0; v < 3; v++) {
+            assertTangent(triangles, v, 0f, 0f, 1f, -1f);
+        }
+        float[][] stripPos = {{0f, 0f, 0f}, {0f, 0f, 1f}, {1f, 0f, 0f}, {1f, 0f, 1f}};
+        float[][] stripUv = {{0f, 0f}, {1f, 0f}, {0f, 1f}, {1f, 1f}};
+        byte[][] stripNrm = {{0, 127, 0}, {0, 127, 0}, {0, 127, 0}, {0, 127, 0}};
+        var strip = PackVertexRepack.repackExpanded(
+                itemVertices(stripPos, stripUv, stripNrm), 4, 4,
+                PackVertexRepack.GL_TRIANGLE_STRIP, List.of(TANGENT4), 0, NONE);
+        assertNotNull(strip);
+        assertEquals(6, strip.vertexCount());
+        for (int v = 0; v < 6; v++) {
+            assertTangent(strip, v, 0f, 0f, 1f, -1f);
+        }
+    }
+
+    @Test
+    void tangentFallbackIsNormalOrthogonalWhenNoUvCanCarryIt() {
+        // POSITION_NORMAL (format 10) carries no UV field at all: the tangent is
+        // the named fallback - a unit vector orthogonal to N = (1,0,0), where the
+        // old constant (1,0,0,1) was parallel to N and normalised to NaN in the
+        // packs' cross(T, N).
+        ByteBuffer buffer = ByteBuffer.allocate(16 * 4).order(ByteOrder.LITTLE_ENDIAN);
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f}};
+        for (int i = 0; i < 4; i++) {
+            buffer.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]);
+            buffer.put((byte) 127).put((byte) 0).put((byte) 0).put((byte) 0);
+        }
+        var noUv = PackVertexRepack.repackExpanded(buffer.array(), 10, 4,
+                PackVertexRepack.GL_QUADS, List.of(TANGENT4), 0, NONE);
+        assertNotNull(noUv);
+        for (int v = 0; v < 6; v++) {
+            assertTangent(noUv, v, 0f, 1f, 0f, 1f);
+            float[] tangent = tangentAt(noUv, v);
+            // cross(T, N) for N = (1,0,0) is (0, -Tz, Ty): unit length, never zero.
+            float crossLength = (float) Math.sqrt(
+                    tangent[2] * tangent[2] + tangent[1] * tangent[1]);
+            assertEquals(1.0f, crossLength, 1e-6f);
+        }
+        // Degenerate UVs (all four corners equal) take the same fallback.
+        float[][] flatUv = {{0.25f, 0.25f}, {0.25f, 0.25f}, {0.25f, 0.25f}, {0.25f, 0.25f}};
+        byte[][] xNrm = {{127, 0, 0}, {127, 0, 0}, {127, 0, 0}, {127, 0, 0}};
+        var degenerate = PackVertexRepack.repackExpanded(
+                itemVertices(pos, flatUv, xNrm), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(TANGENT4), 0, NONE);
+        assertNotNull(degenerate);
+        for (int v = 0; v < 6; v++) {
+            assertTangent(degenerate, v, 0f, 1f, 0f, 1f);
+        }
+    }
+
+    @Test
+    void tangentIsOrthogonalToSmoothVertexNormals() {
+        // The ITEM quad in the XY plane with every vertex normal tilted off the
+        // face normal: the raw UV tangent (1,0,0) is not orthogonal to the smooth
+        // normal, so only the Gram-Schmidt form keeps dot(T, N) == 0.
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
+        byte[][] nrm = {{38, 0, 127}, {38, 0, 127}, {38, 0, 127}, {38, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(
+                itemVertices(pos, uv, nrm), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        float nx = 38 / 127.0f;
+        float nz = 1.0f;
+        float nLength = (float) Math.sqrt(nx * nx + nz * nz);
+        nx /= nLength;
+        nz /= nLength;
+        for (int v = 0; v < 6; v++) {
+            float[] tangent = tangentAt(result, v);
+            float length = (float) Math.sqrt(tangent[0] * tangent[0]
+                    + tangent[1] * tangent[1] + tangent[2] * tangent[2]);
+            assertEquals(1.0f, length, 1e-5f, "vertex " + v + " unit tangent");
+            float dot = tangent[0] * nx + tangent[2] * nz;
+            assertEquals(0.0f, dot, 1e-5f, "vertex " + v + " tangent orthogonal to N");
+            assertTrue(tangent[3] == 1.0f || tangent[3] == -1.0f);
+            for (float component : tangent) {
+                assertFalse(Float.isNaN(component));
+            }
+        }
+    }
+
     @Test
     void quadExpandsToSixVerticesWithPackAttributeOrder() {
         var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,

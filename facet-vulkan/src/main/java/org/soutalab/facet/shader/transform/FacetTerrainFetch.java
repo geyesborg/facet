@@ -41,6 +41,17 @@ import java.util.List;
  * (sum x 4, range 0..240 for a 0..60 sum). The end-to-end light/color fidelity pass
  * (diagnosis T1-1) owns re-checking those two scales; the ABI - which buffers, which
  * fields, which per-corner values - is fixed here.
+ * <p>
+ * {@code facet_fetchTangent()} (the {@code at_tangent} supply, Neon at_tangent ruling,
+ * Wave 3) derives the tangent in the vertex shader itself - Lane 1 carries no tangent
+ * column and adding one would duplicate data the quad records already hold. The axis
+ * variant is the closed form over {@code (axis, negativeFacing)}: the A-1 contract
+ * admits only canonical-UV quads to the axis stream, so all six faces have
+ * {@code w = +1.0} exactly. The general variant differentiates the quad record's own
+ * four corners (positions in words 0..11, Q1.15 local UVs in words 16..19) - the
+ * sprite-local Jacobian equals the atlas Jacobian up to the rectangle's positive
+ * axis scales, so the normalised tangent, bitangent and handedness sign
+ * ({@code w = -1} exactly when {@code (T x N) . B < 0}) are the atlas values.
  */
 public final class FacetTerrainFetch {
 
@@ -233,6 +244,19 @@ public final class FacetTerrainFetch {
                 return vec2(uintBitsToFloat(facet_auxWords[word]),
                         uintBitsToFloat(facet_auxWords[word + 1u]));
             }
+            vec4 facet_fetchTangent() {
+                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uvec4 q = facet_quads[quadIndex];
+                uint axis = (q.x >> 18) & 3u;
+                bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
+                if (axis == 0u) {
+                    return vec4(0.0, 0.0, negativeFacing ? 1.0 : -1.0, 1.0);
+                }
+                if (axis == 1u) {
+                    return vec4(1.0, 0.0, 0.0, 1.0);
+                }
+                return vec4(negativeFacing ? -1.0 : 1.0, 0.0, 0.0, 1.0);
+            }
             """;
 
     private static final String GENERAL_HEADER = COMMON_HEADER + """
@@ -301,6 +325,55 @@ public final class FacetTerrainFetch {
                 uint word = uint(d.midTexCoordBase) * 2u + localQuad * 2u;
                 return vec2(uintBitsToFloat(facet_auxWords[word]),
                         uintBitsToFloat(facet_auxWords[word + 1u]));
+            }
+            vec2 facet_unpackLocalUv(int corner) {
+                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint wordBase = quadIndex * 21u;
+                int uvBits = floatBitsToInt(facet_generalWords[wordBase + 16u + uint(corner)]);
+                return vec2(float(uvBits & 0xFFFF), float((uvBits >> 16) & 0xFFFF))
+                        / 32768.0;
+            }
+            vec4 facet_fetchTangent() {
+                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint wordBase = quadIndex * 21u;
+                vec3 p0 = vec3(facet_generalWords[wordBase],
+                        facet_generalWords[wordBase + 1u], facet_generalWords[wordBase + 2u]);
+                vec3 p1 = vec3(facet_generalWords[wordBase + 3u],
+                        facet_generalWords[wordBase + 4u], facet_generalWords[wordBase + 5u]);
+                vec3 p2 = vec3(facet_generalWords[wordBase + 6u],
+                        facet_generalWords[wordBase + 7u], facet_generalWords[wordBase + 8u]);
+                vec3 p3 = vec3(facet_generalWords[wordBase + 9u],
+                        facet_generalWords[wordBase + 10u], facet_generalWords[wordBase + 11u]);
+                vec2 uv0 = facet_unpackLocalUv(0);
+                vec2 uv1 = facet_unpackLocalUv(1);
+                vec2 uv2 = facet_unpackLocalUv(2);
+                vec2 uv3 = facet_unpackLocalUv(3);
+                vec3 n = facet_Normal;
+                vec3 e1 = p1 - p0;
+                vec3 e2 = p2 - p0;
+                vec2 d1 = uv1 - uv0;
+                vec2 d2 = uv2 - uv0;
+                float det = d1.x * d2.y - d2.x * d1.y;
+                if (abs(det) < 1e-12) {
+                    e1 = p2 - p0;
+                    e2 = p3 - p0;
+                    d1 = uv2 - uv0;
+                    d2 = uv3 - uv0;
+                    det = d1.x * d2.y - d2.x * d1.y;
+                }
+                if (abs(det) >= 1e-12) {
+                    float r = 1.0 / det;
+                    vec3 t = (e1 * d2.y - e2 * d1.y) * r;
+                    vec3 b = (-e1 * d2.x + e2 * d1.x) * r;
+                    vec3 tOrtho = t - n * dot(n, t);
+                    if (dot(tOrtho, tOrtho) >= 1e-12) {
+                        vec3 T = tOrtho * inversesqrt(dot(tOrtho, tOrtho));
+                        float w = dot(cross(T, n), b) < 0.0 ? -1.0 : 1.0;
+                        return vec4(T, w);
+                    }
+                }
+                vec3 ref = abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+                return vec4(normalize(cross(ref, n)), 1.0);
             }
             """;
 }

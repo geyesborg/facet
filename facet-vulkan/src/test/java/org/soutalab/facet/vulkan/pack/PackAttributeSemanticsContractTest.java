@@ -261,6 +261,22 @@ class PackAttributeSemanticsContractTest {
             // order, assigned the locations.
             int tangent = offsetOf(attributes, 13);
             assertTrue(tangent >= 0, "entities declares the tangent seat: " + attributes);
+            // The tangent's actual values (Neon at_tangent ruling, Wave 3): the
+            // ITEM quad lies in the XY plane with +Z normals and axis-aligned
+            // UVs, so T = +X and dot(T, N) = 0; the handedness is -1 because
+            // (T x N) . B = -1 for this winding - the pre-fix code wrote +1
+            // here (the inverted-sign defect) on both of the quad's triangles.
+            for (int vertex : new int[]{0, 5}) {
+                int at = vertex * stride + tangent;
+                assertEquals(1.0f, out.getFloat(at), 1e-6f,
+                        "vertex " + vertex + " tangent x");
+                assertEquals(0.0f, out.getFloat(at + 4), 1e-6f,
+                        "vertex " + vertex + " tangent y");
+                assertEquals(0.0f, out.getFloat(at + 8), 1e-6f,
+                        "vertex " + vertex + " tangent z (== dot(T, N) for N = +Z)");
+                assertEquals(-1.0f, out.getFloat(at + 12), 0.0f,
+                        "vertex " + vertex + " tangent handedness");
+            }
             // iris_Entity (location 10): the draw's id, normalised for the
             // round(x * 65535) decode the vertex stage performs.
             int entity = offsetOf(attributes, 10);

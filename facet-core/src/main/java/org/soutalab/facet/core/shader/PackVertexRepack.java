@@ -284,7 +284,7 @@ public final class PackVertexRepack {
             for (int i = 0; i < attributes.size(); i++) {
                 Attribute attribute = attributes.get(i);
                 int components = Math.max(1, Math.min(attribute.components(), 4));
-                readSemantic(semantics[i], in, layout, sourceBase, sourceVertex,
+                readSemantic(semantics[i], in, layout, sourceBase, sourceVertex, v,
                         drawMode, vertexCount, entityId, constants, scratch);
                 for (int c = 0; c < components; c++) {
                     float value = scratch[c];
@@ -328,7 +328,8 @@ public final class PackVertexRepack {
     /** Reads one semantic field of one source vertex into {@code out} (4 components). */
     private static void readSemantic(Semantic semantic, ByteBuffer in,
                                      GlVertexLayout.Layout layout, int sourceBase,
-                                     int sourceVertex, int drawMode, int vertexCount,
+                                     int sourceVertex, int expandedVertex, int drawMode,
+                                     int vertexCount,
                                      int entityId, DrawConstants constants, float[] out) {
         out[0] = 0.0f;
         out[1] = 0.0f;
@@ -428,10 +429,10 @@ public final class PackVertexRepack {
                 out[3] = 1.0f;
             }
             case TANGENT -> {
-                // A per-quad tangent from positions and UVs where both exist; the
-                // axis default otherwise (the attribute is a direction, and a wrong
-                // computed one is worse than a named default).
-                float[] tangent = computeTangent(in, layout, sourceVertex, drawMode, vertexCount);
+                // A per-triangle tangent from positions and UVs where both exist;
+                // a named normal-orthogonal fallback otherwise (see computeTangent).
+                float[] tangent = computeTangent(in, layout, expandedVertex, sourceVertex,
+                        drawMode, vertexCount);
                 System.arraycopy(tangent, 0, out, 0, 4);
             }
             case UNKNOWN -> {
@@ -455,43 +456,198 @@ public final class PackVertexRepack {
         out[3] = 1.0f;
     }
 
+    /**
+     * The tangent of one expanded vertex (Neon at_tangent ruling, Wave 3), computed
+     * from the expanded triangle the vertex belongs to: {@code T} and {@code B} come
+     * from the triangle's position/UV Jacobian, {@code T} is Gram-Schmidt
+     * orthogonalised against the vertex normal {@code N} (the layout's smooth normal
+     * when it carries one, else the triangle's geometric normal), and {@code w} is
+     * the handedness the packs' TBN reconstruction
+     * ({@code cross(T, N) * w} parallel to {@code +B}) requires:
+     * {@code w = -1} exactly when {@code (T x N) . B < 0}.
+     * <p>
+     * The pre-ruling form read {@code w} off the UV determinant's sign, which is the
+     * negation of this rule (the cyclic triple-product identity), restricted the
+     * computation to {@code GL_QUADS}, and returned a constant {@code (1,0,0,1)} for
+     * everything else - a vector parallel to the normal of every X-facing surface,
+     * which the packs' {@code cross(T, N)} then normalised into NaN. Degenerate
+     * inputs (no UV field, a collapsed UV Jacobian, a tangent that vanishes against
+     * the normal) now take the named fallback of {@link #fallbackTangent}: a unit
+     * vector orthogonal to {@code N}, never a constant axis.
+     */
     private static float[] computeTangent(ByteBuffer in, GlVertexLayout.Layout layout,
-                                          int sourceVertex, int drawMode, int vertexCount) {
-        float[] fallback = {1.0f, 0.0f, 0.0f, 1.0f};
-        if (drawMode != GL_QUADS || vertexCount % 4 != 0
-                || layout.field(GlVertexLayout.Field.TEXCOORD) == null) {
-            return fallback;
+                                          int expandedVertex, int sourceVertex,
+                                          int drawMode, int vertexCount) {
+        float[] normal = vertexNormal(in, layout, sourceVertex);
+        float[] tangent = null;
+        if (layout.field(GlVertexLayout.Field.TEXCOORD) != null) {
+            int tri = expandedVertex / 3;
+            tangent = tangentFromTriangle(in, layout,
+                    expandedIndex(drawMode, vertexCount, tri * 3),
+                    expandedIndex(drawMode, vertexCount, tri * 3 + 1),
+                    expandedIndex(drawMode, vertexCount, tri * 3 + 2),
+                    normal);
+            if (tangent == null && drawMode == GL_QUADS) {
+                // One triangle of the quad is degenerate (a repeated corner or
+                // collapsed UVs); the quad's other triangle spans the same face.
+                int quadBase = (tri / 2) * 4;
+                tangent = (tri & 1) == 0
+                        ? tangentFromTriangle(in, layout, quadBase, quadBase + 2, quadBase + 3,
+                                normal)
+                        : tangentFromTriangle(in, layout, quadBase, quadBase + 1, quadBase + 2,
+                                normal);
+            }
         }
+        if (tangent != null) {
+            return tangent;
+        }
+        return fallbackTangent(in, layout, expandedVertex, drawMode, vertexCount, normal);
+    }
+
+    /**
+     * The tangent of one expanded triangle (source indices {@code i0, i1, i2}), or
+     * null when the triangle cannot carry one: a degenerate UV Jacobian, a
+     * degenerate geometric normal with no vertex normal to take its place, or a raw
+     * tangent that vanishes under orthogonalisation. {@code vertexNormal} is the
+     * current vertex's smooth normal when the layout carries one; the triangle's
+     * geometric normal replaces it otherwise, so smooth-normal draws keep
+     * {@code dot(T, N) == 0} against the normal the pack actually reads.
+     */
+    private static float[] tangentFromTriangle(ByteBuffer in, GlVertexLayout.Layout layout,
+                                               int i0, int i1, int i2, float[] vertexNormal) {
         int stride = layout.strideBytes();
-        int base = (sourceVertex / 4) * 4;
-        float[][] p = new float[4][3];
-        float[][] uv = new float[4][2];
         GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
-        for (int k = 0; k < 4; k++) {
-            int at = (base + k) * stride;
-            p[k][0] = in.getFloat(at);
-            p[k][1] = in.getFloat(at + 4);
-            p[k][2] = in.getFloat(at + 8);
-            uv[k][0] = in.getFloat(at + uvSpec.offsetBytes());
-            uv[k][1] = in.getFloat(at + uvSpec.offsetBytes() + 4);
-        }
-        float e1x = p[1][0] - p[0][0], e1y = p[1][1] - p[0][1], e1z = p[1][2] - p[0][2];
-        float e2x = p[3][0] - p[0][0], e2y = p[3][1] - p[0][1], e2z = p[3][2] - p[0][2];
-        float d1x = uv[1][0] - uv[0][0], d1y = uv[1][1] - uv[0][1];
-        float d2x = uv[3][0] - uv[0][0], d2y = uv[3][1] - uv[0][1];
+        float[] p0 = position(in, i0 * stride);
+        float[] p1 = position(in, i1 * stride);
+        float[] p2 = position(in, i2 * stride);
+        float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+        float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+        float d1x = in.getFloat(i1 * stride + uvSpec.offsetBytes())
+                - in.getFloat(i0 * stride + uvSpec.offsetBytes());
+        float d1y = in.getFloat(i1 * stride + uvSpec.offsetBytes() + 4)
+                - in.getFloat(i0 * stride + uvSpec.offsetBytes() + 4);
+        float d2x = in.getFloat(i2 * stride + uvSpec.offsetBytes())
+                - in.getFloat(i0 * stride + uvSpec.offsetBytes());
+        float d2y = in.getFloat(i2 * stride + uvSpec.offsetBytes() + 4)
+                - in.getFloat(i0 * stride + uvSpec.offsetBytes() + 4);
         float det = d1x * d2y - d2x * d1y;
         if (Math.abs(det) < 1.0e-12f) {
-            return fallback;
+            return null;
         }
         float r = 1.0f / det;
         float tx = (e1x * d2y - e2x * d1y) * r;
         float ty = (e1y * d2y - e2y * d1y) * r;
         float tz = (e1z * d2y - e2z * d1y) * r;
-        float length = (float) Math.sqrt(tx * tx + ty * ty + tz * tz);
-        if (length < 1.0e-12f) {
-            return fallback;
+        float bx = (-e1x * d2x + e2x * d1x) * r;
+        float by = (-e1y * d2x + e2y * d1x) * r;
+        float bz = (-e1z * d2x + e2z * d1x) * r;
+        float[] n = vertexNormal != null ? vertexNormal
+                : geometricNormal(e1x, e1y, e1z, e2x, e2y, e2z);
+        if (n == null) {
+            return null;
         }
-        return new float[]{tx / length, ty / length, tz / length, det > 0.0f ? 1.0f : -1.0f};
+        float dotNT = n[0] * tx + n[1] * ty + n[2] * tz;
+        float ox = tx - n[0] * dotNT;
+        float oy = ty - n[1] * dotNT;
+        float oz = tz - n[2] * dotNT;
+        float orthoLengthSq = ox * ox + oy * oy + oz * oz;
+        if (orthoLengthSq < 1.0e-12f) {
+            return null;
+        }
+        float inv = 1.0f / (float) Math.sqrt(orthoLengthSq);
+        float[] t = {ox * inv, oy * inv, oz * inv};
+        float cx = t[1] * n[2] - t[2] * n[1];
+        float cy = t[2] * n[0] - t[0] * n[2];
+        float cz = t[0] * n[1] - t[1] * n[0];
+        float w = cx * bx + cy * by + cz * bz < 0.0f ? -1.0f : 1.0f;
+        return new float[]{t[0], t[1], t[2], w};
+    }
+
+    /**
+     * The named fallback when no triangle tangent exists: a unit vector orthogonal
+     * to the normal - the vertex's own smooth normal, else its expanded triangle's
+     * geometric normal - with {@code w = +1}. A constant axis is not an option: it
+     * is parallel to the normal of every surface facing that axis, and the packs'
+     * {@code cross(T, N)} normalises the resulting zero vector into NaN. With no
+     * normal at all, {@code (1,0,0,1)}.
+     */
+    private static float[] fallbackTangent(ByteBuffer in, GlVertexLayout.Layout layout,
+                                           int expandedVertex, int drawMode, int vertexCount,
+                                           float[] normal) {
+        float[] n = normal;
+        if (n == null) {
+            int stride = layout.strideBytes();
+            int tri = expandedVertex / 3;
+            float[] p0 = position(in, expandedIndex(drawMode, vertexCount, tri * 3) * stride);
+            float[] p1 = position(in, expandedIndex(drawMode, vertexCount, tri * 3 + 1) * stride);
+            float[] p2 = position(in, expandedIndex(drawMode, vertexCount, tri * 3 + 2) * stride);
+            n = geometricNormal(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2],
+                    p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]);
+        }
+        if (n == null) {
+            return new float[]{1.0f, 0.0f, 0.0f, 1.0f};
+        }
+        // cross(ref, N) for a unit axis ref chosen never parallel to N; the cross
+        // product's length is sin(angle) which the choice keeps at >= ~0.43, and
+        // the explicit normalisation makes the result exact.
+        float refX = Math.abs(n[0]) < 0.9f ? 1.0f : 0.0f;
+        float refZ = Math.abs(n[0]) < 0.9f ? 0.0f : 1.0f;
+        float cx = -refZ * n[1];
+        float cy = refZ * n[0] - refX * n[2];
+        float cz = refX * n[1];
+        float inv = 1.0f / (float) Math.sqrt(cx * cx + cy * cy + cz * cz);
+        return new float[]{cx * inv, cy * inv, cz * inv, 1.0f};
+    }
+
+    /** One source vertex's position (the position field heads every layout). */
+    private static float[] position(ByteBuffer in, int base) {
+        return new float[]{in.getFloat(base), in.getFloat(base + 4), in.getFloat(base + 8)};
+    }
+
+    /** The normalised cross product of two edge vectors; null when it vanishes. */
+    private static float[] geometricNormal(float e1x, float e1y, float e1z,
+                                           float e2x, float e2y, float e2z) {
+        float gx = e1y * e2z - e1z * e2y;
+        float gy = e1z * e2x - e1x * e2z;
+        float gz = e1x * e2y - e1y * e2x;
+        float lengthSq = gx * gx + gy * gy + gz * gz;
+        if (lengthSq < 1.0e-12f) {
+            return null;
+        }
+        float inv = 1.0f / (float) Math.sqrt(lengthSq);
+        return new float[]{gx * inv, gy * inv, gz * inv};
+    }
+
+    /**
+     * One source vertex's normal, normalised, in the same decode the NORMAL
+     * semantic reads (float storage verbatim, byte storage signed /127 clamped);
+     * null when the layout carries no normal field or the stored vector is zero.
+     */
+    private static float[] vertexNormal(ByteBuffer in, GlVertexLayout.Layout layout,
+                                        int sourceVertex) {
+        GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.NORMAL);
+        if (spec == null) {
+            return null;
+        }
+        int at = sourceVertex * layout.strideBytes() + spec.offsetBytes();
+        float x;
+        float y;
+        float z;
+        if (spec.storage() == GlVertexLayout.Storage.FLOAT32) {
+            x = in.getFloat(at);
+            y = in.getFloat(at + 4);
+            z = in.getFloat(at + 8);
+        } else {
+            x = Math.max(-1.0f, Math.min(1.0f, in.get(at) / 127.0f));
+            y = Math.max(-1.0f, Math.min(1.0f, in.get(at + 1) / 127.0f));
+            z = Math.max(-1.0f, Math.min(1.0f, in.get(at + 2) / 127.0f));
+        }
+        float lengthSq = x * x + y * y + z * z;
+        if (lengthSq < 1.0e-12f) {
+            return null;
+        }
+        float inv = 1.0f / (float) Math.sqrt(lengthSq);
+        return new float[]{x * inv, y * inv, z * inv};
     }
 
     private PackVertexRepack() {
