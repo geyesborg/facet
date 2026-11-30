@@ -8,7 +8,10 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+import org.joml.Matrix3f;
+import org.joml.Matrix3fc;
 import org.joml.Matrix4f;
+import org.joml.Vector3d;
 import org.joml.Vector3dc;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
@@ -303,6 +306,36 @@ public final class ShaderFrameStateFeeder {
                 up.x, up.y, up.z);
     }
 
+    /**
+     * The world-space shift that snaps the shadow camera centre onto the pack's
+     * texel grid (its {@code shadowIntervalSize} directive): the camera position
+     * is carried into the shadow view rotation's frame, its x/y are rounded to
+     * the interval grid, and the difference is carried back through the
+     * transposed rotation. The z (depth) component is never snapped - depth
+     * precision is the near/far planes' business. Computed in double precision:
+     * world coordinates are large and the shift itself is at most one interval.
+     * Zero when the interval is not positive and finite (snapping off).
+     */
+    static Vector3d shadowSnapDeltaWorld(Matrix3fc shadowRotation, Vector3dc cameraPosition,
+                                         float intervalSize) {
+        if (!(intervalSize > 0.0f) || !Float.isFinite(intervalSize)) {
+            return new Vector3d();
+        }
+        double cx = cameraPosition.x();
+        double cy = cameraPosition.y();
+        double cz = cameraPosition.z();
+        double vx = shadowRotation.m00() * cx + shadowRotation.m10() * cy
+                + shadowRotation.m20() * cz;
+        double vy = shadowRotation.m01() * cx + shadowRotation.m11() * cy
+                + shadowRotation.m21() * cz;
+        double dx = Math.round(vx / intervalSize) * (double) intervalSize - vx;
+        double dy = Math.round(vy / intervalSize) * (double) intervalSize - vy;
+        return new Vector3d(
+                shadowRotation.m00() * dx + shadowRotation.m01() * dy,
+                shadowRotation.m10() * dx + shadowRotation.m11() * dy,
+                shadowRotation.m20() * dx + shadowRotation.m21() * dy);
+    }
+
     /** The shadow camera's pose: the frame camera displaced along the light direction. */
     static CameraPose shadowCameraPose(Vector3dc cameraPosition, Vector3fc lightDir,
                                        float distance) {
@@ -342,11 +375,34 @@ public final class ShaderFrameStateFeeder {
                 lightDir.x * distance, lightDir.y * distance, lightDir.z * distance,
                 0.0f, 0.0f, 0.0f,
                 up.x, up.y, up.z);
+        // Texel snapping (the pack's shadowIntervalSize directive): shift the
+        // view's translation by the snapped centre's view-space delta, leaving
+        // the rotation untouched. The environment's shadow pose applies the
+        // same world-space delta, so culling and shading stay in agreement.
+        Matrix3f shadowRotation = shadowView.get3x3(new Matrix3f());
+        Vector3d snapDeltaWorld = shadowSnapDeltaWorld(
+                shadowRotation, state.cameraPosition, state.shadowIntervalSize);
+        if (snapDeltaWorld.lengthSquared() > 0.0) {
+            Vector3f snapDeltaView = shadowRotation.transform(
+                    new Vector3f((float) snapDeltaWorld.x, (float) snapDeltaWorld.y,
+                            (float) snapDeltaWorld.z));
+            shadowView.m30 -= snapDeltaView.x;
+            shadowView.m31 -= snapDeltaView.y;
+            shadowView.m32 -= snapDeltaView.z;
+        }
         state.shadowModelView.set(shadowView);
         state.shadowModelViewInverse.set(shadowView).invert();
-        Matrix4f shadowProjection = new Matrix4f().ortho(
-                -distance, distance, -distance, distance,
-                0.05f, distance * 2.0f);
+        // The projection carries the pack's shadow camera directives: the near
+        // and far planes are the directives' own (the pre-directive form derived
+        // the far plane as twice the distance), and a declared fov switches the
+        // orthographic box to a perspective frustum of square aspect.
+        Matrix4f shadowProjection = state.shadowFov != null
+                ? new Matrix4f().perspective(
+                        (float) Math.toRadians(state.shadowFov), 1.0f,
+                        state.shadowNearPlane, state.shadowFarPlane)
+                : new Matrix4f().ortho(
+                        -distance, distance, -distance, distance,
+                        state.shadowNearPlane, state.shadowFarPlane);
         state.shadowProjection.set(shadowProjection);
         state.shadowProjectionInverse.set(shadowProjection).invert();
     }
@@ -402,7 +458,16 @@ public final class ShaderFrameStateFeeder {
 
         float shadowDistance = state.shadowDistance;
         Vector3f lightDir = shadowLightDirectionWorld(state.sunAngle, state.sunPathRotation);
-        CameraPose shadowCamera = shadowCameraPose(state.cameraPosition, lightDir, shadowDistance);
+        // The pose's centre is the snapped camera position - the same delta the
+        // feeder folded into the shadow model view - so the culling frustum
+        // below (projection * rotation, pose-relative) and the shader-side view
+        // describe the same shadow camera.
+        Matrix4f shadowRotation = shadowViewRotation(lightDir);
+        Vector3d snapDelta = shadowSnapDeltaWorld(
+                shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
+                state.shadowIntervalSize);
+        CameraPose shadowCamera = shadowCameraPose(
+                new Vector3d(state.cameraPosition).add(snapDelta), lightDir, shadowDistance);
         // The frustum is built from the projection and the view ROTATION only: its
         // planes are relative to the shadow pose above, the convention the culling
         // stage pairs them under (it shifts section AABBs by -pose). Folding the
@@ -410,7 +475,7 @@ public final class ShaderFrameStateFeeder {
         // model view did - displaced the frustum by the light offset a second time
         // (diagnosis T0-4c).
         Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
-                .mul(shadowViewRotation(lightDir));
+                .mul(shadowRotation);
         FrustumPlanes shadowFrustum = frustumFromMatrix(shadowCombined);
 
         PackWeatherFeed.WeatherState weather = new PackWeatherFeed.WeatherState(

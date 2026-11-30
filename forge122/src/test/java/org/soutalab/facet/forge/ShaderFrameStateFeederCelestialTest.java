@@ -176,9 +176,12 @@ class ShaderFrameStateFeederCelestialTest {
     }
 
     @Test
-    void shadowFrustumDepthFollowsThePackDistance() {
+    void shadowFrustumDepthFollowsThePackFarPlane() {
+        // The far plane is the pack's own directive value on the state (the
+        // pre-directive form derived it as twice the shadow distance).
         ShaderFrameState state = new ShaderFrameState();
         state.shadowDistance = 256.0f;
+        state.shadowFarPlane = 512.0f;
         ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
         Vector3f lightDir = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.15f, 0.0f);
         FrustumPlanes frustum = environmentShadowFrustum(state, lightDir);
