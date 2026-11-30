@@ -351,6 +351,7 @@ final class BackendDiagnostics {
                         + ",hiz:" + funnel.tsClosedCloseHizAttempts
                 + " cullClosedAttempts=" + funnel.cullClosedAttempts
                 + " hizClosedAttempts=" + funnel.hizClosedAttempts
+                + " timestampClosedAttempts=" + funnel.timestampClosedAttempts
                 + " tsClosedLast=" + (funnel.tsClosedLastSite == null ? "none"
                         : funnel.tsClosedLastFrame + ":" + funnel.tsClosedLastSlot + ":"
                                 + funnel.tsClosedLastSite + ":" + funnel.tsClosedLastEpoch)

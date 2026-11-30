@@ -12,6 +12,7 @@ import org.soutalab.celtium.shader.shaderpack.option.menu.OptionMenuOptionElemen
 import org.soutalab.celtium.shader.shaderpack.option.menu.OptionMenuProfileElement;
 import org.soutalab.celtium.shader.shaderpack.option.menu.OptionMenuStringOptionElement;
 import org.soutalab.celtium.shader.shaderpack.option.values.OptionValues;
+import org.soutalab.celtium.vulkan.pack.PackActivationMachine;
 import org.soutalab.celtium.vulkan.pack.ShaderPackRuntime;
 
 import java.util.ArrayDeque;
@@ -38,9 +39,12 @@ public class CeltiumShaderPackScreen extends GuiScreen {
     private static final int TEXT_PRIMARY = 0xFFFFFFFF;
     private static final int TEXT_MUTED = 0xFFB0BCCF;
     private static final int TEXT_CHANGED = 0xFF7CC4FF;
+    private static final int TEXT_ERROR = 0xFFFF7C7C;
 
     private static final int ROW_HEIGHT = 20;
-    private static final int HEADER_HEIGHT = 30;
+    // Title line plus the pack state line (ruling Q-A section 7: the activation
+    // state and, for FAILED / COMPILE_FAILED, its reason are shown on this screen).
+    private static final int HEADER_HEIGHT = 44;
     private static final int FOOTER_HEIGHT = 30;
 
     private final GuiScreen parent;
@@ -61,6 +65,17 @@ public class CeltiumShaderPackScreen extends GuiScreen {
 
     private ShaderPackRuntime runtime() {
         return ShaderPackAccess.runtime();
+    }
+
+    /** The lang key naming one activation state on the state line. */
+    private static String stateLangKey(PackActivationMachine.State state) {
+        return switch (state) {
+            case OFF -> "celtium.options.shaders.state.off";
+            case ACTIVE -> "celtium.options.shaders.state.active";
+            case BACKOFF -> "celtium.options.shaders.state.backoff";
+            case FAILED -> "celtium.options.shaders.state.failed";
+            case COMPILE_FAILED -> "celtium.options.shaders.state.compileFailed";
+        };
     }
 
     private int panelX() {
@@ -90,6 +105,21 @@ public class CeltiumShaderPackScreen extends GuiScreen {
                 : active;
         drawString(fontRenderer, activeLabel, px + pw - 12 - fontRenderer.getStringWidth(activeLabel),
                 top + 10, ACCENT);
+
+        // The activation state line (ruling Q-A section 7 (i)): the machine's state
+        // for the selected pack, with the last transition's reason next to the two
+        // failure states - a pack that died must say so here, not only in the log.
+        PackActivationMachine machine = runtime().activationMachine();
+        PackActivationMachine.State packState = machine.state();
+        String stateLine = I18n.format("celtium.options.shaders.state",
+                I18n.format(stateLangKey(packState)));
+        boolean failed = packState == PackActivationMachine.State.FAILED
+                || packState == PackActivationMachine.State.COMPILE_FAILED;
+        if (failed && machine.lastTransitionReason() != null) {
+            stateLine += " - " + I18n.format("celtium.options.shaders.state.reason",
+                    machine.lastTransitionReason());
+        }
+        drawString(fontRenderer, stateLine, px + 12, top + 24, failed ? TEXT_ERROR : TEXT_MUTED);
 
         rows.clear();
         int y = top + HEADER_HEIGHT - scrollOffset;

@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import org.joml.Matrix4f;
+import org.lwjgl.vulkan.VK10;
 import org.soutalab.celtium.core.glcompat.ComputeProgramHandle;
 import org.soutalab.celtium.core.glcompat.DirectGlDrawState;
 import org.soutalab.celtium.core.glcompat.DirectGlVulkanSink;
@@ -43,10 +44,10 @@ final class DirectGlDrawAssembler {
     final Map<Integer, DirectGlRecords.VertexArray> vertexArrays = new HashMap<>();
     int boundVertexArray;
     final float[][] genericAttribs = new float[16][4];
+    // The most recent streamed upload's sink buffer, retired by the next streamed upload
+    // (see freshStreamBuffer); 0 before the first.
     private long streamVertexSinkId;
-    private long streamVertexCapacity;
     private long streamIndexSinkId;
-    private long streamIndexCapacity;
     int droppedDraws;
     // The attribute the most recent repack() failed on, for the drop census context;
     // -1 when that failure was not an attribute bounds failure.
@@ -252,6 +253,70 @@ final class DirectGlDrawAssembler {
         };
     }
 
+    /**
+     * The one GL-type to Vulkan-format table for vertex attributes (glprobe seat 1): the
+     * pipeline's vertex input is described by the data's real formats, never by the shader's
+     * declared GLSL types - a declared {@code vec4} fed by a packed {@code ubyte4} colour or
+     * a {@code float2} texcoord otherwise reads across attribute boundaries. Sizes are
+     * component counts, clamped to the four a vertex attribute can carry; a type the table
+     * does not know falls back to a full float4, the declared-type mapping's old default.
+     * Integer-pointer attributes and non-normalized integral data take the integer formats;
+     * normalized integral data takes the UNORM/SNORM formats.
+     */
+    private static int vkFormatForAttrib(int size, int type, boolean normalized, boolean integer) {
+        int n = Math.max(1, Math.min(4, size));
+        return switch (type) {
+            case 0x1406 -> pick(n, VK10.VK_FORMAT_R32_SFLOAT, VK10.VK_FORMAT_R32G32_SFLOAT,
+                    VK10.VK_FORMAT_R32G32B32_SFLOAT, VK10.VK_FORMAT_R32G32B32A32_SFLOAT); // FLOAT
+            case 0x140A -> pick(n, VK10.VK_FORMAT_R64_SFLOAT, VK10.VK_FORMAT_R64G64_SFLOAT,
+                    VK10.VK_FORMAT_R64G64B64_SFLOAT, VK10.VK_FORMAT_R64G64B64A64_SFLOAT); // DOUBLE
+            case 0x1401 -> integer || !normalized // UNSIGNED_BYTE
+                    ? pick(n, VK10.VK_FORMAT_R8_UINT, VK10.VK_FORMAT_R8G8_UINT,
+                            VK10.VK_FORMAT_R8G8B8_UINT, VK10.VK_FORMAT_R8G8B8A8_UINT)
+                    : pick(n, VK10.VK_FORMAT_R8_UNORM, VK10.VK_FORMAT_R8G8_UNORM,
+                            VK10.VK_FORMAT_R8G8B8_UNORM, VK10.VK_FORMAT_R8G8B8A8_UNORM);
+            case 0x1400 -> integer || !normalized // BYTE
+                    ? pick(n, VK10.VK_FORMAT_R8_SINT, VK10.VK_FORMAT_R8G8_SINT,
+                            VK10.VK_FORMAT_R8G8B8_SINT, VK10.VK_FORMAT_R8G8B8A8_SINT)
+                    : pick(n, VK10.VK_FORMAT_R8_SNORM, VK10.VK_FORMAT_R8G8_SNORM,
+                            VK10.VK_FORMAT_R8G8B8_SNORM, VK10.VK_FORMAT_R8G8B8A8_SNORM);
+            case 0x1403 -> integer || !normalized // UNSIGNED_SHORT
+                    ? pick(n, VK10.VK_FORMAT_R16_UINT, VK10.VK_FORMAT_R16G16_UINT,
+                            VK10.VK_FORMAT_R16G16B16_UINT, VK10.VK_FORMAT_R16G16B16A16_UINT)
+                    : pick(n, VK10.VK_FORMAT_R16_UNORM, VK10.VK_FORMAT_R16G16_UNORM,
+                            VK10.VK_FORMAT_R16G16B16_UNORM, VK10.VK_FORMAT_R16G16B16A16_UNORM);
+            case 0x1402 -> integer || !normalized // SHORT
+                    ? pick(n, VK10.VK_FORMAT_R16_SINT, VK10.VK_FORMAT_R16G16_SINT,
+                            VK10.VK_FORMAT_R16G16B16_SINT, VK10.VK_FORMAT_R16G16B16A16_SINT)
+                    : pick(n, VK10.VK_FORMAT_R16_SNORM, VK10.VK_FORMAT_R16G16_SNORM,
+                            VK10.VK_FORMAT_R16G16B16_SNORM, VK10.VK_FORMAT_R16G16B16A16_SNORM);
+            case 0x1405 -> pick(n, VK10.VK_FORMAT_R32_UINT, VK10.VK_FORMAT_R32G32_UINT,
+                    VK10.VK_FORMAT_R32G32B32_UINT, VK10.VK_FORMAT_R32G32B32A32_UINT); // UNSIGNED_INT
+            case 0x1404 -> pick(n, VK10.VK_FORMAT_R32_SINT, VK10.VK_FORMAT_R32G32_SINT,
+                    VK10.VK_FORMAT_R32G32B32_SINT, VK10.VK_FORMAT_R32G32B32A32_SINT); // INT
+            default -> VK10.VK_FORMAT_R32G32B32A32_SFLOAT;
+        };
+    }
+
+    private static int pick(int components, int one, int two, int three, int four) {
+        return components == 1 ? one : components == 2 ? two : components == 3 ? three : four;
+    }
+
+    /**
+     * The vertex layout the draw's data actually has, in the sink's vocabulary: one entry per
+     * resolved attribute, in the same ascending-location order the canonical and repack
+     * arrangements pack the attributes in, so cumulative real byte sizes are the offsets.
+     */
+    private static DirectGlVulkanSink.AttribDesc[] layoutOf(java.util.List<ResolvedAttrib> attribs) {
+        DirectGlVulkanSink.AttribDesc[] layout = new DirectGlVulkanSink.AttribDesc[attribs.size()];
+        for (int i = 0; i < attribs.size(); i++) {
+            ResolvedAttrib attrib = attribs.get(i);
+            layout[i] = new DirectGlVulkanSink.AttribDesc(attrib.index(),
+                    vkFormatForAttrib(attrib.size(), attrib.type(), attrib.normalized(), attrib.integer()));
+        }
+        return layout;
+    }
+
     private static PrimitiveTopology topologyOf(int mode) {
         return switch (mode) {
             case GL_POINTS -> PrimitiveTopology.POINTS;
@@ -265,7 +330,7 @@ final class DirectGlDrawAssembler {
 
     /** One enabled per-vertex attribute, resolved against its binding. */
     private record ResolvedAttrib(int index, int buffer, int size, int type, boolean normalized,
-                                  int stride, long offset) {
+                                  boolean integer, int stride, long offset) {
         int byteSize() {
             return size * typeSize(type);
         }
@@ -299,7 +364,7 @@ final class DirectGlDrawAssembler {
                 }
             }
             out.add(new ResolvedAttrib(index, buffer, attrib.size, attrib.type, attrib.normalized,
-                    stride, offset));
+                    attrib.integer, stride, offset));
         }
         return out;
     }
@@ -534,6 +599,9 @@ final class DirectGlDrawAssembler {
         for (ResolvedAttrib attrib : attribs) {
             canonicalStride += attrib.byteSize();
         }
+        // The layout both arrangements below produce, handed to the sink with the span so
+        // the pipeline's vertex input describes the data, not the shader's declarations.
+        DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs);
 
         // The vertex range the draw touches.
         int rangeStart;
@@ -570,11 +638,12 @@ final class DirectGlDrawAssembler {
             DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(firstAttrib.buffer());
             long base = firstAttrib.offset();
             int capacity = (int) ((buffer.shadow.capacity() - base) / canonicalStride);
-            span = new VertexBindingSpan(buffer.sinkId, base, canonicalStride, Math.max(0, capacity));
+            span = new VertexBindingSpan(buffer.sinkId, base, canonicalStride, Math.max(0, capacity),
+                    layout);
             drawFirstVertex = indexed ? 0 : first;
             drawVertexOffset = baseVertex;
         } else {
-            span = repack(attribs, canonicalStride, rangeStart, rangeCount);
+            span = repack(attribs, canonicalStride, rangeStart, rangeCount, layout);
             if (span == null) {
                 noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
                         this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
@@ -725,7 +794,8 @@ final class DirectGlDrawAssembler {
 
     /** Re-packs the touched vertex range into the streaming buffer in canonical order. */
     private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs, int canonicalStride,
-                                     int rangeStart, int rangeCount) {
+                                     int rangeStart, int rangeCount,
+                                     DirectGlVulkanSink.AttribDesc[] layout) {
         this.lastRepackAttribIndex = -1;
         this.lastRepackAttribBuffer = -1;
         this.lastRepackOffset = -1L;
@@ -763,34 +833,36 @@ final class DirectGlDrawAssembler {
             }
         }
         stream.position(0);
-        this.shell.sink().bufferOps().writeBuffer(this.streamVertexSinkId, 0L, MemorySegment.ofBuffer(stream));
-        return new VertexBindingSpan(this.streamVertexSinkId, 0L, canonicalStride, rangeCount);
+        long fresh = freshStreamBuffer(this.streamVertexSinkId, needed);
+        this.streamVertexSinkId = fresh;
+        this.shell.sink().bufferOps().writeBuffer(fresh, 0L, MemorySegment.ofBuffer(stream));
+        return new VertexBindingSpan(fresh, 0L, canonicalStride, rangeCount, layout);
     }
 
     private ByteBuffer streamVertexShadow(long needed) {
-        if (this.streamVertexCapacity < needed) {
-            long capacity = Math.max(needed, 1L << 16);
-            if (this.streamVertexSinkId != 0L) {
-                this.shell.sink().bufferOps().destroyBuffer(this.streamVertexSinkId);
-            }
-            this.streamVertexSinkId = this.shell.sink().bufferOps().createBuffer(capacity, 0);
-            this.streamVertexCapacity = capacity;
-        }
         return ByteBuffer.allocateDirect((int) needed).order(ByteOrder.nativeOrder());
     }
 
-    /** Writes rebased indices into the streaming index buffer and returns their span. */
+    /**
+     * Allocates the sink buffer one streamed upload lands in, retiring the previous upload's
+     * buffer. Streamed bytes are written into a persistently mapped sink buffer and a draw
+     * reads them at frame execution time, so two streamed draws in one frame must never
+     * share a buffer: the second upload would rewrite the first draw's data in place before
+     * it executes (glprobe seat 3). Retiring the previous buffer here is safe mid-frame -
+     * the sink defers the freed range past the frame's timeline completion.
+     */
+    private long freshStreamBuffer(long previous, long needed) {
+        long fresh = this.shell.sink().bufferOps().createBuffer(Math.max(needed, 1L << 16), 0);
+        if (previous != 0L) {
+            this.shell.sink().bufferOps().destroyBuffer(previous);
+        }
+        return fresh;
+    }
+
+    /** Writes rebased indices into a fresh streaming index buffer and returns their span. */
     private IndexSpan streamIndices(int[] values, int subtract, int glType) {
         boolean wide = glType == GL_UNSIGNED_INT;
         long bytes = (long) values.length * (wide ? 4 : 2);
-        if (this.streamIndexCapacity < bytes) {
-            long capacity = Math.max(bytes, 1L << 15);
-            if (this.streamIndexSinkId != 0L) {
-                this.shell.sink().bufferOps().destroyBuffer(this.streamIndexSinkId);
-            }
-            this.streamIndexSinkId = this.shell.sink().bufferOps().createBuffer(capacity, 0);
-            this.streamIndexCapacity = capacity;
-        }
         ByteBuffer shadow = ByteBuffer.allocateDirect((int) bytes).order(ByteOrder.nativeOrder());
         for (int value : values) {
             if (wide) {
@@ -800,8 +872,10 @@ final class DirectGlDrawAssembler {
             }
         }
         shadow.flip();
-        this.shell.sink().bufferOps().writeBuffer(this.streamIndexSinkId, 0L, MemorySegment.ofBuffer(shadow));
-        return new IndexSpan(this.streamIndexSinkId, 0L, values.length,
+        long fresh = freshStreamBuffer(this.streamIndexSinkId, bytes);
+        this.streamIndexSinkId = fresh;
+        this.shell.sink().bufferOps().writeBuffer(fresh, 0L, MemorySegment.ofBuffer(shadow));
+        return new IndexSpan(fresh, 0L, values.length,
                 wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
     }
 
