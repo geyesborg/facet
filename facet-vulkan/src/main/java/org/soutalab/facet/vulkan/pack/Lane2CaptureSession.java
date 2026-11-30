@@ -1,0 +1,131 @@
+/*
+ * Built-in shader pack engine for Facet (LGPL-3.0).
+ */
+package org.soutalab.facet.vulkan.pack;
+
+import org.soutalab.facet.core.shader.Lane2CaptureLedger;
+import org.soutalab.facet.core.shader.PackVertexRepack;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * One frame's Lane 2 capture (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the
+ * payload store beside the pure accounting of {@link Lane2CaptureLedger}. The frame
+ * coordinator opens a session at the world pass' head (the capture start of the
+ * ruling's HEAD), the recorder and the model replay register every main-target draw
+ * input they accept during the pass, and at the pass' return the session is sealed
+ * and handed to the pack windows ({@link PackLane2Windows}), which consume each input
+ * exactly once. Settlement - drop on pack success, ordered fixed-path replay on
+ * failure - is the coordinator's, driven off this session's counters.
+ *
+ * <p>Payloads are the draw's own facts at the capture seat: the vertex bytes copied
+ * out of the submission (the source memory is the game's and may be rewritten the
+ * moment the call returns), the GL layout id and draw mode, the model view and
+ * projection the draw was submitted under, the texture resolved at capture (image
+ * view + sampler handles of the registry's texture object - the same lifetime the
+ * fixed path's own queued groups rely on), the entity id for {@code mc_Entity}, and
+ * the draw's constant attribute values for the layouts that carry an element outside
+ * the vertex buffer.
+ */
+public final class Lane2CaptureSession {
+
+    /** One captured draw input's payload, addressed by its ledger id (id - 1 = index). */
+    public record Payload(
+            byte[] vertices,
+            int formatId,
+            int drawMode,
+            float[] modelView,
+            float[] projection,
+            long textureView,
+            long textureSampler,
+            int entityId,
+            PackVertexRepack.DrawConstants constants) {
+
+        /** How many source vertices the payload carries (bytes / the layout's stride). */
+        public int vertexCount() {
+            var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(formatId);
+            if (layout == null || layout.strideBytes() <= 0) {
+                return 0;
+            }
+            return vertices.length / layout.strideBytes();
+        }
+    }
+
+    private long frameId;
+    private final Lane2CaptureLedger ledger = new Lane2CaptureLedger(256);
+    private final List<Payload> payloads = new ArrayList<>();
+    private long shadowGatheredBlockEntities;
+
+    public Lane2CaptureSession(long frameId) {
+        this.frameId = frameId;
+    }
+
+    public long frameId() {
+        return frameId;
+    }
+
+    /**
+     * Re-stamps this session to its frame's post-snapshot identity (diagnosis
+     * T0-1): the session opens at the world pass' head under the pre-advance
+     * frame id, the camera boundary advances the counter inside the same
+     * frame, and the settlement at the pass' return names the frame by the
+     * post-advance id the seat was re-stamped to. Only the frame owner calls
+     * this, at the advance itself; the payloads and the ledger are untouched.
+     */
+    public void restampFrameId(long frameId) {
+        this.frameId = frameId;
+    }
+
+    public Lane2CaptureLedger ledger() {
+        return ledger;
+    }
+
+    /**
+     * Registers one captured input and its payload.
+     *
+     * @return the input's sequential id, or -1 when the session is no longer open
+     *         (the ledger counts the late capture; the payload is not stored)
+     */
+    public long capture(Lane2CaptureLedger.InputKind kind, boolean translucent,
+                        boolean samplesTexture, Payload payload) {
+        long id = ledger.capture(kind, translucent, samplesTexture,
+                payload.formatId(), payload.vertexCount(), payload.drawMode());
+        if (id < 0L) {
+            return -1L;
+        }
+        // Ids are sequential from 1 and payloads append in capture order, so the
+        // payload of id n sits at index n - 1.
+        payloads.add(payload);
+        return id;
+    }
+
+    /** The payload of one captured input, or null for an id this session never issued. */
+    public Payload payload(long id) {
+        int index = (int) (id - 1L);
+        return index >= 0 && index < payloads.size() ? payloads.get(index) : null;
+    }
+
+    /** The executor-gathered shadow block entities of the shadow window (census only). */
+    public void noteShadowGatheredBlockEntities(int count) {
+        this.shadowGatheredBlockEntities += count;
+    }
+
+    public long shadowGatheredBlockEntities() {
+        return shadowGatheredBlockEntities;
+    }
+
+    /** Seals the capture: no more inputs; the windows may consume. */
+    public void seal() {
+        ledger.seal();
+    }
+
+    public boolean sealed() {
+        return ledger.state() != Lane2CaptureLedger.State.OPEN;
+    }
+
+    /** Closes the session at settlement. */
+    public void close() {
+        ledger.close();
+    }
+}

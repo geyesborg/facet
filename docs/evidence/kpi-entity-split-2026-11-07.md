@@ -10,7 +10,7 @@ round's next-step list expected.
 
 | switch | what it prints |
 |---|---|
-| `-Dceltium.vulkan.passSplit=true` (existing) | the new brackets below, in `CELTIUM_FRAME_PASS_SPLIT`, `CELTIUM_FRAME_TICK_PASSES` and `CELTIUM_FRAME_TICK_PERCENTILES` |
+| `-Dfacet.vulkan.passSplit=true` (existing) | the new brackets below, in `FACET_FRAME_PASS_SPLIT`, `FACET_FRAME_TICK_PASSES` and `FACET_FRAME_TICK_PERCENTILES` |
 | `entGather` / `entGatherWalk` | the membership gather, and the chunk walk inside it; `entGather - entGatherWalk` is the per-pass predicate pass over the gathered membership |
 | `entCull` / `entDraw` | the per-entity loop (cull + draw) and the `renderEntityStatic` calls inside it |
 | `entBlockEntities` / `entSetTile` | `CeleritasWorldRenderer.renderBlockEntities` and the `setTileEntities` fallback loop |
@@ -54,7 +54,7 @@ gather walk.
 
 ## The split, world-load wave
 
-The same leg's second mean block (`CELTIUM_FRAME_TICK_PASSES`, `tickFrames=189 plainFrames=3811`, mean us
+The same leg's second mean block (`FACET_FRAME_TICK_PASSES`, `tickFrames=189 plainFrames=3811`, mean us
 tick/plain) is the wave, and there the block entities are the whole story:
 
 | bracket | tick | plain | ratio |
@@ -72,7 +72,7 @@ tick/plain) is the wave, and there the block entities are the whole story:
 | terrain | 331 | 128 | 2.6x |
 
 **`entBlockEntities` is 2 257 us of a 4 896 us tick frame during the wave (46 %), and 92 % of the entity pass.** The
-offer path inside it is only ~124 us (`offCapture` + `offPrepare` + `offAppend`), so the cost is not Celtium's batch
+offer path inside it is only ~124 us (`offCapture` + `offPrepare` + `offAppend`), so the cost is not Facet's batch
 capture: it is the block entities' own `TileEntitySpecialRenderer.render` work, which the wave multiplies because
 newly visible sections bring their machines with them. That work is the pack's, and Celeritas pays it too - but it is
 where the tick frame's time is, and it is why the p99's `entities` excess is a wave phenomenon rather than a
@@ -95,9 +95,9 @@ comparing two different questions:
 
 ## What this says to do next
 
-1. **The gather walk is the one Celtium-owned item in the settled p99's excess** (146 us of 244). It is 100 %
-   tick-gated and it is Celtium's own addition - the reference (`01-celeritas-forge-mc12.2-2.5.0-dev`,
-   `EntityGatherer`) walks the chunks on every call, twice a frame, and fills both pass lists in that walk. Celtium
+1. **The gather walk is the one Facet-owned item in the settled p99's excess** (146 us of 244). It is 100 %
+   tick-gated and it is Facet's own addition - the reference (`01-celeritas-forge-mc12.2-2.5.0-dev`,
+   `EntityGatherer`) walks the chunks on every call, twice a frame, and fills both pass lists in that walk. Facet
    walks once per tick and re-filters per pass. The walk itself is `celeritas$getLoadedChunks().values()` filtered by
    `celeritas$getHasEntities()` and then 16 `ClassInheritanceMultiMap.forEach` per chunk that has entities. The next
    step is to make the walk proportional to the chunks that *have* entities rather than to the loaded chunks: a
@@ -116,11 +116,11 @@ comparing two different questions:
 
 ```sh
 scripts/gv-leg.sh r7ent-amd .gv-verify/jars/r7-entity world amd 240 \
-  -Dceltium.vulkan.validation=false -Dceltium.vulkan.presentReadback=false \
-  -Dceltium.vulkan.presentedDumpEvery=0 -Dceltium.validation.warmFromTick=400 \
-  -Dceltium.validation.warmToTick=600 -Dceltium.validation.holdUntilTick=620 \
-  -Dceltium.validation.guiScale=3 -Dceltium.vulkan.frameStats=true \
-  -Dceltium.debug.logLinesPerTag=1000000 -Dceltium.vulkan.passSplit=true \
-  -Dceltium.vulkan.tickPercentiles=true -Dceltium.vulkan.tickPercentileFrames=1024 \
-  -Dceltium.debug.frameTail=true
+  -Dfacet.vulkan.validation=false -Dfacet.vulkan.presentReadback=false \
+  -Dfacet.vulkan.presentedDumpEvery=0 -Dfacet.validation.warmFromTick=400 \
+  -Dfacet.validation.warmToTick=600 -Dfacet.validation.holdUntilTick=620 \
+  -Dfacet.validation.guiScale=3 -Dfacet.vulkan.frameStats=true \
+  -Dfacet.debug.logLinesPerTag=1000000 -Dfacet.vulkan.passSplit=true \
+  -Dfacet.vulkan.tickPercentiles=true -Dfacet.vulkan.tickPercentileFrames=1024 \
+  -Dfacet.debug.frameTail=true
 ```

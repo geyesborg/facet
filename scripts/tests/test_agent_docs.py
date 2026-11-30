@@ -11,14 +11,14 @@ spec.loader.exec_module(docs)
 
 class AgentDocsTests(unittest.TestCase):
     def test_misspelled_dump_flag_is_detected(self):
-        keys = {"celtium.vulkan.presentedDumpEvery"}
-        self.assertTrue(docs.property_problems("`-Dceltium.validation.presentedDumpEvery=0`", keys))
-        self.assertEqual(docs.property_problems("`-Dceltium.vulkan.presentedDumpEvery=0`", keys), [])
+        keys = {"facet.vulkan.presentedDumpEvery"}
+        self.assertTrue(docs.property_problems("`-Dfacet.validation.presentedDumpEvery=0`", keys))
+        self.assertEqual(docs.property_problems("`-Dfacet.vulkan.presentedDumpEvery=0`", keys), [])
 
     def test_values_and_wildcard_examples_are_not_keys(self):
-        keys = {"celtium.vulkan.mirrorDump"}
-        self.assertEqual(docs.property_problems("-Dceltium.vulkan.mirrorDump=/tmp/dump", keys), [])
-        self.assertEqual(docs.property_problems("`-Dceltium.*`", keys), [])
+        keys = {"facet.vulkan.mirrorDump"}
+        self.assertEqual(docs.property_problems("-Dfacet.vulkan.mirrorDump=/tmp/dump", keys), [])
+        self.assertEqual(docs.property_problems("`-Dfacet.*`", keys), [])
 
     def test_local_link_uses_document_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

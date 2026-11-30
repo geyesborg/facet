@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-LOADER = ROOT / 'forge122/src/main/java/org/soutalab/celtium/impl/CeltiumAtlasLoader.java'
+LOADER = ROOT / 'forge122/src/main/java/org/soutalab/facet/impl/FacetAtlasLoader.java'
 
 
 def method(source: str, signature: str) -> str:
@@ -37,7 +37,7 @@ class TextureAtlasSprite {
     int getFrameCount() {return frames;}
     String getIconName() {return name;}
 }
-public class CeltiumAtlasLoader {
+public class FacetAtlasLoader {
     static final Map<TextureAtlasSprite, Future<Boolean>> PENDING=new ConcurrentHashMap<>();
     static class Logger {void error(String pattern,String name) { /* expected on missing frames */ }}
     static final Logger LOGGER=new Logger();
@@ -98,10 +98,10 @@ public class CeltiumAtlasLoader {
 }
 '''
     with tempfile.TemporaryDirectory() as directory:
-        path=Path(directory)/'CeltiumAtlasLoader.java'
+        path=Path(directory)/'FacetAtlasLoader.java'
         path.write_text(java)
         subprocess.run(['javac','--release','21','-d',directory,str(path)],check=True)
-        subprocess.run(['java','-cp',directory,'CeltiumAtlasLoader'],check=True)
+        subprocess.run(['java','-cp',directory,'FacetAtlasLoader'],check=True)
 
 
 def main():

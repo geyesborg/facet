@@ -87,7 +87,7 @@ def successful_lock(run: Path, runs: Path) -> tuple[dict, dict]:
     logs = checked_path(run / "logs", run)
     if not stat.S_ISDIR(logs.lstat().st_mode):
         raise SkipRun("logs is not a directory")
-    fixture = read_json(logs / "celtium-validation.json", run)
+    fixture = read_json(logs / "facet-validation.json", run)
     if (fixture.get("status") != "PASSED" or fixture.get("presentedImageVerdict") != "PASSED"
             or any(fixture.get(key) is not True for key in
                    ("sceneGateCalibrated", "sceneGateFloorsEnforced", "sceneCalibrationKeyMatches"))):
@@ -217,7 +217,7 @@ def candidates(run: Path, runs: Path, root: Path) -> list[tuple[Path, str, list[
 def validation_may_be_active(root: Path, owner: Path) -> bool:
     # The harness uses one owner file across git worktrees. Never reclaim it here;
     # even a stale/invalid owner is a reason to leave evidence alone, not a force flag.
-    for lock in (root / ".celtium-work" / "gpu.lock", owner):
+    for lock in (root / ".facet-work" / "gpu.lock", owner):
         for part in (*reversed(lock.parents), lock):
             try:
                 if stat.S_ISLNK(part.lstat().st_mode):

@@ -2,7 +2,7 @@
 
 ### License & Attribution
 
-Celtium is licensed under **LGPL-3.0** (see [COPYING](COPYING) and [COPYING.LESSER](COPYING.LESSER)). All contributions must be compatible with LGPL-3.0, and any design or code referenced from external projects must have its license verified first (see [README.md](README.md)). There is no automated DCO check in CI for this repository.
+Facet is licensed under **LGPL-3.0** (see [COPYING](COPYING) and [COPYING.LESSER](COPYING.LESSER)). All contributions must be compatible with LGPL-3.0, and any design or code referenced from external projects must have its license verified first (see [README.md](README.md)). There is no automated DCO check in CI for this repository.
 
 ### Code Style
 

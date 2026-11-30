@@ -119,7 +119,7 @@ class EnchantGlintCheckTest(unittest.TestCase):
     def test_the_instrument_conditions_bite(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = pathlib.Path(tmp) / "validation-console.log"
-            log.write_text("[Celtium] CELTIUM_VERIFY texMatrixGroups=2 modelDrawRefusals=0\n",
+            log.write_text("[Facet] FACET_VERIFY texMatrixGroups=2 modelDrawRefusals=0\n",
                            encoding="utf-8")
             instruments = self.check.read_instruments(tmp)
             self.assertEqual(instruments["texMatrixGroups"], 2)

@@ -1,0 +1,71 @@
+#version 450
+
+// Facet - the record-reading variant of immediate_tex_color.vert, with the texture taken from the bindless array.
+// The array index arrives in the record's free bytes at 216 (stored as float bits by the writer).
+//
+// The immediate path draws about two hundred groups a frame, and a frame's groups use only 61-69 distinct materials: the
+// push block - and with it one vkCmdPushConstants plus one draw - is paid per group even when consecutive groups agree on
+// everything except their matrices. This variant takes the same block from a storage buffer instead, indexed by
+// gl_InstanceIndex, so a run of groups that agree on material can be recorded as one indirect command per group with the
+// record index as its firstInstance - no push per group, and the CPU only writes records.
+//
+// The struct mirrors the push layout of immediate_tex_color.vert byte for byte: 0 matrix, 64/80/96 the texture affines
+// and pad, 112 the alpha reference and the current colour, 128..207 the fog block. The offset comments are the contract
+// with the writer (facet$writeDrawRecord).
+struct DrawRecord {
+    mat4 u_ProjectionMatrix;   // 0: projection alone - the model view is baked into the positions
+    vec4 u_TexA;               // 64
+    vec4 u_TexB;               // 80
+    vec4 u_TexPad;             // 96
+    vec4 u_AlphaColour;        // 112: x alpha reference, yzw the current glColor's rgb
+    vec4 u_FogColor;           // 128
+    vec4 u_FogParams;          // 144: x density, y start, z end, w mode + 8 * shape
+    vec4 u_FogRow0;            // 160
+    vec4 u_FogRow1;            // 176
+    vec4 u_FogRow2;            // 192
+    vec4 u_RecordPad;          // 208: padding to the array's 256-byte stride, which the lit family needs for its
+                               // light coordinates (208), the record writer's bindless index (216 - read below as
+                               // v_TextureIndex) and its fog block (224/240). The unlit block ends at 208.
+    vec4 u_RecordPad2;         // 224
+    vec4 u_RecordPad3;         // 240
+};
+
+// Set 1, not set 0: set 0 is the per-texture pair the immediate path already writes (binding 0 the texture, binding 1
+// the light map), and those sets are created per texture. Keeping the records in their own set means one set bound once
+// per window, and the per-texture sets stay exactly as they are.
+layout(std430, set = 1, binding = 0) readonly buffer DrawRecords {
+    DrawRecord records[];
+};
+
+layout(location = 3) flat out int v_TextureIndex;
+
+layout(location = 0) in vec3 a_Position;
+layout(location = 1) in vec2 a_TexCoord;
+layout(location = 2) in vec4 a_Color;
+
+layout(location = 0) out vec2 v_TexCoord;
+layout(location = 1) out vec4 v_Color;
+layout(location = 2) out float v_FogDistance;
+
+/** The fog coordinate in eye space, the same computation the push-block variant performs. */
+float facetFogDistance(in DrawRecord record, vec3 position) {
+    vec3 eye = vec3(dot(position, record.u_FogRow0.xyz) + record.u_FogRow0.w,
+                    dot(position, record.u_FogRow1.xyz) + record.u_FogRow1.w,
+                    dot(position, record.u_FogRow2.xyz) + record.u_FogRow2.w);
+    int selector = int(record.u_FogParams.w + 0.5);
+    return (selector >> 3) == 2 ? abs(eye.z) : length(eye);
+}
+
+void main() {
+    DrawRecord record = records[gl_InstanceIndex];
+    v_TextureIndex = floatBitsToInt(record.u_RecordPad.z);
+    if (record.u_TexB.z > 0.5) {
+        v_TexCoord = vec2(record.u_TexA.x * a_TexCoord.x + record.u_TexA.z * a_TexCoord.y + record.u_TexB.x,
+                record.u_TexA.y * a_TexCoord.x + record.u_TexA.w * a_TexCoord.y + record.u_TexB.y);
+    } else {
+        v_TexCoord = a_TexCoord;
+    }
+    v_Color = a_Color;
+    v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);
+    gl_Position = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
+}

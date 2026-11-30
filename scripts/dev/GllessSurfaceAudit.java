@@ -20,12 +20,12 @@ import java.util.zip.*;
  *      &lt;path to lwjgl-opengl-3.4.1.jar&gt;
  * </pre>
  * Last run 2026-10-15 against the jar built from the shader-status fix: classes=465 nativesLeft=0
- * transformFailures=0, and the only calls the emitted bodies make are CeltiumGllessHint.glStringPointer(I)J,
+ * transformFailures=0, and the only calls the emitted bodies make are FacetGllessHint.glStringPointer(I)J,
  * glGetIntegerv(IJ)V and glGetZero(JI)V - all present in that jar.
  */
 public class GllessSurfaceAudit {
     public static void main(String[] args) throws Exception {
-        Class<?> t = Class.forName("org.soutalab.celtium.core.CeltiumGllessNativeTransformer");
+        Class<?> t = Class.forName("org.soutalab.facet.core.FacetGllessNativeTransformer");
         Object transformer = t.getDeclaredConstructor().newInstance();
         java.lang.reflect.Method transform = t.getMethod("transform", String.class, String.class, byte[].class);
         Map<String, Set<String>> calls = new TreeMap<>();

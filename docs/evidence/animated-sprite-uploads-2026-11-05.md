@@ -5,7 +5,7 @@
 Round 74 (`r74kpi`, renderer `ae276acd…` vs Celeritas `567dcf8a…`, AMD, world-accept, 3 clean pairs): p50 0.914x
 NOT_SLOWER, but p99 1.06-1.11x in every pair. Split by frame kind (fixture fields, warm ticks 400..600):
 
-| | Celtium r1/r2/r3 | Celeritas r1/r2/r3 |
+| | Facet r1/r2/r3 | Celeritas r1/r2/r3 |
 |---|---|---|
 | plain-frame p99 | 3.85 / 3.04 / 3.23 | 4.51 / 4.24 / 4.20 |
 | tick-frame p50 | 5.28 / 5.28 / 5.02 | 4.78 / 4.77 / 4.73 |
@@ -15,7 +15,7 @@ Plain frames are already better; the tail is the 200 tick frames.
 
 ## Ceiling: skip the animated uploads
 
-`-Dceltium.vulkan.skipAnimatedUploads=true` (`35609443f`, diagnostic: the atlas keeps each sprite's first frame).
+`-Dfacet.vulkan.skipAnimatedUploads=true` (`35609443f`, diagnostic: the atlas keeps each sprite's first frame).
 `r75anim` (renderer `04dddede…`, paired same jar): reps 1-2 clean, rep 3 lost to an external load spike (load average
 16; candidate r3 disturbed, control r3 timed out while loading), so no runner verdict.
 
@@ -39,7 +39,7 @@ median control ratio 0.993x, tick frames unchanged. The submit was not the cost.
 barrier, one `vkCmdCopyBufferToImage` per mip level with every sprite's region, one barrier back. Rules that keep it
 exact: only levels already in SHADER_READ_ONLY defer; a baseline clear takes the old path; an overlapping region
 flushes first; every submit of the batch records pending regions first; the image's other writers submit them before
-their own commands. Rollback: `-Dceltium.vulkan.deferPatchRegions=false`.
+their own commands. Rollback: `-Dfacet.vulkan.deferPatchRegions=false`.
 
 ## Correction (same day): in-world sprite animation is not the cost
 
@@ -73,22 +73,22 @@ five pairs each of `=load` and `=upload`.
 `r81intel` (renderer `8aed10f9…` = current behaviour, reference `567dcf8a…`, Intel UHD 630, world-accept, guiScale 3,
 3 pairs, all PASSED): **median paired p50 0.901x NOT_SLOWER**, p95 1.015, p99 1.054, goalCondition NOT_MET.
 
-| rep | p50 Celtium / Celeritas | client tick p50 | tick-frame p50 | plain-frame p99 |
+| rep | p50 Facet / Celeritas | client tick p50 | tick-frame p50 | plain-frame p99 |
 |---|---|---|---|---|
 | 1 | 3.539 / 3.974 | 2.29 / 2.48 | 6.95 / 6.69 | 6.14 / 6.34 |
 | 2 | 3.415 / 3.600 | 2.24 / 2.35 | 6.58 / 6.47 | 6.18 / 5.70 |
 | 3 | 3.454 / 3.834 | 2.22 / 2.33 | 6.71 / 6.42 | 5.68 / 6.16 |
 
-On Intel Celtium's client tick is *faster* than Celeritas's, yet its tick frames are slower: the excess on tick frames
+On Intel Facet's client tick is *faster* than Celeritas's, yet its tick frames are slower: the excess on tick frames
 is the render that follows the tick, not the tick itself.
 
 ## GC and allocation in the warm window (join-aligned JFR, `settings=profile`, 9 s)
 
 | run | young GCs | pause total | worst |
 |---|---|---|---|
-| `r84jfr-celtium` (renderer `8aed10f9…`) | 2 | 108.8 ms | 69.8 ms |
+| `r84jfr-facet` (renderer `8aed10f9…`) | 2 | 108.8 ms | 69.8 ms |
 | `r84jfr-celeritas` (`567dcf8a…`) | 1 | 18.0 ms | 18.0 ms |
-| `r85jfr-celtium` (`1abdadae…`, model-run buffers reused) | 1 | 42.4 ms | 42.4 ms |
+| `r85jfr-facet` (`1abdadae…`, model-run buffers reused) | 1 | 42.4 ms | 42.4 ms |
 
 One window each: not enough to rank GC behaviour. The allocation samples are not usable for attribution at this count:
 r84 put 59.9% of the weight on `VulkanModelInstances.draw` (DirectLongBufferU), and after `0f3524831` removed those
@@ -125,7 +125,7 @@ Join 16:31:31; warm ticks 400..600 are about 16:31:51-16:32:01.
 
 The post-join chunk-load wave sits right at the start of the warm window, so whether a run's p99 carries it depends
 on small timing shifts - consistent with the run-to-run spread of the tail all day. The settled excess on tick frames is
-~0.4-0.5 ms and spread out; the only Celtium-specific named item is `lightmap` (50-70 us on every tick frame, 0 on plain
+~0.4-0.5 ms and spread out; the only Facet-specific named item is `lightmap` (50-70 us on every tick frame, 0 on plain
 ones: the per-tick lightmap re-upload). ~250 us of the world-pass excess is still unnamed.
 
 ## Five pairs each (2026-11-05 evening, renderer `3d4fd4fe…`, AMD, world-accept, guiScale 3, same jar both arms)
@@ -155,7 +155,7 @@ ones: the per-tick lightmap re-upload). ~250 us of the world-pass excess is stil
 ## Reading the tick-frame brackets as means (code reading, no new run)
 
 - `terrainSharedIndex` 71/4 us (tick/plain, AMD split) is one event: `sharedIndexRegenerations=1` per run in every
-  leg checked (n3kpi-amd-celtium-r1, n4load/n4upload control r1). A mean over ~200 tick frames turns one regeneration
+  leg checked (n3kpi-amd-facet-r1, n4load/n4upload control r1). A mean over ~200 tick frames turns one regeneration
   into 71 us; it is not a per-tick cost and cannot carry p99. Means of rare events have to be read with their counts.
 - The lightmap's per-tick path (`announceFullPixels` whole-texture -> `uploadFromImage` -> `copyToImage`) waits only
   on its own previous upload's fence (one tick earlier), writes 1 KB to persistent staging, records into its own
@@ -177,24 +177,24 @@ Settled blocks, mean us on tick frames (plain frames 0 for all): l2 (`a1e25c8ee`
 `dynMirror` 10, no `dynFlush` above 10; l3 (`39b9bc0cb`, jar `r97-diag`) `lightmap` 75, `dynUpload` 16, `dynAnnounce` 13,
 `dynMirror` 11. The upload the renderer adds - stub `glTexSubImage2D` capture plus announcement - is ~16 us; the other
 ~60 us of `lightmap` is `EntityRenderer.updateLightmap`'s own per-texel computation, which Celeritas pays too (no
-Celtium mixin touches the method beyond these brackets). So the light map is not where Celtium's tick frames lose to
+Facet mixin touches the method beyond these brackets). So the light map is not where Facet's tick frames lose to
 Celeritas's; of the settled +250 us tick-frame excess over plain frames, the renderer-specific candidates are
 `entities` (+30-50), `terrain` (+40), `flush` (+40-60) and the window recording (+15-30), each small. The p99 gap to
-Celeritas therefore needs a comparative measurement of the same brackets, not a further split of Celtium alone.
+Celeritas therefore needs a comparative measurement of the same brackets, not a further split of Facet alone.
 
 ## Client tick vs Celeritas, and a CPU profile of runTick (2026-11-05 21:35-22:21, light legs, all PASSED)
 
 `l4kpi-amd` (2 pairs, renderer `c3102913…` = r97-diag, world-accept, guiScale 3): p50 1.000, p95 1.049, p99 1.121; client
-tick p50 Celtium 2.03/1.90 vs Celeritas 1.73/1.78 ms, tick-frame p50 5.87/5.47 vs 5.12/5.19 ms. Here the tick itself is
+tick p50 Facet 2.03/1.90 vs Celeritas 1.73/1.78 ms, tick-frame p50 5.87/5.47 vs 5.12/5.19 ms. Here the tick itself is
 ~0.2 ms slower (r81intel had it faster, so this is not settled across runs).
 
-`l5prof-{celtium,celeritas}`: async-profiler 4.6 `-e itimer -i 1ms -d 15` on the game JVM (the Java 25 child the Cleanroom
+`l5prof-{facet,celeritas}`: async-profiler 4.6 `-e itimer -i 1ms -d 15` on the game JVM (the Java 25 child the Cleanroom
 relauncher starts - the Java 8 parent and a short-lived helper were picked first and gave empty profiles; `-e cpu` gives
 nothing at perf_event_paranoid=2; attaching 21 s after the join line is too late, the fixture exits ~22 s after it),
 from 3 s after the join. Samples under `Minecraft.runTick`: 120 vs 33 of ~7,500 each.
 - `ValidationClient`'s own tick handler: 52 vs 1 - but `finish()` (picture judging, PNG decode/encode) and the GL
-  screenshot, i.e. after the warm window, plus `/celtium` commands that run once at world tick 100. The per-frame
-  in-window part (`celtium$sampleUploadWait`, three reflective counter reads) is ~5 samples. Not a warm-window bias.
+  screenshot, i.e. after the warm window, plus `/facet` commands that run once at world tick 100. The per-frame
+  in-window part (`facet$sampleUploadWait`, three reflective counter reads) is ~5 samples. Not a warm-window bias.
 - The rest, 68 vs 32, is spread: `WorldClient` display ticks (13 vs 4), Fluidlogged API's fluid ticks (8 vs 1),
   in-game-info ticker (6 vs 14), `TextureMap.updateAnimations` (4 vs 0), chunk/entity ticks (a few each). With 1 ms
   samples over one 15 s window per arm this is not separable from noise.
@@ -203,10 +203,10 @@ or JFR with timestamps), before any change is aimed at the tick.
 
 ## Warm-window CPU profiles, 3 pairs (l6prof, 2026-11-05 22:38-22:58, AMD, world-accept, guiScale 3, renderer `c3102913…`, fixture `12eab9d6…`, all PASSED)
 
-async-profiler `-e itimer -i 1ms -d 10` started at the fixture's `CELTIUM_WARM_WINDOW begin` (ticks 400..600, KPI window flags),
-on the Java 25 game JVM. Totals per arm over 3 reps: all samples 11,650 vs 12,053 (Celtium vs Celeritas), `Minecraft.runTick` 217 vs 272.
+async-profiler `-e itimer -i 1ms -d 10` started at the fixture's `FACET_WARM_WINDOW begin` (ticks 400..600, KPI window flags),
+on the Java 25 game JVM. Totals per arm over 3 reps: all samples 11,650 vs 12,053 (Facet vs Celeritas), `Minecraft.runTick` 217 vs 272.
 
-Client tick (`Minecraft.runTick`), Celtium minus Celeritas:
+Client tick (`Minecraft.runTick`), Facet minus Celeritas:
 the native arm spends less CPU in the tick (-55). The only item above the noise is `TextureMap.updateAnimations`,
 41 vs 28 (+13 in 30 s, ~20 us per tick); its samples sit in the per-sprite `uploadPatchedLevels`
 (`vkCmdCopyBufferToImage`, `vkBeginCommandBuffer` in the Radeon driver). The stub answers `glClientWaitSync` as
@@ -219,10 +219,10 @@ time, ~30 us per frame); CreativeCore's overlay 84 vs 26 (+58); the fixture's co
 Breakdown (rep 1):
 - InGameInfo's HUD (`Ticker.onRenderTick`): 191 vs 65. Its text is drawn through the font run, and each item icon's
   `RenderHelper.enableGUIStandardItemLighting` pushes a matrix, which is a font-run boundary: the run is submitted there
-  (`celtium$submitFontRun` -> `submitImmediateBatch`), and 59 of those samples are a window flush the accept path
+  (`facet$submitFontRun` -> `submitImmediateBatch`), and 59 of those samples are a window flush the accept path
   triggers at `immediateFlushIndices` (8192) - Radeon driver time and `drawPendingImmediate`. Moving the boundary off
   `pushMatrix` would not help: the next `translate` is a boundary too.
-- The fixture's own per-frame counter reads (`celtium$sampleUploadWait`, three `Field.getLong` through Cleanroom's
+- The fixture's own per-frame counter reads (`facet$sampleUploadWait`, three `Field.getLong` through Cleanroom's
   compatibility hooks): 28 vs 0 - a measurement tax on the native arm only. Replaced by getter MethodHandles.
 - CreativeCore's overlay (`OverlayRenderer.render`): 22 vs 5.
 
@@ -249,7 +249,7 @@ legs' own counter: `stateKeyCache` hits 33.0/33.2/32.8/32.6/33.2% (r101) vs 29.1
 
 ## Intel warm-window profiles, 2 pairs (`l16iprof`, 2026-11-06 02:18-02:33, UHD 630, renderer `da008de3…` = r101, all PASSED)
 
-`scripts/warm-profile.sh`, samples in 20 s per arm (Celtium vs Celeritas): mod HUD (InGameInfo) 231 vs 190 (x1.2, AMD
+`scripts/warm-profile.sh`, samples in 20 s per arm (Facet vs Celeritas): mod HUD (InGameInfo) 231 vs 190 (x1.2, AMD
 x2.4); CreativeCore overlay 54 vs 19; `runTick` 139 vs 158; `TextureMap.updateAnimations` 11 vs 11; the fixture's
 counter reads 3 (the handle fix holds). Same shape as AMD - the extra time is GUI drawing, not the tick - with a
 smaller HUD factor, consistent with the window flush's driver cost being the part that differs between RADV and ANV.
@@ -303,7 +303,7 @@ Celeritas is elsewhere in the GUI path (the window flush the font-run submission
 
 **Every median percentile is below 1 on both GPUs** for the first time. goalCondition stays NOT_MET because one pair
 each crosses 1: AMD pair 2's Celeritas p99 was 5.121 ms against 5.59-6.34 in its other pairs, and Intel pair 2's
-Celtium run was slow throughout (p50 3.699 vs 3.31-3.38). Both are single-arm excursions; more pairs or a quieter
+Facet run was slow throughout (p50 3.699 vs 3.31-3.38). Both are single-arm excursions; more pairs or a quieter
 machine decide whether the every-pair condition holds.
 
 Second AMD run on r107 (`l28kpi-amd`, 06:09-06:28, 3 pairs, PASSED): **p50 0.918, p95 0.905, p99 0.991**; per-pair p99
@@ -313,7 +313,7 @@ lead is clear; at p99 the build is at parity and the every-pair condition is dec
 
 ## What is left after r107: warm-window profiles, 2 pairs (`l29aprof`, AMD, renderer `7752059a…`, 2026-11-06 06:30-06:45)
 
-Inclusive samples present in both arms (Celtium vs Celeritas, 20 s each): C2 compiler threads 3179 vs 2328 (+851),
+Inclusive samples present in both arms (Facet vs Celeritas, 20 s each): C2 compiler threads 3179 vs 2328 (+851),
 `onRenderTickEnd` 396 vs 176, GregTech `BloomEffectUtil.renderBloomBlockLayer` 250 vs 70, its `drawChunkLayer` 225 vs
 39, `ioctl` 244 vs 8, executor workers 284 vs 34. In the earlier r98 profiles 141 of the bloom layer's samples were the
 bind flush (`bindFramebuffer` -> `flushImmediateWindow`) - the rejected-three-times area. New lead: **the JIT is still
@@ -321,7 +321,7 @@ compiling in the warm window** on the native arm; whether that is deopt/recompil
 JFR jdk.Compilation/jdk.Deoptimization over ticks ~400-600).
 
 `l30jit-amd` (r107, JFR `settings=profile` attached 115 s after start; the 12 s it recorded ended just before the warm
-window's begin edge, i.e. ticks ~300-400): 464 `jdk.Deoptimization` events, **none in Celtium, Celeritas or Embeddium
+window's begin edge, i.e. ticks ~300-400): 464 `jdk.Deoptimization` events, **none in Facet, Celeritas or Embeddium
 code** - they sit in Minecraft's world/NBT code, imageio, JEI's still-running startup, Scala and Guava (mods' own
 background work after the join). So the extra C2 time is not a deopt/recompile cycle in the renderer; not a lead.
 `delay` for a JFR aligned to the warm window on this profile is ~125 s, not 115.

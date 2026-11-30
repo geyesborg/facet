@@ -100,7 +100,7 @@ class CreativeGridCheckTest(unittest.TestCase):
         self.root = pathlib.Path(self.directory.name)
 
     def run_check(self, data, drawn):
-        report_path = self.root / "celtium-validation.json"
+        report_path = self.root / "facet-validation.json"
         report_path.write_text(json.dumps(data), encoding="utf-8")
         picture_path = self.root / "presented.png"
         picture(picture_path, drawn)

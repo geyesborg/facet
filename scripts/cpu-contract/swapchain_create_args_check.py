@@ -6,7 +6,7 @@ checked. A real surface never exercises those branches (measured: AMD RX 6400 an
 currentExtent and report maxImageCount == 0), so the check is synthetic by necessity.
 
 It is not a copy of the implementation: the Java harness below calls
-org.soutalab.celtium.vulkan.SwapchainCreateArguments.select(...), which is the same function
+org.soutalab.facet.vulkan.SwapchainCreateArguments.select(...), which is the same function
 VulkanSwapchain.createSwapchain calls to fill VkSwapchainCreateInfoKHR. The expectations are asserted here, and every
 measured field is printed, so a failure says which condition moved.
 
@@ -26,12 +26,12 @@ import tempfile
 import textwrap
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CLASSES = os.path.join(ROOT, 'celtium-vulkan', 'build', 'classes', 'java', 'main')
+CLASSES = os.path.join(ROOT, 'facet-vulkan', 'build', 'classes', 'java', 'main')
 
 JAVA = r'''
-import org.soutalab.celtium.vulkan.SwapchainCreateArguments;
-import org.soutalab.celtium.vulkan.SwapchainCreateArguments.Result;
-import org.soutalab.celtium.vulkan.SwapchainCreateArguments.Surface;
+import org.soutalab.facet.vulkan.SwapchainCreateArguments;
+import org.soutalab.facet.vulkan.SwapchainCreateArguments.Result;
+import org.soutalab.facet.vulkan.SwapchainCreateArguments.Surface;
 
 public final class SwapchainCreateArgsProbe {
     private static int failures;
@@ -204,7 +204,7 @@ public final class SwapchainCreateArgsProbe {
 
 def main() -> int:
     if not os.path.isdir(CLASSES):
-        print('missing compiled classes at %s - run scripts/build.sh :celtium-vulkan:compileJava first' % CLASSES)
+        print('missing compiled classes at %s - run scripts/build.sh :facet-vulkan:compileJava first' % CLASSES)
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         source = os.path.join(tmp, 'SwapchainCreateArgsProbe.java')

@@ -4,17 +4,17 @@ Round 3 of phase 3 put two things into the `gregtech` scene that the previous ro
 with their `BLOOM` property set, and a report of the material each pipe row was placed with. The first found a real
 rendering gap; the second found that the scene had never been reproducible.
 
-![Celtium (top) and the Celeritas GL reference (bottom) of the same fixture and pose](gregtech-lamp-bloom-2026-11-04.png)
+![Facet (top) and the Celeritas GL reference (bottom) of the same fixture and pose](gregtech-lamp-bloom-2026-11-04.png)
 
 *Same fixture (`efc48aed…` / `30feaa40…`), same pose (`x=0.5 y=6.0 z=0.5 yaw=180 pitch=15`), 1280x720, guiScale=3.
-Top: Celtium `r3-gt4` (`be5629a2…`). Bottom: Celeritas 2.5.0-dev GL bridge `r3-gtref2`. The four lamps on the casing
-row are a plain white box in Celtium and a blown-out white glow with a halo in the reference. The final leg of the
+Top: Facet `r3-gt4` (`be5629a2…`). Bottom: Celeritas 2.5.0-dev GL bridge `r3-gtref2`. The four lamps on the casing
+row are a plain white box in Facet and a blown-out white glow with a halo in the reference. The final leg of the
 round, `r3-gt7` (`be5629a2…` + fixture `efc48aed…`), is the same picture and PASSED with `validationMessageCount=0`,
 `sceneGateCalibrated=true`, `sceneGateFloorsEnforced=true`, `sceneCalibrationKeyMatches=true`.*
 
 ## What was measured
 
-| | Celtium `r3-gt4` | GL reference `r3-gtref2` |
+| | Facet `r3-gt4` | GL reference `r3-gtref2` |
 |---|---|---|
 | Lamp box mean RGB (x 320..540, y 265..315) | 170.8 / 173.4 / 168.3 | 243.0 / 245.5 / 240.6 |
 | Halo band mean RGB (x 300..560, y 230..265) | 155.9 / 185.1 / 210.9 | 209.4 / 236.3 / 233.2 |
@@ -34,38 +34,38 @@ replacing the fourth `RenderGlobal.renderBlockLayer` call in `EntityRenderer.ren
 `BloomEffectUtil.renderBloomBlockLayer`. The layer therefore arrives at the same entry point as the vanilla four:
 
 ```
-[Celtium] CELTIUM_BLOCKLAYER layer=Solid name=SOLID pass=2 calls=1 layers=1
-[Celtium] CELTIUM_BLOCKLAYER layer=Mipped Cutout name=CUTOUT_MIPPED pass=2 calls=2 layers=2
-[Celtium] CELTIUM_BLOCKLAYER layer=Cutout name=CUTOUT pass=2 calls=3 layers=3
-[Celtium] CELTIUM_BLOCKLAYER layer=Bloom name=BLOOM pass=2 calls=4 layers=4
-[Celtium] CELTIUM_BLOCKLAYER layer=Translucent name=TRANSLUCENT pass=2 calls=5 layers=5
+[Facet] FACET_BLOCKLAYER layer=Solid name=SOLID pass=2 calls=1 layers=1
+[Facet] FACET_BLOCKLAYER layer=Mipped Cutout name=CUTOUT_MIPPED pass=2 calls=2 layers=2
+[Facet] FACET_BLOCKLAYER layer=Cutout name=CUTOUT pass=2 calls=3 layers=3
+[Facet] FACET_BLOCKLAYER layer=Bloom name=BLOOM pass=2 calls=4 layers=4
+[Facet] FACET_BLOCKLAYER layer=Translucent name=TRANSLUCENT pass=2 calls=5 layers=5
 ```
 
 and the pass has geometry, not just a draw call:
 
 ```
-[Celtium] CELTIUM_LAYER_GEOMETRY layer=Bloom regions=6 passes=[TerrainRenderPass[name=bloom]=true]
+[Facet] FACET_LAYER_GEOMETRY layer=Bloom regions=6 passes=[TerrainRenderPass[name=bloom]=true]
 ```
 
 So the custom layer is built, the pass is drawn, and the mod's framebuffer is created. What is missing is the
 composite: GTCEu's `emissiveTexturesBloom=true` path renders the bloom layer into its own `Framebuffer`, then runs
 `Shaders.renderFullImageInFBO` and `BloomEffect.renderUnreal` - full-screen quads drawn with CCL `ShaderProgram`s -
 and composites the result additively. Under GL-less those programs are stubs (`glShaderSource`, `glCompileShader`,
-`glLinkProgram` and the `glUniform*` family are recorded no-ops in `CeltiumGlStub`), so the composite cannot produce
+`glLinkProgram` and the `glUniform*` family are recorded no-ops in `FacetGlStub`), so the composite cannot produce
 the blurred halo.
 
 One hypothesis was tested and rejected: the composite's self-sampling passes are dropped by
-`-Dceltium.vulkan.skipSelfComposite` (default on), so the same jar was run with the drop off (`r3-gt5`). The lamp
+`-Dfacet.vulkan.skipSelfComposite` (default on), so the same jar was run with the drop off (`r3-gt5`). The lamp
 region is pixel-identical (mean 145.96/155.86/145.25 in both), so the drop is not what removes the glow.
 
 The mod's own gate is open, measured from the fixture (`r3-gt9`): `Shaders.allowedShader()` is `true`,
 `Shaders.IMAGE_F` is a `ShaderObject`, and the bloom framebuffer is `1280x720`. So `renderFullImageInFBO` does not
 return early - it binds the framebuffer, calls `ShaderProgram.useShader` (which calls `GL20.glUseProgram`) and draws
-the quad through `Tessellator`. A census of the GL stub's draw entry (`CELTIUM_PROGRAM_DRAW`, one line per program a
+the quad through `Tessellator`. A census of the GL stub's draw entry (`FACET_PROGRAM_DRAW`, one line per program a
 draw is decoded under) reports **zero** draws with a non-zero program, and the backend's
-`CELTIUM_SHADER_PROGRAM_REFUSED` (which fires when a batch is offered while a custom program is bound) does not fire
+`FACET_SHADER_PROGRAM_REFUSED` (which fires when a batch is offered while a custom program is bound) does not fire
 either. So the composite's full-screen quad does not reach either draw path with the program bound: the next
-question is where it goes instead (the `VertexBuffer` path is cancelled into `CeltiumNativeDraw.vertexBuffer`, and
+question is where it goes instead (the `VertexBuffer` path is cancelled into `FacetNativeDraw.vertexBuffer`, and
 the `WorldVertexBufferUploader` hook offers every `Tessellator` batch, so the two candidates are a program that is
 already 0 by the time the batch is offered and a batch that never reaches the uploader).
 
@@ -89,7 +89,7 @@ Both arms of this round report the same three materials, and the item pipe row i
 ## Next
 
 The composite is the remaining question, and it is now a narrow one: count the full-screen quads offered while a
-custom program is bound and their refusal reason. `CELTIUM_SHADER_PROGRAM_REFUSED` did not fire in this run, so the
+custom program is bound and their refusal reason. `FACET_SHADER_PROGRAM_REFUSED` did not fire in this run, so the
 composite's draw is either never offered (the program is 0 at draw time, or the draw is refused earlier for its
 format) or offered and dropped by a rule that does not name itself. The instrument to add is a per-program census of
 the full-screen POSITION_TEX draws, with the refusal reason, at the point the immediate path decides.
@@ -101,13 +101,13 @@ answers the ones no route claims with a bare return; `glUseProgram` had no route
 0 for the whole session. With it at 0 the backend's "a custom shader program is bound" refusal could never fire, and
 the composite's full-screen quad was accepted by the immediate path and drawn with the world projection.
 
-The fix routes `glUseProgram` / `nglUseProgram` / `glUseProgramObjectARB` to `CeltiumGlStub.celtium$useProgram`, and
-`CELTIUM_PROGRAM_BOUND` names the first bind of each program with its call site. Legs `r5-gt1` (census) and `r5-gt2` (acceptance: PASSED, validationMessageCount=0, gpuRequirementMet=true, sceneCalibrationKeyMatches=true; renderer
+The fix routes `glUseProgram` / `nglUseProgram` / `glUseProgramObjectARB` to `FacetGlStub.facet$useProgram`, and
+`FACET_PROGRAM_BOUND` names the first bind of each program with its call site. Legs `r5-gt1` (census) and `r5-gt2` (acceptance: PASSED, validationMessageCount=0, gpuRequirementMet=true, sceneCalibrationKeyMatches=true; renderer
 `ea32d975…`, fixture `22fcf3e0…`, AMD RX 6400, scene=gregtech):
 
 ```
-CELTIUM_PROGRAM_BOUND program=23887 site=[... codechicken.lib.render.shader.ShaderProgram.useShader:122 <- gregtech.client.shader.Shaders.renderFullImageInFBO:130]
-CELTIUM_SHADER_PROGRAM_REFUSED program=23887 format=6 (first batch refused with this program bound)
+FACET_PROGRAM_BOUND program=23887 site=[... codechicken.lib.render.shader.ShaderProgram.useShader:122 <- gregtech.client.shader.Shaders.renderFullImageInFBO:130]
+FACET_SHADER_PROGRAM_REFUSED program=23887 format=6 (first batch refused with this program bound)
 ```
 
 (Intel UHD 630, leg `r7-gt-intel`, same jar: PASSED, validationMessageCount=0, gpuRequirementMet=true, the same four refusals.)
@@ -125,12 +125,12 @@ fixed-function vertex stage) to GLSL 450: attribute/varying locations, one std14
 uniforms with each member's offset, sampler bindings, `gl_FragColor`/`gl_FragData[0]`, `texture2D*`, the
 fixed-function inputs (`gl_Vertex`, `gl_Color`, `gl_MultiTexCoord0`, `gl_ModelViewProjectionMatrix`, `ftransform()`,
 `gl_TexCoord[0]`, `gl_FrontColor`), names GLSL 450 reserves (GTCEu's `blackhole.frag` calls its sampler `texture`),
-GL's lower-left `gl_FragCoord` (a hidden `celtium_TargetHeight` uniform) and the clip-space convention.
+GL's lower-left `gl_FragCoord` (a hidden `facet_TargetHeight` uniform) and the clip-space convention.
 
 `ModGlslTranslatorTest` compiles the output with shaderc (Vulkan 1.2). Run against GTCEu 2.8.10's own shaders
-(extracted locally, `CELTIUM_MOD_SHADER_DIR`, not committed): **14 of 14 lowered and compiled for both stages**,
+(extracted locally, `FACET_MOD_SHADER_DIR`, not committed): **14 of 14 lowered and compiled for both stages**,
 including the seven the bloom chain uses (`image`, `down_sampling`, `up_sampling`, `blur`, `seperable_blur`,
-`bloom_combine`, `composite`). Full `:celtium-vulkan:test`: 426 tests, 0 failures.
+`bloom_combine`, `composite`). Full `:facet-vulkan:test`: 426 tests, 0 failures.
 
 Still missing for the bloom to appear: the stub has to keep the sources and `glUniform*` values per program, the
 backend has to build a pipeline from the SPIR-V and run the batch into the mod's framebuffer, and the shipped jar has
@@ -140,7 +140,7 @@ to carry shaderc's natives (distribution decision, see the report of 2026-11-04)
 
 `glShaderSource`/`glAttachShader`/`glLinkProgram`/`glDeleteProgram` and every `glUniform*` spelling (scalar,
 pointer and matrix forms, ARB included) were listed no-ops; they now route to `ModProgramRegistry`, which lowers the
-program at link (`CELTIUM_MOD_PROGRAM_LINKED`) and stores uniform values under the uniform's name (the stub's
+program at link (`FACET_MOD_PROGRAM_LINKED`) and stores uniform values under the uniform's name (the stub's
 location is the name hash, so a location maps back once the program is linked). The refusal line now says whether the
 refused program could run natively.
 
@@ -148,16 +148,16 @@ Leg `r13-gt` (renderer `bc7f37b5…`, fixture `22fcf3e0…`, AMD RX 6400, scene=
 validationMessageCount=0, gpuRequirementMet=true.
 
 ```
-CELTIUM_SHADER_PROGRAM_REFUSED program=23812 format=6 lowered=true uniformWrites=0
-CELTIUM_SHADER_PROGRAM_REFUSED program=23841 format=6 lowered=true uniformWrites=4
-CELTIUM_SHADER_PROGRAM_REFUSED program=23842 format=6 lowered=true uniformWrites=7
-CELTIUM_SHADER_PROGRAM_REFUSED program=23843 format=6 lowered=true uniformWrites=6
+FACET_SHADER_PROGRAM_REFUSED program=23812 format=6 lowered=true uniformWrites=0
+FACET_SHADER_PROGRAM_REFUSED program=23841 format=6 lowered=true uniformWrites=4
+FACET_SHADER_PROGRAM_REFUSED program=23842 format=6 lowered=true uniformWrites=7
+FACET_SHADER_PROGRAM_REFUSED program=23843 format=6 lowered=true uniformWrites=6
 ```
 
 All four bloom programs are lowered and carry their values (23812 is the one-sampler `image` pass, which sets
-nothing). Leg `r13-world` (same jar, `celtium-world-accept`, 188 mods, validation on): PASSED,
+nothing). Leg `r13-world` (same jar, `facet-world-accept`, 188 mods, validation on): PASSED,
 validationMessageCount=0; the ten programs linked in that run all lowered. CPU: route verifier 259 calls / 87
-classes / 0 failures, `:celtium-vulkan:test` green.
+classes / 0 failures, `:facet-vulkan:test` green.
 
 What remains for the bloom: run the batch natively (pipeline from the SPIR-V, the block packed from the recorded
 values, samplers resolved from texture units to native images, the mod framebuffer as target) and ship shaderc.
@@ -165,7 +165,7 @@ values, samplers resolved from texture units to native images, the mod framebuff
 ## Round 7: the programs compile to SPIR-V inside the game
 
 `ModShaderCompiler` compiles both lowered stages at link when LWJGL's shaderc binding and native load
-(`CELTIUM_MOD_PROGRAM_LINKED ... compiled=`). Cleanroom's mod class loader does not see a jar added to the launcher
+(`FACET_MOD_PROGRAM_LINKED ... compiled=`). Cleanroom's mod class loader does not see a jar added to the launcher
 classpath (leg `r15-gt`: `ClassNotFoundException: org.lwjgl.util.shaderc.Shaderc` with the jar on `-cp`), so the
 **binding classes** are embedded like lwjgl-vulkan's; the **native library is not shipped** (distribution decision).
 
@@ -174,14 +174,14 @@ only with `-Dorg.lwjgl.librarypath=<dir with libshaderc.so from lwjgl-shaderc-3.
 validationMessageCount=0, gpuRequirementMet=true; every linked program compiled, the four bloom programs among them:
 
 ```
-CELTIUM_MOD_PROGRAM_LINKED program=23812 compiled=true spirvBytes=1500 lowered=true samplers=1 uniformBytes=0
-CELTIUM_MOD_PROGRAM_LINKED program=23841 compiled=true spirvBytes=2908 lowered=true samplers=1 uniformBytes=32
-CELTIUM_MOD_PROGRAM_LINKED program=23842 compiled=true spirvBytes=2612 lowered=true samplers=5 uniformBytes=16
-CELTIUM_MOD_PROGRAM_LINKED program=23843 compiled=true spirvBytes=2584 lowered=true samplers=2 uniformBytes=16
+FACET_MOD_PROGRAM_LINKED program=23812 compiled=true spirvBytes=1500 lowered=true samplers=1 uniformBytes=0
+FACET_MOD_PROGRAM_LINKED program=23841 compiled=true spirvBytes=2908 lowered=true samplers=1 uniformBytes=32
+FACET_MOD_PROGRAM_LINKED program=23842 compiled=true spirvBytes=2612 lowered=true samplers=5 uniformBytes=16
+FACET_MOD_PROGRAM_LINKED program=23843 compiled=true spirvBytes=2584 lowered=true samplers=2 uniformBytes=16
 ```
 
 Without the native (every ordinary install today) the line reads `compiled=false compileFailure=shaderc unavailable`
-and `CELTIUM_MOD_SHADERC available=false reason=...` names why, once.
+and `FACET_MOD_SHADERC available=false reason=...` names why, once.
 
 ## Next unit: run the batch natively (design, not built)
 
@@ -193,7 +193,7 @@ Steps, each separately verifiable on the gregtech scene:
 
 1. **Vertex inputs.** GL aliases generic attribute 0 with the conventional vertex position, which is how GTCEu's
    `attribute vec2 position` is fed by a Tessellator POSITION_TEX batch. Map: location 0 <- position; a lowered
-   `celtium_MultiTexCoord0` <- the batch's UV; `celtium_Color` <- its colour. Refuse any other attribute.
+   `facet_MultiTexCoord0` <- the batch's UV; `facet_Color` <- its colour. Refuse any other attribute.
 2. **Inputs.** A sampler's value is a texture unit; the texture bound on that unit at draw time is the input. Check
    that the stub/state mirror keeps the binding per unit (GTCEu binds its FBO textures on units 0..4 with
    `GlStateManager.setActiveTexture`), and resolve each name to its native image through the texture registry.
@@ -213,7 +213,7 @@ Distribution: libshaderc for Windows and Linux (~4 MB each) has to ship for any 
 copied from the variant the batch would have used, the program's SPIR-V, its std140 uniforms as push constants, and a
 sampler set resolved from the texture units its sampler uniforms name (framebuffer colour textures resolved to the
 framebuffer's published image, as `prepareImmediateUncached` does for unit 0). Opt-in:
-`-Dceltium.vulkan.modPrograms=true` (and libshaderc present).
+`-Dfacet.vulkan.modPrograms=true` (and libshaderc present).
 
 GTCEu's sequence (`BloomEffectUtil.renderBloomBlockLayer`, javap): bloom layer into `bloomFBO`; `IMAGE_F` draws
 `bloomFBO` onto the game's framebuffer; the game's framebuffer is drawn back into `bloomFBO` (blend `DST_ALPHA`);
@@ -222,7 +222,7 @@ GTCEu's sequence (`BloomEffectUtil.renderBloomBlockLayer`, javap): bloom layer i
 
 | leg | setting | result |
 |---|---|---|
-| `r17-gt`..`r20-gt` | modPrograms on | all four programs `CELTIUM_MOD_PROGRAM_DRAWN` (inputs resolved, e.g. `blurTexture1..5=unit0..4`, `buffer_a=unit0:tex482(main)(fb)`), validationMessageCount=0, **world black** (`FAILED_PRESENTED_IMAGE`, black fraction 0.79) |
+| `r17-gt`..`r20-gt` | modPrograms on | all four programs `FACET_MOD_PROGRAM_DRAWN` (inputs resolved, e.g. `blurTexture1..5=unit0..4`, `buffer_a=unit0:tex482(main)(fb)`), validationMessageCount=0, **world black** (`FAILED_PRESENTED_IMAGE`, black fraction 0.79) |
 | `r21-gt` | on, `modProgramsToMain=false` (passes into the game's framebuffer refused) | PASSED, world 6977 colours, black 0.011492 — pixel-normal |
 | `r22-gt`, `r22-world` | default (off), renderer `718d372e…` | PASSED, validation 0 (both) |
 
@@ -263,7 +263,7 @@ Readings:
 
 - **The black world** is step 5: a blend-off copy of tex 23838 onto the game's framebuffer, while the combine targets
   hold the correct picture. So tex 23838 is not resolving to the combine target's image. Next: name 23838's framebuffer
-  identity and the image `celtium$publishFramebufferColorTexture` publishes for it.
+  identity and the image `facet$publishFramebufferColorTexture` publishes for it.
 - **Why there is no bloom at all** (also in the GL-refusing default): step 2 builds the bloom mask by drawing the game's
   colour into bloomFBO with `DST_ALPHA`, which keeps only the pixels where the bloom layer was drawn into bloomFBO. The
   terrain pass draws the bloom layer into the game's framebuffer instead, so bloomFBO's alpha stays 0, the mask is
@@ -280,7 +280,7 @@ IMAGE_F inputs=[colourTexture=unit0:tex23838(fb){fbo=0x255d08d2 img=0xf600000000
 ```
 
 So the final blend-off copy samples exactly the framebuffer `bloom_combine` wrote, and publication registers that
-framebuffer's own chain-pair image (`celtium$publishFramebufferColorTexture`, route chain-pair), not a copy. Yet the
+framebuffer's own chain-pair image (`facet$publishFramebufferColorTexture`, route chain-pair), not a copy. Yet the
 dump at present shows that pair holding the correct scene while the game's framebuffer is black.
 
 Leading hypothesis, not yet measured: **recording order**. Black is exactly what a blend-off copy of a freshly cleared
@@ -321,7 +321,7 @@ instead of the game's framebuffer.
 Established: the copy is recorded after `bloom_combine` in the same order the game issued them, samples the published
 chain-pair image of the combine's own framebuffer in GENERAL, adds nothing when drawn additively, and that image holds
 the right scene at present. Not established: what the image holds *at the copy*. The repository's
-`celtium.debug.sampleWindowImages` is declared but never read, so the next unit is a real mid-frame readback of a
+`facet.debug.sampleWindowImages` is declared but never read, so the next unit is a real mid-frame readback of a
 sampled pair (one pixel, copied to a host buffer before the copy's window and read after the frame fence).
 
 ## Round 9: fixed — the read barrier was right, the earlier test put it on the wrong window
@@ -349,12 +349,12 @@ empty (the terrain pass draws the bloom layer into the game's framebuffer, round
 the GL reference and until libshaderc ships.
 
 Latent issue found on the way, not changed here: the existing prefix call
-`celtium$queuedForTargetUsesPublished(this.activeImmediateTarget)` (the published chain output's sampled-layout
+`facet$queuedForTargetUsesPublished(this.activeImmediateTarget)` (the published chain output's sampled-layout
 transition) reads the same stale field.
 
 ### Round 9b: the same stale read in the existing prefix calls, fixed
 
-Both existing calls `celtium$queuedForTargetUsesPublished(this.activeImmediateTarget)` (the immediate-only window and
+Both existing calls `facet$queuedForTargetUsesPublished(this.activeImmediateTarget)` (the immediate-only window and
 the terrain pass) ran before that field is assigned for the pass, so they asked about the previous pass's target.
 They now ask `targetRegistry.currentIdentity()`. Renderer `f4f1993d…`: glow-outline A/B leg `r45-glow` (the
 re-run recipe of the 2026-11-03 glow-outline check, archived in git history) **verdict=PASS**, outline 2723 px (0.295%), control 28/7, noise 3.51%,
@@ -369,18 +369,18 @@ SPIRV-Tools, SPIRV-Headers and glslang (the versions the binary names: glslang 1
 Packaged jar `ae90347a…` (18.77 MB, was 18.76 MB with the natives' predecessor build).
 
 Observed outside the game: a standalone probe with only that jar plus LWJGL 3.4.3 core on the classpath and no
-`org.lwjgl.librarypath` for shaderc logged `Extracting: …celtium-forge-mc1.12.2-0.2.0.jar!/linux/x64/org/lwjgl/shaderc/libshaderc.so`
+`org.lwjgl.librarypath` for shaderc logged `Extracting: …facet-forge-mc1.12.2-0.2.0.jar!/linux/x64/org/lwjgl/shaderc/libshaderc.so`
 and compiled a fragment shader for Vulkan 1.2 (status 0, 400 bytes, magic `0x07230203`).
 
 Not yet observed: the load under Forge's `LaunchClassLoader` in a real instance (the gregtech scene is Supersymmetry,
-a heavy pack, so it runs at night), and the Windows DLL. Expected in that leg: `CELTIUM_MOD_SHADERC available=true`
+a heavy pack, so it runs at night), and the Windows DLL. Expected in that leg: `FACET_MOD_SHADERC available=true`
 with no leg-supplied natives. `modPrograms` stays opt-in until that and the GL-reference comparison.
 
 Observed in the game (2026-11-05 `n1-gt-shaderc`, AMD RX 6400 RADV, Supersymmetry gregtech scene, jar `3d4fd4fe…`,
-fixture `0e3db0d1…`, `-Dceltium.vulkan.modPrograms=true`, guiScale 3 seeded): the launch command carries no
+fixture `0e3db0d1…`, `-Dfacet.vulkan.modPrograms=true`, guiScale 3 seeded): the launch command carries no
 `-Dorg.lwjgl.*` property and the leg's `test-libraries` holds only `lwjgl-vulkan-3.4.3.jar`, so shaderc came from the
-renderer jar. 10 `CELTIUM_MOD_PROGRAM_LINKED … compiled=true` (0 `compiled=false`) and 16 `CELTIUM_MOD_PROGRAM_DRAWN`;
-fixture PASSED, validation 0. The expected `CELTIUM_MOD_SHADERC available=true` line does not exist under that name;
+renderer jar. 10 `FACET_MOD_PROGRAM_LINKED … compiled=true` (0 `compiled=false`) and 16 `FACET_MOD_PROGRAM_DRAWN`;
+fixture PASSED, validation 0. The expected `FACET_MOD_SHADERC available=true` line does not exist under that name;
 the compile results are the evidence. Still open: the Windows DLL, Intel, and the GL-reference picture comparison.
 
 Windows x64, checked without Windows (2026-11-05, jar built from 1bfb1a028): the jar carries

@@ -1,0 +1,152 @@
+#PARSE_ESCAPES
+facet.options.pages.display=Display
+facet.options.pages.terrain=Terrain
+facet.options.pages.lighting=Lighting
+facet.options.pages.quality=Quality
+facet.options.pages.shaders=Shader Packs
+facet.options.pages.pacing=Frame Pacing
+facet.options.pages.advanced=Advanced
+facet.options.pages.diagnostics=Diagnostics
+
+facet.options.groups.presentation=Presentation
+facet.options.groups.window=Window
+facet.options.groups.indicators=Indicators
+facet.options.groups.mesh_building=Mesh Building
+facet.options.groups.rendering=Rendering
+facet.options.groups.lighting=Lighting
+facet.options.groups.graphics=Graphics
+facet.options.groups.details=Details
+facet.options.groups.mipmaps=Mipmaps
+facet.options.groups.frame_pacing=Frame Pacing
+facet.options.groups.memory_transfer=Memory & Transfer
+facet.options.groups.debug_overlay=Debug Overlay
+facet.options.groups.debug_logs=Logs
+facet.options.groups.debug_instruments=Timing Instruments
+facet.options.groups.debug_validation=Validation
+
+facet.options.buttons.undo=Undo
+facet.options.buttons.apply=Apply
+
+facet.options.sidebar.backend=Vulkan backend
+facet.options.description.hint=Hover an option to see what it changes and when the change takes effect.
+facet.options.timing.immediate=Takes effect immediately.
+facet.options.timing.renderer_reload=Takes effect when chunks are rebuilt.
+facet.options.timing.renderer_update=Takes effect as terrain updates.
+facet.options.timing.asset_reload=Takes effect after resources reload.
+facet.options.timing.restart=Takes effect after restarting the game.
+
+facet.options.quality.default=Default
+
+facet.options.view_distance.tooltip=The render distance controls how far away terrain will be rendered. Shorter distances mean less terrain is rendered, improving frame rates.
+facet.options.brightness.tooltip=Controls the brightness (gamma) of the game.
+facet.options.gui_scale.tooltip=Sets the maximum scale factor for the user interface. If 'Auto' is used then the largest scale factor will always be used.
+facet.options.fullscreen.tooltip=If enabled, the game will display in full-screen mode (if supported).
+facet.options.fps_limit.tooltip=Limits the maximum number of frames per second. With the V-Sync present mode, this limit only applies when lower than the display refresh rate.
+facet.options.view_bobbing.tooltip=If enabled, the player's view will sway and bob when moving around.
+facet.options.attack_indicator.tooltip=Controls where the Attack Indicator is displayed on screen.
+
+facet.options.present_mode.name=Present Mode
+facet.options.present_mode.tooltip=How finished frames are handed to the display. V-Sync queues frames at the refresh rate (Vulkan FIFO). Low Latency presents the newest frame without the queue (Mailbox), cutting input delay without tearing. Unsynced presents frames the moment they are ready (Immediate) and may tear. If the display cannot offer the chosen mode, the next one in that chain is used and the fallback is logged.
+facet.options.present_mode.vsync=V-Sync
+facet.options.present_mode.low_latency=Low Latency
+facet.options.present_mode.unsynced=Unsynced
+facet.options.swapchain_images.name=Swapchain Images
+facet.options.swapchain_images.tooltip=How many images the Vulkan swapchain keeps. More images smooth out frame delivery but add latency; fewer images react faster but can stutter when a frame is late. The swapchain is rebuilt with the new count.
+
+facet.options.graphics_quality.tooltip=The default graphics quality controls legacy options and mod compatibility. Options set to 'Default' inherit this setting.
+facet.options.graphics.fast=Fast
+facet.options.graphics.fancy=Fancy
+facet.options.clouds_quality.tooltip=Controls the rendering quality of clouds in the sky.
+facet.options.weather_quality.tooltip=Controls the quality of rain and snow effects.
+facet.options.leaves_quality.name=Leaves
+facet.options.leaves_quality.tooltip=Controls the rendering quality of leaves.
+facet.options.particle_quality.tooltip=Controls the maximum number of particles rendered on screen at one time.
+facet.options.smooth_lighting.tooltip=Controls whether blocks are smoothly lit and shaded.
+facet.options.entity_shadows.tooltip=If enabled, basic shadows are rendered beneath mobs and other entities.
+facet.options.vignette.name=Vignette
+facet.options.vignette.tooltip=If enabled, a subtle vignette effect is rendered around the edges of the screen.
+facet.options.mipmap_levels.tooltip=Controls the number of mipmap levels used for block textures. Higher values reduce aliasing at a distance.
+
+facet.options.chunk_update_threads.name=Chunk Build Threads
+facet.options.chunk_update_threads.value=%s threads
+facet.options.chunk_update_threads.tooltip=Specifies the number of worker threads Facet uses to build chunk meshes. Default chooses automatically based on available CPU cores. More threads load terrain faster but compete with the frame for CPU time.
+facet.options.greedy_meshing.name=Greedy Meshing
+facet.options.greedy_meshing.tooltip=If enabled, coplanar faces of the same material are merged into larger quads while chunks are built, reducing the number of vertices the GPU processes. Disabling it emits every face separately, which is slower but shows the raw block geometry.
+facet.options.animate_only_visible_textures.name=Animate Only Visible Textures
+facet.options.animate_only_visible_textures.tooltip=If enabled, only animated textures currently visible in the scene are updated each tick.
+
+facet.options.pace_to_refresh.name=Pace to Refresh
+facet.options.pace_to_refresh.tooltip=If enabled, CPU frame submission is paced to the display's refresh interval while presenting with V-Sync, evening out frame times. Disabling it lets the CPU run ahead, which can lower latency slightly at the cost of uneven pacing.
+facet.options.idle_frame_cap.name=Idle Frame Cap
+facet.options.idle_frame_cap.tooltip=If enabled, the frame rate is capped while the window is unfocused or idle to save power and heat. Disabled by default.
+facet.options.unfocused_frame_limit.name=Unfocused Frame Limit
+facet.options.unfocused_frame_limit.tooltip=Frame rate cap applied while the game window does not have input focus (when Idle Frame Cap is enabled).
+facet.options.idle_frame_limit.name=Idle Frame Limit
+facet.options.idle_frame_limit.tooltip=Frame rate cap applied after the idle delay elapses without keyboard or mouse input (when Idle Frame Cap is enabled).
+facet.options.idle_delay_seconds.name=Idle Delay
+facet.options.idle_delay_seconds.value=%s second(s)
+facet.options.idle_delay_seconds.tooltip=Seconds without keyboard or mouse input before the idle frame limit engages.
+
+facet.options.upload_budget.name=Upload Budget
+facet.options.upload_budget.tooltip=How many bytes of mesh and texture uploads the engine may stream per frame. Auto keeps the engine's per-device defaults (4 MiB integrated, 16 MiB discrete). A larger budget loads new terrain faster but can hitch frames; Unlimited removes the cap entirely.
+facet.options.upload_budget.auto=Auto
+facet.options.upload_budget.mib_4=4 MiB
+facet.options.upload_budget.mib_8=8 MiB
+facet.options.upload_budget.mib_16=16 MiB
+facet.options.upload_budget.mib_32=32 MiB
+facet.options.upload_budget.unlimited=Unlimited
+facet.options.records_ring_slot.name=Records Ring Size
+facet.options.records_ring_slot.value=%s MiB
+facet.options.records_ring_slot.tooltip=Size of one slot region in the immediate-draw records ring, which buffers the draw records of mods that render through the GL compatibility path. Larger regions hold bigger immediate-mode frames without degrading; smaller regions save GPU memory.
+
+facet.options.dynamic_lights.name=Dynamic Lights
+facet.options.dynamic_lights.tooltip=Enables Facet's built-in GPU dynamic lighting for held torches, glowing items, and burning entities. Enabled by default.
+
+facet.options.leaf_culling_mode.name=Leaf Culling
+facet.options.leaf_culling_mode.tooltip=Culls leaf faces hidden inside a canopy and renders fully surrounded leaves as opaque, reducing dense foliage geometry. Solid requires all six sides to be blocked; Solid (Aggressive) requires the four horizontal sides; Hollow removes faces looking into two or more consecutive leaves; None disables leaf culling.\n\nChanging this rebuilds all chunks.
+facet.options.leaf_culling_mode.none=None
+facet.options.leaf_culling_mode.hollow=Hollow
+facet.options.leaf_culling_mode.solid_aggressive=Solid (Aggressive)
+facet.options.leaf_culling_mode.solid=Solid
+
+facet.options.debug_f3_panel.name=F3 Facet Panel
+facet.options.debug_f3_panel.tooltip=If enabled, Facet adds its own panel (device, backend, frame summary, terrain diagnostics) to the F3 debug overlay.
+facet.options.debug_f3_full_summary.name=F3 Full Counter Set
+facet.options.debug_f3_full_summary.tooltip=If enabled, the F3 panel shows the full backend counter set instead of the curated lines. The full set is very large and costs several milliseconds of text drawing per frame; the same counters are printed to the log as FACET_VERIFY.
+facet.options.debug_f3_refresh.name=F3 Section Refresh
+facet.options.debug_f3_refresh.value=%s frame(s)
+facet.options.debug_f3_refresh.tooltip=How many F3 frames a built panel section is shown before it is rebuilt with fresh counters.
+facet.options.debug_periodic_logs.name=Periodic Log Lines
+facet.options.debug_periodic_logs.tooltip=If enabled, diagnostic lines that repeat every N frames, groups or draws are written to the log. Off by default because the volume is large (hundreds of lines per second) and each line costs frame time. A -Dfacet.debug.periodicLogs launch flag keeps the last word over this setting.
+facet.options.debug_diagnostics.name=Renderer Diagnostics
+facet.options.debug_diagnostics.tooltip=If enabled, the renderer's repeating diagnostic censuses (targets, draws, submissions) are written to the log. This is the support-session switch; a validation or harness run keeps the last word over this setting.
+facet.options.debug_log_limit.name=Log Lines per Tag
+facet.options.debug_log_limit.tooltip=How many lines the log limiter admits per [Facet] tag before it cuts that tag for the rest of the session. Raising it restarts the per-tag counts, so a tag that was already cut starts flowing again. A -Dfacet.debug.logLinesPerTag launch flag keeps the last word over this setting.
+facet.options.debug_pass_split.name=Pass Split Timing
+facet.options.debug_pass_split.tooltip=If enabled, the frame's cost is split per render pass and printed every 200 frames (FACET_FRAME_PASS_SPLIT). This is the instrument the frame-time bars are read from. Harness runs keep their own switches.
+facet.options.debug_tick_percentiles.name=Tick Percentiles
+facet.options.debug_tick_percentiles.tooltip=If enabled, tick times are collected into a percentile report (P50/P95/P99) printed when its window fills. Harness runs keep their own switches.
+facet.options.debug_validation_layers.name=Vulkan Validation Layers
+facet.options.debug_validation_layers.tooltip=If enabled, the Khronos Vulkan validation layer is loaded when the engine creates its instance, and API misuse is reported to the log as VUID lines. Costs significant performance; requires the layer to be installed. Harness runs keep their own setting.
+
+facet.options.shaders.title=Shader Packs
+facet.options.shaders.off=Off
+facet.options.shaders.apply=Apply
+facet.options.shaders.back=Back
+facet.options.shaders.none=No shader packs found in the shaderpacks folder
+facet.options.shaders.profile=Profile
+facet.options.shaders.custom=Custom
+facet.options.shaders.openPacks=Pack Options...
+facet.options.shaders.selected=Selected: %s
+facet.options.shaders.state=State: %s
+facet.options.shaders.state.off=Off
+facet.options.shaders.state.active=Active
+facet.options.shaders.state.backoff=Retrying
+facet.options.shaders.state.failed=Failed
+facet.options.shaders.state.compileFailed=Compile failed
+facet.options.shaders.state.reason=Reason: %s
+facet.chat.packFailed=[Facet] Shader pack '%s' failed (%s) and was disabled. Your selection is kept - re-select it on the shader pack screen to retry.
+facet.options.shaders.state_off=No pack selected. Facet renders with its built-in pipeline.
+facet.options.shaders.state_active=Running: %s is compiled and active in the pack runtime.
+facet.options.shaders.state_inactive=Not running: %s is selected but the pack runtime is not running it (activation failed or has not happened yet). See the log for the pack's compile result.
+facet.options.shaders.description_hint=Selecting a pack applies immediately. Per-pack options live behind Pack Options.

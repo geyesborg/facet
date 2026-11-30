@@ -2,11 +2,11 @@
 """Fail-closed contract: a capability report states the live terrain backend, never a constant.
 
 Measured in the 268-mod E2E leg (`runtime-e2e-268-amd-pr92-stack-scope`): the run's
-`logs/celtium-vulkan-device.json` said `effectiveTerrainBackend=opengl`,
+`logs/facet-vulkan-device.json` said `effectiveTerrainBackend=opengl`,
 `nativeTerrainImplemented=false`, `logicalDeviceCreated=false`, while the same run
-printed `CELTIUM_NATIVE_DEVICE name="AMD Radeon RX 6400 (RADV NAVI24)"` and presented
+printed `FACET_NATIVE_DEVICE name="AMD Radeon RX 6400 (RADV NAVI24)"` and presented
 a world frame (12214 distinct colours). Both report classes declared those two fields
-as compile-time constants, `/celtium vulkan` told the player "Terrain still renders
+as compile-time constants, `/facet vulkan` told the player "Terrain still renders
 with OpenGL", and the acceptance fixture asserted the constant - so the contradiction
 could not fail.
 
@@ -18,11 +18,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DEVICE = ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanDeviceReport.java'
-COMMAND = ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/CeltiumCommand.java'
-STATUS = ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/TerrainBackendStatus.java'
-FIXTURE = ROOT / 'validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java'
-RENDERER_CLASS = 'org.soutalab.celtium.vulkan.VulkanBackendAdapter'
+DEVICE = ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDeviceReport.java'
+COMMAND = ROOT / 'forge122/src/main/java/org/soutalab/facet/forge/FacetCommand.java'
+STATUS = ROOT / 'forge122/src/main/java/org/soutalab/facet/forge/TerrainBackendStatus.java'
+FIXTURE = ROOT / 'validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java'
+RENDERER_CLASS = 'org.soutalab.facet.vulkan.VulkanBackendAdapter'
 
 
 def main():
@@ -53,7 +53,7 @@ def main():
 
     status = STATUS.read_text(encoding='utf-8')
     require('the live rule is the renderer class, not "some backend is installed"',
-            RENDERER_CLASS in status and 'CeltiumBackends.current()' in status)
+            RENDERER_CLASS in status and 'FacetBackends.current()' in status)
 
     fixture = FIXTURE.read_text(encoding='utf-8')
     require('the fixture no longer asserts the constant', 'equals("opengl") == false' not in fixture)

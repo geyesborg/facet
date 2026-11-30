@@ -1,6 +1,6 @@
 # The animation announcement's second conversion, and where a tick frame's excess actually sits (2026-11-07, round 13)
 
-Round 12 named the client tick's Celtium cost as `animMirror` 30 + `animStub` 28 + `animBatchFlush` 65 = 123 us and
+Round 12 named the client tick's Facet cost as `animMirror` 30 + `animStub` 28 + `animBatchFlush` 65 = 123 us and
 left two contained candidates. This round measured the tick frame's whole bracket profile first, then removed the one
 that is pure duplication.
 
@@ -17,10 +17,10 @@ winRecord=141/127  wrecLoop=105/97  winBarrier=57/47  grpDraw=65/61  sky=43/33  
 
 The tick frame's renderer bracket is **286 us larger** than a plain frame's, and **173 us of that is `lightmap`** -
 `EntityRenderer.updateLightmap`, which runs only on a frame whose tick dirtied it and is the same game code in both
-arms. The Celtium-specific part of the difference is `dynUpload` 18 + `dynAnnounce` 15 + `dynMirror` 13 = **46 us**
-(the light map's texture upload) plus `lightCache` 19. So a tick frame carries ~236 us of Celtium work in total: 123 us
+arms. The Facet-specific part of the difference is `dynUpload` 18 + `dynAnnounce` 15 + `dynMirror` 13 = **46 us**
+(the light map's texture upload) plus `lightCache` 19. So a tick frame carries ~236 us of Facet work in total: 123 us
 in the tick (round 12) and ~113 us in the renderer, against a 4.7-4.9 ms interval. **That is the ceiling on what
-removing Celtium's tick-frame overhead can buy: 5 %.**
+removing Facet's tick-frame overhead can buy: 5 %.**
 
 ## 2. `animStub` was a second conversion of pixels the announcement already had
 
@@ -31,12 +31,12 @@ fresh `ByteBuffer.allocateDirect` per call) and pastes them into the captured le
 `fillFromCapture` can establish a mirror that does not exist yet - and a mirror the announcement just updated does
 exist.
 
-**The change**: `announceAnimatedUpload` arms a one-shot token (`CeltiumGlStub.celtium$noteAnnouncedPatch`) after an
+**The change**: `announceAnimatedUpload` arms a one-shot token (`FacetGlStub.facet$noteAnnouncedPatch`) after an
 announcement that applied pixels, and the next `texSubImage` consumes it if the region matches exactly. The token is
 cleared by the first `texSubImage` whatever it is, so it cannot leak to a later upload; a refused announcement never
 arms one; and a published external image is excluded, because `announceFullPixels` answers `true` for one without
 applying anything (`VulkanTextureRegistry.isExternalImage`). The skips are counted as `announcedCaptureSkips` in the
-`CELTIUM_VERIFY` census - a saving, not a loss.
+`FACET_VERIFY` census - a saving, not a loss.
 
 The same method's identical-pixel check (OPT-21) compared 1,024 bytes one `ByteBuffer.get` at a time for a 16x16
 sprite. It now compares eight bytes a call on absolute addresses, with a byte tail; a row is a whole number of texels,
@@ -47,14 +47,14 @@ so the chunks never straddle a row.
 `r13tick-amd` (jar `3409b1b7`, same flags and scene):
 
 ```
-CELTIUM_TICK_SPLIT ticks=200 window=[400,600) tick[p50=2872 p95=4657]
+FACET_TICK_SPLIT ticks=200 window=[400,600) tick[p50=2872 p95=4657]
   anim=202/489/3 animUpload=46/77/16 animMirror=30/52/16 animBatchEnd=86/158/3 animBatchFlush=83/125/3
   animBatchBegin=6/10/1 tickOther=2670
 ```
 
 `animUpload` fell **72 → 46 us** and `animStub` fell below the 5 us reporting floor (from 27). The run as a whole was
 ~20 % slower than `r13prof-amd` (`tickOther` 2212 → 2670, tick p50 2412 → 2872), so the absolute tick is not
-comparable across the two legs; the Celtium-specific sum is 122 → 113 us, and `animBatchFlush` moved 66 → 83 in the
+comparable across the two legs; the Facet-specific sum is 122 → 113 us, and `animBatchFlush` moved 66 → 83 in the
 same direction as the rest of the machine. **The attribution this leg supports is the 26 us drop in `animUpload` with
 the same 16 calls per tick, not a tick-frame delta** - the paired set below is the frame-level measurement.
 
@@ -65,7 +65,7 @@ renderer `25d73c78`, fixture `f15ba461`, reference Celeritas 2.5.0-dev `567dcf8a
 initial busy 0.165 cores, external 0.164, limits 2.0 / 0.5; all six runs `fixtureStatus=PASSED`, validation 0,
 `gpuRequirementMet=true`, `disturbedRepetitions` empty):
 
-| rep | Celtium p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
+| rep | Facet p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
 |---|---|---|---|---|---|
 | 1 | 2.149 / 4.128 / 5.612 | 2.450 / 4.604 / 5.589 | 0.877 | 0.877 | **0.980** |
 | 2 | 2.224 / 4.170 / 5.612 | 2.474 / 4.836 / 5.970 | 0.899 | 0.857 | **0.937** |
@@ -83,7 +83,7 @@ first time the goal's performance condition has been met on AMD. The split:
 | tick p95 | 0.930 | 0.996 |
 | tick p99 | 0.917 | 0.882 |
 
-**What moved is the spread, not the median.** Celtium's tick-frame p50 is now below Celeritas's in all three
+**What moved is the spread, not the median.** Facet's tick-frame p50 is now below Celeritas's in all three
 repetitions (4.755 / 4.908 / 4.927 against 4.954 / 5.284 / 5.122; round 12 lost rep 3 at 5.057 against 4.708), and its
 tick p90 is 5.698 / 5.787 / 5.721 - a 89 us spread against Celeritas's 443 us (5.669 / 5.982 / 6.112). Round 12's
 p99 failure was rep 3, where both arms moved in opposite directions; this set has no such pair, and the p99 ratios are
@@ -104,7 +104,7 @@ average differs. What the set does establish is that the build meets the conditi
 bypassed: initial busy 0.147, external 0.173, limits 2.0 / 0.5; all six runs `fixtureStatus=PASSED`, validation 0,
 `gpuRequirementMet=true`, `disturbedRepetitions` empty):
 
-| rep | Celtium p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
+| rep | Facet p50/p95/p99 (ms) | Celeritas p50/p95/p99 (ms) | p50 | p95 | p99 |
 |---|---|---|---|---|---|
 | 1 | 3.404 / 6.089 / 7.167 | 3.595 / 6.113 / 7.232 | 0.947 | 0.997 | 0.991 |
 | 2 | 3.245 / 5.982 / 7.069 | 3.730 / 6.284 / 7.220 | 0.870 | 0.952 | 0.979 |
@@ -123,21 +123,21 @@ but not with room to spare, and the next round's job is to widen it rather than 
 
 The goal's other conditions are untouched by this round: defect 10 (ATM3's flat upper sky), defect 12 (GTCEu bloom's
 21,885 format-6 refusals on Nomifactory), defect 5 (the menu-boundary drop) and defect 6 (RLCraft's AMD leg reporting
-`FAILED_PRESENTED_IMAGE` while the picture is present) are all still open, and objective 4's "zero Celtium-origin
+`FAILED_PRESENTED_IMAGE` while the picture is present) are all still open, and objective 4's "zero Facet-origin
 refusals" is not met while defect 12 stands.
 
 ## Reproduce
 
 ```
 scripts/gv-leg.sh r13prof-amd .gv-verify/jars/r12-fix world amd 240 <flags> \
-  -Dceltium.vulkan.tickTimings=true -Dceltium.vulkan.tickPercentiles=true \
-  -Dceltium.vulkan.tickPercentileFrames=512 -Dceltium.vulkan.passSplitMicros=true -Dceltium.debug.frameTail=true
-CELTIUM_KPI_GPU=amd CELTIUM_KPI_LOAD_LIMIT=2 CELTIUM_KPI_JARS=.gv-verify/jars/r13-fix \
-  CELTIUM_KPI_REFERENCE=.gv-verify/lib/01-celeritas-forge-mc12.2-2.5.0-dev.jar CELTIUM_KPI_REPS=3 \
+  -Dfacet.vulkan.tickTimings=true -Dfacet.vulkan.tickPercentiles=true \
+  -Dfacet.vulkan.tickPercentileFrames=512 -Dfacet.vulkan.passSplitMicros=true -Dfacet.debug.frameTail=true
+FACET_KPI_GPU=amd FACET_KPI_LOAD_LIMIT=2 FACET_KPI_JARS=.gv-verify/jars/r13-fix \
+  FACET_KPI_REFERENCE=.gv-verify/lib/01-celeritas-forge-mc12.2-2.5.0-dev.jar FACET_KPI_REPS=3 \
   scripts/gv-kpi.sh r13kpi-amd 240 <flags>
 ```
 
-with `<flags>` = `-Dceltium.vulkan.validation=false -Dceltium.vulkan.presentReadback=false
--Dceltium.vulkan.presentedDumpEvery=0 -Dceltium.validation.guiScale=3 -Dceltium.validation.warmFromTick=400
--Dceltium.validation.warmToTick=600 -Dceltium.validation.holdUntilTick=620 -Dceltium.debug.logLinesPerTag=1000000
--Dceltium.validation.warmSpikeMs=0`.
+with `<flags>` = `-Dfacet.vulkan.validation=false -Dfacet.vulkan.presentReadback=false
+-Dfacet.vulkan.presentedDumpEvery=0 -Dfacet.validation.guiScale=3 -Dfacet.validation.warmFromTick=400
+-Dfacet.validation.warmToTick=600 -Dfacet.validation.holdUntilTick=620 -Dfacet.debug.logLinesPerTag=1000000
+-Dfacet.validation.warmSpikeMs=0`.

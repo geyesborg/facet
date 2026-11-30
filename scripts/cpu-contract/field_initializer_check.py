@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan"
+PACKAGE = "facet-vulkan/src/main/java/org/soutalab/facet/vulkan"
 DEFAULT_BASELINE = "5a22acb5b"  # the R0 freeze, before the R1-R7 extraction stretch
 
 DECL = re.compile(r"^    private (?:static )?(final )?[\w<>.\[\], ?]+ (\w+)( = [^;]*)?;$")

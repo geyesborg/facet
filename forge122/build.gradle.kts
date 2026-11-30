@@ -1,18 +1,18 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import com.gtnewhorizons.retrofuturagradle.mcp.JSTTransformerTask
 import com.gtnewhorizons.retrofuturagradle.modutils.ModUtils
-import org.soutalab.celtium.gradle.remapper.ReobfuscateCodeAndMixinsTask
+import org.soutalab.facet.gradle.remapper.ReobfuscateCodeAndMixinsTask
 
 plugins {
     id("com.gtnewhorizons.retrofuturagradle")
     // Versioned here since the buildSrc tree that used to put the Shadow plugin on the build classpath was
     // retired with the LWJGL service layer (S1-b); 9.6.1 is the version that classpath carried.
     id("com.gradleup.shadow") version "9.6.1"
-    id("celtium-remapper")
+    id("facet-remapper")
     id("maven-publish")
 }
 
-group = "org.soutalab.celtium"
+group = "org.soutalab.facet"
 version = rootProject.version
 
 java {
@@ -22,7 +22,7 @@ java {
     }
 }
 
-base.archivesName = "celtium-forge-mc1.12.2"
+base.archivesName = "facet-forge-mc1.12.2"
 
 val modCompileOnly = configurations.create("modCompileOnly")
 configurations.compileOnly.get().extendsFrom(modCompileOnly)
@@ -35,7 +35,7 @@ val modEmbedDependencies = configurations.create("modEmbedDependencies") {
     isCanBeConsumed = false
     attributes { attribute(ModUtils.DEOBFUSCATOR_TRANSFORMED, true) }
 }
-// The one :celtium-core artifact the validation client jar draws its harness reader from (see the
+// The one :facet-core artifact the validation client jar draws its harness reader from (see the
 // validationJar task): the same harnessJar the mod itself embeds, filtered there to the harness package.
 val validationHarnessEmbed = configurations.create("validationHarnessEmbed") {
     isCanBeResolved = true
@@ -109,13 +109,13 @@ configurations {
 
 dependencies {
     // In-mod Vulkan bootstrap/backend classes. Keep LWJGL core/platform/native modules supplied by Cleanroom.
-    implementation(project(":celtium-vulkan", configuration = "modEmbed")) { isTransitive = false }
-    modEmbedDependencies(project(":celtium-vulkan", configuration = "modEmbed")) { isTransitive = false }
+    implementation(project(":facet-vulkan", configuration = "modEmbed")) { isTransitive = false }
+    modEmbedDependencies(project(":facet-vulkan", configuration = "modEmbed")) { isTransitive = false }
     // The Vulkan *Java bindings* are not part of every Cleanroom 0.7 installation. The validation
     // harness adds this jar to the process classpath, but stock Prism instances do not, causing
     // a GL-less window with no Vulkan renderer (permanent black screen). Embed exactly this module
     // at Cleanroom 0.7's LWJGL version, without any transitives or replacement LWJGL natives.
-    modEmbedDependencies("org.lwjgl:lwjgl-vulkan:${rootProject.findProperty("celtium_mod_lwjgl_version")}") {
+    modEmbedDependencies("org.lwjgl:lwjgl-vulkan:${rootProject.findProperty("facet_mod_lwjgl_version")}") {
         isTransitive = false
     }
     // The shaderc *Java binding* (no natives), for a mod's own GLSL programs (ModShaderCompiler). Cleanroom's mod
@@ -123,14 +123,14 @@ dependencies {
     // ClassNotFoundException for org.lwjgl.util.shaderc.Shaderc with the jar on -cp), so the binding is embedded the
     // way lwjgl-vulkan is. Without libshaderc the binding fails its own load and the programs stay refused; whether
     // the natives ship is a separate distribution decision.
-    modEmbedDependencies("org.lwjgl:lwjgl-shaderc:${rootProject.findProperty("celtium_mod_lwjgl_version")}") {
+    modEmbedDependencies("org.lwjgl:lwjgl-shaderc:${rootProject.findProperty("facet_mod_lwjgl_version")}") {
         isTransitive = false
     }
     // Its natives, decided 2026-11-05 by the user: without them the binding fails its own load on every ordinary
     // install and a mod's GL program stays refused. LWJGL extracts them from the binding class's own class loader
     // (linux/x64/org/lwjgl/shaderc/libshaderc.so, windows/x64/.../shaderc.dll), which is the mod jar.
     for (platform in listOf("natives-linux", "natives-windows")) {
-        modEmbedDependencies("org.lwjgl:lwjgl-shaderc:${rootProject.findProperty("celtium_mod_lwjgl_version")}:$platform") {
+        modEmbedDependencies("org.lwjgl:lwjgl-shaderc:${rootProject.findProperty("facet_mod_lwjgl_version")}:$platform") {
             isTransitive = false
         }
     }
@@ -138,28 +138,28 @@ dependencies {
     compileOnly("org.projectlombok:lombok:${lombokVersion}")
     annotationProcessor("org.projectlombok:lombok:${lombokVersion}")
 
-    // HarnessConfig moved from :common to :celtium-core in the v0.4.0 S1-a stage. The harnessJar
+    // HarnessConfig moved from :common to :facet-core in the v0.4.0 S1-a stage. The harnessJar
     // artifact carries it at release 21, which this module's 21 compiler can read.
-    implementation(project(":celtium-core", configuration = "harnessJar")) {
+    implementation(project(":facet-core", configuration = "harnessJar")) {
         isTransitive = false
     }
-    // The v0.4.0 S2-a stage puts :celtium-core's own release-25 contract classes on this module's
-    // classpath after all: the zero-based terrain mesher (org.soutalab.celtium.forge.terrain)
+    // The v0.4.0 S2-a stage puts :facet-core's own release-25 contract classes on this module's
+    // classpath after all: the zero-based terrain mesher (org.soutalab.facet.forge.terrain)
     // produces the core geometry contracts (PackedAxisQuad / GeneralQuad / SectionDesc) directly.
     // This module's compiler is the JDK 25 javac (see the S1-a compiler swap), which reads
     // release-25 class files while still emitting release 21; the game JVM is Java 25+, so the
     // embedded classes load as they are. The mainJar artifact carries the main source set only,
     // so no class arrives twice (the harness classes come from the harnessJar above).
-    implementation(project(":celtium-core", configuration = "mainJar")) {
+    implementation(project(":facet-core", configuration = "mainJar")) {
         isTransitive = false
     }
-    modEmbedDependencies(project(":celtium-core", configuration = "mainJar")) {
+    modEmbedDependencies(project(":facet-core", configuration = "mainJar")) {
         isTransitive = false
     }
-    modEmbedDependencies(project(":celtium-core", configuration = "harnessJar")) {
+    modEmbedDependencies(project(":facet-core", configuration = "harnessJar")) {
         isTransitive = false
     }
-    validationHarnessEmbed(project(":celtium-core", configuration = "harnessJar")) {
+    validationHarnessEmbed(project(":facet-core", configuration = "harnessJar")) {
         isTransitive = false
     }
     // The direct-GL converter and built-in shader pack interpreter use the GLSL
@@ -189,7 +189,7 @@ dependencies {
 
 // Release 21, not Java 8 with newer syntax: the mod runs on Cleanroom only, whose JVM is 21+, and the Vulkan module it
 // embeds was already release 21. The Java 8 API ceiling only cost the code the platform's own library.
-// Since the v0.4.0 S1-a stage the embedded :celtium-vulkan jar is release 25 (class file 69), which a
+// Since the v0.4.0 S1-a stage the embedded :facet-vulkan jar is release 25 (class file 69), which a
 // 21 compiler's class reader refuses outright ("wrong version 69.0, should be 65.0") - so the compiler
 // is the 25 toolchain while options.release stays 21: a 25 javac under --release 21 still emits 65
 // bytecode against the 21 API ceiling and reads the 69 classes on the classpath (measured on the
@@ -206,7 +206,7 @@ tasks.named("reobfJar").configure {
     enabled = false
 }
 
-tasks.register<ReobfuscateCodeAndMixinsTask>("celtiumRemapJar") {
+tasks.register<ReobfuscateCodeAndMixinsTask>("facetRemapJar") {
     mappingsFile = mcpTasks.srgFile("mcp-srg.srg")
     minecraftJar = mcpTasks.taskPackagePatchedMc.flatMap { it.archiveFile }
     remapClasspath = sourceSets.main.get().compileClasspath
@@ -230,12 +230,12 @@ tasks.register<ShadowJar>("shadowRemapJar") {
     // had been rebuilt, so a leg could run a jar whose embedded classes predate the change - measured: the packaged jar's
     // hash did not move across a shaderpack fix, and three separate rounds verified their fixes offline because of it.
     inputs.files(modEmbedDependencies)
-    from(zipTree(tasks.named<ReobfuscateCodeAndMixinsTask>("celtiumRemapJar").flatMap { it.outputJar }))
+    from(zipTree(tasks.named<ReobfuscateCodeAndMixinsTask>("facetRemapJar").flatMap { it.outputJar }))
     manifest.inheritFrom(tasks.named<Jar>("jar").get().manifest)
-    relocate("org.joml", "org.soutalab.celtium.impl.shadow.joml")
-    relocate("org.anarres.cpp", "org.soutalab.celtium.impl.shadow.jcpp")
-    relocate("org.antlr", "org.soutalab.celtium.impl.shadow.antlr")
-    relocate("org.taumc.glsl", "org.soutalab.celtium.impl.shadow.glsl")
+    relocate("org.joml", "org.soutalab.facet.impl.shadow.joml")
+    relocate("org.anarres.cpp", "org.soutalab.facet.impl.shadow.jcpp")
+    relocate("org.antlr", "org.soutalab.facet.impl.shadow.antlr")
+    relocate("org.taumc.glsl", "org.soutalab.facet.impl.shadow.glsl")
     exclude("module-info.class", "**/module-info.class")
     mergeServiceFiles()
     from("COPYING", "COPYING.LESSER", "README.md")
@@ -246,7 +246,7 @@ tasks.named<JSTTransformerTask>("applyJST") {
 }
 
 tasks.named<Jar>("jar") {
-    val repositoryRoot = rootProject.findProperty("celtium_repository_root") ?: rootProject.projectDir
+    val repositoryRoot = rootProject.findProperty("facet_repository_root") ?: rootProject.projectDir
     from(file(repositoryRoot)) {
         // COPYING / COPYING.LESSER used to reach the distribution jar through :common's modJar; that supply
         // path died with the module (S2-b), so the project's own licence text is taken from the root here.
@@ -269,13 +269,13 @@ tasks.named<Jar>("jar") {
     }
     manifest {
         attributes["FMLAT"] = "facet_at.cfg"
-        attributes["FMLCorePlugin"] = "org.soutalab.celtium.core.CeltiumLoadingPlugin"
+        attributes["FMLCorePlugin"] = "org.soutalab.facet.core.FacetLoadingPlugin"
         attributes["FMLCorePluginContainsFMLMod"] = "true"
         attributes["ForceLoadAsMod"] = "true"
-        // Replaces the stale `Celtium-Stage: backend-boundary` (a 2026-10-09 label). These two are true today
+        // Replaces the stale `Facet-Stage: backend-boundary` (a 2026-10-09 label). These two are true today
         // and each is enforced by code named in docs/history/scope-and-limits.md section 0.
-        attributes["Celtium-License"] = "LGPL-3.0"
-        attributes["Celtium-Vulkan-Minimum"] = "1.3"
+        attributes["Facet-License"] = "LGPL-3.0"
+        attributes["Facet-Vulkan-Minimum"] = "1.3"
     }
 }
 
@@ -307,14 +307,14 @@ publishing {
 }
 
 // A separate test mod drives a fixed world and observes the existing GL FBO.
-// None of its classes or dependencies are part of Celtium's distributable.
+// None of its classes or dependencies are part of Facet's distributable.
 // The optional HEI/JEI fixture must be compiled against the *exact* mod jar used in the
 // runtime acceptance leg. Opt in explicitly for reproducible runs; retain the historical
 // work-directory fallback for earlier acceptance scripts. Neither mode shades HEI/JEI into
-// the published Celtium jar. An incorrect explicit path is an error, not silent partial proof.
-val validationJeiJar = providers.gradleProperty("celtium_validation_jei_jar").orNull?.let { supplied ->
-    file(supplied).also { require(it.isFile) { "celtium_validation_jei_jar is not a file: $supplied" } }
-} ?: file("${rootProject.projectDir.parentFile}/.celtium-work/major-mods")
+// the published Facet jar. An incorrect explicit path is an error, not silent partial proof.
+val validationJeiJar = providers.gradleProperty("facet_validation_jei_jar").orNull?.let { supplied ->
+    file(supplied).also { require(it.isFile) { "facet_validation_jei_jar is not a file: $supplied" } }
+} ?: file("${rootProject.projectDir.parentFile}/.facet-work/major-mods")
     .listFiles()?.firstOrNull { it.name.startsWith("jei_") && it.name.endsWith(".jar") }
 
 val validation = sourceSets.create("validation") {
@@ -328,7 +328,7 @@ val validation = sourceSets.create("validation") {
 
 // Compile-time-only stubs of optional-mod types whose exact descriptors @Pseudo mixin
 // handlers must declare (item 648: Demonica/Angelica timing brackets). The stubs output is
-// on main's compile classpath only; none of it is part of Celtium's distributable, and at
+// on main's compile classpath only; none of it is part of Facet's distributable, and at
 // runtime the real mod classes supply the types.
 val stubs = sourceSets.create("stubs") {
     java.srcDir("src/stubs/java")
@@ -343,10 +343,10 @@ dependencies {
     add(validation.compileOnlyConfigurationName, platform("org.lwjgl:lwjgl-bom:3.4.1"))
     add(validation.compileOnlyConfigurationName, "org.lwjgl:lwjgl")
     add(validation.compileOnlyConfigurationName, "org.lwjgl:lwjgl-opengl")
-    // The GPU copy fixture records barriers and reads back the result; the runtime binding is supplied by Celtium.
+    // The GPU copy fixture records barriers and reads back the result; the runtime binding is supplied by Facet.
     add(validation.compileOnlyConfigurationName, "org.lwjgl:lwjgl-vulkan")
     // The fixture drives window resizes to prove the renderer survives a framebuffer size change, so it needs the GLFW
-    // binding at compile time. Compile-only, like the rest: nothing here is part of Celtium's distributable.
+    // binding at compile time. Compile-only, like the rest: nothing here is part of Facet's distributable.
     add(validation.compileOnlyConfigurationName, "org.lwjgl:lwjgl-glfw")
     add(validation.compileOnlyConfigurationName, "com.google.code.gson:gson:2.10.1")
 }
@@ -357,7 +357,7 @@ tasks.named<JavaCompile>(validation.compileJavaTaskName) {
 }
 val validationJar = tasks.register<Jar>("validationJar") {
     from(validation.output)
-    // HarnessConfig (org.soutalab.celtium.harness, in :celtium-core since the v0.4.0 S1-a move) is the
+    // HarnessConfig (org.soutalab.facet.harness, in :facet-core since the v0.4.0 S1-a move) is the
     // harness's one configuration
     // reader, and ValidationClient's static init touches it before anything else. It normally reaches
     // the game through the mod jar's embedded copy of the harnessJar, so a leg whose renderer slot holds a
@@ -367,16 +367,16 @@ val validationJar = tasks.register<Jar>("validationJar") {
     // are present the class loader takes either copy - both are compiled from the same source in the
     // same build, so the second copy cannot disagree with the first.
     from({ zipTree(validationHarnessEmbed.singleFile) }) {
-        include("org/soutalab/celtium/harness/**")
+        include("org/soutalab/facet/harness/**")
     }
     dependsOn(validationHarnessEmbed)
     // Keep the proof inside the mod classloader, alongside the GL bindings
     // initialized by Cleanroom. Do not add this jar to the application classpath.
-    providers.gradleProperty("celtium_validation_interop_jar").orNull?.let {
+    providers.gradleProperty("facet_validation_interop_jar").orNull?.let {
         from(zipTree(file(it))) { exclude("META-INF/MANIFEST.MF") }
         inputs.file(file(it))
     }
-    archiveBaseName.set("celtium-validation-client")
+    archiveBaseName.set("facet-validation-client")
     archiveClassifier.set("dev")
 }
 tasks.register<ReobfuscateCodeAndMixinsTask>("validationRemapJar") {
@@ -385,7 +385,7 @@ tasks.register<ReobfuscateCodeAndMixinsTask>("validationRemapJar") {
     remapClasspath = validation.compileClasspath
     inputJar = validationJar.flatMap { it.archiveFile }
     // The name the Jar-based predecessor produced for this task: base name and project version, no classifier.
-    outputJar.set(layout.buildDirectory.file("libs/celtium-validation-client-${project.version}.jar"))
+    outputJar.set(layout.buildDirectory.file("libs/facet-validation-client-${project.version}.jar"))
     dependsOn(mcpTasks.taskGenerateForgeSrgMappings)
 }
 
@@ -403,17 +403,17 @@ dependencies {
     // which Cleanroom supplies at runtime and the main source set therefore only
     // compile-links (compileOnly above). Unit tests that load the feeder class need
     // the core jar on the test runtime classpath; nothing here ships in the mod jar.
-    // The version is the one :celtium-vulkan builds against (celtium_mod_lwjgl_version),
+    // The version is the one :facet-vulkan builds against (facet_mod_lwjgl_version),
     // not Cleanroom's 3.4.1: T3 (E4-c) initialises the capture entry's trampolines,
     // whose Callback descriptors exist only in the newer line - with 3.4.1 the class
     // loads and then dies on NoSuchMethodError. The mod itself still compile-links
     // and runs against Cleanroom's LWJGL; this is test classpath only.
-    val lwjglTestVersion = rootProject.findProperty("celtium_mod_lwjgl_version")
+    val lwjglTestVersion = rootProject.findProperty("facet_mod_lwjgl_version")
     "testRuntimeOnly"("org.lwjgl:lwjgl:$lwjglTestVersion")
     // The trampoline initialiser loads liblwjgl through LWJGL's own loader, and the
     // core jar alone cannot locate the library - the host's natives artifact has to
     // ride along, with the classifier picked for the host the same way
-    // :celtium-vulkan picks it.
+    // :facet-vulkan picks it.
     val lwjglTestNatives = when {
         System.getProperty("os.name").lowercase().contains("win") -> "natives-windows"
         System.getProperty("os.name").lowercase().contains("mac") ->
@@ -432,7 +432,7 @@ tasks.named<JavaCompile>("compileTestJava") {
 // The test classes are release 21 like the main ones, but a Test task launches on the
 // project toolchain (Java 8, kept for RFG) unless told otherwise - an 8 JVM cannot load
 // class file 65.0 and the suite dies before running a single test. The launcher is 25
-// since S1-a: the suite's classpath reaches the release-25 :celtium-vulkan classes
+// since S1-a: the suite's classpath reaches the release-25 :facet-vulkan classes
 // through the main source set, and a 21 JVM cannot load class file 69 either.
 tasks.named<Test>("test") {
     javaLauncher.set(javaToolchains.launcherFor {

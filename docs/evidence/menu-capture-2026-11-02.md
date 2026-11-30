@@ -14,7 +14,7 @@ world の最初の frame になり、同じ `menu` stage に書いた GL screens
 evidence を上書きして hold を早期に解放していた（r12-menu: `menuHeldTicks=60`、`menuDumpClientTick` なし、
 41 dismissals、menu PNG なし）。
 
-修正は `Celtium validation fixture` の `ValidationClient`:
+修正は `Facet validation fixture` の `ValidationClient`:
 
 - 要求は画面クラスを限定せず、任意の非null screen で行う。`menuDumpScreen` にクラス名を残す。
 - 要求後は launch を hold し、**presented dump の evidence が完了するまで**待つ。GL arm のように
@@ -32,20 +32,20 @@ evidence を上書きして hold を早期に解放していた（r12-menu: `men
 | r12b-menu | `beeb34eb` | RX 6400 / terrain / 3（guiScale3 seed） | **PASSED**・validation 0。menuは presented frame **322**、`menuCaptureHeldTicks=49`。黒背景＋fontのみ |
 | glref-r12-menu | `54ff3809` | RX 6400 / Celeritas 2.5.0-dev `567dcf8a` / terrain / 3 | **PASSED**（reference arm）。同じ `GuiCustom` を GL で撮影 |
 
-画像: [Celtium](menu-capture-celtium-2026-11-02.png) / [Celeritas](menu-capture-celeritas-2026-11-02.png)。
+画像: [Facet](menu-capture-facet-2026-11-02.png) / [Celeritas](menu-capture-celeritas-2026-11-02.png)。
 同じ instance の copy、同じ fixture、同じ `menuHoldTicks`・`dumpPresentedMenuTick`。
 Celeritas は SUPERSYMMETRY banner・frame・button texture・background slideshow・Discord icon を描く。
-Celtium はそれらを描かず、**font のラベルと下部の文字だけ**を描く。
+Facet はそれらを描かず、**font のラベルと下部の文字だけ**を描く。
 
-r12b の hold 中の計器（`-Dceltium.debug.logLinesPerTag=200`）:
+r12b の hold 中の計器（`-Dfacet.debug.logLinesPerTag=200`）:
 
-- `CELTIUM_UNIT_BIND` は font atlas `510`（4096x4224）と `513`（256x256）だけで、menu の画像
+- `FACET_UNIT_BIND` は font atlas `510`（4096x4224）と `513`（256x256）だけで、menu の画像
   （banner 10000x450・button 100x40・backgrounds 1920x1080）の bind は無い。
-- `CELTIUM_ANNOUNCE_EXTENT` も同じ2枚だけで、menu 画像の upload が無い。
-- `CELTIUM_MENU_GROUP` の24行はすべて `frame=0`（起動時のpanorama）で、menu 中の行は無い。
+- `FACET_ANNOUNCE_EXTENT` も同じ2枚だけで、menu 画像の upload が無い。
+- `FACET_MENU_GROUP` の24行はすべて `frame=0`（起動時のpanorama）で、menu 中の行は無い。
 
-つまり Celtium では menu の画像が **bind も upload もされていない**。GL 参照では同じ画像が描かれ、
-`celtium-validation-menu.png` の平均輝度は 32.50、非黒率 0.77123（Celtium の presented menu は
+つまり Facet では menu の画像が **bind も upload もされていない**。GL 参照では同じ画像が描かれ、
+`facet-validation-menu.png` の平均輝度は 32.50、非黒率 0.77123（Facet の presented menu は
 平均 6 前後・ラベル以外は黒）。`supersymmetry:mainmenu/splashes.txt` は **両armとも**
 `FastFileNotFoundException` で、この instance に実在しない。splash text の不在は renderer の所見にしない。
 

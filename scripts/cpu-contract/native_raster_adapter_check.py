@@ -36,21 +36,21 @@ def main():
     for executable in (javac, java):
         if not Path(executable).is_file():
             raise FileNotFoundError(f'JDK 21+ required: {executable}')
-    with tempfile.TemporaryDirectory(prefix='celtium-raster-abi-') as directory:
+    with tempfile.TemporaryDirectory(prefix='facet-raster-abi-') as directory:
         work = Path(directory)
         transformer_stub = work / 'net/minecraft/launchwrapper/IClassTransformer.java'
         transformer_stub.parent.mkdir(parents=True)
         transformer_stub.write_text('package net.minecraft.launchwrapper; public interface IClassTransformer { '
                                     'byte[] transform(String name, String transformedName, byte[] bytes); }')
-        logger = work / 'org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java'
+        logger = work / 'org/soutalab/facet/forge/mixin/FacetMixinPlugin.java'
         logger.parent.mkdir(parents=True)
-        logger.write_text('package org.soutalab.celtium.forge.mixin; public final class CeltiumMixinPlugin { '
+        logger.write_text('package org.soutalab.facet.forge.mixin; public final class FacetMixinPlugin { '
                           'public static final Log LOGGER = new Log(); public static class Log { '
                           'public void info(String s, Object... a) {} '
                           'public void error(String s, Object... a) { throw new AssertionError(s); } } }')
         sources = [transformer_stub, logger,
-                   ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java',
-                   ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/gl/NativeRasterAdapter.java',
+                   ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java',
+                   ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/gl/NativeRasterAdapter.java',
                    ROOT / 'scripts/cpu-contract/NativeRasterAdapterCheck.java']
         classpath = os.pathsep.join(map(str, [asm, renderer]))
         subprocess.run([javac, '--release', '21', '-cp', classpath, '-d', str(work), *map(str, sources)], check=True)

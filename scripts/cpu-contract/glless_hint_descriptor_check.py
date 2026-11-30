@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check that every CeltiumGllessHint call the GL-less transformer emits names a method that exists.
+"""Check that every FacetGllessHint call the GL-less transformer emits names a method that exists.
 
-The transformer rewrites GL entry points into INVOKESTATIC calls on CeltiumGllessHint, spelled as a (name, descriptor)
+The transformer rewrites GL entry points into INVOKESTATIC calls on FacetGllessHint, spelled as a (name, descriptor)
 pair in the transformer's source. A pair that names no real method compiles fine and fails only at run time, in
 whichever mod first calls that GL entry point: glCopyTexImage2D was emitted as (IIIIIIII)V while the hint only had
 the seven-argument form, and The Betweenlands died with NoSuchMethodError in ATM3. This reads both sources and checks
@@ -14,8 +14,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TRANSFORMER = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java"
-HINT = ROOT / "forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java"
+TRANSFORMER = ROOT / "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"
+HINT = ROOT / "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"
 
 PRIMITIVES = {"void": "V", "int": "I", "long": "J", "float": "F", "double": "D", "boolean": "Z", "byte": "B",
               "short": "S", "char": "C", "String": "Ljava/lang/String;"}
@@ -45,7 +45,7 @@ def declared_methods(source: str) -> set[tuple[str, str]]:
 
 
 def emitted_calls(source: str) -> set[tuple[str, str]]:
-    pattern = r'"org/soutalab/celtium/core/CeltiumGllessHint",\s*"(\w+)",\s*"(\([^"]*\)[^"]*)"'
+    pattern = r'"org/soutalab/facet/core/FacetGllessHint",\s*"(\w+)",\s*"(\([^"]*\)[^"]*)"'
     found = set(re.findall(pattern, source, re.S))
     # The integer legacy routes go through one emitter, so their pair sits at the emitter's call site as a literal
     # (name, descriptor) argument instead of inside a visitMethodInsn of its own. The emitter emits exactly what it is
@@ -60,13 +60,13 @@ def main() -> int:
     methods = declared_methods(HINT.read_text(encoding="utf-8"))
     missing = sorted(call for call in calls if call not in methods)
     for name, desc in missing:
-        print(f"FAIL the transformer emits CeltiumGllessHint.{name}{desc}, which the hint does not declare")
+        print(f"FAIL the transformer emits FacetGllessHint.{name}{desc}, which the hint does not declare")
     if not calls:
         print("FAIL no emitted hint calls were found - the pattern no longer matches the transformer")
         return 1
     if missing:
         return 1
-    print(f"ok   all {len(calls)} emitted CeltiumGllessHint calls name a declared method")
+    print(f"ok   all {len(calls)} emitted FacetGllessHint calls name a declared method")
     return 0
 
 

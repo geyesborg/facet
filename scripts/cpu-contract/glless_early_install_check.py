@@ -3,7 +3,7 @@
 
 Measured 2026-10-15 (leg `gv-e2e-268-xlog`, `-Xlog:class+load=info`): in the 268-mod E2E
 pack RandomPatches' tweak initialisation defines `org.lwjgl.opengl.Display` at 8.975 s,
-while the celtium mixin plugin's `getMixins()` only runs at 9.837 s. A mixin registered
+while the facet mixin plugin's `getMixins()` only runs at 9.837 s. A mixin registered
 after its target class is defined can never apply, so `core.LwjglxDisplayMixin` never ran,
 the GL-less stub was never installed, the window was created with a real GL 4.6 context and
 CleanMix logged nothing about it at all. `onLoad` runs at 7.1 s in the same leg.
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PLUGIN = ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/CeltiumMixinPlugin.java'
+PLUGIN = ROOT / 'forge122/src/main/java/org/soutalab/facet/forge/mixin/FacetMixinPlugin.java'
 
 
 def main():
@@ -28,7 +28,7 @@ def main():
 
     plugin = PLUGIN.read_text(encoding='utf-8')
     require('onLoad installs GL-less early',
-            'celtium$installGllessEarly();' in plugin and 'public void onLoad(String mixinPackage)' in plugin)
+            'facet$installGllessEarly();' in plugin and 'public void onLoad(String mixinPackage)' in plugin)
     require('the early path has no mode property to opt out of',
             'System.getProperty' not in plugin)
     require('the early path installs the stub',
@@ -44,20 +44,20 @@ def main():
     config = (ROOT / 'forge122/src/main/resources/mixins.facet.json').read_text(encoding='utf-8')
     require('the config JSON no longer claims to register the Display mixin',
             'LwjglxDisplayMixin' not in config)
-    require('the dead Display mixin is gone', not (ROOT / 'forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/LwjglxDisplayMixin.java').exists())
+    require('the dead Display mixin is gone', not (ROOT / 'forge122/src/main/java/org/soutalab/facet/forge/mixin/core/LwjglxDisplayMixin.java').exists())
 
     require('the window hint and the stub no longer depend on that mixin',
-            'CeltiumGllessWindowTransformer' in (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java').read_text(encoding='utf-8'))
+            'FacetGllessWindowTransformer' in (ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetLoadingPlugin.java').read_text(encoding='utf-8'))
 
-    coremod = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumLoadingPlugin.java').read_text(encoding='utf-8')
+    coremod = (ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetLoadingPlugin.java').read_text(encoding='utf-8')
     require('the coremod registers the GL-less transformer',
-            'CeltiumGllessWindowTransformer' in coremod and 'getASMTransformerClass' in coremod)
-    transformer = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessWindowTransformer.java').read_text(encoding='utf-8')
+            'FacetGllessWindowTransformer' in coremod and 'getASMTransformerClass' in coremod)
+    transformer = (ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetGllessWindowTransformer.java').read_text(encoding='utf-8')
     require('the transformer injects before glfwCreateWindow',
             'glfwCreateWindow' in transformer and 'beforeWindowCreation' in transformer)
     require('the transformer returns the original bytes on failure',
             'catch (Throwable error)' in transformer and 'return basicClass;' in transformer)
-    hint = (ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessHint.java').read_text(encoding='utf-8')
+    hint = (ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java').read_text(encoding='utf-8')
     require('the hint has no mode property and is applied once',
             'System.getProperty' not in hint and 'if (applied) {' in hint)
     require('the hint sets GLFW_CLIENT_API to GLFW_NO_API',
@@ -72,10 +72,10 @@ def main():
     # The stub's seat moved in E4-b2: the capture entry in glcompat.capture is the process GL
     # function source now, and the monolith it replaces retires in E4-c - so this reads the
     # entry, whose install() builds the provider and hands it to LWJGL via GL.create.
-    stub = (ROOT / 'celtium-vulkan/src/main/java/org/soutalab/celtium/glcompat/capture/DirectGlCaptureEntry.java').read_text(encoding='utf-8')
+    stub = (ROOT / 'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java').read_text(encoding='utf-8')
     require('the stub still installs itself as the process GL function source',
             'install()' in stub and 'FunctionProvider' in stub and 'GL.create(' in stub)
-    transformer_path = ROOT / 'forge122/src/main/java/org/soutalab/celtium/core/CeltiumGllessNativeTransformer.java'
+    transformer_path = ROOT / 'forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java'
     require('the native-replacement transformer is present', transformer_path.exists())
     native = transformer_path.read_text(encoding='utf-8')
     require('the transformer replaces native GL methods rather than building capabilities',
@@ -83,7 +83,7 @@ def main():
     require('the replacement is counted so a leg can see it happen',
             'replaced {} native GL method' in native)
     require('the coremod registers the native-replacement transformer',
-            'CeltiumGllessNativeTransformer' in coremod)
+            'FacetGllessNativeTransformer' in coremod)
 
     if not all(checks):
         print(f'{checks.count(False)} contract check(s) failed')

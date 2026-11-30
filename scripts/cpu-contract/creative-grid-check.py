@@ -35,7 +35,7 @@ Runs without a GPU:
 or with explicit inputs:
 
     python3 scripts/cpu-contract/creative-grid-check.py \
-        --report <run>/logs/celtium-validation.json \
+        --report <run>/logs/facet-validation.json \
         --picture <run>/screenshots/<presented tick200>.png
 """
 import argparse
@@ -180,7 +180,7 @@ def main(argv):
             print("no run directory under %s" % DEFAULT_RUN, file=sys.stderr)
             return 2
         run = runs[-1]
-    report_path = args.report or (run / "logs" / "celtium-validation.json")
+    report_path = args.report or (run / "logs" / "facet-validation.json")
     if not report_path.is_file():
         print("no report at %s" % report_path, file=sys.stderr)
         return 2
