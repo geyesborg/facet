@@ -35,7 +35,7 @@ class PresentedGeneralSlabStoreTest {
         float[] rects = new float[16 * 4];
         rects[5 * 4] = 11.0f / 64.0f;
         rects[5 * 4 + 1] = 6.0f / 32.0f;
-        rects[9 * 4] = 26.0f / 32.0f;
+        rects[9 * 4] = 26.0f / 64.0f;
         rects[9 * 4 + 1] = 25.0f / 32.0f;
         return rects;
     }
