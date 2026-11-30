@@ -23,6 +23,14 @@ import java.util.List;
  * {@code lightDataBase}. The 7-argument constructor (test fixtures and other geometry sources
  * without a mesher) fills it with the neutral field (full sky sum, no block light, AO step 15),
  * which reproduces the pre-R-107 flat look at full brightness.
+ * <p>
+ * The {@code mc_midTexCoord} column (Q8 ruling, ledger D-137) is carried as two {@code float}s
+ * per quad in the corner-light column's numbering (axis quads first, then general quads, each
+ * in layer order): the centre of the original quad's UVs, computed by the mesher from the
+ * face's own UV data. Like the entity column it is requirements-driven - the store
+ * materializes it only while {@code TerrainVertexRequirements.midTexCoord()} is set - and an
+ * empty array means the geometry source produced none (the section then stays unarmed for
+ * that column, never garbage).
  */
 public record SectionGeometry(
         List<PackedAxisQuad> solidAxis,
@@ -32,7 +40,8 @@ public record SectionGeometry(
         List<GeneralQuad> cutoutGeneral,
         List<GeneralQuad> translucentGeneral,
         short[] mcEntityIds,
-        int[] cornerLight) {
+        int[] cornerLight,
+        float[] midTexCoords) {
 
     /** The neutral corner-light field: sky sum 60, block sum 0, AO step 15 (all four corners). */
     public static final int NEUTRAL_CORNER_FIELD = 60 | (15 << 12);
@@ -61,6 +70,25 @@ public record SectionGeometry(
             // Invariant for the store: a non-empty geometry always carries a full column.
             cornerLight = neutralColumn(quadTotal);
         }
+        midTexCoords = midTexCoords == null ? new float[0] : midTexCoords.clone();
+        if (midTexCoords.length != 0 && midTexCoords.length != quadTotal * 2) {
+            throw new IllegalArgumentException("midTexCoords has " + midTexCoords.length
+                    + " floats for " + quadTotal + " quads");
+        }
+    }
+
+    /** Geometry without a mid-texcoord column: the store leaves that column unarmed. */
+    public SectionGeometry(
+            List<PackedAxisQuad> solidAxis,
+            List<PackedAxisQuad> cutoutAxis,
+            List<PackedAxisQuad> translucentAxis,
+            List<GeneralQuad> solidGeneral,
+            List<GeneralQuad> cutoutGeneral,
+            List<GeneralQuad> translucentGeneral,
+            short[] mcEntityIds,
+            int[] cornerLight) {
+        this(solidAxis, cutoutAxis, translucentAxis, solidGeneral, cutoutGeneral,
+                translucentGeneral, mcEntityIds, cornerLight, new float[0]);
     }
 
     /** Geometry without a mesher corner-light column: the neutral column is synthesised. */
