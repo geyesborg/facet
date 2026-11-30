@@ -22686,6 +22686,14 @@ this.frame.frameBufferOpen = false;
      * before its content exists. Ending the buffer here and queueing its submission keeps the single-queue
      * order, and {@code withFrameSemaphores=false} leaves the frame's acquire signal for the boundary's own
      * submission to consume - the semaphore pair is signalled and waited exactly once, as it always was.
+     * <p>
+     * Ending the buffer here is a frame exit path for the pack seat opened on it, so the seat closes with
+     * the buffer, in a finally, under the same BOUNDARY disposition the owner's frame end uses (D7 seat
+     * ruling: endNativeFrame on every exit path). Without the close, the readback serve that drives this
+     * call (the world capture's getTexImage / readPixels) left a seat holding an already-submitted buffer
+     * behind it, and that seat's consumption then met {@code beginPackRecording} with the frame buffer no
+     * longer open - the seated frame failed into backoff at the screenshot moment (diagnosis seat C). An
+     * attempt the early close leaves unconsumed settles as abandoned, never as a frame failure.
      */
     void submitOpenFrameBuffer() {
         if (!this.frame.frameBufferOpen || this.immediateWindowBusy) {
@@ -22695,7 +22703,12 @@ this.frame.frameBufferOpen = false;
             vkCmdEndRenderPass(this.frame.commandBuffer);
             this.frame.commandState.endPass();
         }
-        this.frame.facet$finishFrameBuffer();
+        try {
+            this.frame.facet$finishFrameBuffer();
+        } finally {
+            org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(
+                    org.soutalab.facet.vulkan.pack.ShaderPackRuntime.SeatCloseReason.BOUNDARY);
+        }
         this.context.facet$flushBatchedSubmits();
     }
 
