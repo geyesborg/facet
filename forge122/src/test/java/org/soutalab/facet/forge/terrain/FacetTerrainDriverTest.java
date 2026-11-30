@@ -413,6 +413,143 @@ class FacetTerrainDriverTest {
                 "the carrier holds the buffers' concatenated mid column itself");
     }
 
+    // ------------------------------------------------------------------
+    // Bundle M (R4-20 / R4-22): the scheduleBuilds top-K selection and the
+    // block-entity index's containment rule.
+    // ------------------------------------------------------------------
+
+    /** The driver's section-key packing, mirrored so tests can name sections. */
+    private static long sectionKey(int x, int y, int z) {
+        return ((long) (x & 0x3FFFFF) << 42) | ((long) (z & 0x3FFFFF) << 20) | (y & 0xFFFFF);
+    }
+
+    @Test
+    void pickNearestBuildsTakesTheNearestUpToTheLimit() {
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(4, 0, 0));
+        dirty.add(sectionKey(2, 0, 0));
+        dirty.add(sectionKey(0, 0, 0));
+        dirty.add(sectionKey(1, 0, 0));
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        // Camera at section (0,0,0)'s centre: distances grow with the section's x.
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, Map.of(), 100L,
+                8, 8, 8, 2, keys, distances);
+        assertEquals(2, picks);
+        assertEquals(sectionKey(0, 0, 0), keys[0]);
+        assertEquals(sectionKey(1, 0, 0), keys[1]);
+        assertTrue(distances[0] < distances[1], "ascending by distance");
+    }
+
+    @Test
+    void pickNearestBuildsNeverGivesASlotToACooledDownSection() {
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0));
+        dirty.add(sectionKey(1, 0, 0));
+        dirty.add(sectionKey(2, 0, 0));
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        // The nearest section is on refusal cooldown past this frame; the second's
+        // cooldown has expired, so it is schedulable again.
+        Map<Long, Long> starved = Map.of(
+                sectionKey(0, 0, 0), 101L,
+                sectionKey(1, 0, 0), 100L);
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved, 100L,
+                8, 8, 8, 12, keys, distances);
+        assertEquals(2, picks);
+        assertEquals(sectionKey(1, 0, 0), keys[0]);
+        assertEquals(sectionKey(2, 0, 0), keys[1]);
+    }
+
+    @Test
+    void pickNearestBuildsMatchesTheSortedWalkOracle() {
+        // The oracle is the old form: every schedulable key, stable-sorted by distance
+        // over the set's own iteration order, first `limit` taken. Random sections on a
+        // coarse grid (ties included) with a random cooled-down subset.
+        java.util.Random random = new java.util.Random(20261201L);
+        for (int trial = 0; trial < 3; trial++) {
+            LongOpenHashSet dirty = new LongOpenHashSet();
+            Map<Long, int[]> coords = new java.util.HashMap<>();
+            Map<Long, Long> starved = new java.util.HashMap<>();
+            for (int i = 0; i < 200; i++) {
+                int x = random.nextInt(9) - 4;
+                int y = random.nextInt(4);
+                int z = random.nextInt(9) - 4;
+                long k = sectionKey(x, y, z);
+                dirty.add(k);
+                coords.put(k, new int[]{x, y, z});
+                if (random.nextInt(5) == 0) {
+                    starved.put(k, 500L + random.nextInt(50));
+                }
+            }
+            long frame = 520L;
+            double camX = 8, camY = 8, camZ = 8;
+            java.util.List<Long> oracle = new java.util.ArrayList<>();
+            for (long k : dirty) {
+                Long until = starved.get(k);
+                if (until != null && until > frame) {
+                    continue;
+                }
+                oracle.add(k);
+            }
+            oracle.sort((a, b) -> Double.compare(
+                    oracleDistance(coords.get(a), camX, camY, camZ),
+                    oracleDistance(coords.get(b), camX, camY, camZ)));
+            long[] keys = new long[12];
+            double[] distances = new double[12];
+            int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved, frame,
+                    camX, camY, camZ, 12, keys, distances);
+            int expected = Math.min(12, oracle.size());
+            assertEquals(expected, picks, "trial " + trial);
+            for (int i = 0; i < expected; i++) {
+                assertEquals((long) oracle.get(i), keys[i], "trial " + trial + " pick " + i);
+                assertEquals(oracleDistance(coords.get(keys[i]), camX, camY, camZ),
+                        distances[i], 0.0, "trial " + trial + " distance " + i);
+            }
+        }
+    }
+
+    private static double oracleDistance(int[] section, double camX, double camY, double camZ) {
+        double dx = section[0] * 16.0 + 8.0 - camX;
+        double dy = section[1] * 16.0 + 8.0 - camY;
+        double dz = section[2] * 16.0 + 8.0 - camZ;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    @Test
+    void pickNearestBuildsHandlesZeroLimitAndEmptySet() {
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        assertEquals(0, FacetTerrainDriver.pickNearestBuilds(
+                new LongOpenHashSet(), Map.of(), 0L, 0, 0, 0, 12, keys, distances));
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0));
+        assertEquals(0, FacetTerrainDriver.pickNearestBuilds(
+                dirty, Map.of(), 0L, 0, 0, 0, 0, keys, distances));
+    }
+
+    @Test
+    void renderBoxContainmentIsTheExactCellTest() {
+        // Section (2, 3, -1) spans x [32,48], y [48,64], z [-16,0].
+        assertTrue(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(32, 48, -16, 48, 64, 0), 2, 3, -1),
+                "a box equal to the cell is contained");
+        assertTrue(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(33, 49, -15, 47, 63, -1), 2, 3, -1),
+                "a box inside the cell is contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(32, 48, -16, 48.5, 64, 0), 2, 3, -1),
+                "spilling past the high face is not contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(32, 47.5, -16, 48, 64, 0), 2, 3, -1),
+                "spilling below the low face is not contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(
+                net.minecraft.tileentity.TileEntity.INFINITE_EXTENT_AABB, 2, 3, -1),
+                "the infinite box is never contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(null, 2, 3, -1),
+                "a null box cannot be proven contained");
+    }
+
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) throws Exception {
         Method toRaw = FacetTerrainDriver.class.getDeclaredMethod("toRaw", MeshBuffers.class);
         toRaw.setAccessible(true);
