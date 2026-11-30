@@ -51,6 +51,14 @@ public record PackExecutionPlan(
      * target is loaded after its first-ever write, so history buffers survive frames.
      * {@code mipmapEnabled} asks for a full mip chain, generated after writes and
      * before sampled reads (the pack's {@code colortexNMipmapEnabled} directive).
+     * {@code clearColorFromFog} marks the one dynamic clear colour: the Iris
+     * default for {@code colortex0} when the pack declares no clear colour of
+     * its own - the target clears to the frame's fog colour at alpha 1.0,
+     * resolved per frame through {@link #resolvedClearColor(float, float, float)};
+     * the stored {@code clearColor} is then unused.
+     * {@code nearestFilter} asks for nearest instead of linear filtering when the
+     * target is sampled (the pack's per-buffer {@code *Nearest} directives; only
+     * the shadow buffers carry such directives today).
      */
     public record RenderTargetSpec(
             String name,
@@ -63,7 +71,9 @@ public record PackExecutionPlan(
             boolean mipmapEnabled,
             float sizeScaleY,
             int fixedWidth,
-            int fixedHeight) {
+            int fixedHeight,
+            boolean clearColorFromFog,
+            boolean nearestFilter) {
 
         public RenderTargetSpec {
             Objects.requireNonNull(name, "name");
@@ -86,7 +96,7 @@ public record PackExecutionPlan(
                 String name, Kind kind, int format, float sizeScale, boolean pingPong,
                 float[] clearColor) {
             this(name, kind, format, sizeScale, pingPong, clearColor,
-                    true, false, sizeScale, 0, 0);
+                    true, false, sizeScale, 0, 0, false, false);
         }
 
         private static float[] checkedClearColor(float[] clearColor) {
@@ -101,6 +111,19 @@ public record PackExecutionPlan(
             return clearColor.clone();
         }
 
+        /**
+         * The colour this target actually clears with, given the frame's fog
+         * colour: a fog-cleared target resolves to the fog RGB at alpha 1.0
+         * (the Iris default for {@code colortex0}); every other target
+         * resolves to its stored clear colour.
+         */
+        public float[] resolvedClearColor(float fogRed, float fogGreen, float fogBlue) {
+            if (clearColorFromFog) {
+                return new float[]{fogRed, fogGreen, fogBlue, 1.0f};
+            }
+            return clearColor();
+        }
+
         @Override
         public boolean equals(Object other) {
             if (this == other) {
@@ -111,9 +134,11 @@ public record PackExecutionPlan(
             }
             return format == spec.format && pingPong == spec.pingPong
                     && clear == spec.clear && mipmapEnabled == spec.mipmapEnabled
+                    && nearestFilter == spec.nearestFilter
                     && Float.compare(sizeScale, spec.sizeScale) == 0
                     && Float.compare(sizeScaleY, spec.sizeScaleY) == 0
                     && fixedWidth == spec.fixedWidth && fixedHeight == spec.fixedHeight
+                    && clearColorFromFog == spec.clearColorFromFog
                     && name.equals(spec.name) && kind == spec.kind
                     && Arrays.equals(clearColor, spec.clearColor);
         }
@@ -121,7 +146,8 @@ public record PackExecutionPlan(
         @Override
         public int hashCode() {
             int result = Objects.hash(name, kind, format, sizeScale, pingPong,
-                    clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight);
+                    clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight,
+                    clearColorFromFog, nearestFilter);
             return 31 * result + Arrays.hashCode(clearColor);
         }
 
@@ -211,13 +237,30 @@ public record PackExecutionPlan(
             return fields.stream().filter(field -> field.name().equals(name)).findFirst();
         }
 
-        public record UniformField(String name, UniformType type, int offsetBytes, int sizeBytes) {
+        /**
+         * One field of the block. {@code arrayLength} follows the lowering's
+         * std140 convention: 0 is a scalar field, a positive value is an
+         * array of that many elements (so a harvested {@code vec4 x[8]} and
+         * even a one-element array declaration carry their length here -
+         * the block re-emission and the reproducibility check both need the
+         * array geometry, which differs from the scalar's).
+         */
+        public record UniformField(String name, UniformType type, int offsetBytes, int sizeBytes,
+                                   int arrayLength) {
             public UniformField {
                 Objects.requireNonNull(name, "name");
                 Objects.requireNonNull(type, "type");
                 if (offsetBytes < 0 || sizeBytes <= 0) {
                     throw new IllegalArgumentException("field extent must be positive");
                 }
+                if (arrayLength < 0) {
+                    throw new IllegalArgumentException("arrayLength must not be negative");
+                }
+            }
+
+            /** A scalar field. */
+            public UniformField(String name, UniformType type, int offsetBytes, int sizeBytes) {
+                this(name, type, offsetBytes, sizeBytes, 0);
             }
         }
 
@@ -256,6 +299,15 @@ public record PackExecutionPlan(
 
         /** The frame-graph position a compute pass belongs to. */
         enum ComputeStage {
+            /**
+             * The pack's {@code setup} programs: they initialise the state every
+             * other pass consumes, so they head the plan, but they are not frame
+             * work - the executor dispatches them on the first frame it records
+             * for a plan and again whenever the frame extent changes, and skips
+             * them on every other frame (the load-time execution the pack format
+             * specifies, expressed in plan shape).
+             */
+            SETUP,
             /** Before every other pass (the template's {@code begin} programs). */
             BEGIN,
             /** After the shadow rendering stage (the template's {@code shadowcomp} programs). */
@@ -271,22 +323,66 @@ public record PackExecutionPlan(
         }
 
         /**
+         * How one compute pass' dispatch group counts are derived when it executes -
+         * the resolved form of the pack's {@code workGroups} / {@code workGroupsRender}
+         * const directives. An indirect pointer, when the pack declares one for the
+         * program, still decides the dispatch on the GPU and supersedes this shape.
+         */
+        sealed interface ComputeDispatch {
+
+            /**
+             * The {@code workGroups} directive's exact group counts, dispatched
+             * verbatim (each axis clamped to at least one group at dispatch time:
+             * a zero-group dispatch is not a legal Vulkan command).
+             */
+            record Absolute(int groupsX, int groupsY, int groupsZ) implements ComputeDispatch {
+                public Absolute {
+                    if (groupsX < 0 || groupsY < 0 || groupsZ < 0) {
+                        throw new IllegalArgumentException(
+                                "work group counts must not be negative: "
+                                        + groupsX + ", " + groupsY + ", " + groupsZ);
+                    }
+                }
+            }
+
+            /**
+             * The {@code workGroupsRender} directive's fractions of the pass extent:
+             * the group counts cover {@code extent * scale} at the shader's local
+             * size, one group deep.
+             */
+            record Relative(float scaleX, float scaleY) implements ComputeDispatch {
+                public Relative {
+                    if (!(scaleX > 0.0f) || !(scaleY > 0.0f)) {
+                        throw new IllegalArgumentException(
+                                "workGroupsRender scales must be positive: " + scaleX + ", " + scaleY);
+                    }
+                }
+            }
+
+            /** No directive: the group counts cover the pass extent at the shader's local size, one group deep. */
+            record Cover() implements ComputeDispatch {
+            }
+        }
+
+        /**
          * One compute pass of the frame graph. The pass list's order is the execution
          * order; {@code stage} names the graph position the pass was compiled for, which
          * selects its uniform slice. Input targets are the render targets the program
          * samples or reads; output targets are the render targets it writes through
          * storage images (custom images are executor resources, not plan targets, and
-         * never appear in either list).
+         * never appear in either list). {@code dispatch} is the resolved shape of the
+         * program's work-group directives.
          */
         record ComputePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                            List<String> outputTargets, BarrierSpec barrier,
-                           ComputeStage stage) implements OrderedPass {
+                           ComputeStage stage, ComputeDispatch dispatch) implements OrderedPass {
             public ComputePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(stage, "stage");
+                Objects.requireNonNull(dispatch, "dispatch");
             }
 
             @Override
@@ -295,9 +391,18 @@ public record PackExecutionPlan(
             }
         }
 
-        /** The shadow rendering stage: the terrain kinds it draws, in order, plus the shadow entities. */
+        /**
+         * The shadow rendering stage: the terrain kinds it draws, in order, plus the shadow
+         * entities. The terrain kinds already carry the pack's terrain / translucent shadow
+         * directives (a kind the pack turned off is simply absent); {@code renderEntities}
+         * and {@code renderBlockEntities} carry its entity / block-entity shadow directives
+         * for the stage's Lane 2 window, whose casters are captured draws the plan cannot
+         * enumerate - a caster kind the pack turned off is consumed as skipped under
+         * {@code DISABLED_BY_DIRECTIVE} instead of drawn.
+         */
         record ShadowPass(String name, List<TerrainPassKind> terrainKinds, List<String> inputTargets,
-                          List<String> outputTargets, BarrierSpec barrier) implements OrderedPass {
+                          List<String> outputTargets, BarrierSpec barrier,
+                          boolean renderEntities, boolean renderBlockEntities) implements OrderedPass {
             public ShadowPass {
                 name = requireName(name);
                 terrainKinds = List.copyOf(terrainKinds);
@@ -306,9 +411,89 @@ public record PackExecutionPlan(
                 Objects.requireNonNull(barrier, "barrier");
             }
 
+            /** The pre-directive shape: every caster kind renders. */
+            public ShadowPass(String name, List<TerrainPassKind> terrainKinds,
+                              List<String> inputTargets, List<String> outputTargets,
+                              BarrierSpec barrier) {
+                this(name, terrainKinds, inputTargets, outputTargets, barrier, true, true);
+            }
+
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.empty();
+            }
+        }
+
+        /**
+         * A fullscreen begin pass at the head of the frame, ahead of its own compute
+         * companions and of the shadow stage: the pack's {@code begin} programs prime
+         * the colour targets the rest of the frame consumes.
+         */
+        record BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                         List<String> outputTargets, BarrierSpec barrier,
+                         List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+            public BeginPass {
+                name = requireName(name);
+                inputTargets = List.copyOf(inputTargets);
+                outputTargets = List.copyOf(outputTargets);
+                flipTargets = List.copyOf(flipTargets);
+                Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             List<String> outputTargets, BarrierSpec barrier,
+                             List<String> flipTargets) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        PassViewport.FULL);
+            }
+
+            public BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             List<String> outputTargets, BarrierSpec barrier) {
+                this(name, spirv, inputTargets, outputTargets, barrier, outputTargets);
+            }
+
+            @Override
+            public Optional<SpirvModuleBundle> program() {
+                return Optional.ofNullable(spirv);
+            }
+        }
+
+        /**
+         * A fullscreen shadow-composite pass: one of the pack's {@code shadowcomp}
+         * graphics programs, running after the shadow rendering stage (when the pack
+         * has one) and ahead of its own compute companions. Its draw targets live in
+         * the shadow colour namespace ({@code shadowcolor<i>}). The program group is
+         * independent of the shadow graphics program: a pack may ship shadowcomp
+         * programs without a shadow pass.
+         */
+        record ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                   List<String> outputTargets, BarrierSpec barrier,
+                                   List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+            public ShadowCompositePass {
+                name = requireName(name);
+                inputTargets = List.copyOf(inputTargets);
+                outputTargets = List.copyOf(outputTargets);
+                flipTargets = List.copyOf(flipTargets);
+                Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                       List<String> outputTargets, BarrierSpec barrier,
+                                       List<String> flipTargets) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        PassViewport.FULL);
+            }
+
+            public ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                       List<String> outputTargets, BarrierSpec barrier) {
+                this(name, spirv, inputTargets, outputTargets, barrier, outputTargets);
+            }
+
+            @Override
+            public Optional<SpirvModuleBundle> program() {
+                return Optional.ofNullable(spirv);
             }
         }
 

@@ -39,6 +39,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private PackFrameExecutor executor;
     private int slot;
     private PackFrameEnvironment env;
+    /** The bound frame's shadow content policy (the pack's own directives). */
+    private boolean shadowRenderEntities = true;
+    private boolean shadowRenderBlockEntities = true;
 
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
@@ -50,10 +53,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /** Binds the executor recording this frame (called by the executor itself). */
-    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env) {
+    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
+              boolean shadowRenderEntities, boolean shadowRenderBlockEntities) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
+        this.shadowRenderEntities = shadowRenderEntities;
+        this.shadowRenderBlockEntities = shadowRenderBlockEntities;
     }
 
     /** Releases the frame binding at the end of the recording. */
@@ -84,7 +90,21 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.castsShadow()) {
-                emit(input, input.shadowProgramName(), true, cmd, target);
+                // The pack's content directives gate the caster kinds: a kind
+                // the pack turned off is consumed as skipped under its own
+                // reason, never drawn and never lost. Water casters carry no
+                // directive and always cast.
+                boolean disabled = switch (input.kind()) {
+                    case ENTITY, MODEL -> !shadowRenderEntities;
+                    case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
+                    default -> false;
+                };
+                if (disabled) {
+                    session.ledger().consumeSkippedShadow(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.shadowProgramName(), true, cmd, target);
+                }
             }
         }
     }
