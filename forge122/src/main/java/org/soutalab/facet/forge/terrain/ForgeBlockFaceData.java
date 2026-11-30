@@ -1102,32 +1102,72 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /**
      * Reads the quad's four corner atlas UVs (8 floats: u, v per corner) from its vertex data,
-     * using the {@code EnumUsage.UV} element with index 0. False when the format carries no
-     * such element, the element is not FLOAT, or the vertex data is too short.
+     * using the {@code EnumUsage.UV} element with index 0. The element's components are decoded
+     * with Forge's own packed-vertex convention (the one {@code LightUtil.unpack} defines and
+     * {@code LightUtil.pack} writes): FLOAT components carry raw float bits, unsigned integer
+     * components are normalised by the type's full mask and signed ones by half the mask. The
+     * previous FLOAT-only reading lost the UVs of any quad whose format encodes UV 0 in an
+     * integer element (a SHORT UV element is the shape the IE belt census pointed at), and with
+     * the UVs went the quad's only route into the sprite correction. False when the format
+     * carries no UV element with index 0, the element has fewer than two components, or the
+     * vertex data is too short. Package-private for the contract test.
      */
-    private static boolean extractAtlasUvs(BakedQuad quad, float[] out) {
+    static boolean extractAtlasUvs(BakedQuad quad, float[] out) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
-        int uvOffset = -1;
-        boolean uvFloat = false;
+        VertexFormatElement uvElement = null;
+        int uvByteOffset = -1;
         int elementByteOffset = 0;
         for (VertexFormatElement element : format.getElements()) {
             if (element.getUsage() == VertexFormatElement.EnumUsage.UV && element.getIndex() == 0) {
-                uvOffset = elementByteOffset / 4;
-                uvFloat = element.getType() == VertexFormatElement.EnumType.FLOAT;
+                uvElement = element;
+                uvByteOffset = elementByteOffset;
             }
             elementByteOffset += element.getSize();
         }
-        int strideInts = format.getIntegerSize();
-        if (uvOffset < 0 || !uvFloat || vertexData.length < strideInts * 4) {
+        if (uvElement == null || uvElement.getElementCount() < 2
+                || vertexData.length < format.getIntegerSize() * 4) {
             return false;
         }
+        int strideBytes = format.getSize();
+        int componentSize = uvElement.getType().getSize();
+        int mask = (256 << (8 * (componentSize - 1))) - 1;
         for (int corner = 0; corner < 4; corner++) {
-            int base = corner * strideInts + uvOffset;
-            out[corner * 2] = Float.intBitsToFloat(vertexData[base]);
-            out[corner * 2 + 1] = Float.intBitsToFloat(vertexData[base + 1]);
+            for (int i = 0; i < 2; i++) {
+                int pos = corner * strideBytes + uvByteOffset + componentSize * i;
+                int index = pos >> 2;
+                int offset = pos & 3;
+                int bits = vertexData[index] >>> (offset * 8);
+                if ((pos + componentSize - 1) / 4 != index) {
+                    bits |= vertexData[index + 1] << ((4 - offset) * 8);
+                }
+                out[corner * 2 + i] = decodePackedComponent(
+                        uvElement.getType(), bits & mask, mask);
+            }
         }
         return true;
+    }
+
+    /** One packed vertex component as a float, in {@code LightUtil.unpack}'s convention. */
+    private static float decodePackedComponent(VertexFormatElement.EnumType type,
+                                               int bits, int mask) {
+        switch (type) {
+            case FLOAT:
+                return Float.intBitsToFloat(bits);
+            case UBYTE:
+            case USHORT:
+                return (float) bits / mask;
+            case UINT:
+                return (float) ((double) (bits & 0xFFFFFFFFL) / 0xFFFFFFFFL);
+            case BYTE:
+                return (float) (byte) bits / (mask >> 1);
+            case SHORT:
+                return (float) (short) bits / (mask >> 1);
+            case INT:
+                return (float) ((double) (bits & 0xFFFFFFFFL) / (0xFFFFFFFFL >> 1));
+            default:
+                return 0.0f;
+        }
     }
 
     private static int layerOf(IBlockState state) {
@@ -1296,10 +1336,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * (ruling section 5.2). A quad whose sprite is missing/degenerate or does not contain its
      * own UV centroid is provisionally packed against what it declared and flagged for the
      * post-build correction ({@link #correctMisdeclaredSprites}); a quad with no usable UV
-     * element gets the canonical full-sprite UV. The quad's directional shade is captured
-     * alongside ({@link #bakedShadeByte}).
+     * element gets the canonical full-sprite UV - and, when its sprite is unusable too, is
+     * still flagged for the correction, which counts it (as a centroid-less candidate)
+     * instead of letting it vanish silently. The quad's directional shade is captured
+     * alongside ({@link #bakedShadeByte}). Package-private for the contract test.
      */
-    private static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
+    static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                       List<Float> atlasUvs, List<Integer> needsCorrection,
                                       AtlasSpriteIndex sprites, BakedQuad quad,
                                       List<Byte> cullFaces, int cullFace) {
@@ -1383,6 +1425,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             for (int c = 0; c < 4; c++) {
                 uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]);
+            }
+            if (!spriteUsable) {
+                // No usable sprite and no readable UVs: the quad still enters the
+                // correction, which cannot form a centroid for it and counts it
+                // (noFiniteUv) instead of the quad vanishing without a trace - the
+                // silent path the belt census measured (candidates=0 while belt
+                // quads sat in the pool at index 0). It can never be mis-rescued:
+                // the correction skips centroid-less candidates before any sprite
+                // lookup, so its provisional values survive untouched.
+                needsCorrection.add(poolIndex);
             }
         }
         cullFaces.add((byte) cullFace);

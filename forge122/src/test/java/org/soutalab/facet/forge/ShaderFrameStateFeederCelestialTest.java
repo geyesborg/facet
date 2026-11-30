@@ -176,9 +176,12 @@ class ShaderFrameStateFeederCelestialTest {
     }
 
     @Test
-    void shadowFrustumDepthFollowsThePackDistance() {
+    void shadowFrustumDepthFollowsThePackFarPlane() {
+        // The far plane is the pack's own directive value on the state (the
+        // pre-directive form derived it as twice the shadow distance).
         ShaderFrameState state = new ShaderFrameState();
         state.shadowDistance = 256.0f;
+        state.shadowFarPlane = 512.0f;
         ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
         Vector3f lightDir = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.15f, 0.0f);
         FrustumPlanes frustum = environmentShadowFrustum(state, lightDir);
@@ -193,6 +196,65 @@ class ShaderFrameStateFeederCelestialTest {
         assertFalse(frustum.signedDistance(FrustumPlanes.FAR,
                 lightDir.x * beyond, lightDir.y * beyond, lightDir.z * beyond) >= 0.0f,
                 "depth 538 of a 256-extent shadow reads inside the far plane");
+    }
+
+    @Test
+    void shadowSnapDeltaRoundsTheViewAxesToTheIntervalGrid() {
+        // EXE-07: the texel snap carries the camera into the shadow view frame,
+        // rounds x/y to the interval grid and carries the difference back; the
+        // depth axis is never snapped.
+        org.joml.Matrix3f identity = new org.joml.Matrix3f();
+        org.joml.Vector3d delta = ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, new org.joml.Vector3d(10.3, 64.7, -5.2), 2.0f);
+        assertEquals(-0.3, delta.x, 1e-9);
+        assertEquals(-0.7, delta.y, 1e-9);
+        assertEquals(0.0, delta.z, 1e-9);
+        // A camera already on the grid does not move.
+        org.joml.Vector3d still = ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, new org.joml.Vector3d(10.0, 64.0, -5.2), 2.0f);
+        assertEquals(0.0, still.length(), 1e-12);
+    }
+
+    @Test
+    void shadowSnapDeltaIsZeroWhenTheIntervalDisablesSnapping() {
+        org.joml.Matrix3f identity = new org.joml.Matrix3f();
+        org.joml.Vector3d camera = new org.joml.Vector3d(10.3, 64.7, -5.2);
+        assertEquals(0.0, ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, camera, 0.0f).length(), 0.0);
+        assertEquals(0.0, ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, camera, -2.0f).length(), 0.0);
+        assertEquals(0.0, ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, camera, Float.NaN).length(), 0.0);
+    }
+
+    @Test
+    void shadowProjectionUsesThePacksFovAndPlanes() {
+        // EXE-07: a declared shadow fov switches the orthographic box to a
+        // perspective frustum of square aspect on the pack's own planes.
+        ShaderFrameState state = new ShaderFrameState();
+        state.shadowFov = 90.0f;
+        state.shadowNearPlane = 1.0f;
+        state.shadowFarPlane = 300.0f;
+        ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
+        // 1 / tan(45 degrees) = 1 on both axes of the square frustum.
+        assertEquals(1.0f, state.shadowProjection.m00(), 1e-3f);
+        assertEquals(state.shadowProjection.m00(), state.shadowProjection.m11(), 1e-6f);
+        // The perspective depth row: -(far + near) / (far - near).
+        assertEquals(-(301.0f / 299.0f), state.shadowProjection.m22(), 1e-4f);
+    }
+
+    @Test
+    void shadowProjectionStaysOrthographicWithoutAFov() {
+        // EXE-07: without an fov the projection stays the orthographic box,
+        // now bounded by the pack's near/far planes instead of the derived far.
+        ShaderFrameState state = new ShaderFrameState();
+        state.shadowDistance = 160.0f;
+        state.shadowNearPlane = 0.05f;
+        state.shadowFarPlane = 256.0f;
+        ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
+        assertEquals(1.0f / 160.0f, state.shadowProjection.m00(), 1e-6f);
+        assertEquals(1.0f / 160.0f, state.shadowProjection.m11(), 1e-6f);
+        assertEquals(-2.0f / (256.0f - 0.05f), state.shadowProjection.m22(), 1e-5f);
     }
 
     /** The environment's composition: projection * the view rotation only (T0-4c). */

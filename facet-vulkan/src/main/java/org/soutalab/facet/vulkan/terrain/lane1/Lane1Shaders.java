@@ -137,7 +137,7 @@ public final class Lane1Shaders {
                 ivec4 cameraSection;
                 ivec4 gridOrigin;
                 int lightCount;
-                float atlasCellsAcross;
+                float pushPad1;
                 int textureCellCount;
                 int pushPad2;
                 vec4 cameraFrac;
@@ -190,8 +190,8 @@ public final class Lane1Shaders {
                 vec3 worldPos = vec3(d.section) * 16.0 + local;
                 vec3 relative = relativeSectionOrigin(d.section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
                 gl_Position = pc.viewProj * vec4(relative, 1.0);
-                float cellU = float(q.z & 255u);
-                float cellV = float((q.z >> 8) & 255u);
+                float cellU = float((q.z & 255u) | (((q.x >> 21u) & 15u) << 8u));
+                float cellV = float(((q.z >> 8u) & 255u) | (((q.x >> 25u) & 15u) << 8u));
                 fragCell = vec2(cellU, cellV);
                 // Canonical UV orientation contract (Neon A-1 orientation ruling, 2026-11-29):
                 // PackedAxisQuad's canonical UV is vanilla FaceBakery's per-face standard
@@ -254,7 +254,7 @@ public final class Lane1Shaders {
                 ivec4 cameraSection;
                 ivec4 gridOrigin;
                 int lightCount;
-                float atlasCellsAcross;
+                float pushPad1;
                 int textureCellCount;
                 int pushPad2;
                 vec4 cameraFrac;
@@ -329,7 +329,7 @@ public final class Lane1Shaders {
                 float fogDensity;
                 int fogMode;
                 float alphaCutoff;
-                float atlasCellsAcross;
+                vec2 atlasCells;
             } fog;
             layout(location = 0) in vec2 fragCell;
             layout(location = 5) in vec2 fragLocalUv;
@@ -341,7 +341,7 @@ public final class Lane1Shaders {
             void main() {
                 // Per-block tiling: the cell selects the sprite, the face-local coordinate wraps
                 // inside it (a greedy-merged face repeats its sprite once per block).
-                vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCellsAcross, 1.0);
+                vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCells, vec2(1.0));
                 vec4 texel = texture(atlas, uv);
                 if (texel.a < fog.alphaCutoff) discard;
                 // The lightmap is a 16x16 texel grid with u = block light, v = sky light
@@ -386,7 +386,7 @@ public final class Lane1Shaders {
                 float fogDensity;
                 int fogMode;
                 float alphaCutoff;
-                float atlasCellsAcross;
+                vec2 atlasCells;
             } fog;
             layout(location = 0) in vec2 fragAtlasUv;
             layout(location = 1) in vec4 fragColor;
@@ -433,7 +433,7 @@ public final class Lane1Shaders {
 
     /** R-125 general capture recovers the cell from the composed atlas UV. */
     public static final String GENERAL_FRAGMENT_CAPTURE = sampledFragment(
-            GENERAL_FRAGMENT, "fragAtlasUv", "vec2 cell = floor(fragAtlasUv * fog.atlasCellsAcross);",
+            GENERAL_FRAGMENT, "fragAtlasUv", "vec2 cell = floor(fragAtlasUv * fog.atlasCells);",
             SampledTexelCapture.STREAM_GENERAL);
 
     private static String sampledFragment(String source, String uv, String cell, int stream) {
