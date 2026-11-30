@@ -290,6 +290,7 @@ class FacetPackCompilerTest {
         Files.createDirectories(shaders);
         Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_water.vsh"), WATER_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_water.fsh"), WATER_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
