@@ -804,13 +804,13 @@ class FacetPackCompilerTest {
         try (CompiledShaderPack compiled = compiler.compile(
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             List<OrderedPass> passes = compiled.executionPlan().passes();
-            int translucent = indexOfPass(passes,
+            int translucent = indexOfFirst(passes,
                     p -> p instanceof OrderedPass.GBufferPass g && g.translucent());
-            int snapshot = indexOfPass(passes,
+            int snapshot = indexOfFirst(passes,
                     p -> p instanceof OrderedPass.DepthCopyPass d
                             && d.destinationTarget().equals("depthtex2"));
-            int hand = indexOfPass(passes, p -> p instanceof OrderedPass.HandPass);
-            int post = indexOfPass(passes,
+            int hand = indexOfFirst(passes, p -> p instanceof OrderedPass.HandPass);
+            int post = indexOfFirst(passes,
                     p -> p instanceof OrderedPass.CompositePass || p instanceof OrderedPass.FinalPass);
             assertTrue(translucent >= 0, "the translucent G-buffer half exists: " + passes);
             assertTrue(snapshot > translucent,
@@ -830,16 +830,6 @@ class FacetPackCompilerTest {
                     "the hand does not sample the snapshot it is seated after: "
                             + handPass.inputTargets());
         }
-    }
-
-    private static int indexOfPass(List<OrderedPass> passes,
-                                   java.util.function.Predicate<OrderedPass> predicate) {
-        for (int i = 0; i < passes.size(); i++) {
-            if (predicate.test(passes.get(i))) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     /**
@@ -964,7 +954,10 @@ class FacetPackCompilerTest {
     /**
      * The copies are structural, not deferred-driven: a pack with no deferred
      * programs still snapshots depthtex1 between the halves (composite programs
-     * sample depthtex1) and depthtex2 after the translucent half.
+     * sample depthtex1) and depthtex2 after the translucent half. The hand pass
+     * is structural too (EXE-04): it sits between the depthtex2 copy and the
+     * composite passes whether or not the pack declares a hand program, so the
+     * snapshot never carries the hand's depth.
      */
     @Test
     void planKeepsTheDepthCopiesWithoutDeferredPrograms(@TempDir Path tempDir) throws IOException {
@@ -985,9 +978,9 @@ class FacetPackCompilerTest {
             }).toList();
             assertEquals(List.of(
                     "gbuffer-opaque", "copy->depthtex1",
-                    "gbuffer-translucent", "copy->depthtex2",
+                    "gbuffer-translucent", "copy->depthtex2", "HandPass",
                     "CompositePass", "FinalPass"), skeleton,
-                    "the split and both copies survive with no deferred programs in the pack");
+                    "the split, both copies and the hand seat survive with no deferred programs in the pack");
         }
     }
 
