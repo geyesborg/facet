@@ -156,6 +156,17 @@ final class DirectGlRuntime {
             // Forget them at the swap; the outgoing sink's buffers are its own
             // to reap.
             this.drawAssembler.forgetStreamBuffers();
+            // Every other record kind holds sink identities with the same
+            // disease (BH4-5): texture, buffer, renderbuffer and framebuffer
+            // records and program handles all keep the outgoing sink's numbers,
+            // and the incoming sink restarts its numbering, so a remembered id
+            // would aim writes and destroys at the new sink's own unrelated
+            // objects. Forget them all at the swap; each kind re-creates its
+            // sink copy at its point of need (buffer sync, texture shape
+            // ensure, framebuffer realization, program link).
+            this.resourceStore.forgetSinkIdentities();
+            this.framebufferController.forgetSinkIdentities();
+            this.programStore.forgetSinkIdentities();
         }
         this.sink = sink;
     }

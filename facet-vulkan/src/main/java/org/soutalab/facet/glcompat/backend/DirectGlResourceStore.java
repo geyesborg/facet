@@ -107,6 +107,12 @@ final class DirectGlResourceStore {
             this.shell.sink().textureOps().destroyTexture(rec.sinkId);
         }
         this.boundTextures.values().removeIf(id -> id == texture);
+        // GL detaches a deleted texture from every framebuffer it is attached to.
+        // Leaving the attachment in place kept a realized sink framebuffer holding
+        // the destroyed texture's image and view - a use-after-destroy on the next
+        // draw, clear or blit through it (BH4-2). Renderbuffer deletion already
+        // detaches this way; textures now do the same.
+        this.shell.framebufferController.detachTextureFromFramebuffers(texture);
     }
 
     public boolean isTexture(int texture) {
@@ -134,6 +140,12 @@ final class DirectGlResourceStore {
     private DirectGlRecords.Texture boundTexture(int target) {
         Integer id = this.boundTextures.get(DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
         return id == null || id == 0 ? null : this.textures.get(id);
+    }
+
+    /** The GL name bound for the target on the active unit, 0 when nothing is bound. */
+    private int boundTextureId(int target) {
+        Integer id = this.boundTextures.get(DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
+        return id == null ? 0 : id;
     }
 
     /** Converts one level's pixels to the RGBA8 shape the sink's texture table carries. */
@@ -219,9 +231,8 @@ final class DirectGlResourceStore {
         if (this.shell.sink() == null) {
             return;
         }
-        if (!rec.sinkCreated && level == 0) {
-            rec.sinkId = this.shell.sink().textureOps().createTexture2D(width, height, internalFormat, 1);
-            rec.sinkCreated = true;
+        if (level == 0) {
+            ensureSinkTextureShape(textureId, rec);
         }
         if (rec.sinkCreated && pixels != null) {
             ByteBuffer rgba = toRgba(width, height, format, type, pixels);
@@ -230,6 +241,40 @@ final class DirectGlResourceStore {
                         MemorySegment.ofBuffer(rgba));
             }
         }
+    }
+
+    /** Creates the record's sink texture at its recorded shape and remembers that shape. */
+    private void createSinkTexture(DirectGlRecords.Texture rec) {
+        rec.sinkId = this.shell.sink().textureOps()
+                .createTexture2D(rec.width, rec.height, rec.internalFormat, 1);
+        rec.sinkCreated = true;
+        rec.sinkWidth = rec.width;
+        rec.sinkHeight = rec.height;
+        rec.sinkFormat = rec.internalFormat;
+    }
+
+    /**
+     * Brings the record's sink texture to its recorded shape: created on first use, and
+     * re-created when a re-specification (glTexImage / glTexStorage with a new size or
+     * format) moved the recorded dimensions away from the shape the live sink texture
+     * was created with. Without the re-creation the old sink texture keeps its creation
+     * dimensions forever: the sink refuses writes sized for the new shape, and a
+     * framebuffer realizing against the stale record can never be created (BH4-1).
+     * Re-creation invalidates every framebuffer attaching the texture, the same shape
+     * renderbuffer re-specification uses. The caller guarantees a sink is connected.
+     */
+    void ensureSinkTextureShape(int textureId, DirectGlRecords.Texture rec) {
+        if (!rec.sinkCreated) {
+            createSinkTexture(rec);
+            return;
+        }
+        if (rec.sinkWidth == rec.width && rec.sinkHeight == rec.height
+                && rec.sinkFormat == rec.internalFormat) {
+            return;
+        }
+        this.shell.sink().textureOps().destroyTexture(rec.sinkId);
+        createSinkTexture(rec);
+        this.shell.framebufferController.invalidateFramebuffersAttachingTexture(textureId);
     }
 
     private void texSubImage(int textureId, DirectGlRecords.Texture rec, int level, int x, int y,
@@ -287,7 +332,7 @@ final class DirectGlResourceStore {
     public void texImage2D(int target, int level, int internalFormat, int width, int height,
                            int border, int format, int type, ByteBuffer pixels) {
         DirectGlRecords.Texture rec = boundTexture(target);
-        texImage(0, rec, level, internalFormat, width, height, format, type, pixels);
+        texImage(boundTextureId(target), rec, level, internalFormat, width, height, format, type, pixels);
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height,
@@ -309,7 +354,7 @@ final class DirectGlResourceStore {
                            int border, int format, int type, long pixelBufferOffset) {
         DirectGlRecords.Texture rec = boundTexture(target);
         ByteBuffer pixels = readBoundPixelBuffer(pixelBufferOffset, width, height, format, type);
-        texImage(0, rec, level, internalFormat, width, height, format, type, pixels);
+        texImage(boundTextureId(target), rec, level, internalFormat, width, height, format, type, pixels);
     }
 
     public void texSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height,
@@ -419,12 +464,12 @@ final class DirectGlResourceStore {
 
     public void texStorage2D(int target, int levels, int internalFormat, int width, int height) {
         DirectGlRecords.Texture rec = boundTexture(target);
-        storage(rec, internalFormat, width, height, 1);
+        storage(boundTextureId(target), rec, internalFormat, width, height, 1);
     }
 
     public void texStorage3D(int target, int levels, int internalFormat, int width, int height, int depth) {
         DirectGlRecords.Texture rec = boundTexture(target);
-        storage(rec, internalFormat, width, height, depth);
+        storage(boundTextureId(target), rec, internalFormat, width, height, depth);
     }
 
     public void textureStorage1D(int texture, int levels, int internalFormat, int width) {
@@ -437,15 +482,16 @@ final class DirectGlResourceStore {
     }
 
     public void textureStorage2D(int texture, int levels, int internalFormat, int width, int height) {
-        storage(this.textures.get(texture), internalFormat, width, height, 1);
+        storage(texture, this.textures.get(texture), internalFormat, width, height, 1);
     }
 
     public void textureStorage3D(int texture, int levels, int internalFormat, int width, int height,
                                  int depth) {
-        storage(this.textures.get(texture), internalFormat, width, height, depth);
+        storage(texture, this.textures.get(texture), internalFormat, width, height, depth);
     }
 
-    private void storage(DirectGlRecords.Texture rec, int internalFormat, int width, int height, int depth) {
+    private void storage(int textureId, DirectGlRecords.Texture rec, int internalFormat, int width,
+                         int height, int depth) {
         if (rec == null) {
             return;
         }
@@ -453,9 +499,8 @@ final class DirectGlResourceStore {
         rec.height = height;
         rec.depth = depth;
         rec.internalFormat = internalFormat;
-        if (this.shell.sink() != null && !rec.sinkCreated) {
-            rec.sinkId = this.shell.sink().textureOps().createTexture2D(width, height, internalFormat, 1);
-            rec.sinkCreated = true;
+        if (this.shell.sink() != null) {
+            ensureSinkTextureShape(textureId, rec);
         }
     }
 
@@ -749,14 +794,7 @@ final class DirectGlResourceStore {
     }
 
     public void deleteBuffers(int buffer) {
-        DirectGlRecords.Buffer rec = this.buffers.remove(buffer);
-        if (rec != null && rec.nativeSource != null) {
-            rec.nativeSource.detach(this);
-            rec.nativeSource = null;
-        }
-        if (rec != null && rec.sinkCreated && this.shell.sink() != null) {
-            this.shell.sink().bufferOps().destroyBuffer(rec.sinkId);
-        }
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
         this.boundBuffers.values().removeIf(id -> id == buffer);
         this.boundIndexedBuffers.entrySet().removeIf(entry -> {
             if (entry.getValue() == buffer) {
@@ -765,6 +803,72 @@ final class DirectGlResourceStore {
             }
             return false;
         });
+        if (rec == null) {
+            return;
+        }
+        if (this.shell.drawAssembler.anyVertexArrayReferences(buffer)) {
+            // GL flags a buffer that a vertex array still references for deletion and
+            // keeps it alive until the last array releases it: assembling an array and
+            // then deleting its buffers is the standard pattern, and removing the
+            // record here made every later draw through the array fail the assembler's
+            // readiness gate (BH4-3). The name is dead from here - binding it binds
+            // nothing and name-based operations refuse it - and the record retires
+            // when the last reference goes.
+            rec.deletePending = true;
+            return;
+        }
+        removeBufferRecord(buffer, rec);
+    }
+
+    /** The record's actual retirement: map removal, native detachment, sink destruction. */
+    private void removeBufferRecord(int buffer, DirectGlRecords.Buffer rec) {
+        this.buffers.remove(buffer);
+        if (rec.nativeSource != null) {
+            rec.nativeSource.detach(this);
+            rec.nativeSource = null;
+        }
+        if (rec.sinkCreated && this.shell.sink() != null) {
+            this.shell.sink().bufferOps().destroyBuffer(rec.sinkId);
+        }
+    }
+
+    /**
+     * Retires a delete-flagged buffer once no vertex array references it any more.
+     * Called from the seats that release a reference: vertex array deletion, an
+     * attribute or binding overwrite, and an element-buffer rebind (BH4-3).
+     */
+    void releaseBufferIfDeletePending(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        if (rec != null && rec.deletePending
+                && !this.shell.drawAssembler.anyVertexArrayReferences(buffer)) {
+            removeBufferRecord(buffer, rec);
+        }
+    }
+
+    /**
+     * Forgets every sink-side identity this store's records hold (BH4-5). The ids
+     * were issued by the outgoing sink, whose numbering the incoming sink restarts,
+     * so a remembered id would aim writes and destroys at the new sink's own
+     * unrelated objects under the same number. Records keep their GL-side state
+     * (dimensions, shadows); sink copies are re-made at the point of need - buffers
+     * re-sync from their shadow, textures at their next shape ensure, renderbuffers
+     * at their next framebuffer realization.
+     */
+    void forgetSinkIdentities() {
+        for (DirectGlRecords.Texture rec : this.textures.values()) {
+            rec.sinkCreated = false;
+            rec.sinkId = 0L;
+            rec.sinkWidth = 0;
+            rec.sinkHeight = 0;
+            rec.sinkFormat = 0;
+        }
+        for (DirectGlRecords.Buffer rec : this.buffers.values()) {
+            rec.sinkCreated = false;
+            rec.sinkId = 0L;
+        }
+        for (DirectGlRecords.Renderbuffer rec : this.renderbuffers.values()) {
+            rec.sinkTextureId = 0L;
+        }
     }
 
     public void deleteBuffers(IntBuffer buffers) {
@@ -775,17 +879,31 @@ final class DirectGlResourceStore {
     }
 
     public boolean isBuffer(int buffer) {
+        // A delete-flagged buffer still exists until its last vertex array
+        // releases it, so the query answers for its presence (BH4-3).
         return this.buffers.containsKey(buffer);
     }
 
     public void bindBuffer(int target, int buffer) {
+        if (buffer != 0) {
+            DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+            if (rec != null && rec.deletePending) {
+                // A delete-flagged name is dead: binding it binds nothing (BH4-3).
+                buffer = 0;
+            }
+        }
         if (buffer == 0) {
             this.boundBuffers.remove(target);
         } else {
             this.boundBuffers.put(target, buffer);
         }
         if (target == GL_ELEMENT_ARRAY_BUFFER) {
-            this.shell.drawAssembler.currentVertexArray().elementBuffer = buffer;
+            DirectGlRecords.VertexArray vao = this.shell.drawAssembler.currentVertexArray();
+            int previous = vao.elementBuffer;
+            vao.elementBuffer = buffer;
+            if (previous != 0 && previous != buffer) {
+                releaseBufferIfDeletePending(previous);
+            }
         }
     }
 
@@ -1128,8 +1246,18 @@ final class DirectGlResourceStore {
         bufferData(target, bufferOf(FloatBuffer.wrap(data)), usage);
     }
 
+    /**
+     * The record a name-based operation may act on: a delete-flagged buffer's name is
+     * dead, so name-based writes refuse it even though the record still lives for its
+     * vertex arrays (BH4-3).
+     */
+    private DirectGlRecords.Buffer liveBuffer(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        return rec == null || rec.deletePending ? null : rec;
+    }
+
     public void namedBufferData(int buffer, ByteBuffer data, int usage) {
-        bufferDataImpl(this.buffers.get(buffer), data, data == null ? 0 : data.remaining(), usage);
+        bufferDataImpl(liveBuffer(buffer), data, data == null ? 0 : data.remaining(), usage);
     }
 
     public void namedBufferData(int buffer, FloatBuffer data, int usage) {
@@ -1137,7 +1265,7 @@ final class DirectGlResourceStore {
     }
 
     public void namedBufferData(int buffer, long size, int usage) {
-        bufferDataImpl(this.buffers.get(buffer), null, size, usage);
+        bufferDataImpl(liveBuffer(buffer), null, size, usage);
     }
 
     public void bufferSubData(int target, long offset, ByteBuffer data) {
@@ -1161,7 +1289,7 @@ final class DirectGlResourceStore {
     }
 
     public void namedBufferSubData(int buffer, long offset, ByteBuffer data) {
-        bufferSubDataImpl(this.buffers.get(buffer), offset, data);
+        bufferSubDataImpl(liveBuffer(buffer), offset, data);
     }
 
     public void bufferStorage(int target, ByteBuffer data, int flags) {
