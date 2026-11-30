@@ -386,9 +386,10 @@ public final class ShaderFrameStateFeeder {
             Vector3f snapDeltaView = shadowRotation.transform(
                     new Vector3f((float) snapDeltaWorld.x, (float) snapDeltaWorld.y,
                             (float) snapDeltaWorld.z));
-            shadowView.m30 -= snapDeltaView.x;
-            shadowView.m31 -= snapDeltaView.y;
-            shadowView.m32 -= snapDeltaView.z;
+            shadowView.setTranslation(
+                    shadowView.m30() - snapDeltaView.x,
+                    shadowView.m31() - snapDeltaView.y,
+                    shadowView.m32() - snapDeltaView.z);
         }
         state.shadowModelView.set(shadowView);
         state.shadowModelViewInverse.set(shadowView).invert();
