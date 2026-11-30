@@ -89,8 +89,12 @@ public final class ShaderFrameStateFeeder {
         // angle itself; their rotation is built on it directly.
         float packAngle = packScalarAngle(celestial);
         state.sunAngle = packAngle;
-        state.shadowAngle = packAngle;
+        state.shadowAngle = packShadowAngle(packAngle);
         state.skyAngle = packAngle;
+        // The raw game angle rides along for the host's own derivations: the
+        // environment's shadow camera and frustum are built from it, and the
+        // shifted scalar above reads a quarter turn ahead of them (H1-01).
+        state.celestialAngle = celestial;
         state.frameTime = frameTime;
         state.frameTimeCounter = frameTimeCounter;
         state.frameCounter = SystemTimeUniforms.COUNTER.getAsInt();
@@ -256,6 +260,19 @@ public final class ShaderFrameStateFeeder {
     }
 
     /**
+     * The {@code shadowAngle} the packs consume, from the pack scalar angle:
+     * the Iris fold (CelestialUniforms.getShadowAngle) - the angle of the
+     * shadow-casting body within its own half cycle, always in [0, 0.5). By
+     * day the body is the sun and the value is the scalar itself; by night the
+     * moon takes over and the second half cycle folds back onto the first, so
+     * a night scalar in [0.5, 1.0) reads as its distance past midnight
+     * (hunt H1-02).
+     */
+    static float packShadowAngle(float packAngle) {
+        return packAngle < 0.5f ? packAngle : packAngle - 0.5f;
+    }
+
+    /**
      * The world-space unit direction toward the sun, in the Iris convention
      * (CelestialUniforms): the base vector (0, 1, 0) carried by RotX(celestial *
      * 360°) - the sun's daily circle - tilted by the pack's sun path rotation about
@@ -275,6 +292,20 @@ public final class ShaderFrameStateFeeder {
     static Vector3f shadowLightDirectionWorld(float celestialAngle, float sunPathRotationDegrees) {
         Vector3f sun = sunDirectionWorld(celestialAngle, sunPathRotationDegrees);
         return sun.y >= 0.0f ? sun : sun.negate();
+    }
+
+    /**
+     * The shadow light direction the environment's shadow camera and frustum
+     * are built from: the direction derivation on the frame's RAW celestial
+     * angle, the same input {@link #fillCelestialAndShadow} builds the shadow
+     * matrices from, so the culling frustum and the matrices describe one
+     * pose. The pack scalar ({@code state.sunAngle}) runs a quarter cycle
+     * ahead of the game angle; feeding it here - as this seat once did -
+     * swung the frustum 90 degrees off the matrices and culled the terrain
+     * that should have cast (hunt H1-01).
+     */
+    static Vector3f environmentShadowLightDirection(ShaderFrameState state) {
+        return shadowLightDirectionWorld(state.celestialAngle, state.sunPathRotation);
     }
 
     /**
@@ -401,7 +432,7 @@ public final class ShaderFrameStateFeeder {
         FrustumPlanes mainFrustum = frustumFromMatrix(combined);
 
         float shadowDistance = state.shadowDistance;
-        Vector3f lightDir = shadowLightDirectionWorld(state.sunAngle, state.sunPathRotation);
+        Vector3f lightDir = environmentShadowLightDirection(state);
         CameraPose shadowCamera = shadowCameraPose(state.cameraPosition, lightDir, shadowDistance);
         // The frustum is built from the projection and the view ROTATION only: its
         // planes are relative to the shadow pose above, the convention the culling

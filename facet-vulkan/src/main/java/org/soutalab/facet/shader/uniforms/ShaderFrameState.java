@@ -43,6 +43,17 @@ public final class ShaderFrameState {
     public float shadowAngle = 0.25f;
     public float skyAngle = 0.0f;
 
+    /**
+     * The frame's raw game celestial angle (0 at noon, 0.5 at midnight), before
+     * the quarter-cycle shift the pack scalar angles above carry. Not a pack
+     * uniform: the host's own direction derivations (the environment's shadow
+     * camera and frustum) are built on the game angle itself, and reading the
+     * shifted scalar there rotated the shadow frustum a quarter turn off the
+     * shadow matrices (hunt H1-01). Zero - noon - until a feeder has read a
+     * frame, matching the scalar defaults above.
+     */
+    public float celestialAngle = 0.0f;
+
     public float frameTime = 1.0f / 60.0f;
     public float frameTimeCounter = 0.0f;
     public int frameCounter = 0;

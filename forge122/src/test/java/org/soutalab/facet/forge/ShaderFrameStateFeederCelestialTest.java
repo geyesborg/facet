@@ -195,6 +195,49 @@ class ShaderFrameStateFeederCelestialTest {
                 "depth 538 of a 256-extent shadow reads inside the far plane");
     }
 
+    @Test
+    void shadowAngleFoldsTheNightHalfCycleBack() {
+        // The Iris fold (hunt H1-02): shadowAngle is the casting body's angle
+        // within its own half cycle, always in [0, 0.5). Day scalars pass
+        // through; night scalars - the moon's half - fold back by 0.5, so a
+        // pack reading shadowAngle at midnight sees 0.25, not 0.75.
+        assertEquals(0.0f, ShaderFrameStateFeeder.packShadowAngle(0.0f), EPS);
+        assertEquals(0.25f, ShaderFrameStateFeeder.packShadowAngle(0.25f), EPS);
+        assertEquals(0.4999f, ShaderFrameStateFeeder.packShadowAngle(0.4999f), EPS);
+        assertEquals(0.0f, ShaderFrameStateFeeder.packShadowAngle(0.5f), EPS);
+        assertEquals(0.25f, ShaderFrameStateFeeder.packShadowAngle(0.75f), EPS);
+        assertEquals(0.499f, ShaderFrameStateFeeder.packShadowAngle(0.999f), EPS);
+    }
+
+    @Test
+    void environmentShadowDirectionRunsOnTheRawCelestialAngle() {
+        // Hunt H1-01: the environment's shadow pose must derive from the raw
+        // game angle, the input fillCelestialAndShadow builds the shadow
+        // matrices from. At noon the state carries sunAngle 0.25 (the pack
+        // scalar) beside celestialAngle 0.0; the direction built from the
+        // scalar - the old seat - pointed at the western horizon (-1, 0, 0)
+        // while the matrices looked straight down.
+        ShaderFrameState state = new ShaderFrameState();
+        state.celestialAngle = 0.0f;
+        state.sunAngle = ShaderFrameStateFeeder.packScalarAngle(0.0f);
+        assertVec(ShaderFrameStateFeeder.environmentShadowLightDirection(state),
+                0f, 1f, 0f, EPS);
+
+        state.celestialAngle = 0.25f;
+        state.sunAngle = ShaderFrameStateFeeder.packScalarAngle(0.25f);
+        assertVec(ShaderFrameStateFeeder.environmentShadowLightDirection(state),
+                -1f, 0f, 0f, EPS);
+
+        // By night the casting body is the moon: the direction is the negated
+        // sun of the raw angle, not the (risen) sun of the shifted scalar.
+        state.celestialAngle = 0.6f;
+        state.sunAngle = ShaderFrameStateFeeder.packScalarAngle(0.6f);
+        Vector3f expected = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.6f, 0.0f);
+        Vector3f actual = ShaderFrameStateFeeder.environmentShadowLightDirection(state);
+        assertVec(actual, expected.x, expected.y, expected.z, EPS);
+        assertTrue(actual.y > 0.0f, "the moon is up at celestial 0.6: " + actual);
+    }
+
     /** The environment's composition: projection * the view rotation only (T0-4c). */
     private static FrustumPlanes environmentShadowFrustum(ShaderFrameState state, Vector3f lightDir) {
         Matrix4f combined = new Matrix4f(state.shadowProjection)
