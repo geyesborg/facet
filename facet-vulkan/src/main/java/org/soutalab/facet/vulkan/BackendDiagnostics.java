@@ -674,6 +674,7 @@ final class BackendDiagnostics {
                 + ",lane1Dropped=" + frame.heldLane1Dropped()
                 + ",lane2Dropped=" + frame.heldLane2Dropped()
                 + ",replayed=" + frame.heldEntriesReplayed()
+                + ",settleFailures=" + frame.heldEntrySettleFailures()
                 + ",lane3Held=" + frame.lane3HeldDraws()
                 + ",lane3SideFbo=" + frame.lane3SideFboDuringCapture() + "]"
                 + " lane2LastCapture=" + lane2CaptureSummary(frame)

@@ -761,6 +761,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * Takes back a handed-out acquire wait whose submission never reached the queue (BH1-2): the
+     * pending flag is the one bit every later consumer keys on - the next submission and the present
+     * path read it through {@link #presentAcquireSemaphore()}, and {@link #releasePresentBorrow()}
+     * drains only while it stands - so restoring it returns the semaphore to all three. A borrow
+     * that already ended, or a hand-out that never happened, has nothing to take back.
+     */
+    @Override
+    public void facet$restorePresentAcquireWait() {
+        if (this.presentBorrow != null && this.presentAcquireSemaphoreUsed != VK_NULL_HANDLE) {
+            this.presentAcquireWaitPending = true;
+        }
+    }
+
+    /**
      * Sizes the acquire semaphore pool to the lender's image count. A pool of the previous size is retired
      * through the retire queue rather than destroyed in place: a replaced semaphore can still be the one a
      * queued submission waits on, the same hazard the swapchain's own pool replacement guards against.
