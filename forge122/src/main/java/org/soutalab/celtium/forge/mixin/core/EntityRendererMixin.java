@@ -243,6 +243,23 @@ public abstract class EntityRendererMixin {
      * finished world matrix - the right moment, unlike the first batch of a frame, which is offered during a pass that has
      * already reset both stacks.
      */
+    /**
+     * The pack's frame-state feed seat (diagnosis T0-4a): the world pass' head armed the
+     * feed, and this is the first point where the GL matrices hold this frame's 3D world
+     * state - at the head they still held the previous frame's 2D GUI state, which is what
+     * the pack's gbuffer uniforms used to capture. Guarded like the world-pass end seat:
+     * a feed must never break the frame, and its failures are counted, not silent.
+     */
+    @Inject(method = "func_78479_a", at = @At("RETURN"), require = 0)
+    private void celtium$feedPackStateAtCameraSetup(float partialTicks, int pass,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        try {
+            org.soutalab.celtium.forge.ui.ShaderPackAccess.onCameraSetupComplete(partialTicks);
+        } catch (Throwable failure) {
+            org.soutalab.celtium.forge.ui.ShaderPackAccess.noteCameraFeedFailure(failure);
+        }
+    }
+
     @Inject(method = "func_78479_a", at = @At("RETURN"), require = 0)
     private void celtium$seedMirrorAtCameraSetup(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
