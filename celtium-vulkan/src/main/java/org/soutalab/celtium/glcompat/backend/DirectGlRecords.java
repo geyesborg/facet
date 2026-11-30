@@ -83,6 +83,8 @@ final class DirectGlRecords {
         long sinkHandle;
         DirectGlShaderCompiler.CompiledProgram compiled;
         final Map<String, Integer> uniformLocations = new HashMap<>();
+        /** GL-less name hash -> canonical location, built beside {@code uniformLocations} at link. */
+        final Map<Integer, Integer> gllessHashLocations = new HashMap<>();
         final Map<String, Integer> attribLocations = new HashMap<>();
         /** Packed uniform values, laid out at the compiled block's member offsets. */
         ByteBuffer uniformBlock;

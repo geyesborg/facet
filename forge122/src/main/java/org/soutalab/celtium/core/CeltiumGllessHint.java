@@ -3230,21 +3230,25 @@ public final class CeltiumGllessHint {
     /**
      * {@return a uniform location for a NUL-terminated name}: never -1, and the same for the same name, so vanilla's
      * {@code ShaderManager} keeps the uniform. Read straight from the native string; called at shader setup and once
-     * per sampler per {@code useShader}.
+     * per sampler per {@code useShader}. The value is the program store's name hash
+     * ({@code DirectGlProgramStore.gllessLocationHash}): the store builds the same hash for every declared
+     * name at link, so when a routed mod program writes through a location answered here, the write resolves
+     * to that name's member instead of missing the store's canonical numbering and being dropped.
      */
     public static int glUniformLocation(long name) {
         if (name == 0L) {
             return -1;
         }
-        int hash = 0;
-        for (long p = name; ; p++) {
-            byte b = org.lwjgl.system.MemoryUtil.memGetByte(p);
-            if (b == 0) {
-                break;
-            }
-            hash = 31 * hash + b;
+        int length = 0;
+        while (org.lwjgl.system.MemoryUtil.memGetByte(name + length) != 0) {
+            length++;
         }
-        return hash & 0x3FFFFFFF;
+        byte[] bytes = new byte[length];
+        for (int i = 0; i < length; i++) {
+            bytes[i] = org.lwjgl.system.MemoryUtil.memGetByte(name + i);
+        }
+        return org.soutalab.celtium.glcompat.backend.DirectGlProgramStore.gllessLocationHash(
+                new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** {@return the integer answer for the single-value shader and program queries} */
