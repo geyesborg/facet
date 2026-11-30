@@ -292,6 +292,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             if (heldIndexBuffer != null) {
                                 releaseHeldBuffer(heldIndexBuffer);
                             }
+                            releaseHeldBlockBuffers(heldProgramSet);
                         }
                     }
 
@@ -305,6 +306,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             if (heldIndexBuffer != null) {
                                 releaseHeldBuffer(heldIndexBuffer);
                             }
+                            releaseHeldBlockBuffers(heldProgramSet);
                         }
                     }
                 });
@@ -316,10 +318,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     // held entry's callbacks are the coordinator's exactly-once
                     // settle contract, so the pins always come back. One pin per
                     // reference: a buffer serving as both vertex and index source
-                    // is pinned and released twice.
+                    // is pinned and released twice. The program set's block buffers
+                    // take the same pins, one per descriptor reference: their
+                    // destroy path is the guest's own orphaning or delete, and the
+                    // emit's dead-handle net only inspects the vertex/index pair.
                     heldVertexBuffer.hold.pin();
                     if (heldIndexBuffer != null) {
                         heldIndexBuffer.hold.pin();
+                    }
+                    if (heldProgramSet != null) {
+                        for (BufferRec blockBuffer : heldProgramSet.blockBuffers()) {
+                            blockBuffer.hold.pin();
+                        }
                     }
                     BackendCallCounters.noteLane3Draw();
                     return;
@@ -1045,8 +1055,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /** A block program's own layout pair: its widened set-0 layout and its pipeline layout. */
     private record BlockLayout(long setLayout, long pipelineLayout) {}
 
-    /** A per-draw program set and the dynamic offset its packed block binds with. */
-    private record ProgramSetDraw(long set, int dynamicOffset) {}
+    /**
+     * A per-draw program set, the dynamic offset its packed block binds with, and the
+     * guest buffers its block descriptors name, one entry per descriptor reference.
+     * The descriptors point straight at the guests' Vulkan buffers, so a capture hold
+     * must pin those records the way it pins the vertex and index buffers: an
+     * orphaning bufferData or a delete from the guest during the hold would otherwise
+     * retire a buffer the settle's emit is about to draw through - the descriptor
+     * side of the DrawIndexed family, which the emit's vertex/index dead-handle net
+     * cannot see (R1-5).
+     */
+    private record ProgramSetDraw(long set, int dynamicOffset, List<BufferRec> blockBuffers) {}
 
     /**
      * Whether a packed uniform block of {@code bytes} exceeds the device's uniform range. The range is the
@@ -1177,7 +1196,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * draw - or the stand-in where the guest bound nothing usable, so the descriptor is
      * always valid. The set is freed through the retire cleanup, like the sampler set:
      * the next draw allocates its own, which is what makes a guest rebind between draws
-     * take effect.
+     * take effect. The returned draw also carries every guest record a descriptor
+     * actually named, so the capture hold can pin them (see {@link ProgramSetDraw}).
      */
     private ProgramSetDraw allocateProgramSet(MemoryStack stack, ProgramRec program, int slot) {
         LongBuffer handle = stack.mallocLong(1);
@@ -1208,6 +1228,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
         List<DirectGlBlockPlan.Binding> planBindings = program.blockPlan.bindings();
+        List<BufferRec> referenced = new ArrayList<>(planBindings.size());
         var infos = VkDescriptorBufferInfo.calloc(1 + planBindings.size(), stack);
         var writes = VkWriteDescriptorSet.calloc(1 + planBindings.size(), stack);
         if (snapshot != null) {
@@ -1235,6 +1256,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 offset = resolved.offsetBytes();
                 long available = guest.size - offset;
                 range = resolved.sizeBytes() > 0 ? Math.min(resolved.sizeBytes(), available) : available;
+                referenced.add(guest);
             }
             infos.get(i + 1).buffer(buffer).offset(offset).range(range);
             writes.get(i + 1).sType$Default().dstSet(set).dstBinding(binding.binding()).descriptorCount(1)
@@ -1243,7 +1265,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(i + 1).address(), 1));
         }
         VK10.vkUpdateDescriptorSets(this.device, writes, null);
-        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset());
+        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset(), List.copyOf(referenced));
     }
 
     /** The executor's resolved buffer for the block at one set-0 binding, or null when unbound. */
@@ -1391,6 +1413,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static void releaseHeldBuffer(BufferRec rec) {
         if (rec != null && rec.hold.release()) {
             rec.buffer.delete();
+        }
+    }
+
+    /**
+     * Releases the hold pins on every guest buffer a held draw's program set named,
+     * one per descriptor reference, mirroring the pins the hold took.
+     */
+    private static void releaseHeldBlockBuffers(ProgramSetDraw programSet) {
+        if (programSet == null) {
+            return;
+        }
+        for (BufferRec blockBuffer : programSet.blockBuffers()) {
+            releaseHeldBuffer(blockBuffer);
         }
     }
 
