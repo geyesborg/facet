@@ -87,11 +87,13 @@ public abstract class EntityRendererMixin {
         org.soutalab.celtium.vulkan.FramePassTimings.end("world");
         // Q-B ruling: the pack window closes at the world pass' return. Guarded like
         // the other hints here - a close must never break the frame; the frame-end
-        // seat close is the backstop if this call somehow fails.
+        // seat close is the backstop if this call somehow fails. The guard is not
+        // silent (diagnosis T1-5a): the failure is counted and logged at the
+        // access seat, so a pack that dies here leaves a trace and a stack.
         try {
             org.soutalab.celtium.forge.ui.ShaderPackAccess.onWorldPassEnd();
-        } catch (Throwable ignored) {
-            // A hint must never break the frame.
+        } catch (Throwable failure) {
+            org.soutalab.celtium.forge.ui.ShaderPackAccess.noteWorldPassEndFailure(failure);
         }
     }
 
