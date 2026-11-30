@@ -359,7 +359,7 @@ public class ShaderTransformer {
             case FACET_TERRAIN -> {
                 FacetTerrainTransformer.transform(transformer, parameters, versionInt);
                 patchMultiTexCoord3(transformer, parameters);
-                replaceMidTexCoord(transformer, MID_TEX_SCALE);
+                replaceMidTexCoord(transformer, parameters, MID_TEX_SCALE);
                 replaceMCEntity(transformer, parameters);
                 replaceTangent(transformer, parameters);
                 applyIntelHd4000Workaround(transformer);
@@ -385,7 +385,15 @@ public class ShaderTransformer {
         }
     }
 
-    public static void replaceMidTexCoord(Transformer transformer, float textureScale) {
+    public static void replaceMidTexCoord(Transformer transformer, Parameters parameters, float textureScale) {
+        // The fetch the replacement calls (facet_fetchMidRaw) is declared by the terrain
+        // fetch header, which only the vertex stage carries; in a fragment or geometry
+        // tree the rewrite would strip the declaration and leave calls to an undeclared
+        // function, refusing the whole terrain program. The sibling replacements
+        // (replaceMCEntity, replaceTangent) guard on the same premise.
+        if (parameters.type != ShaderType.VERTEX) {
+            return;
+        }
         int type = transformer.findType("mc_midTexCoord");
         if (type != 0) {
             transformer.removeVariable("mc_midTexCoord");
