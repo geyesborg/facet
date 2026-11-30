@@ -69,6 +69,16 @@ public class CommonTransformer {
 			root.rename("actinium_renamed_texture", "gtexture");
 		}
 
+		// The pre-parse pass (GlslTransformHelpers.replaceTexture) renames the atlas
+		// variable "texture" to "iris_texture_var" before this transformer runs, so the
+		// two renames above never see it: the atlas kept its pre-parse name and no
+		// consumer resolved it (diagnosis T0-5b). Rename it to the same canonical
+		// "gtexture" the other spellings converge on; SamplerAliasDeduplicator then
+		// folds "gtexture" itself into "tex" at the end of the transform.
+		if (root.hasVariable("iris_texture_var")) {
+			root.rename("iris_texture_var", "gtexture");
+		}
+
 		if (root.containsCall("gcolor") && root.hasVariable("gcolor")) {
 			root.rename("gcolor", "gtexture");
 		}

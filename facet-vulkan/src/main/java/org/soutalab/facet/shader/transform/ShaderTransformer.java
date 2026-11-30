@@ -208,6 +208,10 @@ public class ShaderTransformer {
         var transformer = new Transformer(parsedShader.full());
 
         doTransform(transformer, patchType, parameters, versionInt);
+        // Same alias folding as the graphics route (diagnosis T0-5b/5d), over the
+        // single compute tree.
+        SamplerAliasDeduplicator.transformGrouped(
+                java.util.Map.of(PatchShaderType.COMPUTE, transformer), parameters);
 
         String extensions = VERSION_PATTERN
                 .matcher(GlslTransformHelpers.getFormattedShader(parsedShader.pre(), ""))
@@ -300,6 +304,11 @@ public class ShaderTransformer {
         }
 
         CompatibilityTransformer.transformGrouped(types, parameters);
+        // Fold sampler alias spellings into their canonical names across the whole
+        // program group (diagnosis T0-5b/5d): until this call existed the
+        // deduplicator was dead code and every alias spelling reached the lowering
+        // as its own sampler, most of them unresolvable at bind time.
+        SamplerAliasDeduplicator.transformGrouped(types, parameters);
 
         for (var entry : types.entrySet()) {
             PatchShaderType shaderType = entry.getKey();

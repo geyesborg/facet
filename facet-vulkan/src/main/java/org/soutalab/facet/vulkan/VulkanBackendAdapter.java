@@ -1887,6 +1887,31 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.frame.beginPackFrame();
     }
 
+    /**
+     * The pack frame environment's atlas answer (diagnosis T0-5a): this frame's block
+     * atlas mirror as a view/sampler pair, or {@code null} when the mirror has not
+     * been established yet. Captured per frame by the feeder because the mirror is
+     * recreated on resource reloads.
+     */
+    public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packAtlasTexture() {
+        VulkanGlTexture atlas = this.atlasTexture;
+        if (atlas == null || atlas.view() == 0L) {
+            return null;
+        }
+        return new org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture(
+                atlas.view(), atlas.sampler());
+    }
+
+    /** The pack frame environment's lightmap answer; see {@link #facet$packAtlasTexture()}. */
+    public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packLightmapTexture() {
+        VulkanGlTexture lightmap = this.funnel.lightmapTexture;
+        if (lightmap == null || lightmap.view() == 0L) {
+            return null;
+        }
+        return new org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture(
+                lightmap.view(), lightmap.sampler());
+    }
+
     public void facet$frameBoundary() {
         this.funnel.facet$frameBoundary();
     }

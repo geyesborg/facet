@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.lwjgl.vulkan.VK13.*;
 
@@ -57,6 +58,15 @@ final class PackTextures implements AutoCloseable {
     private final Map<String, Long> samplers = new LinkedHashMap<>();
     private final Map<String, TextureImage> customTextures = new LinkedHashMap<>();
     private TextureImage fallback;
+
+    // The iris_centerDepthSmooth supply (diagnosis T0-5d): a dedicated 1x1 float
+    // image whose single texel carries the frame state's smoothed centre depth.
+    // The descriptor is written once per program; only the texel content is
+    // re-uploaded, and only when the value actually changes.
+    private OwnedImage centerDepthOwned;
+    private TextureImage centerDepthTexture;
+    private float centerDepthValue = Float.NaN;
+    private boolean centerDepthUploaded;
 
     PackTextures(VulkanContext context, PackSubmitter submitter) {
         this.context = context;
@@ -123,6 +133,185 @@ final class PackTextures implements AutoCloseable {
 
     TextureImage custom(String name) {
         return customTextures.get(name);
+    }
+
+    /** The side length of the generated noise texture (the Iris convention). */
+    static final int NOISE_SIZE = 256;
+
+    /**
+     * Registers the pack's noise texture under the Iris name {@code noisetex}
+     * (diagnosis T0-5c): the pack's own {@code texture.noise} image when it declares
+     * one, a generated {@value #NOISE_SIZE}x{@value #NOISE_SIZE} procedural noise
+     * field otherwise. Iris always provides a noise texture, so an executor without
+     * this registration hands every {@code noisetex} sampler the 1x1 white fallback
+     * and clouds, water ripples, dither and PCF jitter all read a constant.
+     */
+    void loadNoise(Optional<CustomTextureData> declared) {
+        declared.ifPresent(data -> loadCustomTextures(Map.of("noisetex", data)));
+        if (customTextures.containsKey("noisetex")) {
+            return;
+        }
+        customTextures.put("noisetex", uploadRgba(TextureType.TEXTURE_2D,
+                NOISE_SIZE, NOISE_SIZE, 1, proceduralNoiseRgba(NOISE_SIZE),
+                VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, false), null));
+    }
+
+    /**
+     * Deterministic procedural noise: a fixed-seed xorshift field, identical on
+     * every run and every machine, so a pack that declares no noise texture still
+     * samples stable per-texel randomness instead of a constant.
+     */
+    static byte[] proceduralNoiseRgba(int size) {
+        byte[] rgba = new byte[size * size * 4];
+        int state = 0x2545F491;
+        for (int i = 0; i < rgba.length; i++) {
+            state ^= state << 13;
+            state ^= state >>> 17;
+            state ^= state << 5;
+            rgba[i] = (byte) (state >>> 24);
+        }
+        return rgba;
+    }
+
+    /**
+     * Feeds the frame's smoothed centre depth (diagnosis T0-5d): creates the 1x1
+     * {@code R32_SFLOAT} image on first use and re-uploads its texel only when the
+     * value changed, so the write-once descriptor stays valid for the executor's
+     * lifetime.
+     */
+    void setCenterDepthSmooth(float value) {
+        if (centerDepthTexture != null && Float.compare(value, centerDepthValue) == 0) {
+            return;
+        }
+        centerDepthValue = value;
+        if (centerDepthTexture == null) {
+            createCenterDepthImage();
+        }
+        uploadCenterDepthValue();
+    }
+
+    /** The 1x1 centre-depth texture, created with the frame state's default if never fed. */
+    TextureImage centerDepthSmooth() {
+        if (centerDepthTexture == null) {
+            setCenterDepthSmooth(Float.isNaN(centerDepthValue) ? 0.5f : centerDepthValue);
+        }
+        return centerDepthTexture;
+    }
+
+    private void createCenterDepthImage() {
+        VkDevice device = context.device();
+        OwnedImage owned = new OwnedImage();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageCreateInfo imageInfo = VkImageCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+                    .imageType(VK_IMAGE_TYPE_2D)
+                    .format(VK_FORMAT_R32_SFLOAT)
+                    .mipLevels(1)
+                    .arrayLayers(1)
+                    .samples(VK_SAMPLE_COUNT_1_BIT)
+                    .tiling(VK_IMAGE_TILING_OPTIMAL)
+                    .usage(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+            imageInfo.extent().width(1).height(1).depth(1);
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkCreateImage(device, imageInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateImage for centerDepthSmooth failed");
+            }
+            owned.image = handle.get(0);
+
+            VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
+            vkGetImageMemoryRequirements(device, owned.image, requirements);
+            int memoryType = context.memoryTypeIndex(requirements.memoryTypeBits(),
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "centerDepthSmooth texture");
+            VkMemoryAllocateInfo allocInfo = VkMemoryAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+                    .allocationSize(requirements.size())
+                    .memoryTypeIndex(memoryType);
+            if (vkAllocateMemory(device, allocInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkAllocateMemory for centerDepthSmooth failed");
+            }
+            owned.memory = handle.get(0);
+            vkBindImageMemory(device, owned.image, owned.memory, 0L);
+
+            VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                    .image(owned.image)
+                    .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                    .format(VK_FORMAT_R32_SFLOAT);
+            viewInfo.subresourceRange()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+            if (vkCreateImageView(device, viewInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateImageView for centerDepthSmooth failed");
+            }
+            owned.view = handle.get(0);
+        }
+        ownedImages.add(owned);
+        centerDepthOwned = owned;
+        centerDepthTexture = new TextureImage(owned.image, owned.view,
+                sampler(new TextureFilteringData(false, true), false));
+        centerDepthUploaded = false;
+    }
+
+    private void uploadCenterDepthValue() {
+        float value = centerDepthValue;
+        boolean firstUpload = !centerDepthUploaded;
+        PackGpuBuffer staging = new PackGpuBuffer(context.physicalDevice(), context.device(),
+                4L, PackGpuBuffer.USAGE_TRANSFER_SRC);
+        try {
+            staging.mapped().copyFrom(java.lang.foreign.MemorySegment.ofArray(new float[]{value}));
+            long image = centerDepthOwned.image;
+            submitter.submitAndWait("centerDepthSmooth upload", cmd -> {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+                    barrier.get(0)
+                            .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                            .oldLayout(firstUpload
+                                    ? VK_IMAGE_LAYOUT_UNDEFINED
+                                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                            .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                            .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                            .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                            .image(image)
+                            .srcAccessMask(firstUpload ? 0 : VK_ACCESS_SHADER_READ_BIT)
+                            .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+                    barrier.get(0).subresourceRange()
+                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                            .baseMipLevel(0).levelCount(1)
+                            .baseArrayLayer(0).layerCount(1);
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+                    org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+
+                    VkBufferImageCopy.Buffer regions = VkBufferImageCopy.calloc(1, stack);
+                    regions.get(0)
+                            .bufferOffset(0L)
+                            .bufferRowLength(0)
+                            .bufferImageHeight(0);
+                    regions.get(0).imageSubresource()
+                            .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                            .mipLevel(0)
+                            .baseArrayLayer(0)
+                            .layerCount(1);
+                    regions.get(0).imageExtent().width(1).height(1).depth(1);
+                    vkCmdCopyBufferToImage(cmd, staging.bufferHandle(), image,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+
+                    barrier.get(0)
+                            .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                            .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                            .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                            .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, null, barrier);
+                    org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+                }
+            });
+        } finally {
+            staging.close();
+        }
+        centerDepthUploaded = true;
     }
 
     private TextureImage uploadPng(CustomTextureData.PngData png) {
