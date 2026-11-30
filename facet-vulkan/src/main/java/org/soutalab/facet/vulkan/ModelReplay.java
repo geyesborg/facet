@@ -403,7 +403,10 @@ final class ModelReplay {
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, VulkanImmediateFormats.ITEM, 7,
                         modelView.clone(), projection.clone(),
-                        textureView, textureSampler, 0, constants));
+                        // The funnel's open entity-id bracket (hunt L-E D-5), the
+                        // same seat the immediate capture reads: a model draw is
+                        // an entity's draw, and the pre-fix 0 named a real id.
+                        textureView, textureSampler, b.facet$currentEntityId(), constants));
     }
     boolean facet$enqueueModelMesh(VulkanDynamicMesh mesh, int texture, int[] state, long key,
             float[] projection, float[] modelView, int quads, float[] combineColor, float[] lightCoord) {

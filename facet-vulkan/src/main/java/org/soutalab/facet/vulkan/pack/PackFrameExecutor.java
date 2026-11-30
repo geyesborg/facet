@@ -1485,11 +1485,16 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * The next per-draw uniform slice of this frame: a copy of the frame's own slot
-     * block the window patches with the draw's matrices before binding. Null when
+     * The next per-draw uniform slice of this frame: a copy of the frame's block
+     * for the window's own stage slice - the shadow window copies the SHADOW
+     * slice, the main windows the GBUFFER slice (hunt L-E S-4: the copy used to
+     * come from the gbuffer slice unconditionally, so a shadow draw's
+     * stage-relative fields - the lowered {@code gl_ModelViewProjectionMatrix},
+     * {@code cameraUp} and friends - carried the world camera's values). The
+     * window patches the copy with the draw's matrices before binding. Null when
      * the ring is full for this frame (a counted staging skip).
      */
-    WindowUbo nextWindowUbo(int slot) {
+    WindowUbo nextWindowUbo(int slot, PackStageSlice stageSlice) {
         int blockSize = pack.executionPlan().uniformLayout().blockSizeBytes();
         if (blockSize <= 0) {
             return null;
@@ -1508,7 +1513,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 * windowUboStride;
         java.lang.foreign.MemorySegment slice = windowUboRing.slice(offset, blockSize);
         java.lang.foreign.MemorySegment.copy(
-                uniforms.slotSegment(slot), 0L, slice, 0L, blockSize);
+                uniforms.stageSegment(slot, stageSlice), 0L, slice, 0L, blockSize);
         return new WindowUbo(windowUboRing.bufferHandle(), offset, slice);
     }
 
