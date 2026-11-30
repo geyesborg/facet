@@ -302,8 +302,10 @@ class FacetPackCompilerTest {
                     shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13);
         } catch (Throwable failure) {
             // Same self-diagnosing form as PackAttributeSemanticsContractTest: the
-            // CI console prints only the exception class and top frame, so flatten
-            // the whole cause chain into the assertion message.
+            // CI console prints only the exception class and top frame for the
+            // failure itself, so flatten the whole cause chain into the assertion
+            // message - and echo it to stdout as well, since test standard output
+            // does reach the CI log.
             StringBuilder chain = new StringBuilder("compile threw:");
             for (Throwable t = failure; t != null; t = t.getCause()) {
                 chain.append(" [").append(t.getClass().getSimpleName()).append(": ")
@@ -314,6 +316,8 @@ class FacetPackCompilerTest {
             for (int i = 0; i < Math.min(6, trace.length); i++) {
                 chain.append(" at ").append(trace[i]);
             }
+            System.out.println("WATER-TANGENT DIAGNOSTIC " + chain);
+            failure.printStackTrace(System.out);
             throw new AssertionError(chain.toString());
         }
         try (CompiledShaderPack compiled = pack) {
