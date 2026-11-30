@@ -380,6 +380,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             case BLOCK_ENTITY, TESR -> 12;
             case PARTICLE -> 19;
             case HAND -> translucent ? 23 : 16;
+            case WATER -> 17;
             case CLOUD -> 20;
             case WEATHER -> 21;
             case OTHER -> 0;
