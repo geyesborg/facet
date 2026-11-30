@@ -367,7 +367,7 @@ public final class SectionQuadCensus {
 
     /** The one-line reading spliced into the verification summary, one entry per watched section. */
     public static synchronized String summary() {
-        if (WATCHED.isEmpty()) {
+        if (WATCHED.length == 0) {
             return "sectionCensus=[off]";
         }
         StringBuilder out = new StringBuilder();

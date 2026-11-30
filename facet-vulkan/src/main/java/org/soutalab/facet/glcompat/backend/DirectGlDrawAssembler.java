@@ -815,7 +815,7 @@ final class DirectGlDrawAssembler {
             for (int i = 0; i < count; i++) {
                 sequential[i] = rangeStart + i;
             }
-            indexSpan = quadIndices(sequential, canonical ? 0 : rangeStart);
+            indexSpan = quadIndices(sequential, sequential.length, canonical ? 0 : rangeStart);
             if (indexSpan == null) {
                 noteDrop(DirectGlDropCensus.Reason.QUAD_INDICES_FAILED);
                 return;
