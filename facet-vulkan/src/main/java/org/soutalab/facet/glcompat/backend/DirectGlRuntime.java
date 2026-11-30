@@ -145,6 +145,16 @@ final class DirectGlRuntime {
     // -- sink management ------------------------------------------------------
 
     public void setSink(DirectGlVulkanSink sink) {
+        if (sink != this.sink) {
+            // The draw assembler's streamed-upload buffers are handles in the
+            // outgoing sink's numbering; carried into the incoming sink, the next
+            // streamed upload would retire (destroy) one of the new sink's own
+            // buffers under that number - the fresh stream buffer itself when the
+            // new sink renumbers from the same start, silently eating the write.
+            // Forget them at the swap; the outgoing sink's buffers are its own
+            // to reap.
+            this.drawAssembler.forgetStreamBuffers();
+        }
         this.sink = sink;
     }
 
