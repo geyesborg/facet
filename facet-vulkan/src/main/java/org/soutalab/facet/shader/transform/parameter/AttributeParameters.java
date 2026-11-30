@@ -45,6 +45,16 @@ public class AttributeParameters extends Parameters {
 	}
 
 	@Override
+	public Parameters snapshot() {
+		// This class' texture map is always null (the constructor passes null
+		// to super), so the field copy is the whole snapshot.
+		AttributeParameters copy = new AttributeParameters(
+				patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard);
+		copy.type = type;
+		return copy;
+	}
+
+	@Override
 	public TextureStage getTextureStage() {
 		return TextureStage.GBUFFERS_AND_SHADOW;
 	}

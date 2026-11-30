@@ -47,6 +47,13 @@ public class FacetTerrainParameters extends Parameters {
         return stream;
     }
 
+    @Override
+    public Parameters snapshot() {
+        FacetTerrainParameters copy = new FacetTerrainParameters(patch, copyTextureMap(), stream);
+        copy.type = type;
+        return copy;
+    }
+
     // The transform cache keys on the parameters (Parameters' own warning: new
     // fields must join equals/hashCode) - without the stream, the axis and general
     // transforms of one source would collide and the second would silently reuse
