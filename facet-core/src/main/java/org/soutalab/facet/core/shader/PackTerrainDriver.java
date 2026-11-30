@@ -44,6 +44,18 @@ public interface PackTerrainDriver {
     }
 
     /**
+     * Supplies the descriptor snapshot {@link #terrainFetchBuffers(int)} exposes for one
+     * frame slot with the current residency. The pack executor calls this once per frame,
+     * after {@link #prepareMainView} and before any terrain pass records: the normal
+     * path's own supply runs inside frame preparation the pack path never reaches, so
+     * without this call the snapshot stays unpopulated and the vertex pull decodes every
+     * section at the world origin. Drivers whose snapshots need no supply leave the
+     * default no-op.
+     */
+    default void supplyFrameDescriptors(int frameSlot) {
+    }
+
+    /**
      * Hands every block entity inside the shadow frustum to the sink, for the non-terrain lane to
      * draw into the shadow pass (gap G-7: this collection is explicit because the predecessor
      * design dropped these entities silently). Uses the origin installed by {@link #prepareShadowView}.

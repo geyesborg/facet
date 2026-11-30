@@ -135,6 +135,24 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         return fetchBuffersProvider == null ? null : fetchBuffersProvider.apply(frameSlot);
     }
 
+    private java.util.function.IntConsumer descriptorSupply;
+
+    /**
+     * Installs the lane's descriptor-snapshot supply (the frontend owns the snapshots;
+     * the stage only forwards the call the pack executor makes through
+     * {@link PackTerrainDriver#supplyFrameDescriptors(int)}).
+     */
+    public void setDescriptorSupply(java.util.function.IntConsumer supply) {
+        this.descriptorSupply = supply;
+    }
+
+    @Override
+    public void supplyFrameDescriptors(int frameSlot) {
+        if (descriptorSupply != null) {
+            descriptorSupply.accept(frameSlot);
+        }
+    }
+
     public void setIndirectDrawSink(IndirectDrawSink sink) {
         indirectSink = sink;
     }

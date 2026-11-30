@@ -416,6 +416,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
 
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
+        // The descriptor snapshot supply (Wave 4 seat A): the pack path never reaches
+        // the normal path's prepareFrame/recordPass supply seats, so the snapshot the
+        // terrain vertex pull reads is supplied here, for this frame's seat slot,
+        // before any terrain pass records.
+        terrainDriver.supplyFrameDescriptors(slot);
         boolean hasShadow = pack.terrainPrograms().hasShadowPass();
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
