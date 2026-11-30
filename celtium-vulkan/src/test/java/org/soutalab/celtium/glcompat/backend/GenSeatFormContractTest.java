@@ -74,8 +74,10 @@ class GenSeatFormContractTest {
                 + "VulkanTextureRegistry.java");
         String create = window(registry, "int createTexture2d(int width, int height,"
                 + " boolean nearestFilter, java.nio.ByteBuffer rgba,", 1400);
-        assertTrue(create.contains("GlsmNameLedger.current().addName(id)"),
-                "createTexture2d registers the name it mints in the name ledger");
+        assertTrue(create.contains("GlsmNameLedger.current().addName(id,"
+                        + " GlsmNameLedger.NameKind.TEXTURE)"),
+                "createTexture2d registers the name it mints in the name ledger,"
+                        + " tagged as a texture for the kind-aware glIs* answers");
         String forget = window(registry, "public void forgetTexture(int glTextureId)", 2600);
         assertTrue(forget.contains("GlsmNameLedger.current().removeName(glTextureId)"),
                 "forgetTexture retires the name in the name ledger");
