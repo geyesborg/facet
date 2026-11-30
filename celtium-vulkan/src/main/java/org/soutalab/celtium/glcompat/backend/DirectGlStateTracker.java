@@ -103,8 +103,15 @@ final class DirectGlStateTracker {
         }
         this.shell.resourceStore.activeTextureUnit = key.activeTextureUnit();
         int bound = register.boundTextureId();
+        long boundKey = DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D);
         if (bound != 0) {
-            this.shell.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D), bound);
+            this.shell.resourceStore.boundTextures.put(boundKey, bound);
+        } else {
+            // The seed is exact, not additive: Lane 2's truth here is "nothing bound", so a
+            // leftover from an earlier excursion must not survive in the map - syncToRegister
+            // publishes this slot back at the end of the excursion, and the leftover would
+            // resurrect a binding Lane 2 already dropped (seam census C-3).
+            this.shell.resourceStore.boundTextures.remove(boundKey);
         }
         Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {

@@ -765,18 +765,20 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case SEM_BIND_TEXTURE:
                 NativeTextureBindings.current().bindTexture((int) c[0], (int) c[1]);
-                if (Lane2StateMirror.current().register().activeProgramId() != 0) {
-                    GLSMTextures.glBindTexture((int) c[0], (int) c[1]);
-                }
+                // The converter learns every bind, program or none: its binding map is the
+                // ledger its draws resolve samplers from, and a fixed-function caller (no
+                // program selected) binds exactly here. The program gate this carried since
+                // the E4-b2 port left the converter resolving against the excursion seed -
+                // and the stale seed is what syncToRegister then published back over Lane 2's
+                // newer binds (seam census C-3). SEM_BIND_BUFFER forwards unconditionally.
+                GLSMTextures.glBindTexture((int) c[0], (int) c[1]);
                 return 0L;
             case SEM_ACTIVE_TEXTURE:
                 // The unit index, not the raw enum: the getter adds the GL_TEXTURE0 base back, and a stored enum made
                 // every save/restore round trip add another base (measured as the 0x84C0 ladder in the game's own
                 // active-unit reads), which sent every unit-keyed binding record to a key no reader looked up.
                 NativeTextureBindings.current().activeUnit((int) c[0] - 0x84C0);
-                if (Lane2StateMirror.current().register().activeProgramId() != 0) {
-                    GLSMTextures.glActiveTexture((int) c[0]);
-                }
+                GLSMTextures.glActiveTexture((int) c[0]);
                 return 0L;
             case SEM_TEXIMAGE:
                 CaptureUploadContext.current().recordExtent((int) c[0], 0, (int) c[2], (int) c[3], (int) c[4]);
