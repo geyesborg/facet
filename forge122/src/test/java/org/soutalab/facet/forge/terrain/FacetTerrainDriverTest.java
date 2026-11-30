@@ -253,15 +253,41 @@ class FacetTerrainDriverTest {
         dirty.add(key(0, 0, 0));
         driver.scheduleRebuildForBlockArea(5, 5, 5, 5, 5, 5, false);
         assertEquals(1, dirty.size(), "already dirty: not re-queued");
+    }
 
-        FacetTerrainDriver pendingDriver = driverWithPresentShell();
+    @Test
+    void markAreaRequeuesASectionWhoseBuildIsInFlight() {
+        // R2-7: a block change landing while the section's build is in flight
+        // must re-queue the section in dirty. The in-flight build meshed a
+        // snapshot taken before the change; treating it as the rebuild (the
+        // old gate) dropped the change and the stale mesh stayed resident.
+        FacetTerrainDriver driver = driverWithPresentShell();
         @SuppressWarnings("unchecked")
         Map<Long, CompletableFuture<?>> pending =
-                (Map<Long, CompletableFuture<?>>) field(pendingDriver, "pending");
+                (Map<Long, CompletableFuture<?>>) field(driver, "pending");
         pending.put(key(0, 0, 0), CompletableFuture.completedFuture(null));
-        pendingDriver.scheduleRebuildForBlockArea(5, 5, 5, 5, 5, 5, false);
-        assertTrue(longSet(pendingDriver, "dirty").isEmpty(),
-                "a build in flight is the rebuild: not re-queued");
+        driver.scheduleRebuildForBlockArea(5, 5, 5, 5, 5, 5, false);
+        assertTrue(longSet(driver, "dirty").contains(key(0, 0, 0)),
+                "in flight is not up to date: the section is re-queued for a rebuild "
+                        + "once the in-flight build drains");
+    }
+
+    @Test
+    void scheduleBuildsNeverIssuesASecondBuildForAnInFlightSection() throws Exception {
+        // The other half of R2-7: the re-queue above is safe only because
+        // scheduleBuilds skips keys still in pending (issuing would overwrite
+        // the in-flight future and lose its buffers), leaving the key in dirty
+        // for the frame after the drain.
+        String source = readMainSource(
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        int seat = source.indexOf("private void scheduleBuilds");
+        assertTrue(seat >= 0);
+        String body = source.substring(seat, seat + 6000);
+        assertTrue(body.contains("if (pending.containsKey(k))"),
+                "scheduleBuilds skips in-flight sections instead of double-issuing");
+        assertFalse(source.contains(
+                "present.contains(k) && !pending.containsKey(k) && markDirty(k)"),
+                "the block-area gate no longer drops re-dirtying during a build");
     }
 
     @Test
@@ -378,6 +404,98 @@ class FacetTerrainDriverTest {
         assertNotEquals(FacetTerrainDriver.fingerprintWords(patterned(2048)),
                 FacetTerrainDriver.fingerprintWords(patterned(2051)),
                 "different lengths must not collide on this pattern");
+    }
+
+    @Test
+    void stripHashIsDeterministicForEqualBytes() {
+        byte[] data = lightArray();
+        assertEquals(FacetTerrainDriver.stripHash(data, 15, 15, 0, 15),
+                FacetTerrainDriver.stripHash(lightArray(), 15, 15, 0, 15));
+        assertEquals(FacetTerrainDriver.stripHash(data, 0, 0, 0, 0),
+                FacetTerrainDriver.stripHash(lightArray(), 0, 0, 0, 0));
+    }
+
+    @Test
+    void stripHashChangesWithAnyNibbleInsideTheStrip() {
+        byte[] data = lightArray();
+        // The west plane of an east neighbour (x = 15), a cell in its middle.
+        int plane = FacetTerrainDriver.stripHash(data, 15, 15, 0, 15);
+        byte[] changed = data.clone();
+        setNibble(changed, 15, 3, 7, nibbleAt(changed, 15, 3, 7) ^ 9);
+        assertNotEquals(plane, FacetTerrainDriver.stripHash(changed, 15, 15, 0, 15),
+                "a changed nibble inside the plane must change the strip hash");
+        // The corner column of a diagonal neighbour (x = 0, z = 0), its top cell.
+        int column = FacetTerrainDriver.stripHash(data, 0, 0, 0, 0);
+        byte[] columnChanged = data.clone();
+        setNibble(columnChanged, 0, 15, 0, nibbleAt(columnChanged, 0, 15, 0) ^ 5);
+        assertNotEquals(column, FacetTerrainDriver.stripHash(columnChanged, 0, 0, 0, 0),
+                "a changed nibble inside the column must change the strip hash");
+    }
+
+    @Test
+    void stripHashIgnoresNibblesOutsideTheStrip() {
+        byte[] data = lightArray();
+        int plane = FacetTerrainDriver.stripHash(data, 15, 15, 0, 15);
+        byte[] changed = data.clone();
+        // x = 14 shares a byte with x = 15 but is not part of the x = 15 plane:
+        // the strip reads only its own nibbles, so the neighbour cell's light
+        // (which belongs to a different section's strip) cannot leak in.
+        setNibble(changed, 14, 5, 3, nibbleAt(changed, 14, 5, 3) ^ 6);
+        assertEquals(plane, FacetTerrainDriver.stripHash(changed, 15, 15, 0, 15),
+                "a nibble outside the strip must not change the strip hash");
+        int column = FacetTerrainDriver.stripHash(data, 0, 0, 0, 0);
+        byte[] columnChanged = data.clone();
+        setNibble(columnChanged, 1, 15, 0, nibbleAt(columnChanged, 1, 15, 0) ^ 6);
+        assertEquals(column, FacetTerrainDriver.stripHash(columnChanged, 0, 0, 0, 0),
+                "the column beside the corner column is a different strip");
+    }
+
+    @Test
+    void stripHashDistinguishesExtents() {
+        // Nibble value = x: the x = 0 plane is all zeros, the x = 15 plane all
+        // fifteens, the corner column all zeros at a shorter length.
+        byte[] data = new byte[2048];
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    setNibble(data, x, y, z, x);
+                }
+            }
+        }
+        assertNotEquals(FacetTerrainDriver.stripHash(data, 0, 0, 0, 15),
+                FacetTerrainDriver.stripHash(data, 15, 15, 0, 15),
+                "different planes hold different light and must hash differently");
+        assertNotEquals(FacetTerrainDriver.stripHash(data, 0, 0, 0, 15),
+                FacetTerrainDriver.stripHash(data, 0, 0, 0, 0),
+                "a plane and its corner column differ in extent and content");
+    }
+
+    /** A light array whose nibble at (x, y, z) is a varied function of the position. */
+    private static byte[] lightArray() {
+        byte[] data = new byte[2048];
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    setNibble(data, x, y, z, (x * 3 + z * 5 + y * 7) & 15);
+                }
+            }
+        }
+        return data;
+    }
+
+    private static int nibbleAt(byte[] data, int x, int y, int z) {
+        int index = (y << 8) | (z << 4) | x;
+        int b = data[index >> 1];
+        return (index & 1) == 0 ? b & 15 : (b >> 4) & 15;
+    }
+
+    private static void setNibble(byte[] data, int x, int y, int z, int value) {
+        int index = (y << 8) | (z << 4) | x;
+        if ((index & 1) == 0) {
+            data[index >> 1] = (byte) ((data[index >> 1] & 0xF0) | value);
+        } else {
+            data[index >> 1] = (byte) ((data[index >> 1] & 0x0F) | (value << 4));
+        }
     }
 
     @Test

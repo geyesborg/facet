@@ -480,7 +480,6 @@ public final class SectionMesher {
                 int block = snapshot.faceBlockLight(i, dir);
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
                 long keyA = (texture & 0xFFFFFL)
-                        | ((long) (cellKey & 0xFFFF) << 20)
                         | ((long) sky << 36)
                         | ((long) block << 40)
                         | ((tint != WorldSectionSnapshot.NO_TINT ? 1L : 0L) << 44);
@@ -488,7 +487,8 @@ public final class SectionMesher {
                     keyA |= (long) (data.mcEntityId(state) & 0xFFFF) << 45;
                 }
                 gridKeyA[g] = keyA;
-                gridKeyB[g] = tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL);
+                gridKeyB[g] = ((long) cellKey << 24)
+                        | (tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL));
             }
         }
     }
@@ -521,7 +521,7 @@ public final class SectionMesher {
                 axis, TerrainDirs.NEGATIVE[dir],
                 extentU, extentV,
                 data.faceTexture(state, dir),
-                cellKey & 0xFF, (cellKey >>> 8) & 0xFF,
+                PackedAxisQuad.cellU(cellKey), PackedAxisQuad.cellV(cellKey),
                 snapshot.faceSkyLight(snapIndex, dir), snapshot.faceBlockLight(snapIndex, dir),
                 TerrainDirs.SHADE[dir],
                 tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 16) & 0xFF : 0,
