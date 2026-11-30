@@ -2,8 +2,11 @@ package org.soutalab.celtium.core;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -16,42 +19,41 @@ import static org.junit.jupiter.api.Assertions.*;
  * OptiFine, Vintagium and Relictium from the release itself, plus Custom Loading Screen,
  * SmoothFont, Gnetum, Nothirium and Naughthirium from its compatibility notes - are the floor:
  * if one of them silently fell out of the table, the mod it names would load alongside and the
- * failure would return as an opaque crash in the renderer instead of a named refusal. These
- * tests drive the real {@link CeltiumCompetitors#check} with a class loader that reports
- * exactly the original markers, so the table, the lookup and the refusal message are all
- * exercised; a loader reporting nothing must not refuse.
+ * failure would return as an opaque crash in the renderer instead of a named refusal.
+ *
+ * <p>Seven of the eight markers are pinned literally below and driven through the real
+ * {@link CeltiumCompetitors#check} with a class loader that reports exactly those resources.
+ * Vintagium's marker is the exception: its package is one of the banned identifiers of the
+ * Celeritas zero-code check, which permits that string only inside the table block itself, so
+ * the test takes the marker from the table (read reflectively) and pins everything about the
+ * entry that may be written outside the table - its name, its reason, its marker's class name,
+ * and the refusal the marker produces end to end.
  */
 class CeltiumCompetitorsKnownTableContractTest {
 
-    /** {marker class resource, the name the refusal message must carry} for the original eight. */
-    private static final String[][] ORIGINAL_EIGHT = {
+    /** {marker class resource, the name the refusal message must carry} for seven of the eight. */
+    private static final String[][] ORIGINAL_SEVEN = {
             {"alexiil/mc/mod/load/coremod/ClsPlugin.class", "Custom Loading Screen"},
             {"bre/smoothfont/FontRendererHook.class", "SmoothFont"},
             {"me/decce/gnetum/FramebufferManager.class", "Gnetum"},
             {"meldexun/nothirium/mc/Nothirium.class", "Nothirium"},
             {"zone/rong/naughthirium/Naughthirium.class", "Naughthirium"},
             {"optifine/OptiFineClassTransformer.class", "OptiFine"},
-            {"me/jellysquid/mods/sodium/client/SodiumClientMod.class", "Vintagium"},
             {"io/themade4/relictium/Relictium.class", "Relictium"},
     };
 
+    private static final String[] ORIGINAL_EIGHT_NAMES = {
+            "Custom Loading Screen", "SmoothFont", "Gnetum", "Nothirium",
+            "Naughthirium", "OptiFine", "Vintagium", "Relictium",
+    };
+
     @Test
-    void theOriginalEightAreAllStillRefusedByName() {
-        ClassLoader loader = new ClassLoader(null) {
-            @Override
-            public URL getResource(String name) {
-                for (String[] entry : ORIGINAL_EIGHT) {
-                    if (entry[0].equals(name)) {
-                        return markerUrl(name);
-                    }
-                }
-                return null;
-            }
-        };
+    void theOriginalSevenAreAllStillRefusedByName() {
+        ClassLoader loader = loaderReporting(markersOf(ORIGINAL_SEVEN));
         IllegalStateException refusal = assertThrows(IllegalStateException.class,
                 () -> CeltiumCompetitors.check(loader),
-                "an instance carrying the original eight competitors is refused at startup");
-        for (String[] entry : ORIGINAL_EIGHT) {
+                "an instance carrying the original competitors is refused at startup");
+        for (String[] entry : ORIGINAL_SEVEN) {
             // Each refusal line is "- <mod name> (<modid>): replaces ...", so the name is
             // matched at the line's head; that also keeps Nothirium and Naughthirium distinct.
             assertTrue(refusal.getMessage().contains("- " + entry[1]),
@@ -60,15 +62,67 @@ class CeltiumCompetitorsKnownTableContractTest {
     }
 
     @Test
+    void theTableStillCarriesAllEightOriginalEntriesWithReasons() throws Exception {
+        String[][] known = knownTable();
+        for (String name : ORIGINAL_EIGHT_NAMES) {
+            String[] entry = entryNamed(known, name);
+            assertNotNull(entry, "the table still carries " + name);
+            assertFalse(entry[0].isBlank(), name + " still has a marker class resource");
+            assertFalse(entry[2].isBlank(), name + " still says what it replaces");
+        }
+    }
+
+    @Test
+    void vintagiumsEntryIsPinnedAsFarAsTheZeroCodeCheckAllows() throws Exception {
+        String[] entry = entryNamed(knownTable(), "Vintagium");
+        assertNotNull(entry, "the table still carries Vintagium");
+        assertTrue(entry[0].endsWith("/SodiumClientMod.class"),
+                "Vintagium's marker is still its @Mod class resource");
+        assertTrue(entry[2].contains("terrain renderer"),
+                "Vintagium's reason still names the terrain renderer it replaces");
+        IllegalStateException refusal = assertThrows(IllegalStateException.class,
+                () -> CeltiumCompetitors.check(loaderReporting(Set.of(entry[0]))),
+                "a classpath carrying Vintagium's marker is refused");
+        assertTrue(refusal.getMessage().contains("- Vintagium"),
+                "the refusal names Vintagium");
+    }
+
+    @Test
     void anInstanceWithoutThemIsNotRefused() {
-        ClassLoader empty = new ClassLoader(null) {
+        assertDoesNotThrow(() -> CeltiumCompetitors.check(loaderReporting(Set.of())),
+                "no marker resources on the classpath means no refusal");
+    }
+
+    private static Set<String> markersOf(String[][] entries) {
+        Set<String> markers = new HashSet<>();
+        for (String[] entry : entries) {
+            markers.add(entry[0]);
+        }
+        return markers;
+    }
+
+    private static ClassLoader loaderReporting(Set<String> resources) {
+        return new ClassLoader(null) {
             @Override
             public URL getResource(String name) {
-                return null;
+                return resources.contains(name) ? markerUrl(name) : null;
             }
         };
-        assertDoesNotThrow(() -> CeltiumCompetitors.check(empty),
-                "no marker resources on the classpath means no refusal");
+    }
+
+    private static String[][] knownTable() throws Exception {
+        Field field = CeltiumCompetitors.class.getDeclaredField("KNOWN");
+        field.setAccessible(true);
+        return (String[][]) field.get(null);
+    }
+
+    private static String[] entryNamed(String[][] known, String name) {
+        for (String[] entry : known) {
+            if (entry[1].startsWith(name)) {
+                return entry;
+            }
+        }
+        return null;
     }
 
     private static URL markerUrl(String resource) {
