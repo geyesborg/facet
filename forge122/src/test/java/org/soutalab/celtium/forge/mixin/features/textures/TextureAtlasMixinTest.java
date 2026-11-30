@@ -130,6 +130,19 @@ class TextureAtlasMixinTest {
     }
 
     @Test
+    void theCancellingGatePublishesItsOwnAnimationCount() throws Exception {
+        String source = mixinSource();
+        String gate = methodBody(source, "private void celtium$animateOnlyVisible(CallbackInfo ci) {");
+        assertTrue(gate.indexOf("celtium$beginAnimationCount(true);") < gate.indexOf("celtium$animTotal++;"));
+        assertTrue(gate.indexOf("celtium$finishAnimationCount(true);") > gate.indexOf("sprite.updateAnimation();"));
+        String vanillaPass = methodBody(source, "private void celtium$countAnimationTicks(CallbackInfo ci) {");
+        assertTrue(vanillaPass.contains("celtium$finishAnimationCount(false);"));
+        String begin = methodBody(source, "private static void celtium$beginAnimationCount(boolean gated) {");
+        assertTrue(begin.contains("celtium$animCountGated != gated"));
+        assertTrue(begin.contains("celtium$resetAnimationCount();"));
+    }
+
+    @Test
     void theReturnCloseAndTheGateShareTheSameBatchClose() throws Exception {
         String source = mixinSource();
         String end = methodBody(source,

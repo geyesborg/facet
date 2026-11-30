@@ -74,8 +74,8 @@ public interface BlockFaceData {
      */
     int faceCell(int state, int dir);
 
-    /** Whether this state's face on side {@code dir} takes the cell's resolved tint colour. */
-    boolean faceUsesTint(int state, int dir);
+    /** The baked tint index for this face, or -1 when it is untinted. */
+    int faceTintIndex(int state, int dir);
 
     /**
      * Whether this full-cube state's face on side {@code dir} escapes the axis path into the
@@ -154,8 +154,8 @@ public interface BlockFaceData {
         public int normalPacked;
         /** The bindless texture-table index of the quad's sprite. */
         public int textureIndex;
-        /** Whether the quad takes the cell's resolved tint colour. */
-        public boolean usesTint;
+        /** The baked tint index, or -1 when the quad is untinted. */
+        public int tintIndex = -1;
         /** Whether greedy-style merging is off for this quad under a pack (sway). */
         public boolean noGreedyWhenPack;
         /** 4 packed Q1.15 sprite-local UV words, one per corner ({@code GeneralQuad.packUv}). */

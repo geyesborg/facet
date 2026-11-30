@@ -84,13 +84,28 @@ class SampledTexelCaptureWiringTest {
         // The axis variant records the delivered cell input; the general variant
         // reverse-derives its cell from the composed UV, as the spec prescribes.
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains(
-                "uint(fragCell.x) | (uint(fragCell.y) << 16u)"));
+                "vec2 cell = fragCell;"));
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains("1u);"),
                 "the axis stream marker");
         assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains(
                 "vec2 cell = floor(fragAtlasUv * fog.atlasCellsAcross);"));
         assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains("2u);"),
                 "the general stream marker");
+    }
+
+    @Test
+    void captureAddsOnlyTheBufferAndWriteToProductionShading() {
+        assertEquals(Lane1Shaders.TERRAIN_FRAGMENT,
+                withoutCaptureWrites(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE));
+        assertEquals(Lane1Shaders.GENERAL_FRAGMENT,
+                withoutCaptureWrites(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE));
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains("textureQueryLod(atlas, uv)"));
+        assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains("textureQueryLod(atlas, fragAtlasUv)"));
+    }
+
+    private static String withoutCaptureWrites(String source) {
+        return source.replaceFirst("(?s)layout\\(std430,.*?};\\n", "")
+                .replaceFirst("(?s)    \\{\\n        ivec2 px =.*?\\n    }\\n", "");
     }
 
     @Test

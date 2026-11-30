@@ -1,5 +1,7 @@
 package org.soutalab.celtium.forge.terrain;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+
 import java.util.Arrays;
 
 /**
@@ -9,8 +11,8 @@ import java.util.Arrays;
  * to the world; everything the mesher needs is in these arrays.
  * <p>
  * Layout: cell index {@code x + 18 * (z + 18 * y)} over snapshot coordinates 0..17; the inner
- * section occupies 1..16 on each axis. All arrays are allocated once in the constructor and
- * reused for every fill - {@link #fill} overwrites in place and allocates nothing.
+ * section occupies 1..16 on each axis. The arrays are reused for every fill. The primitive map for extra tint indices is
+ * allocated lazily when a model first uses an index other than zero.
  * <p>
  * Contents per cell:
  * <ul>
@@ -38,6 +40,8 @@ public final class WorldSectionSnapshot {
     private final byte[] blockLight = new byte[VOLUME];
     private final byte[] skyLight = new byte[VOLUME];
     private final int[] tintRgb = new int[VOLUME];
+    private Long2IntOpenHashMap extraTints;
+    private int[] fluidTints;
     private final boolean[] neighborBrightness = new boolean[VOLUME];
 
     /** Set when a fill wrote a non-zero fluid; only then does the next fill clear {@code fluids}. */
@@ -57,7 +61,7 @@ public final class WorldSectionSnapshot {
      * pre-cleared (D11-b P1-4): the scanner's cell loop overwrites every one of the
      * 5,832 cells of {@code states}, {@code blockLight}, {@code skyLight}, {@code tintRgb}
      * and {@code neighborBrightness} on every fill, so clearing them first was 34,992
-     * wasted element writes per section. The one partial-write array is {@code fluids} -
+     * wasted element writes per section. The partial-write array {@code fluids} -
      * the scanner writes only the cells that hold a logged fluid - so it is cleared
      * here, but only when the previous fill actually wrote a fluid into it.
      */
@@ -68,6 +72,9 @@ public final class WorldSectionSnapshot {
         if (fluidsWritten) {
             Arrays.fill(fluids, 0);
             fluidsWritten = false;
+        }
+        if (extraTints != null) {
+            extraTints.clear();
         }
     }
 
@@ -90,11 +97,22 @@ public final class WorldSectionSnapshot {
         this.tintRgb[index] = tintRgb;
     }
 
-    public void setFluid(int index, int fluidState) {
+    public void setFluid(int index, int fluidState, int tint) {
         fluids[index] = fluidState;
         if (fluidState != 0) {
             fluidsWritten = true;
         }
+        if (fluidTints == null && tint != NO_TINT) {
+            fluidTints = new int[VOLUME];
+            Arrays.fill(fluidTints, NO_TINT);
+        }
+        if (fluidTints != null) {
+            fluidTints[index] = tint;
+        }
+    }
+
+    public int fluidTintAt(int index) {
+        return fluids[index] == 0 || fluidTints == null ? NO_TINT : fluidTints[index];
     }
 
     public int stateAt(int index) {
@@ -190,6 +208,26 @@ public final class WorldSectionSnapshot {
 
     public int tintAt(int index) {
         return tintRgb[index];
+    }
+
+    void setExtraTint(int index, int tintIndex, int tint) {
+        if (extraTints == null) {
+            extraTints = new Long2IntOpenHashMap();
+            extraTints.defaultReturnValue(NO_TINT);
+        }
+        extraTints.put(tintKey(index, tintIndex), tint);
+    }
+
+    public int tintAt(int index, int tintIndex) {
+        if (tintIndex == 0) {
+            return tintAt(index);
+        }
+        return tintIndex == -1 || extraTints == null
+                ? NO_TINT : extraTints.get(tintKey(index, tintIndex));
+    }
+
+    private static long tintKey(int index, int tintIndex) {
+        return ((long) index << 32) | Integer.toUnsignedLong(tintIndex);
     }
 
     /** The flat index offset of one step along {@code dir}. */

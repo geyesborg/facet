@@ -114,18 +114,26 @@ class InstanceDataStoreTest {
 
     /**
      * An in-memory model of the dedicated records pool: one buffer shared by all slots, one
-     * fixed region per slot. Allocations return buffer-absolute offsets (region base
+     * fixed region per slot, plus the production pool's one uncarved tail region (see
+     * {@code RecordsRing}). Allocations return buffer-absolute offsets (region base
      * included), and the frame boundary rewinds the slot's region.
      */
     private static final class SharedRegionRing implements InstanceDataStore.RingSource {
         private ByteBuffer memory;
         private final long[] cursors;
         private final long capacity;
+        private final long bufferSize;
 
         SharedRegionRing(int slots, long regionBytes) {
-            this.memory = MemoryUtil.memAlloc((int) (slots * regionBytes));
+            this.bufferSize = (slots + 1L) * regionBytes;
+            this.memory = MemoryUtil.memAlloc((int) this.bufferSize);
             this.cursors = new long[slots];
             this.capacity = regionBytes;
+        }
+
+        /** {@return the size of the one buffer behind every slot, tail region included} */
+        long bufferSize() {
+            return this.bufferSize;
         }
 
         @Override
@@ -301,6 +309,35 @@ class InstanceDataStoreTest {
         assertEquals(ring.mappedAddress(1, ring.descriptorBase(1) + store.descriptorDynamicOffset()),
                 store.recordAddress(0));
         assertEquals(0x2A, MemoryUtil.memGetByte(store.recordAddress(0)) & 0xFF);
+        store.delete();
+        ring.delete();
+    }
+
+    /**
+     * VUID-vkCmdBindDescriptorSets-pDescriptorSets-01979: on a dynamic binding, descriptor
+     * offset + dynamic offset + range must not exceed the buffer's size. On the last slot
+     * the window base and the full-region range already reach the end of the carved regions,
+     * so the sum fits only because the pool's buffer carries one uncarved tail region - the
+     * measured run (base 4194304, range 4194304, dynamic offset 65536 against a carved size
+     * of 8388608) overran by exactly the dynamic offset. This pins the sum at the deepest
+     * slice the region can hand out, and pins that the tail is what makes it fit.
+     */
+    @Test
+    void lastSlotBindSumStaysInsideTheBufferAtTheDeepestSlice() {
+        long region = 1L << 20;
+        SharedRegionRing ring = new SharedRegionRing(2, region);
+        InstanceDataStore store = store(ring);
+        int last = ring.slots() - 1;
+        // Push the last slot's cursor to the deepest slice the initial demand can occupy.
+        ring.consume(last, region - 65536L);
+        store.selectSlot(last);
+        long dynamicOffset = store.descriptorDynamicOffset();
+        assertEquals(region - 65536L, dynamicOffset);
+        long sum = ring.descriptorBase(last) + dynamicOffset + ring.slotCapacity(last);
+        assertTrue(sum <= ring.bufferSize(),
+                "base + dynamic offset + range must stay within the buffer (VUID-01979)");
+        assertTrue(sum > 2L * region,
+                "without the tail region the same bind would overrun the carved size");
         store.delete();
         ring.delete();
     }

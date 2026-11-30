@@ -192,6 +192,7 @@ public final class PatchGroups {
               "core.terrain.ActiveRenderInfoAccessor",
               "core.terrain.BlockColorsAccessor",
               "terrain.BlockColorsAccessor",
+              "terrain.BlockColorsRegistrationMixin",
               "core.terrain.ChunkProviderClientAccessor",
               "core.terrain.ChunkEntityMembershipMixin",
               "core.BufferBuilderAccessor",

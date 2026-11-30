@@ -53,6 +53,17 @@ import static org.lwjgl.vulkan.VK10.vkUnmapMemory;
  * names them and by nothing else), so the rewind never defers: there is no hold to wait for.
  * The confirmation tail's single convergence point for the shared ring is untouched by this
  * class; the pool is a separate home with its own, simpler gate.
+ * <p>
+ * The buffer carries one region more than the slots carve. That tail region is never
+ * allocated, read or written; it exists for the records store's descriptor arithmetic. The
+ * store writes each slot's binding 0 descriptor as (region base, region size) and binds it
+ * with the slice's in-region offset as the dynamic offset, and
+ * VUID-vkCmdBindDescriptorSets-pDescriptorSets-01979 requires descriptor offset + dynamic
+ * offset + range to stay within the buffer's size. On the last slot the base and range alone
+ * already reach the end of the carved regions, so any slice past that region's first - the
+ * common case once a frame carves a second window - would overrun the sum without the tail.
+ * The tail is exactly the room that sum needs: a dynamic offset is always smaller than one
+ * region (a slice must fit inside its region), so one region of tail covers every bind.
  */
 public final class RecordsRing {
     /** Default bytes per slot region, from {@code celtium.vulkan.recordsRingSlotMiB} (clamped 1..8, default 4). */
@@ -99,11 +110,13 @@ public final class RecordsRing {
     }
 
     /**
-     * Creates the pool: one storage buffer of {@code regionBytes * slots}, one allocation,
-     * persistently mapped, with slot {@code s} owning the region that starts at
-     * {@code s * regionBytes}. Region bases are MiB multiples, so an offset aligned inside its
-     * region is aligned in the buffer - which is what makes region-relative dynamic offsets
-     * legal for the store's {@code STORAGE_BUFFER_DYNAMIC} binding.
+     * Creates the pool: one storage buffer of {@code regionBytes * (slots + 1)}, one
+     * allocation, persistently mapped, with slot {@code s} owning the region that starts at
+     * {@code s * regionBytes}. The final region is uncarved tail room for the binding 0
+     * descriptor arithmetic (see the class comment). Region bases are MiB multiples, so an
+     * offset aligned inside its region is aligned in the buffer - which is what makes
+     * region-relative dynamic offsets legal for the store's
+     * {@code STORAGE_BUFFER_DYNAMIC} binding.
      */
     public RecordsRing(VulkanContext context, long regionBytes) {
         if (context == null) {
@@ -119,7 +132,7 @@ public final class RecordsRing {
         for (int slot = 0; slot < slots; slot++) {
             this.allocators[slot] = new LinearRingAllocator(regionBytes);
         }
-        long size = regionBytes * slots;
+        long size = regionBytes * (slots + 1L);
         long createdBuffer = VK_NULL_HANDLE;
         long createdMemory = VK_NULL_HANDLE;
         long mappedAddress = 0L;

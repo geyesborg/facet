@@ -76,4 +76,20 @@ class RecordsDescriptorWindowContractTest {
         assertTrue(store.contains("return slot * this.pool.slotCapacity(slot);"),
                 "the dedicated source bases each slot's window at its region");
     }
+
+    /**
+     * The companion rule, VUID-vkCmdBindDescriptorSets-pDescriptorSets-01979: descriptor
+     * offset + dynamic offset + range must stay within the buffer's size. On the dedicated
+     * pool's last slot the window base and the full-region range alone reach the carved
+     * end, so the pool's buffer must carry one uncarved tail region for the sum to fit
+     * (the arithmetic itself is exercised in {@code InstanceDataStoreTest}).
+     */
+    @Test
+    void dedicatedPoolBufferCarriesTheTailRegion() throws IOException {
+        String ring = read(
+                "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/hal/RecordsRing.java");
+        assertTrue(ring.contains("regionBytes * (slots + 1L)"),
+                "the records pool buffer must carry one tail region past the carved slots"
+                        + " (VUID-01979)");
+    }
 }

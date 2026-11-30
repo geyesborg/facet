@@ -445,7 +445,11 @@ final class InstanceDataStore {
      * a non-zero dynamic offset on a VK_WHOLE_SIZE range, and a bind's dynamic offset is
      * the slice's offset within this window, which is non-zero for every slice past the
      * window's first. The window is the whole of what any bind of this slot can address,
-     * so this one write still serves every slice the slot ever hands out.
+     * so this one write still serves every slice the slot ever hands out. The companion
+     * rule, VUID-vkCmdBindDescriptorSets-pDescriptorSets-01979, requires base + dynamic
+     * offset + range to stay within the buffer's size; on the dedicated pool that room
+     * comes from the pool's uncarved tail region (see {@code RecordsRing}), because the
+     * last slot's base + range alone already reaches the carved end.
      */
     private void writeRecordsDescriptor(MemoryStack stack, int slot) {
         VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack);
