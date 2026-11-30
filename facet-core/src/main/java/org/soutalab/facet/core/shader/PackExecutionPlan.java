@@ -237,13 +237,30 @@ public record PackExecutionPlan(
             return fields.stream().filter(field -> field.name().equals(name)).findFirst();
         }
 
-        public record UniformField(String name, UniformType type, int offsetBytes, int sizeBytes) {
+        /**
+         * One field of the block. {@code arrayLength} follows the lowering's
+         * std140 convention: 0 is a scalar field, a positive value is an
+         * array of that many elements (so a harvested {@code vec4 x[8]} and
+         * even a one-element array declaration carry their length here -
+         * the block re-emission and the reproducibility check both need the
+         * array geometry, which differs from the scalar's).
+         */
+        public record UniformField(String name, UniformType type, int offsetBytes, int sizeBytes,
+                                   int arrayLength) {
             public UniformField {
                 Objects.requireNonNull(name, "name");
                 Objects.requireNonNull(type, "type");
                 if (offsetBytes < 0 || sizeBytes <= 0) {
                     throw new IllegalArgumentException("field extent must be positive");
                 }
+                if (arrayLength < 0) {
+                    throw new IllegalArgumentException("arrayLength must not be negative");
+                }
+            }
+
+            /** A scalar field. */
+            public UniformField(String name, UniformType type, int offsetBytes, int sizeBytes) {
+                this(name, type, offsetBytes, sizeBytes, 0);
             }
         }
 
@@ -282,6 +299,15 @@ public record PackExecutionPlan(
 
         /** The frame-graph position a compute pass belongs to. */
         enum ComputeStage {
+            /**
+             * The pack's {@code setup} programs: they initialise the state every
+             * other pass consumes, so they head the plan, but they are not frame
+             * work - the executor dispatches them on the first frame it records
+             * for a plan and again whenever the frame extent changes, and skips
+             * them on every other frame (the load-time execution the pack format
+             * specifies, expressed in plan shape).
+             */
+            SETUP,
             /** Before every other pass (the template's {@code begin} programs). */
             BEGIN,
             /** After the shadow rendering stage (the template's {@code shadowcomp} programs). */
@@ -297,22 +323,66 @@ public record PackExecutionPlan(
         }
 
         /**
+         * How one compute pass' dispatch group counts are derived when it executes -
+         * the resolved form of the pack's {@code workGroups} / {@code workGroupsRender}
+         * const directives. An indirect pointer, when the pack declares one for the
+         * program, still decides the dispatch on the GPU and supersedes this shape.
+         */
+        sealed interface ComputeDispatch {
+
+            /**
+             * The {@code workGroups} directive's exact group counts, dispatched
+             * verbatim (each axis clamped to at least one group at dispatch time:
+             * a zero-group dispatch is not a legal Vulkan command).
+             */
+            record Absolute(int groupsX, int groupsY, int groupsZ) implements ComputeDispatch {
+                public Absolute {
+                    if (groupsX < 0 || groupsY < 0 || groupsZ < 0) {
+                        throw new IllegalArgumentException(
+                                "work group counts must not be negative: "
+                                        + groupsX + ", " + groupsY + ", " + groupsZ);
+                    }
+                }
+            }
+
+            /**
+             * The {@code workGroupsRender} directive's fractions of the pass extent:
+             * the group counts cover {@code extent * scale} at the shader's local
+             * size, one group deep.
+             */
+            record Relative(float scaleX, float scaleY) implements ComputeDispatch {
+                public Relative {
+                    if (!(scaleX > 0.0f) || !(scaleY > 0.0f)) {
+                        throw new IllegalArgumentException(
+                                "workGroupsRender scales must be positive: " + scaleX + ", " + scaleY);
+                    }
+                }
+            }
+
+            /** No directive: the group counts cover the pass extent at the shader's local size, one group deep. */
+            record Cover() implements ComputeDispatch {
+            }
+        }
+
+        /**
          * One compute pass of the frame graph. The pass list's order is the execution
          * order; {@code stage} names the graph position the pass was compiled for, which
          * selects its uniform slice. Input targets are the render targets the program
          * samples or reads; output targets are the render targets it writes through
          * storage images (custom images are executor resources, not plan targets, and
-         * never appear in either list).
+         * never appear in either list). {@code dispatch} is the resolved shape of the
+         * program's work-group directives.
          */
         record ComputePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                            List<String> outputTargets, BarrierSpec barrier,
-                           ComputeStage stage) implements OrderedPass {
+                           ComputeStage stage, ComputeDispatch dispatch) implements OrderedPass {
             public ComputePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(stage, "stage");
+                Objects.requireNonNull(dispatch, "dispatch");
             }
 
             @Override

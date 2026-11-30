@@ -120,6 +120,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     private boolean sized;
     private int lastViewWidth;
     private int lastViewHeight;
+    /**
+     * The setup stage's execution state: the plan's SETUP passes are load-time
+     * work, dispatched on the first recorded frame and again whenever the
+     * frame extent changes (the state they initialise is extent-shaped), and
+     * skipped on every other frame. The extent they last ran at is part of
+     * the state, so a frame recorded at an unchanged extent never re-runs
+     * them and a resize always does.
+     */
+    private boolean setupDispatched;
+    private int setupExtentWidth = -1;
+    private int setupExtentHeight = -1;
     private final Map<Integer, List<String>> pendingSpansBySlot = new HashMap<>();
 
     public PackFrameExecutor(VulkanContext context, CompiledShaderPack pack,
@@ -461,20 +472,37 @@ public final class PackFrameExecutor implements AutoCloseable {
             stageQueryNames.clear();
         }
 
+        // The setup stage is due on the first recorded frame and on any frame
+        // whose extent differs from the extent setup last ran at; on every
+        // other frame its passes are skipped outright (not recorded, and not
+        // counted in the stage census below).
+        boolean setupDue = !setupDispatched
+                || lastViewWidth != setupExtentWidth
+                || lastViewHeight != setupExtentHeight;
+        boolean setupRanThisFrame = false;
         List<String> stagesRan = new ArrayList<>();
         int skippedFinalBefore = skippedFinalPasses;
         boolean finalDrawn = false;
         boolean centerDepthSampleRecorded = false;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
+                    && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
+                    && !setupDue) {
+                continue;
+            }
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
                 runComputePass(cmd, compute.name(), compute.barrier(),
                         compute.inputTargets(), compute.outputTargets(),
+                        compute.dispatch(),
                         slot, env, compute.stage()
                                 == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW
                                 ? PackStageSlice.SHADOW : PackStageSlice.FULLSCREEN);
+                if (compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP) {
+                    setupRanThisFrame = true;
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
@@ -534,6 +562,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
             recordStageSpan(stage, stageStartQuery, stageEndQuery);
+        }
+        if (setupRanThisFrame) {
+            // The frame recorded through its setup passes: setup is done at
+            // this extent until the extent changes. A frame that threw out of
+            // the pass loop never reaches here, so a failed setup stays due.
+            setupDispatched = true;
+            setupExtentWidth = lastViewWidth;
+            setupExtentHeight = lastViewHeight;
         }
         if (!centerDepthSampleRecorded) {
             // A plan with no composite or final stage still owes the series
@@ -620,6 +656,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {
         if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
             return switch (compute.stage()) {
+                case SETUP -> "setup";
                 case BEGIN -> "begin";
                 case SHADOW -> "shadow";
                 case PREPARE -> "prepare";
@@ -1078,6 +1115,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private void runComputePass(VkCommandBuffer cmd, String passName,
                                 PackExecutionPlan.BarrierSpec barrier,
                                 List<String> inputs, List<String> outputs,
+                                PackExecutionPlan.OrderedPass.ComputeDispatch dispatch,
                                 int slot, PackFrameEnvironment env,
                                 PackStageSlice slice) {
         applyBarrier(cmd, barrier);
@@ -1108,6 +1146,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return;
             }
         }
+        // The pack's workGroups directive fixes the group counts outright:
+        // the local size and the frame extent play no part in them.
+        if (dispatch instanceof PackExecutionPlan.OrderedPass.ComputeDispatch.Absolute absolute) {
+            vkCmdDispatch(cmd,
+                    Math.max(1, absolute.groupsX()),
+                    Math.max(1, absolute.groupsY()),
+                    Math.max(1, absolute.groupsZ()));
+            return;
+        }
         int[] localSize = SpirvReflection.reflect(words).computeLocalSize();
         int localX = localSize != null ? Math.max(localSize[0], 1) : 1;
         int localY = localSize != null ? Math.max(localSize[1], 1) : 1;
@@ -1117,9 +1164,17 @@ public final class PackFrameExecutor implements AutoCloseable {
             extentX = attachments.width(outputs.get(0));
             extentY = attachments.height(outputs.get(0));
         }
+        // workGroupsRender covers a fraction of the same extent the cover
+        // default uses; with no directive the fraction is the whole extent.
+        double scaleX = 1.0;
+        double scaleY = 1.0;
+        if (dispatch instanceof PackExecutionPlan.OrderedPass.ComputeDispatch.Relative relative) {
+            scaleX = relative.scaleX();
+            scaleY = relative.scaleY();
+        }
         vkCmdDispatch(cmd,
-                Math.max(1, (extentX + localX - 1) / localX),
-                Math.max(1, (extentY + localY - 1) / localY),
+                Math.max(1, (int) Math.ceil(extentX * scaleX / localX)),
+                Math.max(1, (int) Math.ceil(extentY * scaleY / localY)),
                 1);
     }
 
