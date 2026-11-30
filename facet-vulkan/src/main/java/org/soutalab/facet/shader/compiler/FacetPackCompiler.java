@@ -952,7 +952,7 @@ public final class FacetPackCompiler {
                     continue;
                 }
                 String patched = TransformPatcher.patchCompute(
-                        cs.getName(), src, TextureStage.COMPOSITE_AND_FINAL, directives.getTextureMap());
+                        cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
                 PackSpirvCompiler.CompiledProgram compiled = null;
                 if (patched != null) {
                     try {
@@ -1359,7 +1359,8 @@ public final class FacetPackCompiler {
         // them into a block in this layout - a compute-only uniform the
         // layout does not carry would stay loose, fail to compile, and the
         // program would be skipped.
-        for (ComputeSource[][] groups : computeGroupsOf(programSet)) {
+        for (ComputeGroup computeGroup : computeGroupsOf(programSet)) {
+            ComputeSource[][] groups = computeGroup.sources();
             if (groups == null) {
                 continue;
             }
@@ -1376,7 +1377,7 @@ public final class FacetPackCompiler {
                         continue;
                     }
                     String patched = TransformPatcher.patchCompute(cs.getName(), csSource,
-                            TextureStage.COMPOSITE_AND_FINAL, directives.getTextureMap());
+                            textureStageOf(computeGroup.stage()), directives.getTextureMap());
                     if (patched == null) {
                         continue;
                     }
@@ -1401,21 +1402,56 @@ public final class FacetPackCompiler {
         return List.copyOf(extras);
     }
 
+    /** One compute group of the program set with the plan stage it runs at. */
+    private record ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage stage,
+                                  ComputeSource[][] sources) {
+    }
+
+    /**
+     * The texture stage a compute program's patch resolves against: the
+     * stage the program actually runs at, so stage-scoped custom textures
+     * resolve to that stage's definitions. Patching every compute source
+     * as COMPOSITE_AND_FINAL (the previous shape) resolved begin /
+     * shadowcomp / prepare textures against the composite stage's table.
+     * The shadow stage's compute (the shadow companions and the
+     * shadowcomp programs) patches as SHADOWCOMP, the stage Iris assigns
+     * those programs.
+     */
+    static TextureStage textureStageOf(
+            PackExecutionPlan.OrderedPass.ComputeStage stage) {
+        return switch (stage) {
+            case SETUP -> TextureStage.SETUP;
+            case BEGIN -> TextureStage.BEGIN;
+            case SHADOW -> TextureStage.SHADOWCOMP;
+            case PREPARE -> TextureStage.PREPARE;
+            case DEFERRED -> TextureStage.DEFERRED;
+            case COMPOSITE, FINAL -> TextureStage.COMPOSITE_AND_FINAL;
+        };
+    }
+
     /**
      * Every compute group of the program set, in plan order. Setup heads the
      * list like it heads the plan: its programs' loose uniforms are pack
      * uniforms the layout must carry, exactly like any other compute group's.
      */
-    private static List<ComputeSource[][]> computeGroupsOf(ProgramSet programSet) {
+    private static List<ComputeGroup> computeGroupsOf(ProgramSet programSet) {
         return List.of(
-                new ComputeSource[][]{programSet.getSetup()},
-                programSet.getBeginCompute(),
-                new ComputeSource[][]{programSet.getShadowCompute()},
-                programSet.getShadowCompCompute(),
-                programSet.getPrepareCompute(),
-                programSet.getDeferredCompute(),
-                programSet.getCompositeCompute(),
-                new ComputeSource[][]{programSet.getFinalCompute()});
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.SETUP,
+                        new ComputeSource[][]{programSet.getSetup()}),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.BEGIN,
+                        programSet.getBeginCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new ComputeSource[][]{programSet.getShadowCompute()}),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        programSet.getShadowCompCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.PREPARE,
+                        programSet.getPrepareCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED,
+                        programSet.getDeferredCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.COMPOSITE,
+                        programSet.getCompositeCompute()),
+                new ComputeGroup(PackExecutionPlan.OrderedPass.ComputeStage.FINAL,
+                        new ComputeSource[][]{programSet.getFinalCompute()}));
     }
 
     /** The plan field type carrying a lowered GLSL uniform type of the same std140 size. */

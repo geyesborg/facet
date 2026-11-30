@@ -211,13 +211,30 @@ public record PackExecutionPlan(
             return fields.stream().filter(field -> field.name().equals(name)).findFirst();
         }
 
-        public record UniformField(String name, UniformType type, int offsetBytes, int sizeBytes) {
+        /**
+         * One field of the block. {@code arrayLength} follows the lowering's
+         * std140 convention: 0 is a scalar field, a positive value is an
+         * array of that many elements (so a harvested {@code vec4 x[8]} and
+         * even a one-element array declaration carry their length here -
+         * the block re-emission and the reproducibility check both need the
+         * array geometry, which differs from the scalar's).
+         */
+        public record UniformField(String name, UniformType type, int offsetBytes, int sizeBytes,
+                                   int arrayLength) {
             public UniformField {
                 Objects.requireNonNull(name, "name");
                 Objects.requireNonNull(type, "type");
                 if (offsetBytes < 0 || sizeBytes <= 0) {
                     throw new IllegalArgumentException("field extent must be positive");
                 }
+                if (arrayLength < 0) {
+                    throw new IllegalArgumentException("arrayLength must not be negative");
+                }
+            }
+
+            /** A scalar field. */
+            public UniformField(String name, UniformType type, int offsetBytes, int sizeBytes) {
+                this(name, type, offsetBytes, sizeBytes, 0);
             }
         }
 
