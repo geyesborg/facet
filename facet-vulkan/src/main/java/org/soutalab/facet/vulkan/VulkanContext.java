@@ -4167,6 +4167,8 @@ public final class VulkanContext {
     private boolean shaderClipDistanceSupported;
     /** Whether shaderCullDistance was reported by the device and therefore enabled at creation. */
     private boolean shaderCullDistanceSupported;
+    /** Whether geometryShader was reported by the device and therefore enabled at creation. */
+    private boolean geometryShaderSupported;
     /** Whether independentBlend was reported by the device and therefore enabled at creation. */
     private boolean independentBlendSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
@@ -4837,6 +4839,14 @@ public final class VulkanContext {
             // limits read below before anything reaches the driver.
             this.shaderClipDistanceSupported = supportedFeatures.shaderClipDistance();
             this.shaderCullDistanceSupported = supportedFeatures.shaderCullDistance();
+            // The geometry seat of the same family (hunt H4-03): the pack
+            // compiler gates geometry sources against the published capability
+            // below, and a module declaring the Geometry capability on a device
+            // created without the feature is the same VUID-08740 illegality as
+            // ClipDistance above - so the supported bit is enabled here too,
+            // and the published capability then states what the device will
+            // actually accept, not merely what it reports.
+            this.geometryShaderSupported = supportedFeatures.geometryShader();
             // Pack programs declare blend state per colour attachment (the pack
             // format's blend.<program>.colortexN directives: Complementary blends
             // gbuffers_water as a program and turns blending off for its colortex4
@@ -4855,6 +4865,7 @@ public final class VulkanContext {
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
             enabledFeatures.shaderCullDistance(this.shaderCullDistanceSupported);
+            enabledFeatures.geometryShader(this.geometryShaderSupported);
             enabledFeatures.independentBlend(this.independentBlendSupported);
             enabledFeatures.drawIndirectFirstInstance(this.drawIndirectFirstInstanceSupported);
             enabledFeatures.shaderStorageImageReadWithoutFormat(this.storageImageReadWithoutFormatSupported);
@@ -4874,7 +4885,7 @@ public final class VulkanContext {
             // clip/cull trim and the geometry-source gate ran on defaults that
             // need not be this device's.
             PackCompilerCapabilities.publishDevice(PackCompilerCapabilities.forDevice(
-                    supportedFeatures.geometryShader(),
+                    this.geometryShaderSupported,
                     this.maxClipDistances, this.maxCullDistances,
                     this.maxCombinedClipAndCullDistances));
             // The compute capability answers GL queries give (GlComputeLimits): the same limits

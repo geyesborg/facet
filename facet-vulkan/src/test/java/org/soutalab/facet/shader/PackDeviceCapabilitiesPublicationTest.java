@@ -78,6 +78,9 @@ class PackDeviceCapabilitiesPublicationTest {
                 "device creation no longer publishes its capabilities");
         assertTrue(context.contains("supportedFeatures.geometryShader()"),
                 "the publication no longer carries the device's geometry-shader bit");
+        assertTrue(context.contains("enabledFeatures.geometryShader(this.geometryShaderSupported)"),
+                "the device no longer enables the geometry feature it publishes: a pack"
+                        + " geometry module would be compiled for and then refused by the driver");
     }
 
     private static String source(String repoRelative) throws Exception {
