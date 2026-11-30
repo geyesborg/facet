@@ -49,6 +49,19 @@ final class DirectGlBufferOfContractTest {
     }
 
     @Test
+    void heapBufferTakesTheScratchCopy() {
+        IntBuffer source = IntBuffer.wrap(new int[] {5, 6, 7});
+        ByteBuffer out = DirectGlResourceStore.bufferOf(source);
+        assertEquals(12, out.remaining());
+        assertEquals(5, out.getInt(0));
+        assertEquals(7, out.getInt(8));
+
+        source.put(0, 55);
+        assertEquals(5, out.getInt(0),
+                "a heap typed buffer has no byte view - the result is a copy, not an alias");
+    }
+
+    @Test
     void foreignOrderBufferIsReEncodedByValue() {
         Assumptions.assumeTrue(ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN,
                 "the re-encode direction is only observable against a little-endian native");

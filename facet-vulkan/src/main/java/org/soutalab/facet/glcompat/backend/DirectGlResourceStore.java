@@ -252,21 +252,24 @@ final class DirectGlResourceStore {
      * below sound:
      *
      * <ul>
-     *   <li>A native-order buffer is handed back as a zero-copy view of the
-     *   caller's own memory. The old shape copied it into a fresh allocateDirect
-     *   on every call, and the receiving side (bufferDataImpl's shadow, the
-     *   texture conversion) copied again - two native allocations and two copies
-     *   per typed upload (R4-18).</li>
-     *   <li>A foreign-order buffer (whose values the old copy silently
-     *   re-encoded to native order) still takes a value copy, into one reusable
-     *   scratch instead of a fresh allocation.</li>
+     *   <li>A direct buffer in native order is handed back as a zero-copy view
+     *   of the caller's own memory. The old shape copied it into a fresh
+     *   allocateDirect on every call, and the receiving side (bufferDataImpl's
+     *   shadow, the texture conversion) copied again - two native allocations
+     *   and two copies per typed upload (R4-18).</li>
+     *   <li>Everything else takes a value copy into one reusable scratch
+     *   instead of a fresh allocation: a foreign-order buffer (whose values
+     *   the old copy silently re-encoded to native order), and every heap
+     *   buffer - a heap typed buffer reports the native order, but its memory
+     *   segment is not byte-array backed, so no byte view of it exists
+     *   (MemorySegment.asByteBuffer refuses it).</li>
      * </ul>
      */
     static ByteBuffer bufferOf(IntBuffer buffer) {
         if (buffer == null) {
             return null;
         }
-        if (buffer.order() == ByteOrder.nativeOrder()) {
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
             return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
                     .order(ByteOrder.nativeOrder());
         }
@@ -282,7 +285,7 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
-        if (buffer.order() == ByteOrder.nativeOrder()) {
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
             return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
                     .order(ByteOrder.nativeOrder());
         }
@@ -298,7 +301,7 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
-        if (buffer.order() == ByteOrder.nativeOrder()) {
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
             return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
                     .order(ByteOrder.nativeOrder());
         }
@@ -314,7 +317,7 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
-        if (buffer.order() == ByteOrder.nativeOrder()) {
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
             return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
                     .order(ByteOrder.nativeOrder());
         }
