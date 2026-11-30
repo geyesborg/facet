@@ -17,15 +17,15 @@ def write(root, rel, text):
     return path
 
 
-COMPETITORS_BODY = """package org.soutalab.celtium.core;
+COMPETITORS_BODY = """package org.soutalab.facet.core;
 
-public final class CeltiumCompetitors {
+public final class FacetCompetitors {
     private static final String[][] KNOWN = {
             {"me/jellysquid/mods/sodium/client/SodiumClientMod.class", "Vintagium (vintagium)", "terrain"},
             {"com/dhj/actinium/Actinium.class", "Actinium (actinium)", "terrain"},
     };
 
-    private CeltiumCompetitors() {
+    private FacetCompetitors() {
     }
 }
 """
@@ -37,7 +37,7 @@ class CompetitorsBlockTests(unittest.TestCase):
         excluded = zero.competitors_block_lines(lines)
         known_line = next(i for i, l in enumerate(lines) if "jellysquid" in l)
         package_line = next(i for i, l in enumerate(lines) if l.startswith("package"))
-        ctor_line = next(i for i, l in enumerate(lines) if "private CeltiumCompetitors()" in l)
+        ctor_line = next(i for i, l in enumerate(lines) if "private FacetCompetitors()" in l)
         self.assertIn(known_line, excluded)
         self.assertNotIn(package_line, excluded)
         self.assertNotIn(ctor_line, excluded)
@@ -59,12 +59,12 @@ class Check2Tests(unittest.TestCase):
     def test_banned_identifier_and_whitelist_seats(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, "mod/src/main/java/org/soutalab/celtium/X.java",
-                  "package org.soutalab.celtium;\nimport org.embeddedt.embeddium.Foo;\n")
+            write(root, "mod/src/main/java/org/soutalab/facet/X.java",
+                  "package org.soutalab.facet;\nimport org.embeddedt.embeddium.Foo;\n")
             write(root, "docs/notes.md", "org.embeddedt.embeddium mentioned in docs\n")
             write(root, "docs/x.java", "org.embeddedt.embeddium in docs is excluded by path\n")
             write(root, zero.COMPETITORS_REL, COMPETITORS_BODY)
-            write(root, "celtium-core/build.gradle", 'key = "com.gtnewhorizons.retrofuturagradle.obfuscation"\n')
+            write(root, "facet-core/build.gradle", 'key = "com.gtnewhorizons.retrofuturagradle.obfuscation"\n')
             write(root, "other/build.gradle", 'key = "com.gtnewhorizons.retrofuturagradle.obfuscation"\n')
             files = zero.tracked_files(root)
             failures, notes = zero.check2_banned_identifiers(root, files)
@@ -78,7 +78,7 @@ class Check2Tests(unittest.TestCase):
 
 class JarCheckTests(unittest.TestCase):
     def make_jar(self, root, entries):
-        jar = Path(root) / "celtium-forge-mc1.12.2-0.4.0.jar"
+        jar = Path(root) / "facet-forge-mc1.12.2-0.4.0.jar"
         with zipfile.ZipFile(jar, "w") as archive:
             for name, data in entries.items():
                 archive.writestr(name, data)
@@ -87,15 +87,15 @@ class JarCheckTests(unittest.TestCase):
     def good_entries(self):
         manifest = (
             "Manifest-Version: 1.0\r\n"
-            "FMLCorePlugin: org.soutalab.celtium.core.CeltiumLoadingPlugin\r\n"
+            "FMLCorePlugin: org.soutalab.facet.core.FacetLoadingPlugin\r\n"
             "FMLAT: facet_at.cfg\r\n"
-            "Celtium-Vulkan-Minimum: 1.3\r\n"
-            "Celtium-License: LGPL-3.0\r\n\r\n"
+            "Facet-Vulkan-Minimum: 1.3\r\n"
+            "Facet-License: LGPL-3.0\r\n\r\n"
         )
         return {
             "META-INF/MANIFEST.MF": manifest,
-            "mcmod.info": '[{"modid": "facet", "name": "Celtium"}]',
-            "org/soutalab/celtium/CeltiumMod.class": b"\xca\xfe\xba\xbe org/soutalab/celtium",
+            "mcmod.info": '[{"modid": "facet", "name": "Facet"}]',
+            "org/soutalab/facet/FacetMod.class": b"\xca\xfe\xba\xbe org/soutalab/facet",
         }
 
     def test_clean_jar_passes_checks_3_and_4(self):
@@ -108,13 +108,13 @@ class JarCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             entries = self.good_entries()
             entries["org/taumc/celeritas/core/Foo.class"] = b"\xca\xfe\xba\xbe"
-            entries["org/soutalab/celtium/core/CeltiumCompetitors.class"] = (
+            entries["org/soutalab/facet/core/FacetCompetitors.class"] = (
                 b"\xca\xfe\xba\xbe me/jellysquid/mods/sodium org.taumc.celeritas"
             )
             jar = self.make_jar(tmp, entries)
             failures = zero.check3_jar_references([jar])
             self.assertTrue(any("org.taumc.celeritas" in f and "Foo.class" in f for f in failures), failures)
-            self.assertFalse(any("CeltiumCompetitors" in f for f in failures), failures)
+            self.assertFalse(any("FacetCompetitors" in f for f in failures), failures)
 
     def test_bad_metadata_fails_check_4(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,17 +133,17 @@ class Check5Tests(unittest.TestCase):
     def test_provenance_classification(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write(root, "mod/src/main/java/org/soutalab/celtium/A.java", "package org.soutalab.celtium;\n")
+            write(root, "mod/src/main/java/org/soutalab/facet/A.java", "package org.soutalab.facet;\n")
             write(root, "mod/src/main/java/org/taumc/celeritas/B.java", "package org.taumc.celeritas;\n")
             write(root, "mod/src/main/java/grondag/bitraster/C.java", "package grondag.bitraster;\n")
-            write(root, "mod/src/main/java/org/soutalab/celtium/D.java",
-                  'package org.soutalab.celtium;\nString s = "com.dhj.actinium.Actinium";\n')
+            write(root, "mod/src/main/java/org/soutalab/facet/D.java",
+                  'package org.soutalab.facet;\nString s = "com.dhj.actinium.Actinium";\n')
             write(root, zero.COMPETITORS_REL, COMPETITORS_BODY)
             write(root, "mod/src/test/java/org/taumc/celeritas/T.java", "package org.taumc.celeritas;\n")
             files = zero.tracked_files(root)
             failures, notes = zero.check5_provenance(root, files)
-            # B.java alone: CeltiumCompetitors.java itself sits in the approved
-            # org.soutalab.celtium.core package since the S6-6 relocation.
+            # B.java alone: FacetCompetitors.java itself sits in the approved
+            # org.soutalab.facet.core package since the S6-6 relocation.
             self.assertTrue(any("org.taumc.celeritas: 1 production files" in f for f in failures), failures)
             self.assertTrue(any("grondag.bitraster: 1 production files" in f for f in failures), failures)
             gpl = [f for f in failures if "com.dhj.actinium" in f]

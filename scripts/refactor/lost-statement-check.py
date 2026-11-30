@@ -35,7 +35,7 @@ import subprocess
 import sys
 from collections import Counter
 
-MODULE = "celtium-vulkan/src/main/java"
+MODULE = "facet-vulkan/src/main/java"
 
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 LINE_COMMENT = re.compile(r"//[^\n]*")

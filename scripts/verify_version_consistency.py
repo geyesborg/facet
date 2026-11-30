@@ -2,7 +2,7 @@
 """Checks that a distributed jar's version agrees with its own name, the build's default and the plan.
 
 The trap this exists for (docs/plan.md row 47, §0.365): the rebrand moved the development version from
-`2.5.12-celtium.0.1.0-dev.1` to `0.0.2-alpha-dev`, the old build output stayed on disk, and a helper script that
+`2.5.12-facet.0.1.0-dev.1` to `0.0.2-alpha-dev`, the old build output stayed on disk, and a helper script that
 copied the old path ran a leg against a 13:08 jar whose sha256 matched the old `2.5.12-...` artifact - so a hook that
 was not in that jar read as "the hook does not fire". Nothing compared the name, the contents and the documents.
 
@@ -25,8 +25,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The artifact family this project ships, and the old family the rebrand removed: any survivor is a stale output a
 # recipe can still copy, which is exactly how one leg was run against the wrong jar.
-ARTIFACT_PATTERN = "celtium-forge-mc1.12.2-*.jar"
-STALE_PATTERNS = ["*2.5.12-celtium*", "*celtium.0.1.0-dev*"]
+ARTIFACT_PATTERN = "facet-forge-mc1.12.2-*.jar"
+STALE_PATTERNS = ["*2.5.12-facet*", "*facet.0.1.0-dev*"]
 SEARCH_DIRS = ["build-1122/build/libs", "forge122/build/libs"]
 
 
@@ -48,7 +48,7 @@ def newest_jar():
 
 
 def version_from_name(path):
-    match = re.search(r"celtium-forge-mc1\.12\.2-(.+)\.jar$", os.path.basename(path))
+    match = re.search(r"facet-forge-mc1\.12\.2-(.+)\.jar$", os.path.basename(path))
     return match.group(1) if match else None
 
 
@@ -79,7 +79,7 @@ def read_jar_fields(path, fields):
             except (ValueError, KeyError, IndexError) as failure:
                 fields["mcmod.info version"] = "unreadable: %s" % failure
         manifest = jar.read("META-INF/MANIFEST.MF").decode("utf-8", "replace") if "META-INF/MANIFEST.MF" in names else ""
-        for attribute in ("Celtium-Version", "Implementation-Version"):
+        for attribute in ("Facet-Version", "Implementation-Version"):
             match = re.search(r"^%s:\s*(.+)$" % re.escape(attribute), manifest, re.MULTILINE)
             if match:
                 fields["manifest version"] = "%s=%s" % (attribute, match.group(1).strip())
@@ -90,7 +90,7 @@ def configured_dev_version():
     """The default development version in build-1122/build.gradle.kts (its `orElse("...")`)."""
     path = os.path.join(ROOT, "build-1122/build.gradle.kts")
     text = open(path, encoding="utf-8").read()
-    match = re.search(r'providers\.gradleProperty\("celtium_release_version"\)\s*\.orElse\("([^"]+)"\)', text)
+    match = re.search(r'providers\.gradleProperty\("facet_release_version"\)\s*\.orElse\("([^"]+)"\)', text)
     return match.group(1) if match else None
 
 
@@ -145,7 +145,7 @@ def main():
     # 1. The artifact's own name, its directory and its contents.
     checks.append({"check": "file name carries a version", "artifact": jar, "measured": name_version,
                    "ok": name_version is not None,
-                   "detail": "expected celtium-forge-mc1.12.2-<version>.jar"})
+                   "detail": "expected facet-forge-mc1.12.2-<version>.jar"})
     checks.append({"check": "artifact is a readable zip", "artifact": jar,
                    "measured": "readable" if fields.get("readable", True) else fields["mcmod.info version"],
                    "expected": "readable", "ok": fields.get("readable", True),
@@ -170,7 +170,7 @@ def main():
                    "artifact": "build-1122/build.gradle.kts", "measured": dev,
                    "expected": "<x.y.z>[-prerelease][-dev]",
                    "ok": bool(dev and re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)*", dev)),
-                   "detail": "providers.gradleProperty('celtium_release_version').orElse(...)"})
+                   "detail": "providers.gradleProperty('facet_release_version').orElse(...)"})
     checks.append({"check": "the artifact is a build of the configured default", "artifact": jar,
                    "measured": name_version, "expected": dev,
                    "ok": name_version == dev or release_of(name_version) in plan,
@@ -181,7 +181,7 @@ def main():
                    "detail": "versions in the header table before the first '## '"})
 
     # 3. The old artifact family, which is how a leg was once run against the wrong jar.
-    checks.append({"check": "no artifact of the old 2.5.12-celtium family", "artifact": ", ".join(SEARCH_DIRS),
+    checks.append({"check": "no artifact of the old 2.5.12-facet family", "artifact": ", ".join(SEARCH_DIRS),
                    "measured": [os.path.relpath(p, ROOT) for p in stale], "expected": [],
                    "ok": not stale, "detail": "patterns: %s" % ", ".join(STALE_PATTERNS)})
 

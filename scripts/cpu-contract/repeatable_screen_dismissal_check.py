@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "validation/client/src/main/java/org/soutalab/celtium/validation/ValidationClient.java"
+SOURCE = ROOT / "validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java"
 
 
 def check(name: str, got, want) -> bool:
@@ -39,7 +39,7 @@ def main() -> int:
     dismiss_cond = block[block.index("if (!launched && mc.world == null") :]
     dismiss_cond = dismiss_cond[: dismiss_cond.index("{")]
     results.append(check("the dismissal is not gated on the one-shot flag",
-                         "!celtium$foreignScreenDismissed" in dismiss_cond, False))
+                         "!facet$foreignScreenDismissed" in dismiss_cond, False))
 
     # The flag may still exist to report the first screen's name once, but it must not gate the clearing.
     results.append(check("the first screen is still named once",
@@ -48,7 +48,7 @@ def main() -> int:
     # The count must be reported, so a leg says how many times it took rather than only that it happened.
     results.append(check("the dismissal count is reported",
                          "screenDismissalsBeforeWorld" in block, True))
-    results.append(check("the count is incremented", "celtium$foreignScreenDismissals++" in block, True))
+    results.append(check("the count is incremented", "facet$foreignScreenDismissals++" in block, True))
 
     # The launch must be allowed on the same tick. Waiting for a later tick is what let the menu win.
     results.append(check("the launch is allowed on the same tick", "menuOrCleared = true;" in block, True))

@@ -53,7 +53,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-USER_AGENT = "celtium-cf-file-index/1.0 (modpack compatibility research; read-only)"
+USER_AGENT = "facet-cf-file-index/1.0 (modpack compatibility research; read-only)"
 API = "https://api.cfwidget.com/{project}"
 CDN = "https://edge.forgecdn.net/files/{bucket}/{leaf}/{name}"
 MAX_INDEX_BYTES = 1 << 20

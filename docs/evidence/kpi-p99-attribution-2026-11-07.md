@@ -10,8 +10,8 @@ once. This round added a percentile form of the same split and used it.
 
 | switch | what it prints |
 |---|---|
-| `-Dceltium.vulkan.tickPercentiles=true` | `CELTIUM_FRAME_TICK_PERCENTILES`: per bracket, the tick frames' p50, **the tick percentile that is the all-frames p99**, and the tick p95, beside the plain frames' p79. Keeps every frame's own values (4 096 frames x 96 brackets x 8 B = ~3 MB, allocated only when the switch is on). |
-| `-Dceltium.vulkan.tickPercentileFrames=N` | the block size (default 4 096; 1 024 puts several blocks inside the 10 s warm window). |
+| `-Dfacet.vulkan.tickPercentiles=true` | `FACET_FRAME_TICK_PERCENTILES`: per bracket, the tick frames' p50, **the tick percentile that is the all-frames p99**, and the tick p95, beside the plain frames' p79. Keeps every frame's own values (4 096 frames x 96 brackets x 8 B = ~3 MB, allocated only when the switch is on). |
+| `-Dfacet.vulkan.tickPercentileFrames=N` | the block size (default 4 096; 1 024 puts several blocks inside the 10 s warm window). |
 | `deferredUploads=[batches= outputs= drains= drained= maxQueued= maxDrain=]` | whether the chunk-upload budget was ever consulted: an arrival over `uploadBurstThreshold` (32) is what engages it. |
 
 The percentile report is the answer to "which bracket owns the p99" without averaging outliers: 200 of ~4 200 warm
@@ -52,7 +52,7 @@ frame's +2 039. Inside the world pass, **`entities` is 54 % of the p99 frame's e
 
 `r6final-amd` (renderer `4cee51d8…`, the round's final build, same flags with `tickPercentileFrames=1024` so several
 blocks land inside the 10 s warm window; `fixtureStatus=PASSED`, validation 0, picture present). The last blocks are
-the warm window; the mean split (`CELTIUM_FRAME_TICK_PASSES`, tick/plain us) reads:
+the warm window; the mean split (`FACET_FRAME_TICK_PASSES`, tick/plain us) reads:
 
 | block | frame | entities | terrain | flush | gui | lightmap |
 |---|---|---|---|---|---|---|
@@ -72,7 +72,7 @@ same build can read either, which is why a single paired set cannot settle the e
 
 ## Where the tick frame's time is, by loop part
 
-`CELTIUM_FRAME_TICK_SPLIT` (same leg, settled block, mean us, slowest tenth of tick loops / all tick loops / loops
+`FACET_FRAME_TICK_SPLIT` (same leg, settled block, mean us, slowest tenth of tick loops / all tick loops / loops
 without a tick):
 
 | part | tick loops | loops without a tick |
@@ -86,11 +86,11 @@ without a tick):
 So a tick loop's +1 477 us over a plain loop is **80 % the client tick itself** (1 185 us), 15 % the render (+229 us)
 and the rest display/hook. The client tick is equal between the arms (KPI r130: 1.70 against 1.69 ms), which is why
 the tick frame's p50 is level and only its upper-middle separates: the renderer's share of a tick frame is small, so
-Celtium's 12-18 % renderer lead on plain frames compresses toward 1 on tick frames.
+Facet's 12-18 % renderer lead on plain frames compresses toward 1 on tick frames.
 
 ## The chunk-upload budget is not reachable in this scene (negative, with a positive control)
 
-`-Dceltium.vulkan.uploadBudget=64` was set on the whole leg and the counters read
+`-Dfacet.vulkan.uploadBudget=64` was set on the whole leg and the counters read
 `deferredUploads=[batches=0 outputs=0 drains=0 drained=0 maxQueued=0 maxDrain=0]` at run end: **no `uploadMeshes`
 arrival exceeded the 32-output burst threshold**, so the budget path was never entered. The counters are the positive
 control - they are printed, they were consulted, and they are zero - so "the budget changed nothing" here means "it
@@ -100,7 +100,7 @@ belongs to a scene that produces bursts; the KPI scene does not.
 ## What this says to do next
 
 1. **`entities` (54-56 % of the p99 excess in both regimes)** is the target, and it needs a *comparative* measurement
-   before a change: Celtium's bracket says where the time is, not whether Celeritas pays it. The next discriminator is
+   before a change: Facet's bracket says where the time is, not whether Celeritas pays it. The next discriminator is
    a warm-window profile of both arms restricted to the tick frames (the 2026-11-05 profiles were whole-window and put
    the extra time in the mod HUD, not the entity pass).
 2. **The warm window's start decides the regime.** A p99 comparison that is meant to be reproducible has to say which
@@ -109,18 +109,18 @@ belongs to a scene that produces bursts; the KPI scene does not.
 3. **`flush` +208 us** is the immediate window recording with more groups on the p99 frame (`wrecLoop` 259 against
    119 us, `grpDraw` 116 against 76): ~2.2x the groups at ~1.1 us each. The per-group cost is the lever, and the
    indirect multi-draw path is still its structural answer.
-4. The percentile report is now the instrument for this question; the mean form (`CELTIUM_FRAME_TICK_PASSES`) stays
+4. The percentile report is now the instrument for this question; the mean form (`FACET_FRAME_TICK_PASSES`) stays
    for continuity but should not be read as a per-tick cost.
 
 ## Reproduce
 
 ```sh
 scripts/gv-leg.sh r6budget-amd .gv-verify/jars/r6-budget world amd 240 \
-  -Dceltium.vulkan.validation=false -Dceltium.vulkan.presentReadback=false \
-  -Dceltium.vulkan.presentedDumpEvery=0 -Dceltium.validation.warmFromTick=400 \
-  -Dceltium.validation.warmToTick=600 -Dceltium.validation.holdUntilTick=620 \
-  -Dceltium.validation.guiScale=3 -Dceltium.vulkan.frameStats=true \
-  -Dceltium.debug.logLinesPerTag=1000000 -Dceltium.vulkan.passSplit=true \
-  -Dceltium.vulkan.tickPercentiles=true -Dceltium.debug.frameTail=true \
-  -Dceltium.vulkan.uploadBudget=64
+  -Dfacet.vulkan.validation=false -Dfacet.vulkan.presentReadback=false \
+  -Dfacet.vulkan.presentedDumpEvery=0 -Dfacet.validation.warmFromTick=400 \
+  -Dfacet.validation.warmToTick=600 -Dfacet.validation.holdUntilTick=620 \
+  -Dfacet.validation.guiScale=3 -Dfacet.vulkan.frameStats=true \
+  -Dfacet.debug.logLinesPerTag=1000000 -Dfacet.vulkan.passSplit=true \
+  -Dfacet.vulkan.tickPercentiles=true -Dfacet.debug.frameTail=true \
+  -Dfacet.vulkan.uploadBudget=64
 ```

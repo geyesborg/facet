@@ -2,18 +2,18 @@
 # CPU check: transform real LWJGL native declarations with the GL-less transformer and let the JVM verifier load the
 # result. Catches route bytecode that would fail a GL class at runtime - the crash class a build cannot see.
 #
-# Requires: a completed build (forge122/celtium-vulkan/common classes), JDK 21+, the LWJGL 3.4.3 jars, ASM,
+# Requires: a completed build (forge122/facet-vulkan/common classes), JDK 21+, the LWJGL 3.4.3 jars, ASM,
 # launchwrapper, and a Sponge Mixin + log4j-api jar (from the Prism library directory by default).
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-out="$root/.celtium-work/cpu-contract/transformer-route-verify"
+out="$root/.facet-work/cpu-contract/transformer-route-verify"
 mkdir -p "$out"
 
 find_one() { { find "$1" -name "$2" -type f 2>/dev/null | grep -v sources | sort -V | tail -1; } || true; }
 have() { [ -f "$1" ] || { echo "missing dependency: $1" >&2; exit 2; }; }
 
-classes="$root/forge122/build/classes/java/main:$root/celtium-vulkan/build/classes/java/main:$root/common/build/classes/java/main"
-for dir in forge122 celtium-vulkan common; do
+classes="$root/forge122/build/classes/java/main:$root/facet-vulkan/build/classes/java/main:$root/common/build/classes/java/main"
+for dir in forge122 facet-vulkan common; do
     [ -d "$root/$dir/build/classes/java/main" ] || { echo "build the modules first: $dir classes are missing" >&2; exit 2; }
 done
 

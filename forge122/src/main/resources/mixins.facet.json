@@ -2,8 +2,8 @@
   "required": true,
   "minVersion": "0.8",
   "refmap": "mixins.facet.refmap.json",
-  "plugin": "org.soutalab.celtium.forge.mixin.CeltiumMixinPlugin",
-  "package": "org.soutalab.celtium.forge.mixin",
+  "plugin": "org.soutalab.facet.forge.mixin.FacetMixinPlugin",
+  "package": "org.soutalab.facet.forge.mixin",
   "compatibilityLevel": "JAVA_11",
   "client": [
     "core.SplashProgressMixin",

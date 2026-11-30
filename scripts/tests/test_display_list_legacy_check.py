@@ -222,7 +222,7 @@ class DisplayListLegacyCheckTest(unittest.TestCase):
                 "displayListDump_displaylist-f40-a": "screenshots/displaylist-f40-a.png completed=true frame=40",
                 "displayListDump_displaylist-f41-b": "screenshots/displaylist-f41-b.png completed=true frame=41",
             }
-            path = tmp / "celtium-validation.json"
+            path = tmp / "facet-validation.json"
             path.write_text(json.dumps(report))
             import contextlib
             import io
@@ -262,7 +262,7 @@ class DisplayListLegacyCheckTest(unittest.TestCase):
             frame(picture, SLOT_A, SLOT_B, outer_colour, inner_colour, compile_layout=compile_layout,
                   compile_colour_leak=compile_colour_leak, attrib_restored=attrib_restored,
                   attrib_leaked=attrib_leaked)
-            report = tmp / "celtium-validation.json"
+            report = tmp / "facet-validation.json"
             report.write_text(json.dumps({"displayListLayout": layout(leaks=leaks), "displayListCompiles": 1}))
             import contextlib
             import io

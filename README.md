@@ -1,11 +1,11 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-dark.svg">
-    <img alt="Celtium - native Vulkan renderer for Minecraft 1.12.2" src="docs/img/logo-light.svg" width="520">
+    <img alt="Facet - native Vulkan renderer for Minecraft 1.12.2" src="docs/img/logo-light.svg" width="520">
   </picture>
 </p>
 
-<h1 align="center">Celtium</h1>
+<h1 align="center">Facet</h1>
 
 <p align="center"><b>🌋 A native Vulkan renderer for Minecraft 1.12.2 on CleanroomMC, built from Celeritas.</b></p>
 
@@ -23,8 +23,8 @@
   <a href="#-license-and-attribution"><img alt="License LGPL-3.0" src="https://img.shields.io/badge/license-LGPL--3.0-0F6CBD?style=for-the-badge"></a>
 </p>
 
-<p align="center"><sub><i>Celtium was a historical proposed name for element 72, now known as hafnium.
-<a href="https://en.wiktionary.org/wiki/celtium">Name origin</a>.</i></sub></p>
+<p align="center"><sub><i>Facet was a historical proposed name for element 72, now known as hafnium.
+<a href="https://en.wiktionary.org/wiki/facet">Name origin</a>.</i></sub></p>
 
 ## 📑 Contents
 
@@ -35,7 +35,7 @@
 - [🔧 Building and testing](#-building-and-testing) · [📚 Documentation](#-documentation)
 - [📜 License and attribution](#-license-and-attribution) · [🔗 External optimization references](#-external-optimization-references)
 
-Celtium creates the game window **without an OpenGL context**. Terrain, entities, items, particles, sky, clouds and
+Facet creates the game window **without an OpenGL context**. Terrain, entities, items, particles, sky, clouds and
 the GUI are drawn into Vulkan-owned images and presented through a Vulkan swapchain. It is a renderer replacement, not
 an OpenGL-to-Vulkan translator: its native passes follow Minecraft's own terrain, model/item, entity/TESR, particle,
 UI, texture and framebuffer semantics, and mods that call GL directly are served by a GL-less compatibility layer.
@@ -60,16 +60,16 @@ UI, texture and framebuffer semantics, and mods that call GL directly are served
 
 All numbers are **FPS (higher is better)**: the median over paired runs of the frames in a fixed warm window
 (world ticks 400–600). p50 is the typical frame; p95/p99 are the slowest 5% / 1% of frames, i.e. stutter.
-Celtium and the reference alternate pair by pair on the same machine, so drift cancels out.
+Facet and the reference alternate pair by pair on the same machine, so drift cancels out.
 
 ### 📊 Modpack FPS: Supersymmetry 0.2.0.2 (188 mods) — r14
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/modpack-supersymmetry-dark.svg">
-  <img alt="FPS of Celtium (r14, 1ae204dd, bloom on) and Celeritas 2.5.0-dev at p50, p95 and p99 in Supersymmetry 0.2.0.2 on AMD RX 6400 and Intel UHD 630" src="docs/img/modpack-supersymmetry-light.svg">
+  <img alt="FPS of Facet (r14, 1ae204dd, bloom on) and Celeritas 2.5.0-dev at p50, p95 and p99 in Supersymmetry 0.2.0.2 on AMD RX 6400 and Intel UHD 630" src="docs/img/modpack-supersymmetry-light.svg">
 </picture>
 
-| GPU | | Celtium | Celeritas 2.5.0-dev | Celtium vs Celeritas (pair median) |
+| GPU | | Facet | Celeritas 2.5.0-dev | Facet vs Celeritas (pair median) |
 | --- | --- | --- | --- | --- |
 | AMD Radeon RX 6400 | p50 | 374 FPS | **411 FPS** | −9.0% |
 | | p95 | 208 FPS | **219 FPS** | −5.3% |
@@ -93,7 +93,7 @@ Evidence: [docs/evidence/mod-program-default-2026-11-07.md](<docs/evidence/mod-p
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmark-dark.svg">
-  <img alt="Historical FPS of Celtium 0.1.1-alpha and Celeritas 2.5.0-dev at p50, p95 and p99 on AMD RX 6400 and Intel UHD 630" src="docs/img/benchmark-light.svg">
+  <img alt="Historical FPS of Facet 0.1.1-alpha and Celeritas 2.5.0-dev at p50, p95 and p99 on AMD RX 6400 and Intel UHD 630" src="docs/img/benchmark-light.svg">
 </picture>
 
 | GPU | p50 | p95 | p99 |
@@ -101,7 +101,7 @@ Evidence: [docs/evidence/mod-program-default-2026-11-07.md](<docs/evidence/mod-p
 | AMD Radeon RX 6400 | **1597** vs 944 FPS | **1316** vs 780 FPS | **509** vs 421 FPS |
 | Intel UHD Graphics 630 | **631** vs 564 FPS | **467** vs 407 FPS | 289 vs 303 FPS |
 
-Celtium vs Celeritas 2.5.0-dev, 3 pairs, 2026-10-28. This instance is **not a modpack**: a few mods plus
+Facet vs Celeritas 2.5.0-dev, 3 pairs, 2026-10-28. This instance is **not a modpack**: a few mods plus
 Fugue/Scalar on Cleanroom 0.7.11, QMAGNET's Test Map. It shows the renderer's own cost with little mod load, and is
 not comparable with the Supersymmetry numbers above.
 
@@ -124,7 +124,7 @@ validation messages, (2) `latest.log` and `debug.log` read in full, and (3) worl
 | Enigmatica 2: Expert 1.93a | 270 | world reached on both GPUs (2026-11-05; superseded by E2E-E) | [evidence](<docs/evidence/e2e-cleanroom07-2026-10-26.md>) |
 
 E2E-E needs three pack-side substitutions for Cleanroom 0.7.14 (Fugue 0.25.5, CodeChickenLib 3.3.10, Trinity
-without its ICBM hook); none of them is a Celtium change. The full list of packs run, with versions, builds, runs and
+without its ICBM hook); none of them is a Facet change. The full list of packs run, with versions, builds, runs and
 substitutions, is [docs/modpacks.md](<docs/modpacks.md>). Mod-level lists: [verifiedmods.md](verifiedmods.md) and
 [notworkingmods.md](notworkingmods.md).
 
@@ -134,7 +134,7 @@ substitutions, is [docs/modpacks.md](<docs/modpacks.md>). Mod-level lists: [veri
 | --- | --- |
 | Minecraft | 1.12.2 |
 | Loader | CleanroomMC **0.7.12-alpha** or later in the 0.7 line (SDL 3); 0.7.14 verified with E2E-E. The 0.6.x GLFW generation is refused by name. |
-| LWJGL | LWJGL3 **3.4.3** (shipped by Cleanroom 0.7). Celtium bundles the matching `lwjgl-vulkan` bindings. |
+| LWJGL | LWJGL3 **3.4.3** (shipped by Cleanroom 0.7). Facet bundles the matching `lwjgl-vulkan` bindings. |
 | Java | Game JVM **Java 25+** (Java 27 verified); **JDK 25** to build. |
 | Vulkan | 1.2+ loader and device with the required graphics/presentation, format and resource capabilities. |
 | Verified GPUs / OS | AMD Radeon RX 6400 (RADV) and Intel UHD Graphics 630 (ANV) on Linux/Mesa. |
@@ -145,12 +145,12 @@ Vulkan 1.2 alone is not a compatibility guarantee: features are chosen by device
 ## 📦 Install
 
 1. Prepare a Cleanroom Relauncher instance (Cleanroom 0.7.12-alpha or later, LWJGL 3.4.3, Java 25+).
-2. Put `celtium-forge-mc1.12.2-0.2.2.jar` into `mods/`. Use the plain jar, not `-dev` or `-reobf`.
+2. Put `facet-forge-mc1.12.2-0.2.2.jar` into `mods/`. Use the plain jar, not `-dev` or `-reobf`.
 3. Remove Celeritas: **install one renderer, not both** (the internal mod ID and resource namespace stay `celeritas`).
 4. Use [Pulsar Lighting Engine](https://modrinth.com/mod/pulsar-lighting-engine), not Alfheim (unsupported).
 5. Start the game, enter a world, and check the GUI, menus, creative tabs and tooltips.
 
-Download: [Celtium 0.2.2](https://github.com/souta-lab/facet/releases/tag/v0.2.2).
+Download: [Facet 0.2.2](https://github.com/souta-lab/facet/releases/tag/v0.2.2).
 The r14 performance numbers above predate round 15 (`0.2.2`); post-`0.2.2` paired KPI re-measurement on current `main`
 is pending.
 
@@ -158,7 +158,7 @@ is pending.
 
 - **Minecraft 1.12.2 on CleanroomMC only.** Stock Forge (Java 8/LWJGL2) and other LWJGL3 stacks are not supported.
 - **One renderer at a time.** Competing renderer replacements are refused at startup rather than half-working.
-- **Shadows and shader packs** are a separate addon (a Demonica fork, AGPL-3.0), not part of Celtium. Vanilla
+- **Shadows and shader packs** are a separate addon (a Demonica fork, AGPL-3.0), not part of Facet. Vanilla
   ShaderGroup, spectator effects and entity outlines are part of the base renderer.
 - **GL-less is installed from the coremod transformer chain**, just before the window is created, and is applied only to
   mods that call GL directly.
@@ -178,19 +178,19 @@ is pending.
 
 ### If a patch group is quarantined
 
-Celtium applies its mixin patches in named groups. If a patch in a switchable group fails to apply, that launch
-still fails — but the failure is recorded in `config/celtium-patches.cfg`, and from the next launch the whole
-group is skipped by name (the log line `CELTIUM_PATCH_SKIPPED` names the group and the remedy), so the game
+Facet applies its mixin patches in named groups. If a patch in a switchable group fails to apply, that launch
+still fails — but the failure is recorded in `config/facet-patches.cfg`, and from the next launch the whole
+group is skipped by name (the log line `FACET_PATCH_SKIPPED` names the group and the remedy), so the game
 reaches the menu without that group instead of failing at the same patch every time.
 
 - **Retry a quarantined group** (for example after updating a mod it clashed with): delete its
-  `quarantine.<group>` line from `config/celtium-patches.cfg`. Nothing clears a quarantine automatically.
+  `quarantine.<group>` line from `config/facet-patches.cfg`. Nothing clears a quarantine automatically.
 - **Switch a group off deliberately**: add `off.<group>=true` to the same file, or pass
-  `-Dceltium.patch.<group>=off` for one launch. The switchable groups are `tweaks`, `shaders`, `sky`,
+  `-Dfacet.patch.<group>=off` for one launch. The switchable groups are `tweaks`, `shaders`, `sky`,
   `particles`, `text` and `model_phase_instrument`; what each group costs when off is printed in the
-  `CELTIUM_PATCH_TABLE` log line at startup.
+  `FACET_PATCH_TABLE` log line at startup.
 - Four groups — renderer core (`mechanism`), terrain geometry, entities and textures — are essential: they
-  cannot be switched off or quarantined, and a failure there stays fatal (`CELTIUM_PATCH_ESSENTIAL`).
+  cannot be switched off or quarantined, and a failure there stays fatal (`FACET_PATCH_ESSENTIAL`).
 
 ## 🔧 Building and testing
 
@@ -200,7 +200,7 @@ Build with JDK 25 (the build also uses the JDK 21 compilation toolchain and the 
 JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 scripts/build.sh
 ```
 
-The jar is written to `build-1122/build/libs/<version>/celtium-forge-mc1.12.2-<version>.jar`.
+The jar is written to `build-1122/build/libs/<version>/facet-forge-mc1.12.2-<version>.jar`.
 
 CPU checks (no GPU needed):
 
@@ -223,7 +223,7 @@ README rules: [docs/readme-rules.md](<docs/readme-rules.md>). Working agreements
 
 ## 📜 License and attribution
 
-Celtium retains Celeritas' **LGPL-3.0** licensing and upstream history. See [COPYING](COPYING),
+Facet retains Celeritas' **LGPL-3.0** licensing and upstream history. See [COPYING](COPYING),
 [COPYING.LESSER](COPYING.LESSER), and [the preserved upstream README and credits](docs/upstream-README.md).
 
 The fixed source reference is
@@ -274,4 +274,4 @@ nvidium, Iris).
 ## 🙏 Special thanks
 
 - **biyu_bu (밥다섯)** — tireless testing on real modpacks, with detailed reports (logs, screenshots, and retests) that drove many fixes, including the Demonica GUI corruption and the swapchain crash after v0.3.0.
-- **Angelica (GTNewHorizons)** — Celtium's primary design reference. Its GLSM state-machine architecture, GPU terrain culling and shader-pack integration shaped Celtium's renderer design, and the GLSM migration draws on Angelica's code (LGPL-3.0).
+- **Angelica (GTNewHorizons)** — Facet's primary design reference. Its GLSM state-machine architecture, GPU terrain culling and shader-pack integration shaped Facet's renderer design, and the GLSM migration draws on Angelica's code (LGPL-3.0).

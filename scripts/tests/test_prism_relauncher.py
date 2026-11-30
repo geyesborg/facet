@@ -183,10 +183,10 @@ class RelauncherArgumentTests(unittest.TestCase):
             (game / "config" / "relauncher.json").write_text(
                 json.dumps({"selectedVersion": "0.7.14-alpha", "args": "-XX:+UseCompactObjectHeaders"}))
             added = runner.inject_relauncher_arguments(
-                game, ["-Dceltium.vulkan.frameBudget=true", "-Xmx5g", "-Dfml.readTimeout=180"])
-            self.assertEqual(["-Dceltium.vulkan.frameBudget=true", "-Dfml.readTimeout=180"], added)
+                game, ["-Dfacet.vulkan.frameBudget=true", "-Xmx5g", "-Dfml.readTimeout=180"])
+            self.assertEqual(["-Dfacet.vulkan.frameBudget=true", "-Dfml.readTimeout=180"], added)
             written = json.loads((game / "config" / "relauncher.json").read_text())
-            self.assertEqual("-XX:+UseCompactObjectHeaders -Dceltium.vulkan.frameBudget=true -Dfml.readTimeout=180",
+            self.assertEqual("-XX:+UseCompactObjectHeaders -Dfacet.vulkan.frameBudget=true -Dfml.readTimeout=180",
                              written["args"])
 
     def test_a_run_without_flags_writes_nothing(self):
@@ -203,9 +203,9 @@ class RelauncherArgumentTests(unittest.TestCase):
             game = Path(tmp) / "game"
             game.mkdir()
             added = runner.inject_relauncher_arguments(game, runner.relauncher_arguments([], True))
-            self.assertEqual(["-Dceltium.validation=true"], added)
+            self.assertEqual(["-Dfacet.validation=true"], added)
             written = json.loads((game / "config" / "relauncher.json").read_text())
-            self.assertEqual("-Dceltium.validation=true", written["args"])
+            self.assertEqual("-Dfacet.validation=true", written["args"])
 
     def test_the_validation_flag_stays_out_when_validate_is_off(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -220,7 +220,7 @@ class RelauncherArgumentTests(unittest.TestCase):
             game = Path(tmp) / "game"
             game.mkdir()
             added = runner.inject_relauncher_arguments(
-                game, runner.relauncher_arguments(["-Dceltium.validation=true"], True))
-            self.assertEqual(["-Dceltium.validation=true"], added)
+                game, runner.relauncher_arguments(["-Dfacet.validation=true"], True))
+            self.assertEqual(["-Dfacet.validation=true"], added)
             written = json.loads((game / "config" / "relauncher.json").read_text())
-            self.assertEqual("-Dceltium.validation=true", written["args"])
+            self.assertEqual("-Dfacet.validation=true", written["args"])

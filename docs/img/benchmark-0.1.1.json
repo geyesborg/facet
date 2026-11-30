@@ -1,5 +1,5 @@
 {
- "title": "Celtium 0.1.1-alpha vs Celeritas 2.5.0-dev — FPS (acceptance instance)",
+ "title": "Facet 0.1.1-alpha vs Celeritas 2.5.0-dev — FPS (acceptance instance)",
  "note": "Median of 3 paired runs, warm ticks 400–600, qmagnet test map (no Xaero), 1280×720, vsync off, Cleanroom 0.7.11. 2026-10-28.",
  "panels": [
   {
@@ -7,17 +7,17 @@
    "rows": [
     {
      "metric": "p50",
-     "celtium": 0.626,
+     "facet": 0.626,
      "celeritas": 1.059
     },
     {
      "metric": "p95",
-     "celtium": 0.76,
+     "facet": 0.76,
      "celeritas": 1.282
     },
     {
      "metric": "p99",
-     "celtium": 1.964,
+     "facet": 1.964,
      "celeritas": 2.376
     }
    ]
@@ -27,17 +27,17 @@
    "rows": [
     {
      "metric": "p50",
-     "celtium": 1.585,
+     "facet": 1.585,
      "celeritas": 1.772
     },
     {
      "metric": "p95",
-     "celtium": 2.143,
+     "facet": 2.143,
      "celeritas": 2.459
     },
     {
      "metric": "p99",
-     "celtium": 3.462,
+     "facet": 3.462,
      "celeritas": 3.302
     }
    ]

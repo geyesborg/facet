@@ -11,14 +11,14 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-slot="$root/.celtium-work/build-slot"
+slot="$root/.facet-work/build-slot"
 mkdir -p "$slot"
 lock="$slot/owner.pid"
-deadline=$(( $(date +%s) + ${CELTIUM_BUILD_WAIT:-1800} ))
+deadline=$(( $(date +%s) + ${FACET_BUILD_WAIT:-1800} ))
 
 # The lock names a process *instance*, not just a pid. A pid alone is recycled by the kernel: if a build died
 # without cleaning up (kill -9, a dead VM) and its pid now belongs to an unrelated live process, a kill -0
-# check alone would wait out the whole CELTIUM_BUILD_WAIT for a slot that is actually free. The start time
+# check alone would wait out the whole FACET_BUILD_WAIT for a slot that is actually free. The start time
 # from /proc/<pid>/stat (field 22) identifies the instance; where /proc is unavailable, or for lock files
 # written by older versions of this script (pid only), the check degrades to the pid alone.
 proc_start_time() {
@@ -77,7 +77,7 @@ while true; do
         continue
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "The build slot is held by pid ${holder%% *} and CELTIUM_BUILD_WAIT expired" >&2
+        echo "The build slot is held by pid ${holder%% *} and FACET_BUILD_WAIT expired" >&2
         exit 1
     fi
     echo "Waiting for the build slot (held by pid ${holder%% *}) ..."
@@ -103,4 +103,4 @@ if [ "$#" -eq 0 ]; then
 fi
 exec "$root/gradlew" -p "$root/build-1122" "$@" \
     --console=plain --no-daemon \
-    "-Porg.gradle.java.installations.paths=$JAVA_HOME,$root/.celtium-work/jdks/21/jdk-21.0.12.1+1,$root/.celtium-work/jdks/8/jdk8u504-b01"
+    "-Porg.gradle.java.installations.paths=$JAVA_HOME,$root/.facet-work/jdks/21/jdk-21.0.12.1+1,$root/.facet-work/jdks/8/jdk8u504-b01"

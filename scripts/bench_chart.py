@@ -2,7 +2,7 @@
 """Draws a README benchmark chart (light and dark SVG) from a paired-KPI summary, in FPS.
 
 Input JSON: {"title": str, "note": str, "panels": [{"name": str, "rows": [{"metric": "p50",
-"celtium": ms, "celeritas": ms}, ...]}, ...]}. The source values stay frame times (what the KPI measures);
+"facet": ms, "celeritas": ms}, ...]}, ...]}. The source values stay frame times (what the KPI measures);
 the chart shows FPS = 1000 / ms, higher is better (docs/readme-rules.md: the README speaks FPS only).
 Every bar carries its value, and each mark has a <title> so a browser shows it on hover.
 
@@ -19,8 +19,8 @@ THEMES = {
     "dark": {"surface": "#1a1a19", "ink": "#f0efec", "muted": "#c3c2b7", "grid": "#383835",
              "series": ("#3987e5", "#d95926")},
 }
-NAMES = ("Celtium", "Celeritas 2.5.0-dev")
-KEYS = ("celtium", "celeritas")
+NAMES = ("Facet", "Celeritas 2.5.0-dev")
+KEYS = ("facet", "celeritas")
 
 WIDTH = 760
 PANEL_GAP = 28

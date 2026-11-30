@@ -16,7 +16,7 @@ What fails a leg:
 - ``gpuStalled=true`` on the verification line;
 - ``swapPointExceptions`` (the present bundle's key) is nonzero when present;
 - the batch route's dropped draws / discarded segments are nonzero, read from the last
-  CELTIUM_BATCH_ROUTE line or from the verification line when the batch bundle's promotion
+  FACET_BATCH_ROUTE line or from the verification line when the batch bundle's promotion
   has landed - whichever seat a given jar prints;
 - the present heartbeat's failures / drain failures / unfinished drains are nonzero;
 - the native-pass census's compile / execution refusals are nonzero (DP-37: the counts were
@@ -27,7 +27,7 @@ What fails a leg:
   failures, the native compositor's refusals, the mod-program refusals (total and the
   per-reason bracket sum), the native-pass refusal counts promoted onto the verification
   line, the stage gate's failure / trip sums, the mixin-side silent-loss censuses
-  (celtium/offerDeaths, celtium/nativeDrawSkips, celtium/noCameraSkips - bracket sums,
+  (facet/offerDeaths, facet/nativeDrawSkips, facet/noCameraSkips - bracket sums,
   read beside the backend's own offerRefusals, never confused with it), the model route's
   dropped runs / failed instances / missing meshes, the font retention drops (retained
   runs and quads dropped, boundary discards included), the pack terrain route's refusals
@@ -44,7 +44,7 @@ What fails a leg:
 
 What makes the evidence unproven rather than failed: no verification line at all, a
 verification line without the aggregate (a jar from before the reader wiring), or the log
-limiter having suppressed the CELTIUM_VERIFY tag itself - then the last visible line may be
+limiter having suppressed the FACET_VERIFY tag itself - then the last visible line may be
 stale, so the run proves nothing about losses either way.
 
 Report-only: the present line's skip aggregate (warmup skips are legitimate), the limiter's
@@ -56,15 +56,15 @@ from __future__ import annotations
 
 import re
 
-_VERIFY = "CELTIUM_VERIFY"
-_PRESENT = "CELTIUM_PRESENT"
-_NATIVE_PASS = "CELTIUM_NATIVE_PASS"
-_BATCH_ROUTE = "CELTIUM_BATCH_ROUTE"
-_LOG_LIMIT = "CELTIUM_LOG_LIMIT"
+_VERIFY = "FACET_VERIFY"
+_PRESENT = "FACET_PRESENT"
+_NATIVE_PASS = "FACET_NATIVE_PASS"
+_BATCH_ROUTE = "FACET_BATCH_ROUTE"
+_LOG_LIMIT = "FACET_LOG_LIMIT"
 
 _AGGREGATE = re.compile(r"lossAggregate=\[[^\]]*?total=(\d+)\]")
 _SUPPRESSED_BY_TAG = re.compile(r"logLimitSuppressedByTag=\[([^\]]*)\]")
-_LIMIT_LINE = re.compile(r"CELTIUM_LOG_LIMIT suppressed (\d+) lines in (\d+) tags")
+_LIMIT_LINE = re.compile(r"FACET_LOG_LIMIT suppressed (\d+) lines in (\d+) tags")
 
 
 def _last_line(text: str, tag: str) -> str | None:
@@ -89,7 +89,7 @@ def _bracket_sum(line: str, name: str) -> int | None:
     """Sum the numeric name=value pairs inside a ``name[...]`` bracket on the line.
 
     The bracket opens directly after the name (``stageGate[...]``,
-    ``celtium/offerDeaths[...]``); no equals sign is printed before it.
+    ``facet/offerDeaths[...]``); no equals sign is printed before it.
     """
     match = re.search(re.escape(name) + r"=?\[([^\]]*)\]", line)
     if match is None:
@@ -128,7 +128,7 @@ _FAIL_BRACKETS = (
     # L-X: modRefusalsByReason[reason=N ...].
     "modRefusalsByReason",
     # L-F (DP-01 mixin side / DP-03 / DP-29): the silent-loss censuses.
-    "celtium/offerDeaths", "celtium/nativeDrawSkips", "celtium/noCameraSkips",
+    "facet/offerDeaths", "facet/nativeDrawSkips", "facet/noCameraSkips",
 )
 
 # Read into the breakdown but never a failure: censuses of work retained or of a
@@ -154,14 +154,14 @@ def check(text: str) -> tuple[list[str], dict]:
 
     verify = _last_line(text, _VERIFY)
     if verify is None:
-        problems.append("loss gate unproven: no CELTIUM_VERIFY line in the log")
+        problems.append("loss gate unproven: no FACET_VERIFY line in the log")
         breakdown["verifyLine"] = False
         return problems, breakdown
     breakdown["verifyLine"] = True
 
     aggregate = _AGGREGATE.search(verify)
     if aggregate is None:
-        problems.append("loss gate unproven: the CELTIUM_VERIFY line carries no lossAggregate "
+        problems.append("loss gate unproven: the FACET_VERIFY line carries no lossAggregate "
                         "(jar predates the reader wiring, or the line was truncated)")
         breakdown["lossAggregateTotal"] = None
     else:
@@ -169,11 +169,11 @@ def check(text: str) -> tuple[list[str], dict]:
         breakdown["lossAggregateTotal"] = total
         if total > 0:
             problems.append(f"loss aggregate is nonzero: lossAggregate total={total} "
-                            f"in the last CELTIUM_VERIFY line")
+                            f"in the last FACET_VERIFY line")
 
     if "gpuStalled=true" in verify:
         breakdown["gpuStalled"] = True
-        problems.append("gpuStalled=true in the last CELTIUM_VERIFY line")
+        problems.append("gpuStalled=true in the last FACET_VERIFY line")
     else:
         breakdown["gpuStalled"] = False
 
@@ -182,7 +182,7 @@ def check(text: str) -> tuple[list[str], dict]:
     # proves nothing about whether its selected pack ever drew a frame.
     pack_selected = _key_str(verify, "packSelected")
     if pack_selected is None:
-        problems.append("loss gate unproven: the CELTIUM_VERIFY line carries no packSelected "
+        problems.append("loss gate unproven: the FACET_VERIFY line carries no packSelected "
                         "(jar predates the pack activation readings)")
         breakdown["packSelected"] = None
     else:
@@ -207,23 +207,23 @@ def check(text: str) -> tuple[list[str], dict]:
             missing = [name for name, value in required.items() if value is None]
             if missing:
                 problems.append(f"loss gate unproven: pack selected ({pack_selected}) but the "
-                                f"CELTIUM_VERIFY line lacks {', '.join(missing)}")
+                                f"FACET_VERIFY line lacks {', '.join(missing)}")
             else:
                 if pack_state != "ACTIVE":
                     problems.append(f"pack selected ({pack_selected}) but packState={pack_state} "
-                                    f"in the last CELTIUM_VERIFY line")
+                                    f"in the last FACET_VERIFY line")
                 for name in ("packCompileFailures", "packFrameFailures", "packFailedTerminal"):
                     if required[name] > 0:
-                        problems.append(f"{name}={required[name]} in the last CELTIUM_VERIFY line")
+                        problems.append(f"{name}={required[name]} in the last FACET_VERIFY line")
                 if required["presentPack"] == 0:
                     problems.append(f"pack selected ({pack_selected}) but presentPack=0 "
-                                    f"in the last CELTIUM_VERIFY line")
+                                    f"in the last FACET_VERIFY line")
 
     swap_exceptions = _key(verify, "swapPointExceptions")
     if swap_exceptions is not None:
         breakdown["swapPointExceptions"] = swap_exceptions
         if swap_exceptions > 0:
-            problems.append(f"swapPointExceptions={swap_exceptions} in the last CELTIUM_VERIFY line")
+            problems.append(f"swapPointExceptions={swap_exceptions} in the last FACET_VERIFY line")
 
     batch_flagged = set()
     for name in ("batchDroppedDraws", "batchDiscardedSegments"):
@@ -232,14 +232,14 @@ def check(text: str) -> tuple[list[str], dict]:
             breakdown[name] = value
             if value > 0:
                 batch_flagged.add(name)
-                problems.append(f"{name}={value} in the last CELTIUM_VERIFY line")
+                problems.append(f"{name}={value} in the last FACET_VERIFY line")
 
     for name in _FAIL_SCALARS:
         value = _key(verify, name)
         if value is not None:
             breakdown[name] = value
             if value > 0:
-                problems.append(f"{name}={value} in the last CELTIUM_VERIFY line")
+                problems.append(f"{name}={value} in the last FACET_VERIFY line")
 
     for name in _FAIL_BRACKETS:
         value = _bracket_sum(verify, name)
@@ -247,7 +247,7 @@ def check(text: str) -> tuple[list[str], dict]:
             breakdown[name + "Sum"] = value
             if value > 0:
                 problems.append(f"{name} bracket sums to {value} "
-                                f"in the last CELTIUM_VERIFY line")
+                                f"in the last FACET_VERIFY line")
 
     for name in _REPORT_SCALARS:
         value = _key(verify, name)
@@ -267,11 +267,11 @@ def check(text: str) -> tuple[list[str], dict]:
             templates = _key(verify, "packTemplateFrames")
             if templates is None:
                 problems.append("loss gate unproven: packSelected="
-                                f"{pack_selected.group(1)} but the CELTIUM_VERIFY line "
+                                f"{pack_selected.group(1)} but the FACET_VERIFY line "
                                 "carries no packTemplateFrames")
             elif templates == 0:
                 problems.append(f"packSelected={pack_selected.group(1)} but "
-                                "packTemplateFrames=0 in the last CELTIUM_VERIFY line: "
+                                "packTemplateFrames=0 in the last FACET_VERIFY line: "
                                 "no frame was promoted to the pack template")
     pack_suppressed = _bracket_sum(verify, "packWindowSuppressed")
     if pack_suppressed is not None:
@@ -288,16 +288,16 @@ def check(text: str) -> tuple[list[str], dict]:
     if suppressed is not None:
         breakdown["logLimitSuppressed"] = suppressed
     by_tag = _SUPPRESSED_BY_TAG.search(verify)
-    verify_suppressed = bool(by_tag and "CELTIUM_VERIFY=" in by_tag.group(1))
+    verify_suppressed = bool(by_tag and "FACET_VERIFY=" in by_tag.group(1))
     limit_line = _LIMIT_LINE.search(text)
     if limit_line is not None:
         breakdown["logLimitSuppressed"] = int(limit_line.group(1))
         tail = text[limit_line.end():].splitlines()[0] if text[limit_line.end():] else ""
-        if "CELTIUM_VERIFY=" in tail:
+        if "FACET_VERIFY=" in tail:
             verify_suppressed = True
     breakdown["verifySuppressed"] = verify_suppressed
     if verify_suppressed:
-        problems.append("loss gate unproven: the log limiter suppressed CELTIUM_VERIFY lines, "
+        problems.append("loss gate unproven: the log limiter suppressed FACET_VERIFY lines, "
                         "so the last visible verification line may be stale")
 
     present = _last_line(text, _PRESENT)
@@ -309,7 +309,7 @@ def check(text: str) -> tuple[list[str], dict]:
             if value is not None:
                 breakdown["present" + name[0].upper() + name[1:]] = value
                 if value > 0:
-                    problems.append(f"{label}: {name}={value} in the last CELTIUM_PRESENT line")
+                    problems.append(f"{label}: {name}={value} in the last FACET_PRESENT line")
         skips = _key(present, "skips")
         if skips is not None:
             breakdown["presentSkips"] = skips
@@ -321,7 +321,7 @@ def check(text: str) -> tuple[list[str], dict]:
             if value is not None:
                 breakdown["native" + name[0].upper() + name[1:]] = value
                 if value > 0:
-                    problems.append(f"native pass {name}={value} in the last CELTIUM_NATIVE_PASS line")
+                    problems.append(f"native pass {name}={value} in the last FACET_NATIVE_PASS line")
 
     route = _last_line(text, _BATCH_ROUTE)
     if route is not None:
@@ -332,6 +332,6 @@ def check(text: str) -> tuple[list[str], dict]:
                 if key not in breakdown or value > breakdown[key]:
                     breakdown[key] = value
                 if value > 0 and key not in batch_flagged:
-                    problems.append(f"batch route {name}={value} in the last CELTIUM_BATCH_ROUTE line")
+                    problems.append(f"batch route {name}={value} in the last FACET_BATCH_ROUTE line")
 
     return problems, breakdown

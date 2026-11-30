@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares a run's `CELTIUM_VERIFY` line against the baseline the extraction must not change.
+"""Compares a run's `FACET_VERIFY` line against the baseline the extraction must not change.
 
 task-65 moves `verificationSummary()`, its `*Summary` helpers, `describe()` and `record()` out of
 `VulkanTerrainGpuBackend.java` into `BackendReport.java`. The acceptance is that the line does not change by a single
@@ -25,7 +25,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BASELINE = os.path.join(ROOT, "scripts/cpu-contract/verify_line_baseline.txt")
-MARKER = "CELTIUM_VERIFY"
+MARKER = "FACET_VERIFY"
 # Values that a re-take of the same leg may legitimately change while the extraction must not: they count frames,
 # draws and passes of that particular run. `--structural` lists them instead of calling the difference a defect.
 VOLATILE_HINTS = ("frameId", "lastDraw", "lastSections", "passes", "skipped", "errors", "Millis", "Nanos",
@@ -42,7 +42,7 @@ def extract_line(path):
 
 
 def newest_run_line():
-    candidates = sorted(glob.glob(os.path.join(ROOT, ".celtium-work/runtime/*/validation-console.log")),
+    candidates = sorted(glob.glob(os.path.join(ROOT, ".facet-work/runtime/*/validation-console.log")),
                         key=os.path.getmtime, reverse=True)
     for path in candidates:
         line = extract_line(path)
@@ -99,7 +99,7 @@ def main():
     if source is None:
         source, candidate_line = newest_run_line()
         if candidate_line is None:
-            print("FAIL no CELTIUM_VERIFY line found under .celtium-work/runtime/*/")
+            print("FAIL no FACET_VERIFY line found under .facet-work/runtime/*/")
             return 1
     else:
         candidate_line = extract_line(source)

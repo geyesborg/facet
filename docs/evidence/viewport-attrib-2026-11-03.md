@@ -34,14 +34,14 @@ picture defect when a value behind it moves:
 
 ## The fix
 
-* `LegacyAttribSnapshot` carries the four `GL_VIEWPORT` components; `celtium$pushAttrib` reads them from the stub (the
+* `LegacyAttribSnapshot` carries the four `GL_VIEWPORT` components; `facet$pushAttrib` reads them from the stub (the
   live record, not a copy of a copy), and `restoreAttrib` writes them back when the pushed mask selected
   `GL_VIEWPORT_BIT`.
 * The restore goes through the backend's `viewport(...)` when one exists, because that method owns the group key's
   viewport term and the live sizes an off-contract offer is refused against; without a backend it writes the packed
   rectangle directly. The packed value is the one the capture reads per offer, so a restore that updated only the
   stub's fields would answer `glGetIntegerv(GL_VIEWPORT)` correctly and still draw under the popped block's rectangle.
-* `recordViewportPacked` is now the one place both entries use: the transformed native's route (`celtium$viewport`) and
+* `recordViewportPacked` is now the one place both entries use: the transformed native's route (`facet$viewport`) and
   the stub's own dispatch table (`SEM_VIEWPORT`). Before this, the dispatch entry wrote the fields and left the packed
   value at "never set", which the capture reads as a full-target offer.
 * `GL_VIEWPORT_BIT` moved from `UNMODELLED_GROUPS` to `MODELLED_GROUPS`, so the census stops counting it.
@@ -66,7 +66,7 @@ fixture `f946d937d75f615f0929cc07ff2dd04fcaf9b5ad2a39cb6de82b1809ad5251b8` - bot
 contains; the rebuild after the last comment-only edits produced different archive hashes, and `javap -p -c` of
 `LegacyAttribSnapshot` and `DisplayListLegacyScreen` compared equal between the two builds, i.e. only the line-number
 tables moved; `plain`, 1280x720,
-`guiScale3.txt`, validation ON, `-Dceltium.validation.screen=displaylist`, 300 s). The leg is `UNCALIBRATED_PRESENTED_IMAGE`
+`guiScale3.txt`, validation ON, `-Dfacet.validation.screen=displaylist`, 300 s). The leg is `UNCALIBRATED_PRESENTED_IMAGE`
 (exit 2) by construction, as in the round that added the cull arms: the named probe screen replaces the terrain picture the
 scene gate judges, so the gate is not the measurement here.
 
@@ -87,16 +87,16 @@ The picture arms are unchanged from the previous round: `armD_green=3600 armE_gr
 armC_outside=3600 armC_inside=0 triangle_cyan=340 direct_yellow=14400`. Checker: **PASSED**, all five positive controls
 rejected (`baked-colour`, `compile-layout`, `compile-colour`, `attribute-mask`, `cull-face`).
 
-Health: `celtium/vulkan-check passes=3273 skipped=0 errors=0`, `validationMessageCount=0`,
+Health: `facet/vulkan-check passes=3273 skipped=0 errors=0`, `validationMessageCount=0`,
 `validationAllowedCount=0`, `validationClean=true`, `gpuRequirementMet=true` (native device row `AMD Radeon RX 6400 (RADV NAVI24)`), zero `VUID` lines, zero `DEVICE_LOST`, no crash reports,
-no Celtium exception.
+no Facet exception.
 
 ## The calibrated scene, and what it says the next group is
 
 Leg `r33b-world` (same stage and JAR, `world`, AMD RADV NAVI24, 1280x720, `guiScale3.txt`, 300 s) closes the round on the
 real play scene rather than the probe: **PASSED** (exit 0, `problems=[]`, `fixtureStatus=PASSED`,
 `sceneCalibrationKeyMatches=true` at pose `x=217.5 y=48.0 z=217.5 yaw=180 pitch=10`, floors enforced,
-`presentedBlackFraction=0.007221`), `celtium/vulkan-check passes=37604 skipped=0 errors=0`,
+`presentedBlackFraction=0.007221`), `facet/vulkan-check passes=37604 skipped=0 errors=0`,
 `validationMessageCount=0`, `validationClean=true`, `gpuRequirementMet=true`, zero `VUID`, zero `DEVICE_LOST`, no crash
 reports. The kept picture shows terrain, HUD, the minimap and entities as expected.
 
@@ -104,7 +104,7 @@ Its attribute census is the useful part for the next round, because it names the
 scene:
 
 ```
-celtium/attrib[masks=true pushes=1038 pops=1038 unmatchedPops=0 overflow=0 restoredGroups=0
+facet/attrib[masks=true pushes=1038 pops=1038 unmatchedPops=0 overflow=0 restoredGroups=0
                selectedUnrestoredGroups=1038 last=0x40/0x0 histogram=[0x40:1038]]
 ```
 

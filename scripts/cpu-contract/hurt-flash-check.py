@@ -57,8 +57,8 @@ def load_rgb(path: str) -> "Image.Image":
 def find_presented(run_dir: str, stage: str) -> str:
     """Finds the presented dump a run kept for ``stage``; the -kept copy is the one the identity file describes."""
     patterns = [
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*-kept.png"),
-        os.path.join(run_dir, "screenshots", f"celtium-presented-{stage}-*.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*-kept.png"),
+        os.path.join(run_dir, "screenshots", f"facet-presented-{stage}-*.png"),
     ]
     for pattern in patterns:
         found = sorted(glob.glob(pattern))
@@ -70,10 +70,10 @@ def find_presented(run_dir: str, stage: str) -> str:
 def find_capture(run_dir: str) -> str:
     """Finds a reference arm's single captured picture (the GL arm presents nothing, so it screenshots)."""
     patterns = [
-        os.path.join(run_dir, "screenshots", "celtium-validation.png"),
-        os.path.join(run_dir, "screenshots", "celtium-validation-world.png"),
-        os.path.join(run_dir, "screenshots", "celtium-presented-validation-*-kept.png"),
-        os.path.join(run_dir, "screenshots", "celtium-presented-*.png"),
+        os.path.join(run_dir, "screenshots", "facet-validation.png"),
+        os.path.join(run_dir, "screenshots", "facet-validation-world.png"),
+        os.path.join(run_dir, "screenshots", "facet-presented-validation-*-kept.png"),
+        os.path.join(run_dir, "screenshots", "facet-presented-*.png"),
     ]
     for pattern in patterns:
         found = sorted(glob.glob(pattern))

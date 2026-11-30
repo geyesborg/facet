@@ -21,10 +21,10 @@ class CompletedProcess:
     console_extra = b""
 
     def __init__(self, *args, **kwargs):
-        kwargs["stdout"].write(b'[Celtium] CELTIUM_NATIVE_DEVICE name="Intel(R) UHD Graphics 630 (CFL GT2)" uuid=abcd matchedOpenGl=false\n')
+        kwargs["stdout"].write(b'[Facet] FACET_NATIVE_DEVICE name="Intel(R) UHD Graphics 630 (CFL GT2)" uuid=abcd matchedOpenGl=false\n')
         # A completed run's console carries the verification line with its loss aggregate; the
         # loss-counter gate reads it, so the fake process prints a clean one like a real run.
-        kwargs["stdout"].write(b'[Celtium] CELTIUM_VERIFY via=shutdown celtium/device[passes=1] gpuStalled=false '
+        kwargs["stdout"].write(b'[Facet] FACET_VERIFY via=shutdown facet/device[passes=1] gpuStalled=false '
                                b'lossAggregate=[postAcceptDroppedGroups=0,orderingFlushFailures=0,orderingFlushDroppedBatches=0,'
                                b'stalledGeometryDrops=0,stalledGeometryDroppedBatches=0,unflushedTargetGroupsDropped=0,'
                                b'windowFlushFailures=0,staleGroupRefusals=0,total=0] logLimitSuppressed=0 '
@@ -50,8 +50,8 @@ class PrismVerdictTests(unittest.TestCase):
             (game / "screenshots/presented.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 32)
             fixture = {"status": status, "pictureEvidenceSource": "presented-dump",
                        "pictureFile_world": "screenshots/presented.png"}
-            (game / "logs/celtium-validation.json").write_text(json.dumps(fixture) if raw_report is None else raw_report)
-            log = "Celtium Vulkan validation: severity=ERROR id=VUID-test bad lifetime\n" if validation_error else ""
+            (game / "logs/facet-validation.json").write_text(json.dumps(fixture) if raw_report is None else raw_report)
+            log = "Facet Vulkan validation: severity=ERROR id=VUID-test bad lifetime\n" if validation_error else ""
             (game / "logs/latest.log").write_text(log)
             args = SimpleNamespace(validate=True, window_size="1280x720", jvm_arg=[], headless=False,
                                    force_x11=False, duration=5, require_gpu=require_gpu)
@@ -91,13 +91,13 @@ class PrismVerdictTests(unittest.TestCase):
 
     def test_validation_message_only_in_the_process_console_counts(self):
         # Printed to stderr before Forge's redirect or after log4j shut down: absent from latest.log.
-        code, outcome = self.exercise("PASSED", console=b"Celtium Vulkan validation: severity=ERROR id=VUID-x late\n")
+        code, outcome = self.exercise("PASSED", console=b"Facet Vulkan validation: severity=ERROR id=VUID-x late\n")
         self.assertEqual(code, 1)
         self.assertEqual(outcome["validationMessageCount"], 1)
         self.assertEqual(outcome["validationConsoleOnlyCount"], 1)
 
     def test_message_in_both_logs_counts_once(self):
-        line = b"[12:00:00] [Client thread/INFO] [STDERR]: Celtium Vulkan validation: severity=ERROR id=VUID-test bad lifetime\n"
+        line = b"[12:00:00] [Client thread/INFO] [STDERR]: Facet Vulkan validation: severity=ERROR id=VUID-test bad lifetime\n"
         code, outcome = self.exercise("PASSED", validation_error=True, console=line)
         self.assertEqual(outcome["validationMessageCount"], 1)
         self.assertNotIn("validationConsoleOnlyCount", outcome)

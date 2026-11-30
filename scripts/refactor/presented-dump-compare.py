@@ -28,7 +28,7 @@ def dumps(run_dir):
             continue
         name = os.path.basename(path)
         parts = name.split("-")
-        # celtium-presented-<stage>-run-<id>-<fixture>[-kept].png
+        # facet-presented-<stage>-run-<id>-<fixture>[-kept].png
         stage = parts[2] if len(parts) > 2 else name
         if stage not in found or "-kept" in name:
             found[stage] = path
@@ -49,7 +49,7 @@ def main(argv):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("reference")
     parser.add_argument("candidate")
-    parser.add_argument("--out-prefix", default=".celtium-work/r212-diff")
+    parser.add_argument("--out-prefix", default=".facet-work/r212-diff")
     args = parser.parse_args(argv)
 
     ref = dumps(args.reference)

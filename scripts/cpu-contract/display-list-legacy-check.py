@@ -87,7 +87,7 @@ which is the cull-back picture, and requires that reading to be rejected.
 
 ## The reference arm
 
-The same fixture runs under Celeritas (real OpenGL) through `CELTIUM_LEG_REFERENCE_RENDERER`, which is what settles the
+The same fixture runs under Celeritas (real OpenGL) through `FACET_LEG_REFERENCE_RENDERER`, which is what settles the
 rule without an argument about the specification: that arm's picture comes from the game's own screenshot
 (the harness file's `screenshotAtTick=120`), because a GL arm has no presented-image dump. `--picture` reads such a
 single picture and asks the parity-free form of the same question: one band is the call-time colour and the other is
@@ -112,7 +112,7 @@ Runs without a GPU:
 or with explicit inputs:
 
     python3 scripts/cpu-contract/display-list-legacy-check.py \
-        --report <run>/logs/celtium-validation.json \
+        --report <run>/logs/facet-validation.json \
         --pictures <run>/screenshots --leg r27a-displaylist
 """
 import argparse
@@ -149,7 +149,7 @@ ATTRIB_EMPTY_INK = 40
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", type=pathlib.Path, default=None, help="the leg's run directory")
-    parser.add_argument("--report", type=pathlib.Path, default=None, help="celtium-validation.json")
+    parser.add_argument("--report", type=pathlib.Path, default=None, help="facet-validation.json")
     parser.add_argument("--pictures", type=pathlib.Path, default=None, help="the run's screenshots directory")
     parser.add_argument("--picture", type=pathlib.Path, default=None,
                         help="one picture to judge on its own (a reference GL arm's game screenshot, parity-free)")
@@ -157,11 +157,11 @@ def parse_args(argv):
     parser.add_argument("--json", type=pathlib.Path, default=None, help="write the measurement as JSON here")
     args = parser.parse_args(argv)
     if args.run is not None:
-        args.report = args.report or (args.run / "logs" / "celtium-validation.json")
+        args.report = args.report or (args.run / "logs" / "facet-validation.json")
         args.pictures = args.pictures or (args.run / "screenshots")
     if args.picture is not None:
         if args.report is None and args.run is not None:
-            args.report = args.run / "logs" / "celtium-validation.json"
+            args.report = args.run / "logs" / "facet-validation.json"
         if args.report is None:
             parser.error("--picture needs --report (the layout is the scene's, not the picture's)")
         return args
@@ -896,7 +896,7 @@ def main(argv):
     readings = {}
     gui_width = layout["gui"][0]
     for stage, value in sorted(stages):
-        # The report's first token is the picture path (celtium$relative); the path's basename is what the run's
+        # The report's first token is the picture path (facet$relative); the path's basename is what the run's
         # screenshots directory holds, which is how the tooltip check resolves the same field.
         path = pathlib.Path(str(value).split()[0].split(" completed=", 1)[0])
         if not path.is_absolute():

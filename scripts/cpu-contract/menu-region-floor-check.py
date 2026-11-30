@@ -6,7 +6,7 @@ Owner: **menu fidelity**. Unit: "the title screen's background/banner is drawn".
 ## The contract this checks
 
 Legs that ask for the title screen's presented frame (the harness file's `dumpPresentedMenuTick`) are judged by
-`ValidationClient#celtium$gateMenuStage` on one band of the 1280x720 picture: the top strip where the pack's
+`ValidationClient#facet$gateMenuStage` on one band of the 1280x720 picture: the top strip where the pack's
 background and banner sit, x in [0.03, 0.97], y in [0.05, 0.31]. Two numbers are measured there - mean luma, and the
 share of pixels whose luma is above the black threshold (8) - and the floors are:
 
@@ -36,7 +36,7 @@ from PIL import Image
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EVIDENCE = ROOT / "docs" / "evidence"
-CLIENT = ROOT / "validation" / "client" / "src" / "main" / "java" / "org" / "soutalab" / "celtium" / "validation" / "ValidationClient.java"
+CLIENT = ROOT / "validation" / "client" / "src" / "main" / "java" / "org" / "soutalab" / "facet" / "validation" / "ValidationClient.java"
 
 X0, Y0, X1, Y1 = 0.03, 0.05, 0.97, 0.31
 MIN_MEAN_LUMA = 20.0

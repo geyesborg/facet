@@ -8,7 +8,7 @@ item 4 addendum for ``org.taumc:glsl-transformation-lib``):
 1. Banned directories / build relics are absent.
 2. Banned identifiers occur 0 times in sources and build files.
 3. The shipped jar's entries and class constant pools reference no banned
-   package (the refusal string constants of ``CeltiumCompetitors`` excepted).
+   package (the refusal string constants of ``FacetCompetitors`` excepted).
 4. The shipped jar's ``mcmod.info`` / MANIFEST carry the facet identity.
 5. The provenance ledger of every production ``.java`` / ``.kt`` file consists
    only of the approved origins, with 0 GPL-3.0 contamination and 0 files of
@@ -62,7 +62,7 @@ BUILD_RELICS = (
     "FakeGlLWJGLService",
     "embeddium-mdg-remapper",
     "embeddium-options.json",
-    "Celtium-Upstream-Commit",
+    "Facet-Upstream-Commit",
     "celeritas-common",
     "taumcRepository",
 )
@@ -74,12 +74,12 @@ SCAN_EXTENSIONS = (".java", ".kt", ".gradle", ".gradle.kts", ".glsl", ".json", "
 # that approved it. Occurrences covered by an entry are reported as approved,
 # not dropped silently; occurrences of the same strings anywhere else fail.
 
-COMPETITORS_REL = "forge122/src/main/java/org/soutalab/celtium/core/CeltiumCompetitors.java"
+COMPETITORS_REL = "forge122/src/main/java/org/soutalab/facet/core/FacetCompetitors.java"
 
 RFG_ATTRIBUTE_KEY = "com.gtnewhorizons.retrofuturagradle.obfuscation"
 RFG_EXCEPTION_FILES = (
-    "celtium-core/build.gradle",
-    "celtium-vulkan/build.gradle",
+    "facet-core/build.gradle",
+    "facet-vulkan/build.gradle",
     "common/build.gradle",
 )
 
@@ -88,7 +88,7 @@ GLSL_LIB_IDENTIFIERS = ("glsl-transformation-lib", "org.taumc.glsl", "org/taumc/
 WHITELIST = (
     {
         "name": "competitor refusal definitions",
-        "scope": "the KNOWN marker table inside CeltiumCompetitors.java",
+        "scope": "the KNOWN marker table inside FacetCompetitors.java",
         "checks": (2, 3, 5),
         "source": "plan section 3.3 (checks 2 and 3 whitelist the refusal definition block / refusal string constants)",
     },
@@ -101,7 +101,7 @@ WHITELIST = (
     {
         "name": "org.taumc:glsl-transformation-lib (approved external Maven dependency, LGPL-3.0, 0 in-tree source lines)",
         "scope": "dependency declarations, org.taumc.glsl / org/taumc/glsl references, and the shadow relocation "
-                 "targets org.soutalab.celtium.impl.shadow.glsl / .antlr / .jcpp in the shipped jar",
+                 "targets org.soutalab.facet.impl.shadow.glsl / .antlr / .jcpp in the shipped jar",
         "checks": (2, 3, 5),
         "source": "Neon ruling D-96 / plan section 8.3 item 4 (explicit registration in checks 2, 3, 5)",
     },
@@ -118,11 +118,11 @@ CHECK2_EXCLUDED_NAMES = {"THIRD_PARTY_NOTICES.md", "notworkingmods.md", "verifie
 
 # --- Check 5: provenance ------------------------------------------------------
 
-APPROVED_PACKAGE_ROOT = "org.soutalab.celtium"
+APPROVED_PACKAGE_ROOT = "org.soutalab.facet"
 FOREIGN_PACKAGE_ROOTS = ("org.embeddedt.embeddium", "org.taumc.celeritas", "grondag.bitraster")
 GPL_CONTAMINATION_IDENTIFIERS = ("com.dhj.actinium", "com/dhj/actinium")
 APPROVED_ORIGINS = (
-    "celtium (in-house)",
+    "facet (in-house)",
     "Actinium glsm LGPL-3.0 (+Mesa MIT pockets)",
     "Actinium shader LGPL-3.0",
     "minimal GTNHLib LGPL-3.0",
@@ -165,7 +165,7 @@ def line_count(root, rel):
 
 
 def competitors_block_lines(lines):
-    """0-based line indexes of the KNOWN refusal table inside CeltiumCompetitors.java.
+    """0-based line indexes of the KNOWN refusal table inside FacetCompetitors.java.
 
     The block runs from the ``String[][] KNOWN`` declaration to the closing
     ``};`` of its array initializer (brace depth returns to zero).
@@ -271,8 +271,8 @@ def check2_banned_identifiers(root, files):
 # --- Checks 3 and 4: the shipped jar -------------------------------------------
 
 JAR_GLOBS = (
-    "forge122/build/libs/celtium-forge-mc1.12.2-*.jar",
-    "build-1122/forge122/build/libs/celtium-forge-mc1.12.2-*.jar",
+    "forge122/build/libs/facet-forge-mc1.12.2-*.jar",
+    "build-1122/forge122/build/libs/facet-forge-mc1.12.2-*.jar",
 )
 
 
@@ -284,7 +284,7 @@ def find_shipped_jars(root, jar_arg=None):
     for pattern in JAR_GLOBS:
         found.extend(sorted(root.glob(pattern)))
     if not found:
-        found = sorted(p for p in root.rglob("celtium-forge-mc1.12.2-*.jar") if ".git" not in p.parts)
+        found = sorted(p for p in root.rglob("facet-forge-mc1.12.2-*.jar") if ".git" not in p.parts)
     return found
 
 
@@ -298,7 +298,7 @@ def jar_banned_needles():
 def check3_jar_references(jars):
     failures = []
     if not jars:
-        return ["shipped jar not found (celtium-forge-mc1.12.2-*.jar); build the jar before running checks 3-4"]
+        return ["shipped jar not found (facet-forge-mc1.12.2-*.jar); build the jar before running checks 3-4"]
     needles = jar_banned_needles()
     for jar in jars:
         try:
@@ -314,8 +314,8 @@ def check3_jar_references(jars):
             if info.is_dir():
                 continue
             data = archive.read(name)
-            # CeltiumCompetitors' own refusal string constants are whitelisted (plan 3.3 check 3).
-            if name.endswith("CeltiumCompetitors.class"):
+            # FacetCompetitors' own refusal string constants are whitelisted (plan 3.3 check 3).
+            if name.endswith("FacetCompetitors.class"):
                 continue
             for ident, forms in needles.items():
                 for form in forms:
@@ -326,10 +326,10 @@ def check3_jar_references(jars):
 
 
 EXPECTED_MANIFEST = {
-    "FMLCorePlugin": "org.soutalab.celtium.core.CeltiumLoadingPlugin",
+    "FMLCorePlugin": "org.soutalab.facet.core.FacetLoadingPlugin",
     "FMLAT": "facet_at.cfg",
-    "Celtium-Vulkan-Minimum": "1.3",
-    "Celtium-License": "LGPL-3.0",
+    "Facet-Vulkan-Minimum": "1.3",
+    "Facet-License": "LGPL-3.0",
 }
 
 
@@ -352,7 +352,7 @@ def parse_manifest(data):
 def check4_jar_metadata(jars):
     failures = []
     if not jars:
-        return ["shipped jar not found (celtium-forge-mc1.12.2-*.jar); build the jar before running checks 3-4"]
+        return ["shipped jar not found (facet-forge-mc1.12.2-*.jar); build the jar before running checks 3-4"]
     for jar in jars:
         try:
             archive = zipfile.ZipFile(jar)

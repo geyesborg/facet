@@ -10,11 +10,11 @@ round 53 は「font run を割るのは行列ではない」を棄却で終え�
 
 | 変更 | 内容 |
 |---|---|
-| **既定の反転** | `GllessFrameTarget.Pair.PAIR_CLEAR_IN_PASS` を **既定 ON**。`-Dceltium.vulkan.pairClearInPass=false` が旧経路（`vkCmdClear*Image` 2 回 + barrier 2 本）で、A/B はこの 1 フラグで取れる |
-| **rect の clamp** | `recordDeferredClearAttachments` は pass の render area をそのまま rect にしていた。`celtium$deferredClearExtent(passExtent, pairExtent)` で pair の実 extent に clamp する（`VUID-vkCmdClearAttachments-pRects-00016` の予防。通常は両者が一致するので絵は変わらない） |
+| **既定の反転** | `GllessFrameTarget.Pair.PAIR_CLEAR_IN_PASS` を **既定 ON**。`-Dfacet.vulkan.pairClearInPass=false` が旧経路（`vkCmdClear*Image` 2 回 + barrier 2 本）で、A/B はこの 1 フラグで取れる |
+| **rect の clamp** | `recordDeferredClearAttachments` は pass の render area をそのまま rect にしていた。`facet$deferredClearExtent(passExtent, pairExtent)` で pair の実 extent に clamp する（`VUID-vkCmdClearAttachments-pRects-00016` の予防。通常は両者が一致するので絵は変わらない） |
 | **受理経路の flush 分離** | `flushImmediateWindow()` は `submitImmediateBatchTimed` の中、つまり `immediateSubmitNanos` の内側で走る。flush は `flush`/`winRecord` として別に測られているので、受理の平均に二重計上されていた。`accept[flushMs]` を追加し、受理自身のコストと、受理が起こした窓のコストを分けられるようにした |
 
-`PairClearInPassTest` に 2 ケース追加（既定の表・clamp の表）。celtium-vulkan は **388 → 390 tests / 0 failures**。
+`PairClearInPassTest` に 2 ケース追加（既定の表・clamp の表）。facet-vulkan は **388 → 390 tests / 0 failures**。
 
 ## 2. なぜ既定を動かしてよいと判断したか
 
@@ -41,19 +41,19 @@ clear は pass 自身が順序づけるので、その 2 本の barrier と 2 �
 同一 stage（renderer `1997081a…`、fixture `0e90c988…` 不変）、`world` scene、`guiScale3` seed、
 validation ON、既定 flags（＝pair clear は ON）。
 
-| leg | GPU | verdict | VUID | `CELTIUM_REFUSALS_BY_FORMAT` | vulkan-check | `refusedBeforeAppend` | presentedImage | calibration |
+| leg | GPU | verdict | VUID | `FACET_REFUSALS_BY_FORMAT` | vulkan-check | `refusedBeforeAppend` | presentedImage | calibration |
 |---|---|---|---|---|---|---|---|---|
 | `r54a-gate` | AMD RX 6400 (RADV NAVI24) | **PASSED** | **0** | `{}` | errors=0 | 0 | **PASSED** | true |
 | `r54b-intel` | Intel UHD Graphics 630 (CFL GT2) | **PASSED** | **0** | `{}` | errors=0 | 0 | **PASSED** | true |
 
 `problems=[]`、`fixtureStatus=PASSED`。AMD は `worldTicksAtEnd=345`・`worldFrames=1465`、Intel は 346・1063
-（fixture が capture 後に抜ける）。`CELTIUM_CHAIN_PAIR_CLEAR` は frame 0 から出ており、deferred 経路が実際に
+（fixture が capture 後に抜ける）。`FACET_CHAIN_PAIR_CLEAR` は frame 0 から出ており、deferred 経路が実際に
 走ったことはログで確認できる。
 
 ## 4. スイッチの効果（同一 JAR・同一 flags・同一 scene の 2 本）
 
 `passSplit=true batchTimings=true windowSplit=true`、`warmFromTick=400 warmToTick=600 holdUntilTick=620`、
-`presentedDumpEvery=0`。**違うのは `-Dceltium.vulkan.pairClearInPass` だけ**。
+`presentedDumpEvery=0`。**違うのは `-Dfacet.vulkan.pairClearInPass` だけ**。
 
 | | ON（`r54c-split`） | OFF（`r54d-off`） |
 |---|---|---|
@@ -80,7 +80,7 @@ ON の `r54c-split` は `presentedImageVerdict=FAILED_PRESENTED_IMAGE` で落ち
 `presentedRestartAtWorldFrame=4889`（capture は 4888）＝**presented カウンタが capture の 1 フレーム後に
 再スタートした**ため、`worldFrames - worldFramesAtWorldStart = -1` になり、絵のフレーム番号と合わせられなく
 なった、というもの。`ValidationClient` は presented カウンタの**減少**を「新しい world が window 所有の
-インスタンスを adopt した」と読む（`celtium$adoptTerrainState`）ので、run の最後に adopt が来ると
+インスタンスを adopt した」と読む（`facet$adoptTerrainState`）ので、run の最後に adopt が来ると
 この assertion は絵が正しくても落ちる。同じ JAR・同じ ON 構成の `r54a-gate` と `r54b-intel` は
 `presentedImageVerdict=PASSED`・`presentedCounterRestarts` 無しで通っている。
 **再スタート自体の原因は特定していない**（pair clear との因果は示せていない）。
@@ -92,8 +92,8 @@ ON の `r54c-split` は `presentedImageVerdict=FAILED_PRESENTED_IMAGE` で落ち
   主張するには、交互実行の paired set が要る。未取得。
 - Intel で CCS fast clear が生きていることを**直接**は見ていない（見たのは validation 0 と絵の一致）。
   Intel の性能が悪化していないことの証明には、Intel 側の paired A/B が要る。未取得。
-- `accept[flushMs]` は `-Dceltium.vulkan.batchTimings=true` **と** `-Dceltium.vulkan.frameStats=true` の
-  両方が要る（`acceptSpanSummary` は `CELTIUM_FRAME_STATS` の行にしか出ない）。本 round の測定 leg は
+- `accept[flushMs]` は `-Dfacet.vulkan.batchTimings=true` **と** `-Dfacet.vulkan.frameStats=true` の
+  両方が要る（`acceptSpanSummary` は `FACET_FRAME_STATS` の行にしか出ない）。本 round の測定 leg は
   `frameStats` を渡していないので、**この計器の値はまだ読んでいない**。配線はコードで確認しただけ。
 - 条件 C（Celeritas を上回る）は前進していない。差 0.52 ms に対して 98 µs の見込みで、しかも AMD の
   bracket 値。`winHead` は 43 µs 残っており、pair clear だけでは 0 にならない。
