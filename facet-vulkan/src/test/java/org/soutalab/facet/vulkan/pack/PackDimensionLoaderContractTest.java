@@ -5,8 +5,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
-import org.soutalab.facet.shader.shaderpack.ProgramId;
 import org.soutalab.facet.shader.shaderpack.ProgramSet;
+import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
 import org.soutalab.facet.shader.shaderpack.StringPair;
 
@@ -189,19 +189,19 @@ class PackDimensionLoaderContractTest {
     void programSetCoversDedicatedProgramsAndCanonicalShadowwater(@TempDir Path packsRoot)
             throws IOException {
         String marker = "// dedicated-program-marker\n";
-        Path shaders = writeFolderPack(packsRoot, "covered", Map.of(
-                "shadow_solid.vsh", TERRAIN_VSH,
-                "shadow_solid.fsh", marker + TERRAIN_FSH,
-                "shadow_cutout.vsh", TERRAIN_VSH,
-                "shadow_cutout.fsh", marker + TERRAIN_FSH,
-                "shadowwater.vsh", TERRAIN_VSH,
-                "shadowwater.fsh", marker + TERRAIN_FSH,
-                "gbuffers_terrain_solid.vsh", TERRAIN_VSH,
-                "gbuffers_terrain_solid.fsh", marker + TERRAIN_FSH,
-                "gbuffers_terrain_cutout_mip.vsh", TERRAIN_VSH,
-                "gbuffers_terrain_cutout_mip.fsh", marker + TERRAIN_FSH,
-                "gbuffers_terrain_cutout.vsh", TERRAIN_VSH,
-                "gbuffers_terrain_cutout.fsh", marker + TERRAIN_FSH));
+        Path shaders = writeFolderPack(packsRoot, "covered", Map.ofEntries(
+                Map.entry("shadow_solid.vsh", TERRAIN_VSH),
+                Map.entry("shadow_solid.fsh", marker + TERRAIN_FSH),
+                Map.entry("shadow_cutout.vsh", TERRAIN_VSH),
+                Map.entry("shadow_cutout.fsh", marker + TERRAIN_FSH),
+                Map.entry("shadowwater.vsh", TERRAIN_VSH),
+                Map.entry("shadowwater.fsh", marker + TERRAIN_FSH),
+                Map.entry("gbuffers_terrain_solid.vsh", TERRAIN_VSH),
+                Map.entry("gbuffers_terrain_solid.fsh", marker + TERRAIN_FSH),
+                Map.entry("gbuffers_terrain_cutout_mip.vsh", TERRAIN_VSH),
+                Map.entry("gbuffers_terrain_cutout_mip.fsh", marker + TERRAIN_FSH),
+                Map.entry("gbuffers_terrain_cutout.vsh", TERRAIN_VSH),
+                Map.entry("gbuffers_terrain_cutout.fsh", marker + TERRAIN_FSH)));
         FacetPackCompiler compiler = new FacetPackCompiler();
         try (CompiledShaderPack compiled = compiler.compile(
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
