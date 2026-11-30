@@ -74,6 +74,17 @@ public interface BlockFaceData {
      */
     int faceCell(int state, int dir);
 
+    /**
+     * The atlas rectangle of the sprite at bindless texture index {@code textureIndex}:
+     * writes {@code {minU, minV, sizeU, sizeV}} into {@code out} (at least 4 long) - the
+     * same rectangle the terrain vertex stage composes atlas UVs from. The mesher needs
+     * it to compute each quad's {@code mc_midTexCoord} (the centre of the original quad's
+     * UVs, Q8 ruling) at production time. An index outside the table resolves the way the
+     * vertex stage's own fallback does (index 0); a table with no sprite there yields the
+     * zero rectangle.
+     */
+    void spriteRect(int textureIndex, float[] out);
+
     /** The baked tint index for this face, or -1 when it is untinted. */
     int faceTintIndex(int state, int dir);
 

@@ -67,12 +67,15 @@ public final class SectionMesher {
     private final float[] generalPositions = new float[12];
     /** Scratch for the quad currently being emitted: its four packed corner-light fields. */
     private final int[] cornerFields = new int[4];
+    /** Scratch for the sprite rectangle of the face currently being emitted ({minU, minV, sizeU, sizeV}). */
+    private final float[] spriteRect = new float[4];
     /** Scratch cell coordinates for the corner-light sampling of an axis rectangle. */
     private final int[] cornerCell = new int[3];
 
     /** Meshes one snapshot into {@code out} (reset first). */
     public void mesh(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options, MeshBuffers out) {
-        out.reset(options.requirements().needsAuxiliaryColumn());
+        out.reset(options.requirements().needsAuxiliaryColumn(),
+                options.requirements().needsMidTexCoordColumn());
         beginPathCensus(snapshot);
         buildBoards(snapshot, data);
         applySolidify(snapshot, data, options);
@@ -526,10 +529,23 @@ public final class SectionMesher {
                 tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0,
                 flags);
         short aux = options.requirements().mcEntity() ? data.mcEntityId(state) : 0;
+        // mc_midTexCoord (Q8): an axis face is a canonical full-sprite face (anything else
+        // escapes to the general pool), so the centre of the original face's UVs is the
+        // centre of its sprite's atlas rectangle - computed here from the face's own
+        // sprite, never from the merged quad's rectified/repeated coordinates. Every face
+        // in the merge shares the sprite (the merge key carries the texture), so one
+        // value serves the whole logical quad.
+        float midU = 0.0f;
+        float midV = 0.0f;
+        if (options.requirements().midTexCoord()) {
+            data.spriteRect(data.faceTexture(state, dir), spriteRect);
+            midU = spriteRect[0] + spriteRect[2] * 0.5f;
+            midV = spriteRect[1] + spriteRect[3] * 0.5f;
+        }
         axisCornerFields(snapshot, data, dir, cellX, cellY, cellZ, extentU, extentV);
         out.addAxisQuad(layer, quad, aux,
                 cornerFields[0] | (cornerFields[1] << 16),
-                cornerFields[2] | (cornerFields[3] << 16));
+                cornerFields[2] | (cornerFields[3] << 16), midU, midV);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -812,11 +828,27 @@ public final class SectionMesher {
                         }
                         generalCornerFields(snapshot, data, lightIndex, faceDir,
                                 data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
+                        // mc_midTexCoord (Q8): the average of the quad's four corner atlas
+                        // UVs - the corners' sprite-local UVs composed with the sprite's
+                        // atlas rectangle, the same composition the vertex stage applies.
+                        float midU = 0.0f;
+                        float midV = 0.0f;
+                        if (out.midEnabled()) {
+                            data.spriteRect(quadView.textureIndex, spriteRect);
+                            float localU = 0.0f;
+                            float localV = 0.0f;
+                            for (int c = 0; c < 4; c++) {
+                                localU += GeneralQuad.unpackUvU(quadView.uvPacked[c]);
+                                localV += GeneralQuad.unpackUvV(quadView.uvPacked[c]);
+                            }
+                            midU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
+                            midV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
+                        }
                         out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
                                 lightWord, quadView.normalPacked, flags, quadView.uvPacked,
                                 quadView.shade,
                                 cornerFields[0] | (cornerFields[1] << 16),
-                                cornerFields[2] | (cornerFields[3] << 16));
+                                cornerFields[2] | (cornerFields[3] << 16), midU, midV);
                         countPath(state, false);
                     }
                 }
@@ -901,12 +933,22 @@ public final class SectionMesher {
                         writeFluidFace(x - 1, y - 1, z - 1, dir, top);
                         generalCornerFields(snapshot, data, ni, dir, data.lightValue(fluid),
                                 generalPositions, x - 1, y - 1, z - 1);
+                        // mc_midTexCoord (Q8): a fluid face samples the full sprite
+                        // (FULL_SPRITE_UV_PACKED), so the centre of its UVs is the centre
+                        // of the fluid face sprite's atlas rectangle.
+                        float midU = 0.0f;
+                        float midV = 0.0f;
+                        if (out.midEnabled()) {
+                            data.spriteRect(data.faceTexture(fluid, dir), spriteRect);
+                            midU = spriteRect[0] + spriteRect[2] * 0.5f;
+                            midV = spriteRect[1] + spriteRect[3] * 0.5f;
+                        }
                         out.addGeneralQuad(layer, generalPositions, data.faceTexture(fluid, dir),
                                 lightWord, GeneralQuad.packNormal(
                                         TerrainDirs.DX[dir], TerrainDirs.DY[dir], TerrainDirs.DZ[dir]), flags,
                                 GeneralQuad.FULL_SPRITE_UV_PACKED, TerrainDirs.SHADE[dir],
                                 cornerFields[0] | (cornerFields[1] << 16),
-                                cornerFields[2] | (cornerFields[3] << 16));
+                                cornerFields[2] | (cornerFields[3] << 16), midU, midV);
                         countPath(fluid, false);
                     }
                 }

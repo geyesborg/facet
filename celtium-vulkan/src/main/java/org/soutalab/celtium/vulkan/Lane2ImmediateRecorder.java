@@ -835,6 +835,9 @@ public final class Lane2ImmediateRecorder {
     static final int SKY_CENSUS_LIMIT =
             Integer.getInteger("celtium.vulkan.skyCensusLines", 200).intValue();
 
+    final SelectionMatrixDump selectionMatrixDump = SelectionMatrixDump.enabled()
+            ? new SelectionMatrixDump(true, System.out::println) : null;
+
     int skyCensusBatches;
 
     int skyCensusLastCount = -1;
@@ -10942,6 +10945,11 @@ public final class Lane2ImmediateRecorder {
             if (this.currentGroupPreTransformed) {
                 this.immediateStatistics.notePreTransformedBatches();
                 this.immediateStatistics.addPreTransformedVertices(vertexCount);
+            }
+            if (this.selectionMatrixDump != null && retained == null && !this.currentGroupPreTransformed
+                    && this.targetRegistry.currentIsMain()
+                    && celtium$lineNoDepthTarget(formatId, drawMode, vertexCount)) {
+                this.selectionMatrixDump.noteAccepted(this.frame.frameId, this.currentImmediateMesh, vertexAddress);
             }
             this.currentGroupUsed = true;
             this.currentGroupBatches++;
@@ -21791,6 +21799,14 @@ this.frame.frameBufferOpen = false;
                             // family's fallback since the per-group forms were deleted.
                             fallbackDrawn = celtium$drawGroupDirect(group, mesh, prepared, push);
                         }
+                    }
+                    if (this.selectionMatrixDump != null && fallbackDrawn
+                            && group.formatId == VulkanImmediateFormats.POSITION_COLOR
+                            && group.drawMode == org.lwjgl.opengl.GL11.GL_LINE_STRIP
+                            && pipeline instanceof VulkanImmediateColourRecordsPipeline
+                            && group.target == this.targetRegistry.mainIdentity()) {
+                        this.selectionMatrixDump.noteDraw(this.frame.frameId, mesh, push,
+                                this.passVpX, this.passVpY, this.passVpW, this.passVpH);
                     }
                     if (!batchCaptured && !fallbackDrawn) {
                     // No third route remains: a mod program's own Draw form was the only pipeline

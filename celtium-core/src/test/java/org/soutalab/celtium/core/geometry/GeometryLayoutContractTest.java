@@ -11,7 +11,8 @@ import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
 
 /**
- * The geometry contracts are byte sizes and bit layouts (design section 2.1): 16 B / 84 B / 48 B.
+ * The geometry contracts are byte sizes and bit layouts (design section 2.1): 16 B / 84 B / 56 B
+ * (the descriptor grew from 48 B when the Q8 ruling gave it a dedicated midTexCoordBase).
  * These tests pin them, because every later stage generates and consumes exactly these bits.
  * The general quad's 84 B form is the 64 B base + 16 B of per-corner Q1.15 sprite-local UV
  * (Neon UV ruling NEON-UV-RULING-2026-11-28) + the 4 B baked shade word
@@ -28,8 +29,8 @@ class GeometryLayoutContractTest {
         assertEquals(0L, GeneralQuad.BYTE_SIZE % 4L);
         assertEquals(64L, GeneralQuad.UV_PACKED_OFFSET);
         assertEquals(80L, GeneralQuad.SHADE_OFFSET);
-        assertEquals(48L, SectionDesc.BYTE_SIZE);
-        assertEquals(48L, SectionDesc.LAYOUT.byteSize());
+        assertEquals(56L, SectionDesc.BYTE_SIZE);
+        assertEquals(56L, SectionDesc.LAYOUT.byteSize());
     }
 
     @Test
@@ -207,17 +208,26 @@ class GeometryLayoutContractTest {
 
     @Test
     void sectionDescSegmentRoundTripAndAuxiliaryRule() {
-        SectionDesc desc = new SectionDesc(10, 4, -7, 3, 4096L, 8192L, 120, 5, 64, SectionDesc.NO_AUXILIARY);
+        SectionDesc desc = new SectionDesc(10, 4, -7, 3, 4096L, 8192L, 120, 5, 64,
+                SectionDesc.NO_AUXILIARY, SectionDesc.NO_MID_TEXCOORD);
         assertFalse(desc.hasAuxiliaryColumn());
+        assertFalse(desc.hasMidTexCoordColumn());
         assertEquals(125, desc.totalQuadCount());
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment segment = arena.allocate(SectionDesc.BYTE_SIZE);
             desc.writeTo(segment, 0L);
             assertEquals(desc, SectionDesc.readFrom(segment, 0L));
         }
-        SectionDesc withAux = new SectionDesc(0, 0, 0, 0, 0L, 0L, 8, 0, 0, 2048);
+        SectionDesc withAux = new SectionDesc(0, 0, 0, 0, 0L, 0L, 8, 0, 0, 2048,
+                SectionDesc.NO_MID_TEXCOORD);
         assertTrue(withAux.hasAuxiliaryColumn());
+        assertFalse(withAux.hasMidTexCoordColumn());
+        SectionDesc withMid = new SectionDesc(0, 0, 0, 0, 0L, 0L, 8, 0, 0,
+                SectionDesc.NO_AUXILIARY, 512);
+        assertFalse(withMid.hasAuxiliaryColumn());
+        assertTrue(withMid.hasMidTexCoordColumn());
         assertThrows(IllegalArgumentException.class,
-                () -> new SectionDesc(0, 0, 0, 0, -1L, 0L, 0, 0, 0, SectionDesc.NO_AUXILIARY));
+                () -> new SectionDesc(0, 0, 0, 0, -1L, 0L, 0, 0, 0, SectionDesc.NO_AUXILIARY,
+                        SectionDesc.NO_MID_TEXCOORD));
     }
 }

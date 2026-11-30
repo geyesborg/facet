@@ -151,6 +151,71 @@ class PackActivationMachineTest {
     }
 
     @Test
+    void abandonedRetryAttemptUnsticksBackoff() {
+        // T1-5e: the retry is granted at the world pass' head, but the frame ends
+        // without the return seat ever settling it. Before the fix the outstanding
+        // flag was never cleared and BACKOFF never granted another attempt.
+        PackActivationMachine m = machine();
+        m.activated("pack", 0L);
+        assertTrue(m.frameAttemptDue(1L));
+        m.frameFailed(1L);
+        assertEquals(PackActivationMachine.State.BACKOFF, m.state());
+        assertEquals(60, pollsUntilDue(m, 1_000), "the retry is granted on the 60th seat frame");
+        assertTrue(m.attemptOutstanding(), "the granted retry is outstanding");
+        assertFalse(m.frameAttemptDue(62L), "no second attempt while one is outstanding");
+
+        assertTrue(m.attemptAbandoned(62L), "the frame-end backstop settles the granted retry");
+        assertFalse(m.attemptOutstanding());
+        assertEquals(2, m.frameFailures(), "an abandoned attempt counts as a failure");
+        assertEquals(PackActivationMachine.State.BACKOFF, m.state(),
+                "the second consecutive failure waits out the longer budget");
+
+        assertEquals(600, pollsUntilDue(m, 10_000), "a further retry is granted - BACKOFF is not stuck");
+        m.frameSucceeded(663L);
+        assertEquals(PackActivationMachine.State.ACTIVE, m.state());
+    }
+
+    @Test
+    void abandonedAttemptsTerminateLikeFailures() {
+        PackActivationMachine m = machine();
+        m.activated("pack", 0L);
+        assertTrue(m.frameAttemptDue(1L));
+        m.frameFailed(1L);
+        assertEquals(60, pollsUntilDue(m, 10_000));
+        assertTrue(m.attemptAbandoned(61L));
+        assertEquals(600, pollsUntilDue(m, 10_000));
+        assertTrue(m.attemptAbandoned(661L), "the third consecutive non-success is terminal");
+        assertEquals(PackActivationMachine.State.FAILED, m.state());
+        assertEquals(1, m.failedTerminal());
+        assertEquals(3, m.frameFailures());
+    }
+
+    @Test
+    void abandonedAttemptInActiveCountsAsAFailure() {
+        PackActivationMachine m = machine();
+        m.activated("pack", 0L);
+        assertTrue(m.frameAttemptDue(1L));
+        assertTrue(m.attemptAbandoned(1L));
+        assertEquals(1, m.frameFailures());
+        assertEquals(PackActivationMachine.State.BACKOFF, m.state());
+    }
+
+    @Test
+    void attemptAbandonedWithoutAnOutstandingAttemptIsANoOp() {
+        PackActivationMachine m = machine();
+        m.activated("pack", 0L);
+        assertFalse(m.attemptAbandoned(1L), "nothing was granted, nothing settles");
+        assertEquals(PackActivationMachine.State.ACTIVE, m.state());
+        assertEquals(0, m.frameFailures());
+        // A normally settled attempt is not settled twice by the backstop.
+        assertTrue(m.frameAttemptDue(2L));
+        m.frameSucceeded(2L);
+        assertFalse(m.attemptAbandoned(2L));
+        assertEquals(0, m.frameFailures());
+        assertEquals(PackActivationMachine.State.ACTIVE, m.state());
+    }
+
+    @Test
     void clearedSelectionTurnsEverythingOff() {
         PackActivationMachine m = machine();
         m.activated("pack", 0L);

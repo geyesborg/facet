@@ -264,9 +264,35 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     // ------------------------------------------------------ rendering depth contract
 
+    /**
+     * The colour layout the shared frame target's image sits in for the whole pack
+     * window: {@code GllessFrameTarget}'s {@code COLOR_RENDER_LAYOUT}, which its
+     * acquire/release barriers move the image to and keep it in while the pack
+     * recording runs. The two seats that render into that target - the final stage
+     * and the final poison - must declare this layout, because dynamic rendering
+     * performs no implicit layout transition
+     * (VUID-VkRenderingAttachmentInfo-imageLayout-09592).
+     */
+    private static final int FRAME_TARGET_COLOR_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;
+
     private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
                                   ActiveRenderTargets targets, float[][] clearColors) {
-        VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0);
+        beginRendering(cmd, stack, targets, clearColors, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
+
+    /**
+     * The layout-explicit form of the tracked begin helper. Pack-owned attachments
+     * are transitioned to {@code VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL} before
+     * they are rendered into, so their seats keep the default above; the shared
+     * frame target's seats pass {@link #FRAME_TARGET_COLOR_LAYOUT}. Either family's
+     * depth image sits in {@code VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}
+     * (the frame target's {@code DEPTH_RENDER_LAYOUT} is that same layout), and no
+     * seat attaches stencil.
+     */
+    private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
+                                  ActiveRenderTargets targets, float[][] clearColors, int colorLayout) {
+        VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0,
+                colorLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false);
         renderingDepth++;
     }
 
@@ -450,7 +476,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets targets = new ActiveRenderTargets(
                 views, depth, swapchain.width(), swapchain.height());
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            beginRendering(cmd, stack, targets, clearColors);
+            // The poison scope renders into the same shared frame target as the
+            // final stage, so it declares the same GENERAL colour layout.
+            beginRendering(cmd, stack, targets, clearColors, FRAME_TARGET_COLOR_LAYOUT);
             try {
                 // No draws: the CLEAR load op is the whole application.
             } finally {
@@ -799,8 +827,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
         long pipeline = pipelines.graphicsPipeline(request);
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            beginRendering(cmd, stack, targets,
-                    swapchain == null ? clearColorsOf(outputs) : null);
+            if (swapchain != null) {
+                // The final stage renders into the shared frame target, whose colour
+                // image sits in GENERAL for the whole pack window: declare the layout
+                // it is in (FRAME_TARGET_COLOR_LAYOUT), not the attachment-optimal
+                // layout the pack-owned targets are transitioned to.
+                beginRendering(cmd, stack, targets, null, FRAME_TARGET_COLOR_LAYOUT);
+            } else {
+                beginRendering(cmd, stack, targets, clearColorsOf(outputs));
+            }
             try {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
                 vkCmdBindVertexBuffers(cmd, 0,
