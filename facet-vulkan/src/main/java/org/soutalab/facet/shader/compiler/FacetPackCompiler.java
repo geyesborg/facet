@@ -1297,6 +1297,23 @@ public final class FacetPackCompiler {
                     declaredDefaults.putIfAbsent(member.name(), declared);
                 }
             }
+            if (patched.geometry() != null) {
+                // A uniform only the geometry stage declares is a pack uniform
+                // like any other: the compile pass lowers the geometry stage
+                // against this same layout and refuses a member the layout
+                // does not carry, so the harvest scans the geometry source's
+                // loose uniforms too (the compute harvest's shape, below).
+                // Opaque types never match the loose scan: a geometry sampler
+                // or image takes a binding, not block bytes.
+                for (PackSpirvCompiler.LooseUniform loose
+                        : PackSpirvCompiler.scanLooseUniforms(patched.geometry())) {
+                    int[] geometry = ModGlslTranslator.std140(
+                            loose.glslType(), loose.arrayLength());
+                    harvested.putIfAbsent(loose.name(), new Std140UniformPacker.ExtraUniform(
+                            loose.name(), uniformTypeOf(loose.glslType()), geometry[0],
+                            geometry[1], loose.arrayLength(), null));
+                }
+            }
         }
         // Compute programs join the harvest too: their loose uniforms are
         // pack uniforms like any other's, and the compute lowering folds

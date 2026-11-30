@@ -135,18 +135,29 @@ public interface PackSpirvCompiler {
             // exactly those. The GLSM stage-1 extraction would add two more bindings to the
             // SPIR-V that neither side carries (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F1).
             ModGlslTranslator.Result lowered = uniformLayout != null
-                    ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, uniformLayout)
-                    : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl);
+                    ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
+                    : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());
+            }
+            if (geometryGlsl != null && lowered.geometry() == null) {
+                // The lowering succeeded but produced no geometry module for a
+                // program that declares one: a compiler bug, refused here
+                // instead of silently dropping the stage the pack asked for.
+                throw new IllegalStateException("Failed to lower shader program '" + programName
+                        + "' to Vulkan GLSL 450: the geometry stage was not lowered");
             }
             byte[] vertBytes = ModShaderCompiler.compile(lowered.vertex(), true);
             byte[] fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
             int[] vertWords = bytesToWords(vertBytes);
             int[] fragWords = bytesToWords(fragBytes);
+            int[] geomWords = lowered.geometry() == null ? null
+                    : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
 
-            SpirvModuleBundle bundle = SpirvModuleBundle.of(vertWords, fragWords);
+            SpirvModuleBundle bundle = geomWords == null
+                    ? SpirvModuleBundle.of(vertWords, fragWords)
+                    : new SpirvModuleBundle(vertWords, fragWords, geomWords);
             DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null);
             return new CompiledProgram(bundle, plan, namedBindings(lowered));
         }
@@ -598,10 +609,16 @@ public interface PackSpirvCompiler {
                         1));
             }
             for (ModGlslTranslator.ImageBinding image : lowered.images()) {
+                // The same stage set as the samplers: an image may be declared
+                // in any graphics stage (the vertex and geometry stages
+                // included), and the lowering's common header declares every
+                // image in every stage's text, so the plan carries the full
+                // graphics set rather than the fragment-only set the 2D-only
+                // lowering assumed.
                 bindings.add(new DescriptorBindingPlan.Binding(
                         image.binding(),
                         DescriptorBindingPlan.Kind.STORAGE_IMAGE,
-                        EnumSet.of(ShaderStage.FRAGMENT),
+                        graphicsStages,
                         1));
             }
             if (lowered.uniformsViaBuffer() || lowered.uniformBlockSize() > 0) {
