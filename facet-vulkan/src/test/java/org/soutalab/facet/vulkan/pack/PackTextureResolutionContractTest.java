@@ -271,10 +271,22 @@ class PackTextureResolutionContractTest {
                 "a missing mirror stays unresolved instead of inventing a texture");
     }
 
+    /** The repo-root-relative read the other source-pinning contract tests use. */
+    private static String readRepoFile(String relative) throws IOException {
+        Path path = Path.of(relative);
+        for (int i = 0; i < 6 && !Files.exists(path); i++) {
+            path = Path.of("..").resolve(path);
+        }
+        if (!Files.exists(path)) {
+            throw new IOException("repo file not found from the working directory: " + relative);
+        }
+        return Files.readString(path);
+    }
+
     @Test
     void executorAndTransformerSeatsStayWired() throws IOException {
-        String executor = Files.readString(Path.of(
-                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java"));
+        String executor = readRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertFalse(executor.contains("name.startsWith(\"shadow\")"),
                 "comparison selection must not come from the name prefix (T0-5f)");
         assertTrue(executor.contains("shadowByBinding"),
@@ -286,13 +298,13 @@ class PackTextureResolutionContractTest {
         assertTrue(executor.contains("setCenterDepthSmooth"),
                 "the executor feeds the centre-depth value per frame");
 
-        String transformer = Files.readString(Path.of(
-                "facet-vulkan/src/main/java/org/soutalab/facet/shader/transform/ShaderTransformer.java"));
+        String transformer = readRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/shader/transform/ShaderTransformer.java");
         assertTrue(transformer.contains("SamplerAliasDeduplicator.transformGrouped"),
                 "the alias deduplicator is wired into the transform pipeline (T0-5b)");
 
-        String feeder = Files.readString(Path.of(
-                "forge122/src/main/java/org/soutalab/facet/forge/ShaderFrameStateFeeder.java"));
+        String feeder = readRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/forge/ShaderFrameStateFeeder.java");
         assertTrue(feeder.contains("facet$packAtlasTexture"),
                 "the feeder captures the backend's atlas mirror (T0-5a)");
         assertTrue(feeder.contains("facet$packLightmapTexture"),
