@@ -11,12 +11,13 @@ import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkImageSubresourceRange;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
-import org.lwjgl.vulkan.VkMemoryAllocateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.vulkan.VulkanContext;
+import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 
 import java.nio.LongBuffer;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,9 +43,7 @@ import static org.lwjgl.vulkan.VK13.VK_SHARING_MODE_EXCLUSIVE;
 import static org.lwjgl.vulkan.VK13.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 import static org.lwjgl.vulkan.VK13.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 import static org.lwjgl.vulkan.VK13.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-import static org.lwjgl.vulkan.VK13.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 import static org.lwjgl.vulkan.VK13.VK_SUCCESS;
-import static org.lwjgl.vulkan.VK13.vkAllocateMemory;
 import static org.lwjgl.vulkan.VK13.vkBindImageMemory;
 import static org.lwjgl.vulkan.VK13.vkCmdClearColorImage;
 import static org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier;
@@ -52,7 +51,6 @@ import static org.lwjgl.vulkan.VK13.vkCreateImage;
 import static org.lwjgl.vulkan.VK13.vkCreateImageView;
 import static org.lwjgl.vulkan.VK13.vkDestroyImage;
 import static org.lwjgl.vulkan.VK13.vkDestroyImageView;
-import static org.lwjgl.vulkan.VK13.vkFreeMemory;
 import static org.lwjgl.vulkan.VK13.vkGetImageMemoryRequirements;
 
 /**
@@ -64,12 +62,21 @@ import static org.lwjgl.vulkan.VK13.vkGetImageMemoryRequirements;
  * a binding can never observe one in a layout its descriptor does not declare.
  * An image whose directive asks for a clear is zero-cleared at creation.
  * Programs address the images by their sampler name.
+ * <p>
+ * Backing memory is housed the {@link PackAttachments} way: this class owns one
+ * {@link TransientAttachmentSlab} and every image is a sub-allocation of it -
+ * no image carries a dedicated device-memory allocation of its own. The
+ * acquisitions are resize-scoped, not frame-transient: each image holds its
+ * range from creation until the next resize destroys it, so a live image's
+ * range is never aliased by another image.
  */
 final class PackCustomImages implements AutoCloseable {
 
     private static final class Owned {
         long image;
-        long memory;
+        TransientAttachmentSlab.Allocation allocation;
+        long requirementSize;
+        long requirementAlignment;
         long view;
         int width;
         int height;
@@ -78,6 +85,7 @@ final class PackCustomImages implements AutoCloseable {
 
     private final VulkanContext context;
     private final List<PackExecutionPlan.CustomImageSpec> specs;
+    private final TransientAttachmentSlab slab;
     private final Map<String, Owned> bySamplerName = new LinkedHashMap<>();
     private int viewWidth = -1;
     private int viewHeight = -1;
@@ -85,6 +93,9 @@ final class PackCustomImages implements AutoCloseable {
     PackCustomImages(VulkanContext context, List<PackExecutionPlan.CustomImageSpec> specs) {
         this.context = context;
         this.specs = specs;
+        int memoryType = context.memoryTypeIndex(0xFFFFFFFF,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "pack custom images");
+        this.slab = new TransientAttachmentSlab(context.device(), memoryType);
     }
 
     boolean has(String samplerName) {
@@ -112,13 +123,43 @@ final class PackCustomImages implements AutoCloseable {
         destroyImages();
         viewWidth = newViewWidth;
         viewHeight = newViewHeight;
-        for (PackExecutionPlan.CustomImageSpec spec : specs) {
-            Owned owned = createImage(spec);
-            bySamplerName.put(spec.samplerName(), owned);
-            transitionToGeneral(cmd, owned);
-            if (spec.clear()) {
-                clear(cmd, owned);
+        List<Owned> created = new ArrayList<>();
+        try {
+            for (PackExecutionPlan.CustomImageSpec spec : specs) {
+                created.add(createImage(spec));
             }
+            // The slab grows only while nothing is live, so the whole set's footprint
+            // is claimed and released once up front (the PackAttachments shape): that
+            // single claim grows the slab to fit every image this resize will bind,
+            // and the per-image claims in bindImage then fit without further growth.
+            long footprint = 0L;
+            for (Owned owned : created) {
+                footprint += owned.requirementSize + owned.requirementAlignment;
+            }
+            if (footprint > 0L) {
+                TransientAttachmentSlab.Allocation sizing = slab.acquire(footprint, 1L);
+                slab.release(sizing);
+            }
+            for (int i = 0; i < specs.size(); i++) {
+                PackExecutionPlan.CustomImageSpec spec = specs.get(i);
+                Owned owned = created.get(i);
+                bindImage(spec, owned);
+                bySamplerName.put(spec.samplerName(), owned);
+                transitionToGeneral(cmd, owned);
+                if (spec.clear()) {
+                    clear(cmd, owned);
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            // A half-created set must not leak: images that never reached the map
+            // are destroyed here; the ones that did are the next resize's (or
+            // close's) destroyImages to reap.
+            for (Owned owned : created) {
+                if (!bySamplerName.containsValue(owned)) {
+                    destroyOne(owned);
+                }
+            }
+            throw failure;
         }
     }
 
@@ -156,18 +197,8 @@ final class PackCustomImages implements AutoCloseable {
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);
-            int memoryType = context.memoryTypeIndex(requirements.memoryTypeBits(),
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "pack custom image " + spec.name());
-            VkMemoryAllocateInfo allocInfo = VkMemoryAllocateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
-                    .allocationSize(requirements.size())
-                    .memoryTypeIndex(memoryType);
-            if (vkAllocateMemory(device, allocInfo, null, handle) != VK_SUCCESS) {
-                throw new IllegalStateException("vkAllocateMemory for custom image "
-                        + spec.name() + " failed");
-            }
-            owned.memory = handle.get(0);
-            vkBindImageMemory(device, owned.image, owned.memory, 0L);
+            owned.requirementSize = requirements.size();
+            owned.requirementAlignment = requirements.alignment();
 
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
@@ -184,6 +215,17 @@ final class PackCustomImages implements AutoCloseable {
             owned.view = handle.get(0);
         }
         return owned;
+    }
+
+    /** Claims this image's range in the slab and binds the image to it. */
+    private void bindImage(PackExecutionPlan.CustomImageSpec spec, Owned owned) {
+        VkDevice device = context.device();
+        owned.allocation = slab.acquire(owned.requirementSize, owned.requirementAlignment);
+        if (vkBindImageMemory(device, owned.image, slab.memoryHandle(),
+                owned.allocation.offset()) != VK_SUCCESS) {
+            throw new IllegalStateException("vkBindImageMemory for custom image "
+                    + spec.name() + " failed");
+        }
     }
 
     private void transitionToGeneral(VkCommandBuffer cmd, Owned owned) {
@@ -220,18 +262,23 @@ final class PackCustomImages implements AutoCloseable {
         }
     }
 
-    private void destroyImages() {
+    private void destroyOne(Owned owned) {
         VkDevice device = context.device();
+        if (owned.view != 0L) {
+            vkDestroyImageView(device, owned.view, null);
+        }
+        if (owned.image != 0L) {
+            vkDestroyImage(device, owned.image, null);
+        }
+        if (owned.allocation != null) {
+            slab.release(owned.allocation);
+            owned.allocation = null;
+        }
+    }
+
+    private void destroyImages() {
         for (Owned owned : bySamplerName.values()) {
-            if (owned.view != 0L) {
-                vkDestroyImageView(device, owned.view, null);
-            }
-            if (owned.image != 0L) {
-                vkDestroyImage(device, owned.image, null);
-            }
-            if (owned.memory != 0L) {
-                vkFreeMemory(device, owned.memory, null);
-            }
+            destroyOne(owned);
         }
         bySamplerName.clear();
     }
@@ -239,5 +286,6 @@ final class PackCustomImages implements AutoCloseable {
     @Override
     public void close() {
         destroyImages();
+        slab.close();
     }
 }

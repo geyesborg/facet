@@ -31,7 +31,16 @@ final class SamplerAliasDeduplicator {
         new AliasGroup("colortex1", List.of("gdepth")),
         new AliasGroup("colortex2", List.of("gnormal")),
         new AliasGroup("colortex3", List.of("composite")),
-        new AliasGroup("shadowtex0", List.of("watershadow"))
+        // The legacy shadow sampler spellings (Complementary audit INT-19):
+        // "shadow" is the classic OptiFine-era name for shadowtex0 and
+        // "shadowcolor" for shadowcolor0; both canonical targets are real
+        // attachments the executor resolves. The hardware-sampler spellings
+        // (shadowtex0HW / shadowtex1HW) are deliberately absent: there is no
+        // HW sampler entity behind them and SEPARATE_HARDWARE_SAMPLERS is not
+        // engine-supported (INT-06), so folding them would only rename an
+        // unresolvable sampler into another unresolvable one.
+        new AliasGroup("shadowtex0", List.of("watershadow", "shadow")),
+        new AliasGroup("shadowcolor0", List.of("shadowcolor"))
     );
 
     private SamplerAliasDeduplicator() {}
