@@ -4,10 +4,13 @@ package org.soutalab.facet.glcompat.capture;
  * The terms of the one GL context this GL-less renderer creates: the version it reports, and the profile
  * it claims, decided once at window creation from the creation request that was actually in force.
  * <p>
- * The default terms are the BH-35 floor ({@code "3.0.0 Facet"}, see the GL_VERSION case in
- * the stub's stringFor): 3.0 is the version whose gates are all backed for the
- * <i>compatibility</i> promise, which is what a compatibility context - the default request - asks for.
- * Advertising more for that promise claims entry points this stub answers with recorded no-ops.
+ * The default terms are the compatibility floor ({@code "3.3.0 Facet"}): 3.3 is the version whose
+ * gates are all backed for the <i>compatibility</i> promise, which is what a compatibility context -
+ * the default request - asks for. The floor was 3.0 (the BH-35 floor) until the GL45 advertising
+ * census of 2026-11-30 measured the backed surface again: every gate of the 3.3 surface is backed,
+ * so the floor rose to the cap and the two terms now differ only in the profile claim. Advertising
+ * more than the backed surface for that promise claims entry points this stub answers with
+ * recorded no-ops.
  * <p>
  * A <i>core</i>-profile request is a different promise: the requester (a user setting in
  * {@code forge_early.cfg}, or a mod writing {@code ForgeEarlyConfig} before the window exists) declares
@@ -20,10 +23,12 @@ package org.soutalab.facet.glcompat.capture;
  * and {@code GL_CONTEXT_PROFILE_MASK} tell the same story from the same terms.
  * <p>
  * The terms never depend on who asks: every surface (the stub's LWJGL2-side {@code glGetString}, the
- * LWJGL3 {@code nglGetString} route in {@code FacetGllessHint}, and the integer queries) reads this
- * one value, because two surfaces disagreeing about the version is a crash, not a difference of
- * opinion (the two used to disagree - string 3.0, integers 4.6 - and a capability consumer took the
- * 4.4 path and stalled the client; see the GL_MAJOR_VERSION case in the stub).
+ * LWJGL3 {@code nglGetString} route in {@code FacetGllessHint}, the state tracker's string answers,
+ * and the integer queries) reads this one value, because two surfaces disagreeing about the version
+ * is a crash, not a difference of opinion (the two used to disagree - string 3.0, integers 4.6 - and
+ * a capability consumer took the 4.4 path and stalled the client; see the GL_MAJOR_VERSION case in
+ * the stub; the tracker's own "4.6 Mesa-compatible" string pair was the last separate story and was
+ * folded into this one by the GL45 advertising disposition of 2026-11-30).
  * <p>
  * The latch is first-wins and is fed from the window-creation path only (forge122's context-terms
  * transformer, at the same anchor the requester itself writes the request). If nothing latches - a
@@ -39,8 +44,8 @@ public final class GlContextTerms {
     private static final int CORE_CAP_MAJOR = 3;
     private static final int CORE_CAP_MINOR = 3;
 
-    /** The BH-35 floor: what a compatibility (or unrequested) context reports. */
-    private static final Terms DEFAULT_TERMS = new Terms(3, 0, false);
+    /** The compatibility floor: what a compatibility (or unrequested) context reports. */
+    private static final Terms DEFAULT_TERMS = new Terms(3, 3, false);
 
     private static volatile Terms current = DEFAULT_TERMS;
     private static volatile boolean latched;
@@ -75,6 +80,44 @@ public final class GlContextTerms {
         /** The GL_VERSION string for these terms, in the stub's established spelling. */
         public String versionString() {
             return this.major + "." + this.minor + ".0 Facet";
+        }
+
+        /**
+         * The GL_SHADING_LANGUAGE_VERSION string for these terms. GLSL versions tracked the GL
+         * version only from 3.3 on: 3.0/3.1/3.2 speak GLSL 1.30/1.40/1.50, and from 3.3 the GLSL
+         * number is the GL number with the trailing zero (3.3 -&gt; "3.30", 4.0 -&gt; "4.00"). Every
+         * surface that answers the shading-language question reads this, so the GLSL story can
+         * never drift from the version story again (the tracker used to answer "4.60" beside a
+         * 3.0 version string).
+         */
+        public String glslVersionString() {
+            if (this.major == 3 && this.minor <= 2) {
+                return "1." + (30 + this.minor * 10);
+            }
+            if (this.major == 2) {
+                return this.minor == 1 ? "1.20" : "1.10";
+            }
+            return this.major + "." + this.minor + "0";
+        }
+
+        /**
+         * The LWJGL version pseudo-extension names a capabilities object built from these terms
+         * may claim, oldest first: every named version at or below these terms. The capabilities
+         * installer reads this list instead of carrying its own literal ceiling, so the flags a
+         * consumer reads can never disagree with the terms the strings report (they did: the
+         * installer's list stopped at OpenGL30 while a core latch already reported 3.3, so
+         * OpenGL33 read false beside a "3.3.0 Facet" version string).
+         */
+        public java.util.List<String> versionPseudoExtensions() {
+            int[][] versions = {{1, 1}, {1, 2}, {1, 3}, {1, 4}, {1, 5},
+                    {2, 0}, {2, 1}, {3, 0}, {3, 1}, {3, 2}, {3, 3}};
+            java.util.List<String> names = new java.util.ArrayList<>();
+            for (int[] version : versions) {
+                if (version[0] < this.major || version[0] == this.major && version[1] <= this.minor) {
+                    names.add("OpenGL" + version[0] + version[1]);
+                }
+            }
+            return java.util.Collections.unmodifiableList(names);
         }
 
         /**

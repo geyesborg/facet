@@ -25,6 +25,9 @@ public final class DirectGlRefusalCensus {
     private DirectGlRefusalCensus() {}
 
     public static void note(Reason reason, String detail) {
+        // A refusal while a mod GL profile is active is also a Breach of that profile's
+        // contract (see ModProfileCensus); the refusal's own count here is unchanged.
+        org.soutalab.facet.glcompat.capture.ModProfileCensus.noteBreach("refusal " + reason.key());
         long count;
         synchronized (COUNTS) {
             count = ++COUNTS[reason.ordinal()];

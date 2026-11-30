@@ -290,10 +290,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /**
      * Builds LWJGL3's {@code GLCapabilities} from this entry and installs it; must be called
      * <b>before</b> anything else creates one. The extension set carries every {@code GL_*} name
-     * the capabilities class declares plus the version pseudo-extensions up to the version this
-     * entry advertises (3.0) - an empty set leaves the generated classes' addresses at zero and
-     * aborts the JVM on first use (measured 2026-10-15 against the old stub, whose identity
-     * answers this entry preserves). Failure is logged and never fatal.
+     * the capabilities class declares plus the version pseudo-extensions up to the version the
+     * context terms advertise (read from {@link GlContextTerms}, the one source - a literal list
+     * here used to stop at OpenGL30 while the terms already reported 3.3, so the flags and the
+     * version string told two stories) - an empty set leaves the generated classes' addresses at
+     * zero and aborts the JVM on first use (measured 2026-10-15 against the old stub, whose
+     * identity answers this entry preserves). Failure is logged and never fatal.
      */
     public static synchronized void installFirstCapabilities() {
         if (installed == null || capabilitiesInstalled) {
@@ -302,9 +304,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         try {
             Class<?> capabilitiesClass = Class.forName("org.lwjgl.opengl.GLCapabilities");
             java.util.Set<String> extensions = new java.util.HashSet<>();
-            java.util.Set<String> advertisedVersions = new java.util.HashSet<>(java.util.Arrays.asList(
-                    "OpenGL11", "OpenGL12", "OpenGL13", "OpenGL14", "OpenGL15",
-                    "OpenGL20", "OpenGL21", "OpenGL30"));
+            java.util.Set<String> advertisedVersions = new java.util.HashSet<>(
+                    GlContextTerms.current().versionPseudoExtensions());
             for (java.lang.reflect.Field field : capabilitiesClass.getFields()) {
                 String name = field.getName();
                 if (name.startsWith("GL_") || advertisedVersions.contains(name)) {
@@ -375,6 +376,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     private static void facet$noteUnknownSymbol(String name) {
         UNKNOWN_SYMBOL_TOTAL.incrementAndGet();
+        ModProfileCensus.noteBreach("unknown symbol " + name);
         java.util.concurrent.atomic.AtomicLong counter = UNKNOWN_SYMBOLS.get(name);
         if (counter == null) {
             java.util.concurrent.atomic.AtomicLong fresh = new java.util.concurrent.atomic.AtomicLong();
@@ -508,6 +510,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             new java.util.concurrent.atomic.AtomicLong();
 
     private static void facet$noteDispatchFailure(String name, Throwable failure) {
+        ModProfileCensus.noteBreach("dispatch failure " + name);
         long total = DISPATCH_FAILURES.incrementAndGet();
         java.util.concurrent.atomic.AtomicLong counter = DISPATCH_FAILURES_BY_NAME.get(name);
         if (counter == null) {
@@ -3580,6 +3583,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 int mask = GlContextTerms.current().profileMask();
                 return mask >= 0 ? mask : Integer.MIN_VALUE;
             }
+            case 0x935C: // GL_CLIP_ORIGIN - the clip control ledger, the state actually in force
+                return org.soutalab.facet.vulkan.ClipControlState.current().origin();
+            case 0x935D: // GL_CLIP_DEPTH_MODE
+                return org.soutalab.facet.vulkan.ClipControlState.current().depthMode();
             case 0x821D: // GL_NUM_EXTENSIONS
                 return 1;
             case 0x8F38: // GL_MAX_IMAGE_UNITS - the native image binding ledger size
@@ -4141,7 +4148,63 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     // affected either way: they reach the same GLSM* destinations through the hint doors with
     // exact values.
 
+    /**
+     * The direct routes: table rows registered as SEM_NOOP whose calls this router sends to a
+     * real converter destination, for the entry points wired after the original name switch was
+     * written. The map is also the machine-readable half of {@link #isImplemented(String)}: a
+     * SEM_NOOP name with no direct route and no switch case is a counted arrival, not an
+     * implementation, and this map is what keeps that distinction provable instead of anecdotal.
+     * <p>
+     * The indirect-draw family routes to the executor's multi-draw implementation (the single
+     * command form of {@code glDrawElementsIndirect} is by definition a multi-draw of count one
+     * with stride zero), compute dispatch routes to the GLSM program door its transformed
+     * callers already use, and {@code glClipControl} routes to the clip control ledger.
+     */
+    private static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES =
+            buildDirectRoutes();
+
+    private static java.util.Map<String, java.util.function.Consumer<long[]>> buildDirectRoutes() {
+        java.util.Map<String, java.util.function.Consumer<long[]>> routes = new java.util.HashMap<>();
+        routes.put("glDispatchCompute",
+                c -> GLSMPrograms.glDispatchCompute((int) c[0], (int) c[1], (int) c[2]));
+        routes.put("glDispatchComputeIndirect",
+                c -> GLSMPrograms.glDispatchComputeIndirect(c[0]));
+        routes.put("glMultiDrawElementsIndirect",
+                c -> GLSMDraws.glMultiDrawElementsIndirect((int) c[0], (int) c[1], c[2], (int) c[3], (int) c[4]));
+        routes.put("glMultiDrawArraysIndirect",
+                c -> GLSMDraws.glMultiDrawArraysIndirect((int) c[0], c[1], (int) c[2], (int) c[3]));
+        routes.put("glDrawElementsIndirect",
+                c -> GLSMDraws.glMultiDrawElementsIndirect((int) c[0], (int) c[1], c[2], 1, 0));
+        routes.put("glMemoryBarrier",
+                c -> GLSMBuffers.glMemoryBarrier((int) c[0]));
+        routes.put("glClipControl",
+                c -> GLStateManager.glClipControl((int) c[0], (int) c[1]));
+        return java.util.Collections.unmodifiableMap(routes);
+    }
+
+    /**
+     * {@return whether the converter implements the named entry point, in the conservative sense
+     * the mod-profile contract may rely on: the name is registered in the function table with a
+     * substantive semantics, or it carries a direct route. A SEM_NOOP row the legacy name switch
+     * mirrors into state is deliberately not claimed here - the predicate may under-claim, never
+     * over-claim, because a profile's required set is checked against it before the profile may
+     * fire.
+     */
+    public static boolean isImplemented(String name) {
+        Integer id = IDS.get(name);
+        if (id == null) {
+            return false;
+        }
+        GlFn row = TABLE.get(id.intValue());
+        return row.semantics != SEM_NOOP || DIRECT_ROUTES.containsKey(name);
+    }
+
     private long routeNoopByName(GlFn fn, long[] c) {
+        java.util.function.Consumer<long[]> direct = DIRECT_ROUTES.get(fn.name);
+        if (direct != null) {
+            direct.accept(c);
+            return 0L;
+        }
         switch (fn.name) {
             // draws (integer + pointer arguments)
             case "glDrawElements":

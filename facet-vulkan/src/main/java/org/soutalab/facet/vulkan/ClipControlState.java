@@ -1,0 +1,122 @@
+package org.soutalab.facet.vulkan;
+
+import org.soutalab.facet.glcompat.GlCompatLog;
+
+/**
+ * The one ledger of the context's clip control state (GL 4.5 {@code glClipControl}): the clip
+ * origin and the clip depth mode, with GL's own defaults until a caller sets them.
+ * <p>
+ * What this state can honestly mean on the converter's Vulkan form, per value:
+ * <ul>
+ *   <li>{@code GL_LOWER_LEFT} is the house convention itself - the converter keeps guest images
+ *   in GL row order (the translator's depth injection in {@code ModGlslTranslator} records that
+ *   y is not flipped), so accepting and recording it states exactly what the draws already do.
+ *   <li>{@code GL_UPPER_LEFT} contradicts that row order. Recording it would claim a flip no
+ *   seat performs, so the call is refused: the state keeps its previous value, the refusal is
+ *   counted and warned - never a silent no-op.
+ *   <li>{@code GL_NEGATIVE_ONE_TO_ONE} is the depth convention the translator's injection
+ *   ({@code gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5}) already assumes.
+ *   <li>{@code GL_ZERO_TO_ONE} is accepted on the clip-volume contract: the injection's map is
+ *   strictly monotonic, so a caller whose z already spans [0, 1] lands inside [0.5, 1] of the
+ *   Vulkan clip volume - no geometry is clipped away and the depth ordering against the
+ *   caller's own clear value is preserved. What is <i>not</i> delivered is the reversed-Z
+ *   floating-point precision distribution itself: that would need the injection to become
+ *   state-dependent, and the injection seat is shared with the shader-pack system, so it is
+ *   out of this state's reach and recorded here rather than silently promised.
+ * </ul>
+ * An enum value outside the two origins or the two depth modes is refused the same counted way
+ * (the seat GL itself would answer with INVALID_ENUM). The integer queries
+ * ({@code GL_CLIP_ORIGIN} / {@code GL_CLIP_DEPTH_MODE}) on both surfaces read this ledger, so a
+ * caller always reads back the state that is actually in force - a refused call never changes
+ * the answer.
+ */
+public final class ClipControlState {
+    /** GL_LOWER_LEFT. */
+    public static final int LOWER_LEFT = 0x8CA1;
+    /** GL_UPPER_LEFT. */
+    public static final int UPPER_LEFT = 0x8CA2;
+    /** GL_NEGATIVE_ONE_TO_ONE. */
+    public static final int NEGATIVE_ONE_TO_ONE = 0x935E;
+    /** GL_ZERO_TO_ONE. */
+    public static final int ZERO_TO_ONE = 0x935F;
+    /** GL_CLIP_ORIGIN. */
+    public static final int CLIP_ORIGIN = 0x935C;
+    /** GL_CLIP_DEPTH_MODE. */
+    public static final int CLIP_DEPTH_MODE = 0x935D;
+
+    private static final ClipControlState CURRENT = new ClipControlState();
+
+    public static ClipControlState current() {
+        return CURRENT;
+    }
+
+    private int origin = LOWER_LEFT;
+    private int depthMode = NEGATIVE_ONE_TO_ONE;
+    private long accepted;
+    private long refused;
+
+    private ClipControlState() {
+    }
+
+    public synchronized int origin() {
+        return this.origin;
+    }
+
+    public synchronized int depthMode() {
+        return this.depthMode;
+    }
+
+    public synchronized long acceptedCount() {
+        return this.accepted;
+    }
+
+    public synchronized long refusedCount() {
+        return this.refused;
+    }
+
+    /**
+     * Applies one {@code glClipControl} call.
+     *
+     * @return true when the state took the call; false when the call was refused (counted,
+     * warned, state unchanged) because the origin contradicts the converter's row order or an
+     * enum value is not one GL defines
+     */
+    public boolean clipControl(int origin, int depthMode) {
+        String refusal = null;
+        synchronized (this) {
+            if (origin == UPPER_LEFT) {
+                refusal = "GL_UPPER_LEFT contradicts the converter's GL row order";
+            } else if (origin != LOWER_LEFT) {
+                refusal = "unknown clip origin 0x" + Integer.toHexString(origin);
+            } else if (depthMode != NEGATIVE_ONE_TO_ONE && depthMode != ZERO_TO_ONE) {
+                refusal = "unknown clip depth mode 0x" + Integer.toHexString(depthMode);
+            }
+            if (refusal == null) {
+                this.origin = origin;
+                this.depthMode = depthMode;
+                this.accepted++;
+                return true;
+            }
+            this.refused++;
+        }
+        GlCompatLog.LOGGER.warn("glClipControl refused ({}): origin=0x{} depthMode=0x{}; state unchanged",
+                refusal, Integer.toHexString(origin), Integer.toHexString(depthMode));
+        return false;
+    }
+
+    /** The verify-summary fragment: the state in force and the counted refusals beside it. */
+    public synchronized String clipControlSummary() {
+        return "clipOrigin=0x" + Integer.toHexString(this.origin)
+                + " clipDepthMode=0x" + Integer.toHexString(this.depthMode)
+                + " clipControlAccepted=" + this.accepted
+                + " clipControlRefused=" + this.refused;
+    }
+
+    /** Restores the GL defaults and clears the counters. For tests only. */
+    public synchronized void resetForTest() {
+        this.origin = LOWER_LEFT;
+        this.depthMode = NEGATIVE_ONE_TO_ONE;
+        this.accepted = 0;
+        this.refused = 0;
+    }
+}

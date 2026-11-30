@@ -454,7 +454,12 @@ public final class GlFunctionTable {
                 "glUniformMatrix2fvARB", "glUniformMatrix3fvARB", "glUniformMatrix4fvARB",
                 "glVertexAttribPointerARB", "glEnableVertexAttribArrayARB", "glDisableVertexAttribArrayARB",
                 "glBeginQueryARB", "glEndQueryARB",
-                "glMultiTexCoord2fARB"
+                "glMultiTexCoord2fARB",
+                // Appended last (GL45 advertising disposition, 2026-11-30): registration order is id
+                // order, so new rows go at the very end and renumber nothing. Both names carry a
+                // direct route in DirectGlCaptureEntry - glDispatchComputeIndirect to the executor's
+                // indirect dispatch, glClipControl to the clip control ledger.
+                "glDispatchComputeIndirect", "glClipControl"
         };
         for (String name : noops) {
             // Rough signature for the table: every arg marshals as int/pointer uniformly - the noop discards them,

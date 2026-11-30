@@ -617,4 +617,6 @@ public final class GLSMPrograms {
     }
 
     public static void glDispatchCompute(int x, int y, int z) { rejectExitCapture(); EXECUTOR.dispatchCompute(x, y, z); }
+
+    public static void glDispatchComputeIndirect(long indirect) { rejectExitCapture(); EXECUTOR.dispatchComputeIndirect(indirect); }
 }

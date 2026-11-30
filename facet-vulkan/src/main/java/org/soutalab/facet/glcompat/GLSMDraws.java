@@ -515,6 +515,16 @@ public final class GLSMDraws {
             EXECUTOR.multiDrawElementsIndirect(mode, type, indirect, drawcount, stride);
         }
 
+    public static void glMultiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
+        rejectExitCapture();
+        if (DepthEcho.skipsCall()) return;
+        drawCalls += drawcount;
+            preDrawFFP();
+            prepareClientArrays();
+            recordGpuCommand(GpuCommandType.DRAW_ARRAYS, mode, drawcount);
+            EXECUTOR.multiDrawArraysIndirect(mode, indirect, drawcount, stride);
+        }
+
     public static void glMultiDrawElementsBaseVertex(int mode, long pCount, int type, long pIndices, int drawcount, long pBaseVertex) {
         rejectExitCapture();
         if (DepthEcho.skipsCall()) return;

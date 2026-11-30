@@ -817,6 +817,12 @@ final class BackendDiagnostics {
                 // total had no readout on this line at all, so a draw lost at program
                 // resolution (glprobe (b)) was invisible in the summary the fixture reads.
                 + " " + org.soutalab.facet.glcompat.backend.DirectGlDropCensus.dropSummary()
+                // The mod GL profile census and the clip control ledger, beside the refusal
+                // counts they interact with: a leg reads here whether a profile fired and
+                // whether anything charged a Breach against it, and what clip state is in
+                // force (GL45 advertising disposition, 2026-11-30).
+                + " " + org.soutalab.facet.glcompat.capture.ModProfileCensus.profileSummary()
+                + " " + org.soutalab.facet.vulkan.ClipControlState.current().clipControlSummary()
                 // The Lane 3 sink's since-boot cumulative arrivals, on this terminal line:
                 // the windowed FACET_BACKEND_CALLS reports are deltas whose windows can
                 // both close before a probe activates (frame numbers run fast through

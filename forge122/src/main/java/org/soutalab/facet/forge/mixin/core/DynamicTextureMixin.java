@@ -53,7 +53,8 @@ public class DynamicTextureMixin {
             if (facet$pixels != null && backend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter vulkan) {
                 // Use the object's id AND stored dimensions. The old two-argument overload made a direct
                 // GL45C.glGetTextureLevelParameteri call, which can terminate the JVM before a fixture exists
-                // when the GL-less stub advertises an honest 3.0 compatibility version (PR #62/#63, BH-35).
+                // when the GL-less stub advertises an honest compatibility version (3.0 at the time,
+                // PR #62/#63, BH-35; the floor is 3.3 since the GL45 advertising disposition).
                 vulkan.announceDynamicTexture(
                         ((DynamicTexture) (Object) this).getGlTextureId(),
                         (int[]) facet$pixels.get(this), this.width, this.height);
