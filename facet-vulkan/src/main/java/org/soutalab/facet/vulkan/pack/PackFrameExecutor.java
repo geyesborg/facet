@@ -1393,16 +1393,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackTextures.noteFallback(reason, currentFrameId);
     }
 
-    /**
-     * The executor's dummy storage buffer: the always-written SSBO fallback.
-     * Its contents are the deterministic zero every other SSBO seat guarantees,
-     * so the mapped segment is zero-filled at construction - vkAllocateMemory
-     * alone leaves the bytes undefined.
-     */
+    /** The executor's dummy storage buffer: the always-written SSBO fallback. */
     private long dummyStorageBuffer() {
         if (dummyStorageBuffer == null) {
             dummyStorageBuffer = new PackGpuBuffer(context.physicalDevice(), context.device(),
                     256L, PackGpuBuffer.USAGE_STORAGE);
+            // Zero-filled at construction, like every other SSBO seat: the
+            // dummy's contents are the deterministic zero a pack reads for an
+            // undeclared binding, and vkAllocateMemory alone leaves them undefined.
             dummyStorageBuffer.mapped().fill((byte) 0);
         }
         return dummyStorageBuffer.bufferHandle();
