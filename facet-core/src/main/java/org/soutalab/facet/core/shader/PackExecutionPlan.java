@@ -241,6 +241,13 @@ public record PackExecutionPlan(
      * One pass of the plan, fully resolved: its program (absent for pure copy/clear passes), the
      * target names it reads and writes, and the barrier that must precede it. The nine record
      * kinds are the closed pass vocabulary of the design's D+ executor template (P0..P5).
+     *
+     * <p>The fullscreen pass kinds (prepare / deferred / composite / final) also carry the
+     * program's blend state, composed from its {@code blend.*} directives in its own
+     * draw-buffer order. A {@code null} blend state means no state was composed (the
+     * convenience constructors' default); the pipeline factory then applies its opaque
+     * default, which is exactly the pre-wiring behaviour. The pack compiler always
+     * composes a state, so a compiled plan never carries {@code null} here.
      */
     public sealed interface OrderedPass {
 
@@ -315,7 +322,8 @@ public record PackExecutionPlan(
         /** A fullscreen prepare pass ahead of the G-buffer stage. */
         record PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                            List<String> outputTargets, BarrierSpec barrier,
-                            List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                            List<String> flipTargets, PassViewport viewport,
+                            BlendStateSpec blendSpec) implements OrderedPass {
             public PreparePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -323,6 +331,13 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, null);
             }
 
             public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -405,7 +420,8 @@ public record PackExecutionPlan(
         /** A deferred lighting pass over the G-buffers. */
         record DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                             List<String> outputTargets, BarrierSpec barrier,
-                            List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                            List<String> flipTargets, PassViewport viewport,
+                            BlendStateSpec blendSpec) implements OrderedPass {
             public DeferredPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -413,6 +429,13 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, null);
             }
 
             public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -436,7 +459,8 @@ public record PackExecutionPlan(
         /** One composite pass of the post chain with per-target swaps. */
         record CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              List<String> outputTargets, BarrierSpec barrier,
-                             List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                             List<String> flipTargets, PassViewport viewport,
+                             BlendStateSpec blendSpec) implements OrderedPass {
             public CompositePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -444,6 +468,13 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                 List<String> outputTargets, BarrierSpec barrier,
+                                 List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, null);
             }
 
             public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -470,7 +501,8 @@ public record PackExecutionPlan(
 
         /** The final pass: writes the swapchain image directly (the template's P5). */
         record FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
-                         BarrierSpec barrier, PassViewport viewport) implements OrderedPass {
+                         BarrierSpec barrier, PassViewport viewport,
+                         BlendStateSpec blendSpec) implements OrderedPass {
             /** The reserved output name of the swapchain image. */
             public static final String SWAPCHAIN = "swapchain";
 
@@ -479,6 +511,11 @@ public record PackExecutionPlan(
                 inputTargets = List.copyOf(inputTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             BarrierSpec barrier, PassViewport viewport) {
+                this(name, spirv, inputTargets, barrier, viewport, null);
             }
 
             public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
