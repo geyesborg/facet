@@ -676,6 +676,11 @@ final class BackendDiagnostics {
                 + ",lane3Held=" + frame.lane3HeldDraws()
                 + ",lane3SideFbo=" + frame.lane3SideFboDuringCapture() + "]"
                 + " lane2LastCapture=" + lane2CaptureSummary(frame)
+                // The last settled session's shadow block-entity census pair
+                // (T1-1 (1f), exposed by the Wave 4 slice): gathered against
+                // drawn, beside the capture ledger it was settled with.
+                + " shadowBeGathered=" + frame.lastCaptureShadowBeGathered()
+                + " shadowBeDrawn=" + frame.lastCaptureShadowBeDrawn()
                 + " lane2ReplayMisses=" + funnel.lane2ReplayMisses()
                 + " lane2ModelDrawRefusals=" + funnel.lane2ModelDrawRefusals()
                 + " offTargetRefusals=" + (funnel.offTargetRefusalsByReason.isEmpty()
