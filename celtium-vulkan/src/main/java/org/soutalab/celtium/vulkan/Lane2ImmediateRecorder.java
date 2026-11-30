@@ -835,6 +835,9 @@ public final class Lane2ImmediateRecorder {
     static final int SKY_CENSUS_LIMIT =
             Integer.getInteger("celtium.vulkan.skyCensusLines", 200).intValue();
 
+    final SelectionMatrixDump selectionMatrixDump = SelectionMatrixDump.enabled()
+            ? new SelectionMatrixDump(true, System.out::println) : null;
+
     int skyCensusBatches;
 
     int skyCensusLastCount = -1;
@@ -8731,7 +8734,10 @@ public final class Lane2ImmediateRecorder {
             }
         }
         this.skyDrawsThisFrame = 0;
-        this.frame.frameId++;
+        // The counter's one advance, owned by the coordinator: the snapshot
+        // boundary falls inside the seated pack frame, and the advance
+        // re-stamps the seat family to the id the pass' return will read.
+        this.frame.advanceFrameIdAtSnapshot();
         // A main-clear reservation that no clear consumed must not survive into the next frame: the clear it named was
         // attached to a group of the frame that just ended, and carrying a later clear with its values would erase the
         // wrong colour. Before stage 5 stage 7 this reset the legacy reservation fields directly; the drop now goes
@@ -10942,6 +10948,11 @@ public final class Lane2ImmediateRecorder {
             if (this.currentGroupPreTransformed) {
                 this.immediateStatistics.notePreTransformedBatches();
                 this.immediateStatistics.addPreTransformedVertices(vertexCount);
+            }
+            if (this.selectionMatrixDump != null && retained == null && !this.currentGroupPreTransformed
+                    && this.targetRegistry.currentIsMain()
+                    && celtium$lineNoDepthTarget(formatId, drawMode, vertexCount)) {
+                this.selectionMatrixDump.noteAccepted(this.frame.frameId, this.currentImmediateMesh, vertexAddress);
             }
             this.currentGroupUsed = true;
             this.currentGroupBatches++;
@@ -21785,6 +21796,14 @@ this.frame.frameBufferOpen = false;
                             // family's fallback since the per-group forms were deleted.
                             fallbackDrawn = celtium$drawGroupDirect(group, mesh, prepared, push);
                         }
+                    }
+                    if (this.selectionMatrixDump != null && fallbackDrawn
+                            && group.formatId == VulkanImmediateFormats.POSITION_COLOR
+                            && group.drawMode == org.lwjgl.opengl.GL11.GL_LINE_STRIP
+                            && pipeline instanceof VulkanImmediateColourRecordsPipeline
+                            && group.target == this.targetRegistry.mainIdentity()) {
+                        this.selectionMatrixDump.noteDraw(this.frame.frameId, mesh, push,
+                                this.passVpX, this.passVpY, this.passVpW, this.passVpH);
                     }
                     if (!batchCaptured && !fallbackDrawn) {
                     // No third route remains: a mod program's own Draw form was the only pipeline

@@ -1,5 +1,7 @@
 package org.soutalab.celtium.forge.mixin.core.terrain;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.sugar.Local;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
@@ -11,10 +13,12 @@ import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.RayTraceResult;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -25,6 +29,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
 import org.soutalab.celtium.forge.terrain.RenderGlobalDriverHolder;
 import org.soutalab.celtium.impl.render.entity.EntityGatherer;
+import org.soutalab.celtium.vulkan.SelectionMatrixDump;
 
 import java.util.List;
 import java.util.Set;
@@ -55,6 +60,27 @@ public abstract class RenderGlobalAnchorMixin {
     @Shadow
     @Final
     private RenderManager renderManager;
+
+    @WrapMethod(method = {"drawSelectionBox", "func_72731_b"}, require = 1)
+    private void facet$observeSelection(EntityPlayer player, RayTraceResult hit, int mode, float partialTicks,
+                                        Operation<Void> original) {
+        if (!SelectionMatrixDump.enabled() || mode != 0 || hit == null
+                || hit.typeOfHit != RayTraceResult.Type.BLOCK) {
+            original.call(player, hit, mode, partialTicks);
+            return;
+        }
+        BlockPos pos = hit.getBlockPos();
+        if (pos == null) {
+            original.call(player, hit, mode, partialTicks);
+            return;
+        }
+        // RenderGlobal offsets the line by the interpolated player position at feet height.
+        double x = player.lastTickPosX + (player.posX - player.lastTickPosX) * partialTicks;
+        double y = player.lastTickPosY + (player.posY - player.lastTickPosY) * partialTicks;
+        double z = player.lastTickPosZ + (player.posZ - player.lastTickPosZ) * partialTicks;
+        SelectionMatrixDump.aroundSelection(pos.getX(), pos.getY(), pos.getZ(), x, y, z,
+                () -> original.call(player, hit, mode, partialTicks));
+    }
 
     @Shadow
     protected abstract boolean isOutlineActive(Entity entityIn, Entity viewer, ICamera camera);
