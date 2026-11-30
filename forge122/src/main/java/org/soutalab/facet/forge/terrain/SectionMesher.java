@@ -527,7 +527,8 @@ public final class SectionMesher {
                 tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 16) & 0xFF : 0,
                 tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0,
                 tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0,
-                flags);
+                flags,
+                data.faceAlpha(state, dir));
         short aux = options.requirements().mcEntity() ? data.mcEntityId(state) : 0;
         // mc_midTexCoord (Q8): an axis face is a canonical full-sprite face (anything else
         // escapes to the general pool), so the centre of the original face's UVs is the
@@ -846,7 +847,7 @@ public final class SectionMesher {
                         }
                         out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
                                 lightWord, quadView.normalPacked, flags, quadView.uvPacked,
-                                quadView.shade,
+                                quadView.shade, quadView.alpha,
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16), midU, midV);
                         countPath(state, false);

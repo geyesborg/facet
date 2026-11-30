@@ -36,7 +36,8 @@ import java.util.List;
  * binds the variant matching each run's stream.
  * <p>
  * Values without a Lane 1 counterpart decision yet: {@code facet_Color} carries the
- * lane's own composite (tint x shade x per-corner AO, alpha 1), and
+ * lane's own composite (tint x shade x per-corner AO, alpha = the quad's baked
+ * vertex-colour alpha byte - WATER-02), and
  * {@code facet_LightCoord} carries the corner-light sums in the GL lightmap convention
  * (sum x 4, range 0..240 for a 0..60 sum). The end-to-end light/color fidelity pass
  * (diagnosis T1-1) owns re-checking those two scales; the ABI - which buffers, which
@@ -206,7 +207,11 @@ public final class FacetTerrainFetch {
                 uint lightWord = facet_auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
-                facet_Color = vec4(tint * shade * aoFactor, 1.0);
+                // The baked vertex-colour alpha byte rides in word0's top byte
+                // (PackedAxisQuad.alpha): 255 for canonical FaceBakery faces, a real
+                // translucency for a mod baker's quad (WATER-02).
+                float alpha = float((q.x >> 24) & 255u) / 255.0;
+                facet_Color = vec4(tint * shade * aoFactor, alpha);
                 facet_LightCoord = ivec2(int((field >> 6) & 63u) * 4, int(field & 63u) * 4);
                 float cellU = float(q.z & 255u);
                 float cellV = float((q.z >> 8) & 255u);
@@ -305,7 +310,11 @@ public final class FacetTerrainFetch {
                 float aoFactor = float((gfield >> 12) & 15u) / 15.0;
                 int shadeWord = floatBitsToInt(facet_generalWords[wordBase + 20u]);
                 float shade = float(shadeWord & 255) / 255.0;
-                facet_Color = vec4(tint * aoFactor * shade, 1.0);
+                // The shade word's second byte is the baked vertex-colour alpha
+                // (GeneralQuad.alpha): a mod fluid's or baker's real translucency
+                // survives into the vertex colour (WATER-02).
+                float alpha = float((shadeWord >> 8) & 255) / 255.0;
+                facet_Color = vec4(tint * aoFactor * shade, alpha);
                 facet_LightCoord = ivec2(int((gfield >> 6) & 63u) * 4, int(gfield & 63u) * 4);
                 int normalPacked = floatBitsToInt(facet_generalWords[wordBase + 14u]);
                 facet_Normal = vec3(facet_unpackNormalComponent(normalPacked, 0),

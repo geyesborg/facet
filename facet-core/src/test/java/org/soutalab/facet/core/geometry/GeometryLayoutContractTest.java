@@ -106,9 +106,12 @@ class GeometryLayoutContractTest {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment segment = arena.allocate(GeneralQuad.BYTE_SIZE);
             quad.writeTo(segment, 0L);
-            // The shade word lands at offset 80 (word 20) and nowhere else.
-            assertEquals(153, segment.get(java.lang.foreign.ValueLayout.JAVA_INT,
-                    GeneralQuad.SHADE_OFFSET));
+            // The shade word lands at offset 80 (word 20) and nowhere else. Since
+            // WATER-02 the word packs the baked alpha in its second byte; this quad
+            // predates the alpha field, so its alpha is the opaque default.
+            assertEquals(153 | (GeneralQuad.NO_ALPHA << 8),
+                    segment.get(java.lang.foreign.ValueLayout.JAVA_INT,
+                            GeneralQuad.SHADE_OFFSET));
             assertEquals(quad, GeneralQuad.readFrom(segment, 0L));
         }
         // The constructors that predate the shade word default to no shade.
