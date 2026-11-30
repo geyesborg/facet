@@ -46,6 +46,16 @@ public interface PackFrameEnvironment {
         return "lightmap".equals(name);
     }
 
+    /** The block atlas's PBR normal-map companion (the pack grammar's only spelling). */
+    static boolean isNormalsTextureName(String name) {
+        return "normals".equals(name);
+    }
+
+    /** The block atlas's PBR specular-map companion (the pack grammar's only spelling). */
+    static boolean isSpecularTextureName(String name) {
+        return "specular".equals(name);
+    }
+
     /**
      * Resolves one outside-plan texture name against the frame's atlas and lightmap
      * (either may be {@code null} when the backend has no mirror yet): the seat the

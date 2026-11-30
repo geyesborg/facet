@@ -1282,6 +1282,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                     return PackDescriptorManager.Write.sampledImage(binding.binding(),
                             resolved.get().imageView());
                 }
+                // The atlas's PBR companions: no PBR mirror exists in the
+                // backend, so the executor's constant defaults answer them
+                // (a real supply through the environment above wins). They
+                // are supplies, not falls - they never reach the census.
+                if (PackFrameEnvironment.isNormalsTextureName(name)) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            textures.flatNormals().imageView());
+                }
+                if (PackFrameEnvironment.isSpecularTextureName(name)) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            textures.zeroSpecular().imageView());
+                }
             }
             noteImageFallback(name, false);
             return PackDescriptorManager.Write.sampledImage(binding.binding(),
@@ -1332,6 +1344,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (resolved.isPresent()) {
                 return PackDescriptorManager.Write.combinedImage(binding.binding(),
                         resolved.get().imageView(), resolved.get().sampler());
+            }
+            // The atlas's PBR companions, as in the sampled branch: the
+            // executor's constant defaults answer them after the
+            // environment, so they never count as falls.
+            if (PackFrameEnvironment.isNormalsTextureName(name)) {
+                PackTextures.TextureImage normals = textures.flatNormals();
+                return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                        normals.imageView(), normals.sampler());
+            }
+            if (PackFrameEnvironment.isSpecularTextureName(name)) {
+                PackTextures.TextureImage specular = textures.zeroSpecular();
+                return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                        specular.imageView(), specular.sampler());
             }
         }
         noteImageFallback(name, false);

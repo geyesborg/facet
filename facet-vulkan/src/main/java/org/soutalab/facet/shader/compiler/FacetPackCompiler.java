@@ -639,7 +639,13 @@ public final class FacetPackCompiler {
                 info.depth(),
                 info.clear(),
                 info.isRelative() ? info.relativeWidth() : 0.0f,
-                info.isRelative() ? info.relativeHeight() : 0.0f)));
+                info.isRelative() ? info.relativeHeight() : 0.0f,
+                switch (info.target()) {
+                    case TEXTURE_1D -> PackExecutionPlan.CustomImageSpec.Dimensionality.ONE;
+                    case TEXTURE_3D -> PackExecutionPlan.CustomImageSpec.Dimensionality.THREE;
+                    case TEXTURE_2D, TEXTURE_RECTANGLE ->
+                            PackExecutionPlan.CustomImageSpec.Dimensionality.TWO;
+                })));
         return images;
     }
 

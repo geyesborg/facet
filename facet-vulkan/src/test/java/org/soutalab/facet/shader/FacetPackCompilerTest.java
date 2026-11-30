@@ -1136,6 +1136,51 @@ class FacetPackCompilerTest {
         }
     }
 
+    /**
+     * The custom-image dimensionality contract (Complementary audit EXE-05):
+     * a one-extent {@code image.*} directive reaches the plan as a 1D image -
+     * before this fix the plan dropped the directive's target entirely and
+     * the executor created every image as 2D (or 3D by depth) - and a
+     * {@code none} sampler spelling reaches the plan as a null sampler name
+     * (a declared but unaddressable image) instead of failing the spec's
+     * construction.
+     */
+    @Test
+    void customImageDimensionalityAndUnaddressableNamesRideIntoThePlan(
+            @TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                image.line_img = none RED_INTEGER R8UI UNSIGNED_BYTE false false 256
+                image.plane_img = plane_img RGBA RGBA8 UNSIGNED_BYTE false false 64 32
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<PackExecutionPlan.CustomImageSpec> images = compiled.executionPlan().customImages();
+            assertEquals(2, images.size(), "both image.* directives reach the plan: " + images);
+            Map<String, PackExecutionPlan.CustomImageSpec> byName = images.stream()
+                    .collect(java.util.stream.Collectors.toMap(
+                            PackExecutionPlan.CustomImageSpec::name, java.util.function.Function.identity()));
+            var line = byName.get("line_img");
+            assertNull(line.samplerName(), "the 'none' spelling is an unaddressable image");
+            assertEquals(PackExecutionPlan.CustomImageSpec.Dimensionality.ONE, line.dimensionality(),
+                    "a one-extent directive is a 1D image");
+            assertEquals(256, line.width());
+            var plane = byName.get("plane_img");
+            assertEquals("plane_img", plane.samplerName());
+            assertEquals(PackExecutionPlan.CustomImageSpec.Dimensionality.TWO, plane.dimensionality());
+            assertEquals(64, plane.width());
+            assertEquals(32, plane.height());
+        }
+    }
+
     private static final String COMPUTE_SAMPLE_WRITE = """
             #version 120
             layout(local_size_x = 1, local_size_y = 1) in;
