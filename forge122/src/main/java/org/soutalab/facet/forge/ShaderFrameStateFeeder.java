@@ -78,9 +78,15 @@ public final class ShaderFrameStateFeeder {
         state.worldDay = (int) (state.worldTime / 24000L);
         state.moonPhase = world.provider.getMoonPhase(state.worldTime);
         float celestial = world.getCelestialAngle(partialTicks);
-        state.sunAngle = celestial;
-        state.shadowAngle = celestial;
-        state.skyAngle = celestial;
+        // The scalar angles the packs consume run a quarter cycle ahead of the
+        // game's celestial angle (see packScalarAngle): feeding the raw angle
+        // made every pack time derivation - day brightness, shadow fade - read
+        // midnight at noon. The direction vectors further down keep the game
+        // angle itself; their rotation is built on it directly.
+        float packAngle = packScalarAngle(celestial);
+        state.sunAngle = packAngle;
+        state.shadowAngle = packAngle;
+        state.skyAngle = packAngle;
         state.frameTime = frameTime;
         state.frameTimeCounter = frameTimeCounter;
         state.frameCounter = SystemTimeUniforms.COUNTER.getAsInt();
@@ -232,6 +238,18 @@ public final class ShaderFrameStateFeeder {
     // Pure functions of the frame's angles and the pack constants on the state: no GL
     // or Minecraft state, so the celestial and shadow seats are unit-testable
     // (diagnosis T0-4c/4d).
+
+    /**
+     * The scalar day-cycle angle the pack uniforms consume, converted from
+     * Minecraft's celestial angle: the same cycle a quarter turn ahead, wrapped
+     * into [0, 1). The game's angle is 0 at noon and 0.5 at midnight; the pack
+     * convention the time derivations are written against reads 0.25 at noon
+     * and 0.75 at midnight.
+     */
+    static float packScalarAngle(float celestialAngle) {
+        float shifted = celestialAngle + 0.25f;
+        return shifted - (float) Math.floor(shifted);
+    }
 
     /**
      * The world-space unit direction toward the sun, in the Iris convention

@@ -43,6 +43,20 @@ class ShaderFrameStateFeederCelestialTest {
     }
 
     @Test
+    void scalarAnglesRunAQuarterCycleAheadOfTheGameAngle() {
+        // The pack scalar seat (diagnosis PACK-WAVE4-BSL seat B): at noon -
+        // worldTime 6000, where the game's celestial angle is 0 - the supplied
+        // angle is 0.25, the value the packs' time derivations (day brightness,
+        // shadow fade) read as midday; at midnight - worldTime 18000, game
+        // angle 0.5 - it is 0.75. The raw game angle read as midnight at noon.
+        assertEquals(0.25f, ShaderFrameStateFeeder.packScalarAngle(0.0f), EPS);
+        assertEquals(0.75f, ShaderFrameStateFeeder.packScalarAngle(0.5f), EPS);
+        // The cycle wraps into [0, 1): the game's 0.75 reads 0.0, its 0.9 reads 0.15.
+        assertEquals(0.0f, ShaderFrameStateFeeder.packScalarAngle(0.75f), EPS);
+        assertEquals(0.15f, ShaderFrameStateFeeder.packScalarAngle(0.9f), EPS);
+    }
+
+    @Test
     void sunPathRotationTiltsTheNoonSun() {
         float rho = -40.0f;
         double rad = Math.toRadians(rho);

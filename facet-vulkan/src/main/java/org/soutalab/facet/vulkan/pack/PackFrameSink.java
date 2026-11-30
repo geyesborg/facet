@@ -55,6 +55,19 @@ public interface PackFrameSink {
     }
 
     /**
+     * Why the most recent {@link #beginPackRecording(long)} call on this sink
+     * refused, in the sink's own words, or null when it accepted - or when the
+     * sink keeps no reason (this default). An observation read in the spirit of
+     * {@link #seatBufferState(long, int)}: the runtime reads it only to name a
+     * seated frame's failure in its warning, so a refusal settles into the
+     * activation machine's backoff with its reason on the record instead of
+     * silently.
+     */
+    default String lastPackRecordingRejection() {
+        return null;
+    }
+
+    /**
      * Settles the capture of the frame identified by {@code frameId} at the world
      * pass' return, after the pack recording's outcome is known. On success the held
      * entries and the captured inputs' queued draws are discarded and counted (the

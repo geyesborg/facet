@@ -649,15 +649,47 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
     }
 
+    /** Why the latest {@link #beginPackRecording(long)} refused; null when it accepted. */
+    private String lastPackRecordingRejection;
+
     @Override
     public boolean beginPackRecording(long packFrameId) {
-        if (packFrameId != this.frameId || this.gpuStalled || !this.frameBufferOpen
-                || !this.commandState.recording() || this.commandState.inRenderPass()
-                || !(this.funnel.frameTarget instanceof GllessFrameTarget target)) {
+        // Each refusal names itself in lastPackRecordingRejection: the runtime
+        // reads it to warn with the reason, where a bare false used to send the
+        // seated frame into backoff without a word (diagnosis seat C).
+        if (packFrameId != this.frameId) {
+            this.lastPackRecordingRejection =
+                    "frame " + packFrameId + " is not the current frame " + this.frameId;
             return false;
         }
+        if (this.gpuStalled) {
+            this.lastPackRecordingRejection = "the gpu is stalled";
+            return false;
+        }
+        if (!this.frameBufferOpen) {
+            this.lastPackRecordingRejection = "the frame buffer is not open";
+            return false;
+        }
+        if (!this.commandState.recording()) {
+            this.lastPackRecordingRejection = "the command buffer is not recording";
+            return false;
+        }
+        if (this.commandState.inRenderPass()) {
+            this.lastPackRecordingRejection = "the command buffer is inside a render pass";
+            return false;
+        }
+        if (!(this.funnel.frameTarget instanceof GllessFrameTarget target)) {
+            this.lastPackRecordingRejection = "the frame target is not the glless target";
+            return false;
+        }
+        this.lastPackRecordingRejection = null;
         target.recordAcquireBarriers(this.commandBuffer);
         return true;
+    }
+
+    @Override
+    public String lastPackRecordingRejection() {
+        return this.lastPackRecordingRejection;
     }
 
     @Override
