@@ -19,9 +19,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -152,18 +149,20 @@ class PackDrawBufferSlotContractTest {
             }
             """;
 
-    /** Buffer index (from the output's FragData name) -> SPIR-V location. */
-    private static Map<Integer, Integer> fragDataLocations(int[] fragmentWords) {
-        Pattern suffix = Pattern.compile("FragData(\\d+)$");
-        Map<Integer, Integer> out = new TreeMap<>();
-        for (SpirvReflection.InterfaceVariable variable
-                : SpirvReflection.reflect(fragmentWords).outputs()) {
-            Matcher matcher = suffix.matcher(variable.name());
-            assertTrue(matcher.find(),
-                    "every fragment output is a FragData output, got: " + variable.name());
-            out.put(Integer.parseInt(matcher.group(1)), variable.location());
-        }
-        return out;
+    /**
+     * The sorted SPIR-V locations of a fragment module's outputs. The compiled
+     * modules carry no variable names, so the pin is the location SET plus the
+     * count (the size of the returned list): an unremapped program would report
+     * its local indices instead of the union positions, and a dropped or extra
+     * output changes the count. Which declared state sits at which union slot is
+     * pinned separately by the blend assertions below, whose placement is
+     * per-buffer.
+     */
+    private static List<Integer> fragOutputLocations(int[] fragmentWords) {
+        return SpirvReflection.reflect(fragmentWords).outputs().stream()
+                .map(SpirvReflection.InterfaceVariable::location)
+                .sorted()
+                .toList();
     }
 
     @Test
@@ -200,32 +199,32 @@ class PackDrawBufferSlotContractTest {
             // terrain 064 -> colortex0@0, colortex6@5, colortex4@4.
             TerrainStageProgram terrain = compiled.terrainPrograms()
                     .programFor(TerrainPassKind.MAIN_SOLID).orElseThrow();
-            assertEquals(Map.of(0, 0, 1, 5, 2, 4),
-                    fragDataLocations(terrain.spirv().fragmentWords()),
+            assertEquals(List.of(0, 4, 5),
+                    fragOutputLocations(terrain.spirv().fragmentWords()),
                     "terrain DRAWBUFFERS:064 outputs take union slots");
             TerrainStageProgram terrainGeneral = compiled.terrainPrograms()
                     .generalProgramFor(TerrainPassKind.MAIN_SOLID).orElseThrow();
-            assertEquals(Map.of(0, 0, 1, 5, 2, 4),
-                    fragDataLocations(terrainGeneral.spirv().fragmentWords()),
+            assertEquals(List.of(0, 4, 5),
+                    fragOutputLocations(terrainGeneral.spirv().fragmentWords()),
                     "the general-stream variant takes the same union slots");
 
             // Water 03648 -> colortex0@0, colortex3@3, colortex6@5, colortex4@4, colortex8@6.
             TerrainStageProgram water = compiled.terrainPrograms()
                     .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
-            assertEquals(Map.of(0, 0, 1, 3, 2, 5, 3, 4, 4, 6),
-                    fragDataLocations(water.spirv().fragmentWords()),
+            assertEquals(List.of(0, 3, 4, 5, 6),
+                    fragOutputLocations(water.spirv().fragmentWords()),
                     "water DRAWBUFFERS:03648 outputs take union slots");
 
             // Catalog programs share the stage scope and the same remap.
             NonTerrainProgramCatalog.ProgramSpec weather = compiled.nonTerrainPrograms()
                     .program("gbuffers_weather").orElseThrow();
-            assertEquals(Map.of(0, 1, 1, 2),
-                    fragDataLocations(weather.spirv().fragmentWords()),
+            assertEquals(List.of(1, 2),
+                    fragOutputLocations(weather.spirv().fragmentWords()),
                     "weather RENDERTARGETS:1,2 outputs take union slots");
             NonTerrainProgramCatalog.ProgramSpec waterCatalog = compiled.nonTerrainPrograms()
                     .program("gbuffers_water").orElseThrow();
-            assertEquals(Map.of(0, 0, 1, 3, 2, 5, 3, 4, 4, 6),
-                    fragDataLocations(waterCatalog.spirv().fragmentWords()),
+            assertEquals(List.of(0, 3, 4, 5, 6),
+                    fragOutputLocations(waterCatalog.spirv().fragmentWords()),
                     "catalog water takes the same union slots as terrain water");
 
             // Pipeline formats are the union's formats, in union order - the
@@ -304,8 +303,8 @@ class PackDrawBufferSlotContractTest {
 
             TerrainStageProgram shadow = compiled.terrainPrograms()
                     .programFor(TerrainPassKind.SHADOW_SOLID).orElseThrow();
-            assertEquals(Map.of(0, 0, 1, 1),
-                    fragDataLocations(shadow.spirv().fragmentWords()),
+            assertEquals(List.of(0, 1),
+                    fragOutputLocations(shadow.spirv().fragmentWords()),
                     "shadow DRAWBUFFERS:01 outputs take shadow union slots");
 
             // shadowwater declares shadowcolor1/2: its local outputs 0/1 must be
@@ -314,8 +313,8 @@ class PackDrawBufferSlotContractTest {
             // one stage earlier).
             TerrainStageProgram shadowWater = compiled.terrainPrograms()
                     .programFor(TerrainPassKind.SHADOW_TRANSLUCENT).orElseThrow();
-            assertEquals(Map.of(0, 1, 1, 2),
-                    fragDataLocations(shadowWater.spirv().fragmentWords()),
+            assertEquals(List.of(1, 2),
+                    fragOutputLocations(shadowWater.spirv().fragmentWords()),
                     "shadowwater DRAWBUFFERS:12 outputs take shadow union slots");
             assertEquals(List.of(VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_R8G8B8A8_UNORM,
                             VK10.VK_FORMAT_R8G8B8A8_UNORM),
