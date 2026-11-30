@@ -159,12 +159,18 @@ public final class NativeGeometryBuffer implements AutoCloseable {
         boundId = 0;
     }
 
-    void onInvalidate(Object consumer, Runnable action) {
+    /**
+     * Registers a device-cache consumer to be told when this buffer's bytes are replaced,
+     * written, mapped or closed. Consumers are the native draw caches and the converter's
+     * resource store (whose adopted shadows are copies of these bytes); each consumer holds
+     * one action per buffer and detaches when it stops tracking the buffer.
+     */
+    public void onInvalidate(Object consumer, Runnable action) {
         requireOpen();
         this.invalidations.put(consumer, action);
     }
 
-    void detach(Object consumer) {
+    public void detach(Object consumer) {
         this.invalidations.remove(consumer);
     }
 

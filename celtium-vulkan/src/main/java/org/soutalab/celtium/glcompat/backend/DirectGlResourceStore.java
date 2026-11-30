@@ -30,6 +30,7 @@ import org.soutalab.celtium.glcompat.GLSMMatrices;
 import org.soutalab.celtium.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.celtium.glcompat.texture.TextureStaging;
 import org.soutalab.celtium.vulkan.FramebufferBindings;
+import org.soutalab.celtium.vulkan.NativeGeometryBuffer;
 import static org.soutalab.celtium.glcompat.backend.DirectGlRefusalCensus.Reason.*;
 import static org.soutalab.celtium.glcompat.backend.DirectGlRuntime.*;
 
@@ -749,6 +750,10 @@ final class DirectGlResourceStore {
 
     public void deleteBuffers(int buffer) {
         DirectGlRecords.Buffer rec = this.buffers.remove(buffer);
+        if (rec != null && rec.nativeSource != null) {
+            rec.nativeSource.detach(this);
+            rec.nativeSource = null;
+        }
         if (rec != null && rec.sinkCreated && this.shell.sink() != null) {
             this.shell.sink().bufferOps().destroyBuffer(rec.sinkId);
         }
@@ -830,6 +835,13 @@ final class DirectGlResourceStore {
         if (rec == null) {
             return;
         }
+        if (rec.nativeSource != null) {
+            // A redefinition through the store takes ownership of the record: the native
+            // residence no longer governs the copy, so its invalidation hook lets go.
+            rec.nativeSource.detach(this);
+            rec.nativeSource = null;
+            rec.nativeStale = false;
+        }
         rec.usage = usage;
         long capacity = data != null ? data.remaining() : Math.max(0L, size);
         ByteBuffer shadow = ByteBuffer.allocateDirect((int) Math.max(1L, capacity))
@@ -909,6 +921,11 @@ final class DirectGlResourceStore {
         if (rec == null || rec.shadow == null) {
             rec = materializeMirrorShadow(buffer, rec);
         }
+        if (rec == null || rec.shadow == null) {
+            rec = materializeNativeShadow(buffer, rec);
+        } else if (rec.nativeSource != null && rec.nativeStale) {
+            rec = materializeNativeShadow(buffer, rec);
+        }
         return rec;
     }
 
@@ -948,6 +965,68 @@ final class DirectGlResourceStore {
         }
         rec.shadow = shadow;
         return rec;
+    }
+
+    /**
+     * Point-of-need shadow for a buffer whose bytes live in a {@link NativeGeometryBuffer}:
+     * the retained geometry Minecraft's VertexBuffer API owns. Those bytes enter neither
+     * this store (the VertexBuffer mixin's upload bypasses the executor entirely) nor the
+     * capture mirror (the one buffer-data producer routes native names to the native
+     * storage and returns early), so a draw naming the buffer - a mod resolving the
+     * VertexBuffer's id through the raw-GL adapter, or the Fix B excursion whose binding
+     * mirrors name it - fell at the gate with every byte present in the native residence
+     * (Lux Fix B §3-1, reproduced by {@code DirectGlNativeBufferGateTest}). Adopt a copy
+     * as the shadow, the same shape as the mirror adoption above. The native buffer's
+     * invalidation hook marks the copy stale when the source replaces, writes or maps its
+     * bytes, and the next point of need re-adopts, so the copy never outlives the
+     * generation it was taken from; a native buffer holding no bytes adopts nothing, so
+     * the gate still creates nothing from nothing.
+     */
+    private DirectGlRecords.Buffer materializeNativeShadow(int buffer, DirectGlRecords.Buffer rec) {
+        NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(buffer);
+        if (nativeBuffer == null) {
+            return null;
+        }
+        ByteBuffer view = nativeBuffer.compatibilityView();
+        int size = nativeBuffer.byteSize();
+        if (view == null || size <= 0) {
+            return null;
+        }
+        ByteBuffer shadow = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder());
+        ByteBuffer source = view.duplicate();
+        source.position(0);
+        source.limit(Math.min(size, source.capacity()));
+        shadow.put(source);
+        shadow.position(0);
+        shadow.limit(shadow.capacity());
+        if (rec == null) {
+            rec = new DirectGlRecords.Buffer();
+            this.buffers.put(buffer, rec);
+        }
+        if (rec.nativeSource != nativeBuffer) {
+            if (rec.nativeSource != null) {
+                rec.nativeSource.detach(this);
+            }
+            rec.nativeSource = nativeBuffer;
+        }
+        // The native buffer's invalidation registration is one-shot: firing clears it.
+        // Register on every adoption, not just the first, so a replacement after a
+        // re-adoption still marks the new copy stale instead of leaving it current.
+        nativeBuffer.onInvalidate(this, () -> markNativeAdoptionStale(buffer, nativeBuffer));
+        rec.shadow = shadow;
+        rec.nativeStale = false;
+        // The sink copy, if one exists, holds the previous generation's bytes; dropping
+        // the created flag re-creates it on the next sync, the grow path's idiom.
+        rec.sinkCreated = false;
+        return rec;
+    }
+
+    /** The adopted copy's source replaced its bytes: the copy is stale from here on. */
+    private void markNativeAdoptionStale(int buffer, NativeGeometryBuffer source) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        if (rec != null && rec.nativeSource == source) {
+            rec.nativeStale = true;
+        }
     }
 
     private void syncBufferToSink(DirectGlRecords.Buffer rec) {

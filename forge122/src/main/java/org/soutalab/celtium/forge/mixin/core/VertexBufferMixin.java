@@ -3,6 +3,7 @@ package org.soutalab.celtium.forge.mixin.core;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.vertex.VertexBuffer;
 import net.minecraft.client.renderer.vertex.VertexFormat;
+import org.soutalab.celtium.glcompat.GLSMBuffers;
 import org.soutalab.celtium.vulkan.NativeGeometryBuffer;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -36,6 +37,12 @@ public abstract class VertexBufferMixin {
     private void celtium$bind(CallbackInfo callback) {
         if (this.celtium$geometry != null) {
             this.celtium$geometry.bind();
+            // The cancelled vanilla bind would have carried this binding into the converter's
+            // state mirrors (GLSM's boundVBO and the executor store's binding map). Without
+            // the forwarding they keep naming whatever was bound before, so a draw that falls
+            // through to the converter (the Fix B excursion) resolves its pointers against
+            // the wrong buffer and falls at the draw gate (Lux Fix B §3-1).
+            GLSMBuffers.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, this.celtium$geometry.id());
             callback.cancel();
         }
     }
@@ -46,6 +53,8 @@ public abstract class VertexBufferMixin {
             this.celtium$geometry.upload(data, this.vertexFormat.getSize(), CeltiumVertexFormats.id(this.vertexFormat));
             this.count = this.celtium$geometry.vertexCount();
             NativeGeometryBuffer.unbind();
+            // Vanilla's bufferData leaves the array binding at zero; the mirrors follow.
+            GLSMBuffers.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
             callback.cancel();
         }
     }
@@ -68,6 +77,7 @@ public abstract class VertexBufferMixin {
     private void celtium$unbind(CallbackInfo callback) {
         if (this.celtium$geometry != null) {
             NativeGeometryBuffer.unbind();
+            GLSMBuffers.glBindBuffer(OpenGlHelper.GL_ARRAY_BUFFER, 0);
             callback.cancel();
         }
     }
