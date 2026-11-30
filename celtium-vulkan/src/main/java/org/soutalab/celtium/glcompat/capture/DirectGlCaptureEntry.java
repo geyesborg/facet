@@ -2713,9 +2713,21 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // C3: list names live in the GLSM allocator's space, not the name ledger.
             return GLSMDraws.glIsList(id);
         }
-        // The monolith's answer, unchanged: a name is an object when the shared ledger holds it
-        // (or it is a live sync); a buffer name backed by a native geometry buffer counts too.
-        return GlsmNameLedger.current().isLive(id) || GlsmNameLedger.current().isLiveSync(id)
+        // Kind-aware where the ledger carries a tag: a name issued as one object
+        // family no longer answers true to another family's query (glIsShader of a
+        // program name, glIsTexture of a buffer name). An untagged name keeps the
+        // monolith's flat answer, unchanged: a name is an object when the shared
+        // ledger holds it (or it is a live sync); a buffer name backed by a native
+        // geometry buffer counts too.
+        GlsmNameLedger ledger = GlsmNameLedger.current();
+        GlsmNameLedger.NameKind expected = GlsmNameLedger.kindForQueryName(name);
+        if (expected != null) {
+            GlsmNameLedger.NameKind actual = ledger.kindOf(id);
+            if (actual != GlsmNameLedger.NameKind.UNKNOWN) {
+                return actual == expected;
+            }
+        }
+        return ledger.isLive(id) || ledger.isLiveSync(id)
                 || ("glIsBuffer".equals(name) && NativeGeometryBuffer.find(id) != null);
     }
 
@@ -2727,6 +2739,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * for calls that arrive transformed; this surface serves the provider's callers.
      * Display-list names are the single exception (C3): they come out of the GLSM display-list
      * allocator, the one space {@code glIsList}/{@code glDeleteLists} also answer from.
+     * Registrations carry the object kind the function name implies
+     * ({@link GlsmNameLedger#kindForGenerateName}) so the glIs* answers can be
+     * kind-aware; the shader/program family seats tag SHADER / PROGRAM explicitly
+     * because their names come out of the converter's own id space.
      */
     private long generate(GlFn fn, long[] c) {
         if ("glGenLists".equals(fn.name) && fn.args.length == 1) {
@@ -2739,6 +2755,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             int range = (int) c[0];
             return range <= 0 ? 0 : GLSMDraws.glGenLists(range);
         }
+        if ("glCreateShaderProgramv".equals(fn.name)) {
+            // Scalar-return form whose pointer argument is an INPUT (the shader source
+            // strings): the program name is the return value. This seat used to fall
+            // through to the array form below, which reads the last pointer as an out[]
+            // and wrote the string count's worth of fresh names over the caller's
+            // source pointers, returning 0 - the call always failed and corrupted its
+            // input. The program family has one id space (family 5), as at the
+            // glCreateProgram seat inside the scalar branch.
+            int id = GLSMPrograms.glCreateProgram();
+            GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.PROGRAM);
+            return id;
+        }
         if (fn.ret == R_INT && fn.args.length <= 1 && lastPointerArg(fn) < 0) {
             // Scalar-return form (glCreateShader, glCreateProgram): the id is the return value.
             int range = 1;
@@ -2746,24 +2774,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 // The program family has one id space, the converter's (family 5): a name from
                 // the shared window would be a second space for the same object.
                 int id = GLSMPrograms.glCreateShader((int) c[0]);
-                GlsmNameLedger.current().addName(id);
+                GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.SHADER);
                 return id;
             }
             if ("glCreateProgram".equals(fn.name) || "glCreateProgramObjectARB".equals(fn.name)) {
                 int id = GLSMPrograms.glCreateProgram();
-                GlsmNameLedger.current().addName(id);
+                GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.PROGRAM);
                 return id;
             }
             int scalar = RenderObjectIds.reserve(range);
             for (int i = 0; i < range; i++) {
-                GlsmNameLedger.current().addName(scalar + i);
+                GlsmNameLedger.current().addName(scalar + i,
+                        GlsmNameLedger.kindForGenerateName(fn.name));
             }
             return scalar;
         }
         if (fn.ret == R_LONG) {
-            // Sync object (glFenceSync): ids come from the 64-bit space.
+            // Sync object (glFenceSync): ids come from the 64-bit space, and ONLY from
+            // there. This seat used to also register the truncated int in the name ledger;
+            // isObject's isLiveSync branch already answers for a sync, so the int entry
+            // only made the type-specific answers (glIsTexture and kin, which read the
+            // int set) true for a sync object - and it was never removed on glDeleteSync,
+            // leaking the name for the rest of the run.
             long sync = GlsmNameLedger.current().newSync();
-            GlsmNameLedger.current().addName((int) sync);
             return sync;
         }
         // Array form (glGenTextures, glCreateTextures...): the out[] is the LAST pointer arg; the count is the
@@ -2771,7 +2804,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         int outIndex = lastPointerArg(fn);
         if (outIndex < 0) {
             int scalar = RenderObjectIds.reserve(1);
-            GlsmNameLedger.current().addName(scalar);
+            GlsmNameLedger.current().addName(scalar, GlsmNameLedger.kindForGenerateName(fn.name));
             return scalar;
         }
         long out = c[outIndex];
@@ -2779,9 +2812,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return 0L;
         }
         int n = countFromArgs(fn, c, outIndex);
+        GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
         for (int i = 0; i < n; i++) {
             int name = RenderObjectIds.reserve(1);
-            GlsmNameLedger.current().addName(name);
+            GlsmNameLedger.current().addName(name, kind);
             MemoryUtil.memPutInt(out + (long) i * 4L, name);
         }
         return 0L;

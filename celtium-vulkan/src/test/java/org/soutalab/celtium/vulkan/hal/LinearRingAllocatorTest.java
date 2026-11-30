@@ -170,4 +170,70 @@ class LinearRingAllocatorTest {
         LinearRingAllocator ring = new LinearRingAllocator(64);
         assertThrows(IllegalStateException.class, ring::release);
     }
+
+    // -------------------------------------------------- reserved head (the records window's floor)
+
+    @Test
+    void aReservedHeadIsNeverHandedOutAndResetReturnsToIt() {
+        LinearRingAllocator ring = new LinearRingAllocator(1024);
+        ring.reserveHead(256);
+        assertEquals(256L, ring.floor());
+        assertEquals(256L, ring.alloc(100, 1));
+        assertEquals(356L, ring.alloc(28, 4));
+        // used() and highWater() measure what tenants were handed past the floor: the
+        // reservation itself is not tenant pressure.
+        assertEquals(128L, ring.used());
+        assertEquals(128L, ring.highWater());
+        assertEquals(true, ring.reset());
+        assertEquals(0L, ring.used());
+        assertEquals(256L, ring.alloc(100, 1));
+    }
+
+    @Test
+    void alignmentIsComputedOnBufferRelativeOffsetsAcrossTheFloor() {
+        // The floor lives in the allocator because alignment is computed on the cursor it
+        // tracks: 256 is not a multiple of 24, so an owner that aligned in window-relative
+        // space and added the window base afterwards would hand out offset 256 + 8 = 264's
+        // neighbour wrong - here the slice must land on a buffer-relative multiple of 24.
+        LinearRingAllocator ring = new LinearRingAllocator(4096);
+        ring.reserveHead(256);
+        assertEquals(264L, ring.alloc(24, 24));
+        assertEquals(288L, ring.alloc(24, 24));
+    }
+
+    @Test
+    void aDeferredResetAppliesToTheFloorNotToZero() {
+        LinearRingAllocator ring = new LinearRingAllocator(1024);
+        ring.reserveHead(256);
+        assertEquals(256L, ring.alloc(400, 1));
+        ring.hold();
+        assertEquals(false, ring.reset());
+        ring.release();
+        assertEquals(0L, ring.used());
+        assertEquals(256L, ring.alloc(400, 1));
+    }
+
+    @Test
+    void aHeadCannotBeReservedOverLiveSlicesOrADeferredReset() {
+        LinearRingAllocator ring = new LinearRingAllocator(1024);
+        ring.alloc(100, 1);
+        assertThrows(IllegalStateException.class, () -> ring.reserveHead(256));
+        ring.hold();
+        assertEquals(false, ring.reset());
+        // The reset is deferred over the held slice: still not a seat to reserve over.
+        assertThrows(IllegalStateException.class, () -> ring.reserveHead(256));
+        ring.release();
+        // The last release applied the reset; the slot stands empty and the head can rise.
+        ring.reserveHead(256);
+        assertEquals(256L, ring.alloc(8, 1));
+    }
+
+    @Test
+    void reserveHeadValidatesItsSize() {
+        LinearRingAllocator ring = new LinearRingAllocator(1024);
+        assertThrows(IllegalArgumentException.class, () -> ring.reserveHead(-1));
+        assertThrows(IllegalArgumentException.class, () -> ring.reserveHead(1024));
+        assertEquals(0L, ring.floor());
+        assertEquals(0L, ring.alloc(8, 1));
+    }
 }

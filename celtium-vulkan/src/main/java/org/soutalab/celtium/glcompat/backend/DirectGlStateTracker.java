@@ -66,7 +66,6 @@ final class DirectGlStateTracker {
     float pointSize = 1.0f;
     int logicOp = 0x1503; // GL_COPY
     final Map<Integer, Integer> pixelStore = new HashMap<>();
-    long nextSync = 1L;
     long lastPushedExtendedHash = Long.MIN_VALUE;
 
     DirectGlStateTracker(DirectGlRuntime shell) {
@@ -557,7 +556,12 @@ final class DirectGlStateTracker {
     // -- sync objects ---------------------------------------------------------------------
 
     public long fenceSync(int condition, int flags) {
-        return this.nextSync++;
+        // Sync ids come from the one shared window (GlsmNameLedger): this tracker used to
+        // run a private counter from 1, so its fences shared numbers with the capture
+        // entry's syncs while the existence answers (glIsSync, SEM_IS_OBJECT) consulted
+        // only the ledger's set - a fence could be deleted by another path's glDeleteSync
+        // and its own glIsSync answer depended on another path's traffic.
+        return org.soutalab.celtium.vulkan.GlsmNameLedger.current().newSync();
     }
 
     public int clientWaitSync(long sync, int flags, long timeout) {
@@ -567,6 +571,7 @@ final class DirectGlStateTracker {
     }
 
     public void deleteSync(long sync) {
+        org.soutalab.celtium.vulkan.GlsmNameLedger.current().removeSync(sync);
     }
 
     public void waitSync(long sync, int flags, long timeout) {

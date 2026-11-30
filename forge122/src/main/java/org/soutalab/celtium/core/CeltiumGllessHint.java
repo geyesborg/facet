@@ -573,6 +573,43 @@ public final class CeltiumGllessHint {
                 || org.soutalab.celtium.vulkan.GlsmNameLedger.current().isLiveSync(name));
     }
 
+    // The kind vocabulary of the typed name ledger, mirrored as constants so the
+    // native transformer's rewrites can carry the queried kind as a field load
+    // instead of a magic number. The values are the ledger enum's ordinals; the
+    // contract test pins them against the enum so the two can never drift.
+    public static final int KIND_TEXTURE = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.TEXTURE.ordinal();
+    public static final int KIND_BUFFER = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.BUFFER.ordinal();
+    public static final int KIND_FRAMEBUFFER = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.FRAMEBUFFER.ordinal();
+    public static final int KIND_RENDERBUFFER = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.RENDERBUFFER.ordinal();
+    public static final int KIND_VERTEX_ARRAY = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.VERTEX_ARRAY.ordinal();
+    public static final int KIND_SHADER = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.SHADER.ordinal();
+    public static final int KIND_PROGRAM = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.PROGRAM.ordinal();
+    public static final int KIND_QUERY = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.QUERY.ordinal();
+    public static final int KIND_SAMPLER = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.SAMPLER.ordinal();
+    public static final int KIND_PROGRAM_PIPELINE = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.PROGRAM_PIPELINE.ordinal();
+    public static final int KIND_TRANSFORM_FEEDBACK = org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.TRANSFORM_FEEDBACK.ordinal();
+
+    /**
+     * Kind-aware {@code glIs*}: the queried kind is one of the KIND_* constants
+     * (a {@code GlsmNameLedger.NameKind} ordinal). A name the ledger has tagged
+     * answers by kind alone, so a program name no longer answers glIsShader true.
+     * An untagged name keeps the flat existence answer of {@link #glIsObject} -
+     * classification lands seat by seat and never flips an unclassified name
+     * from true to false (ruling 2026-11-30 on the typed ledger design).
+     */
+    public static boolean glIsObjectOfKind(int kind, int name) {
+        if (name == 0) {
+            return false;
+        }
+        org.soutalab.celtium.vulkan.GlsmNameLedger ledger =
+                org.soutalab.celtium.vulkan.GlsmNameLedger.current();
+        org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind actual = ledger.kindOf(name);
+        if (actual != org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.UNKNOWN) {
+            return actual.ordinal() == kind;
+        }
+        return ledger.isLive(name) || ledger.isLiveSync(name);
+    }
+
     /** Raw {@code glIsSync}: the sync-name test. */
     public static boolean glIsSync(long sync) {
         return sync != 0L && org.soutalab.celtium.vulkan.GlsmNameLedger.current().isLiveSync(sync);
@@ -3256,10 +3293,6 @@ public final class CeltiumGllessHint {
         return org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry.shaderProgramQueryAnswer(object, pname);
     }
 
-    /** Fence tokens for the GL-less path; 0 means "no object" to every caller, as with the names. */
-    private static final java.util.concurrent.atomic.AtomicLong NEXT_FENCE =
-            new java.util.concurrent.atomic.AtomicLong(1);
-
     /**
      * Returns a fence token for {@code glFenceSync}, which cannot exist without a GL context.
      * <p>
@@ -3277,9 +3310,15 @@ public final class CeltiumGllessHint {
      * flight, waits on that slot's own {@code vkWaitForFences} before it may reset and re-record it (the slot-reuse
      * wait, "OPT-08's retirement rule"), with a fixed number of slots. So at most {@code FRAME_SLOTS} submissions can
      * be in flight, which is the same bound the GL fence pair enforced.
+     * <p>
+     * The token itself comes from the shared ledger window ({@code GlsmNameLedger.newSync}),
+     * not a private counter: this class's own {@code glIsSync} and {@code glDeleteSync} consult
+     * that ledger, and a private window starting at 1 handed out numbers the ledger had also
+     * given to converter-path syncs - a hint fence answered {@code glIsSync} false for itself
+     * and could be retired by another path's delete of the same number.
      */
     public static long glFenceSyncId(int condition, int flags) {
-        return NEXT_FENCE.getAndIncrement();
+        return org.soutalab.celtium.vulkan.GlsmNameLedger.current().newSync();
     }
 
     /**

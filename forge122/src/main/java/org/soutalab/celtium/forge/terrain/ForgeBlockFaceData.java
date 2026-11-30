@@ -348,7 +348,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * sprite index knows every sprite any quad referenced): a pooled quad whose declared sprite
      * was missing, degenerate or did not contain its own UV centroid is re-based on the sprite
      * that actually contains the centroid - both its texture index and its sprite-local UVs.
-     * Quads with no containing sprite keep their provisional (clamped) values.
+     * A centroid no registered sprite contains gets one atlas-wide second chance
+     * ({@link #atlasRescueCandidate}); quads with no containing sprite anywhere keep
+     * their provisional (clamped) values.
      */
     private static void correctMisdeclaredSprites(AtlasSpriteIndex sprites, List<Integer> meta,
                                                   List<Integer> uvs, List<Float> atlasUvs,
@@ -373,6 +375,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             centroidV /= finite;
             TextureAtlasSprite found = sprites.spriteContaining(centroidU, centroidV);
             if (found == null) {
+                found = atlasRescueCandidate(centroidU, centroidV);
+            }
+            if (found == null) {
                 continue;
             }
             meta.set(poolIndex * 4, sprites.indexFor(found));
@@ -385,6 +390,62 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         (u - found.getMinU()) / du, (v - found.getMinV()) / dv));
             }
         }
+    }
+
+    /**
+     * The atlas-wide second chance of the correction above (IE belt, 2026-11-30): the
+     * index only learns the sprites some quad declared, so a sprite no quad ever
+     * references is invisible to {@link AtlasSpriteIndex#spriteContaining} - IE's
+     * conveyor belt is that shape (its baked quads carry a null sprite and atlas UVs
+     * baked from the belt sprite, which therefore stayed unregistered and the quads
+     * kept the unknown index 0). When the registered search finds nothing, the
+     * texture map's own UV index - built over every uploaded sprite at stitch time -
+     * names the allocation owner of the point, and the candidate is accepted only
+     * after the verification below. Null when no candidate verifies: the quad keeps
+     * its provisional values, exactly as before this fallback existed.
+     */
+    private static TextureAtlasSprite atlasRescueCandidate(float centroidU, float centroidV) {
+        return verifiedAtlasCandidate(atlasCandidateAt(centroidU, centroidV), centroidU, centroidV);
+    }
+
+    /** The texture map's UV-index candidate for the point, or null when unavailable. */
+    private static TextureAtlasSprite atlasCandidateAt(float u, float v) {
+        try {
+            net.minecraft.client.renderer.texture.TextureMap map =
+                    Minecraft.getMinecraft().getTextureMapBlocks();
+            if (map == null) {
+                return null;
+            }
+            return ((org.soutalab.celtium.impl.extensions.TextureMapExtension) map)
+                    .celeritas$findFromUV(u, v);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether an atlas candidate may speak for the point: its own UV rectangle must
+     * contain the centroid, under the same rule the index search applies (positive
+     * extent, inclusive bounds). The allocation the UV index searched is not enough
+     * on its own - an animated sprite's allocation is taller than its first frame's
+     * UV rectangle, and a centroid in the frames below must not be re-based onto
+     * frame zero. Package-private for the contract test.
+     */
+    static TextureAtlasSprite verifiedAtlasCandidate(TextureAtlasSprite candidate,
+                                                     float centroidU, float centroidV) {
+        if (candidate == null) {
+            return null;
+        }
+        float du = candidate.getMaxU() - candidate.getMinU();
+        float dv = candidate.getMaxV() - candidate.getMinV();
+        if (du <= 0.0f || dv <= 0.0f) {
+            return null;
+        }
+        if (centroidU < candidate.getMinU() || centroidU > candidate.getMaxU()
+                || centroidV < candidate.getMinV() || centroidV > candidate.getMaxV()) {
+            return null;
+        }
+        return candidate;
     }
 
     /**

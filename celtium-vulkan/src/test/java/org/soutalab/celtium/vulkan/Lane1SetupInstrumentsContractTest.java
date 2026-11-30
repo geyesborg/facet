@@ -94,12 +94,16 @@ class Lane1SetupInstrumentsContractTest {
         // BackendCallCounters' own contract: one noteBarrier per vkCmdPipelineBarrier
         // invocation. The terrain frontend's three seats and the pack seats were the
         // census's gaps (G2-09); this walks the whole main tree so a new uncounted
-        // seat fails here instead of silently undercounting a leg.
+        // seat fails here instead of silently undercounting a leg. The
+        // synchronization2 form counts too: its needle differs ("vkCmdPipelineBarrier2("),
+        // and counting only the 1.0 form let the pack plan's barrier seat in
+        // VulkanDynamicRendering escape this test entirely (barrier census 2026-11-30).
         Path root = findRepoFile(MAIN_TREE);
         try (Stream<Path> files = Files.walk(root)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".java")).toList()) {
                 String text = Files.readString(file);
-                int barriers = count(text, "vkCmdPipelineBarrier(");
+                int barriers = count(text, "vkCmdPipelineBarrier(")
+                        + count(text, "vkCmdPipelineBarrier2(");
                 if (barriers == 0) {
                     continue;
                 }

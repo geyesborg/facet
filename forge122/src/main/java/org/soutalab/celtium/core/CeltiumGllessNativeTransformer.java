@@ -159,6 +159,46 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
     }
 
     /**
+     * The CeltiumGllessHint kind-constant field a glIs* query routes with, or null
+     * when the query has no ledger kind and keeps the flat glIsObject route. The
+     * field values are the name ledger's kind ordinals; the classification itself
+     * (which names are kinds at all) is pinned against the ledger's own table by
+     * contract test, so this string table cannot drift from it silently.
+     */
+    private static String isQueryKindField(String name) {
+        String base = name;
+        if (base.endsWith("ARB") || base.endsWith("EXT") || base.endsWith("OES")) {
+            base = base.substring(0, base.length() - 3);
+        }
+        switch (base) {
+            case "glIsTexture":
+                return "KIND_TEXTURE";
+            case "glIsBuffer":
+                return "KIND_BUFFER";
+            case "glIsFramebuffer":
+                return "KIND_FRAMEBUFFER";
+            case "glIsRenderbuffer":
+                return "KIND_RENDERBUFFER";
+            case "glIsVertexArray":
+                return "KIND_VERTEX_ARRAY";
+            case "glIsShader":
+                return "KIND_SHADER";
+            case "glIsProgram":
+                return "KIND_PROGRAM";
+            case "glIsQuery":
+                return "KIND_QUERY";
+            case "glIsSampler":
+                return "KIND_SAMPLER";
+            case "glIsProgramPipeline":
+                return "KIND_PROGRAM_PIPELINE";
+            case "glIsTransformFeedback":
+                return "KIND_TRANSFORM_FEEDBACK";
+            default:
+                return null;
+        }
+    }
+
+    /**
      * The raw GL11 matrix natives, forwarded to CeltiumGllessHint's mirror routes (which skip calls made inside a vanilla
      * GlStateManager method). Floats are widened to the double routes so each operation has one entry point.
      * glMultMatrix is deliberately not routed: vanilla's camera calls it raw through Project.gluPerspective, which
@@ -1734,12 +1774,23 @@ public class CeltiumGllessNativeTransformer implements IClassTransformer {
         }
         // Object-existence queries. LWJGL's glIsTexture and friends are natives returning a boolean; unhandled they
         // answered false for every name this stub had handed out, and a mod that checked its own object read it as
-        // dead. glIsEnabled has its own route above and is excluded here.
+        // dead. glIsEnabled has its own route above and is excluded here. The rewrite still knows the
+        // original query name - the one place it survives - so a classified query routes to the
+        // kind-aware hint entry with its kind constant; an unclassified glIs* keeps the flat route.
         if (returnType.equals("Z") && "(I)Z".equals(descriptor) && name.startsWith("glIs")
                 && !"glIsEnabled".equals(name) && !"glIsEnabledi".equals(name)) {
-            method.visitVarInsn(Opcodes.ILOAD, 0);
-            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
-                    "glIsObject", "(I)Z", false);
+            String kindField = isQueryKindField(name);
+            if (kindField != null) {
+                method.visitFieldInsn(Opcodes.GETSTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
+                        kindField, "I");
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
+                        "glIsObjectOfKind", "(II)Z", false);
+            } else {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/celtium/core/CeltiumGllessHint",
+                        "glIsObject", "(I)Z", false);
+            }
             method.visitInsn(Opcodes.IRETURN);
             return;
         }
