@@ -79,6 +79,43 @@ class DrawPathLossWiringTest {
                 "the no-backend invariant still throws");
     }
 
+    /**
+     * DP-02's exit (Fix B): a shutter refusal with a frame open is handed back uncancelled, so the
+     * vanilla body's glDrawArrays becomes the Lane 3 excursion; every other refusal stays a counted
+     * skip, and the mixin's cancel is conditional on the entry having handled the draw.
+     */
+    @Test
+    void nativeDrawShutterRefusalExitsToTheExcursion() throws Exception {
+        String draw = read(
+                "forge122/src/main/java/org/soutalab/celtium/core/CeltiumNativeDraw.java",
+                "src/main/java/org/soutalab/celtium/core/CeltiumNativeDraw.java");
+        assertTrue(draw.contains("backend.lastRefusalWasCustomProgram()"),
+                "the excursion branch keys on the typed refusal kind, not the reason text");
+        assertTrue(draw.contains("DirectGlFrameBridge.bound()"),
+                "the excursion requires an open frame recording to borrow");
+        assertTrue(draw.contains("NativeDrawSkipCensus.noteExcursion()"),
+                "the excursion is counted apart from the skips");
+        int excursionAt = draw.indexOf("NativeDrawSkipCensus.noteExcursion()");
+        int skipAt = draw.indexOf("NativeDrawSkipCensus.noteRefusedSkip()", excursionAt);
+        assertTrue(skipAt > excursionAt,
+                "the counted skip remains the fate of every refusal the excursion does not take");
+        String recorder = read(
+                "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java",
+                "../celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/Lane2ImmediateRecorder.java");
+        assertTrue(recorder.contains("this.lastRefusalCustomProgram = true;"),
+                "the shutter records the typed kind beside the reason text");
+        assertTrue(recorder.contains("this.lastRefusalCustomProgram = false;"),
+                "the kind is reset at every offer's entry, with the reason text");
+        String mixin = read(
+                "forge122/src/main/java/org/soutalab/celtium/forge/mixin/core/VertexBufferMixin.java",
+                "src/main/java/org/soutalab/celtium/forge/mixin/core/VertexBufferMixin.java");
+        int callAt = mixin.indexOf("if (CeltiumNativeDraw.vertexBuffer(this.celtium$geometry, mode))");
+        int cancelAt = mixin.indexOf("callback.cancel();", callAt);
+        assertTrue(callAt >= 0 && cancelAt > callAt,
+                "the mixin cancels only when the entry handled the draw; an excursion refusal "
+                        + "leaves the vanilla body to run");
+    }
+
     /** DP-27: the loading progress stop at three failures names itself. */
     @Test
     void loadingProgressStopIsNamed() throws Exception {

@@ -87,8 +87,9 @@ class DeviceLostRobustnessTest {
         String skipped = source.substring(stallCheck, refusedNote);
         assertTrue(skipped.contains("NativeDrawSkipCensus.noteStalledSkip()"),
                 "the stalled skip is counted in its own population");
-        assertTrue(skipped.contains("return;"),
-                "the stalled branch returns: the draw is skipped and the frame continues degraded");
+        assertTrue(skipped.contains("return true;"),
+                "the stalled branch returns handled: the draw is skipped, the caller cancels, "
+                        + "and the frame continues degraded (the excursion never takes a stalled refusal)");
         assertFalse(source.contains("native VertexBuffer draw refused"),
                 "no refusal throw remains: a refusal degrades to the counted skip (DP-02)");
         int invariant = source.indexOf("native VertexBuffer draw without an active Vulkan backend");

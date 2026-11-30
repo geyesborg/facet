@@ -53,8 +53,14 @@ public abstract class VertexBufferMixin {
     @Inject(method = "drawArrays", at = @At("HEAD"), cancellable = true, require = 1)
     private void celtium$draw(int mode, CallbackInfo callback) {
         if (this.celtium$geometry != null) {
-            CeltiumNativeDraw.vertexBuffer(this.celtium$geometry, mode);
-            callback.cancel();
+            if (CeltiumNativeDraw.vertexBuffer(this.celtium$geometry, mode)) {
+                callback.cancel();
+            }
+            // Not cancelled: the entry refused the draw at the custom-program shutter with a frame
+            // open (DP-02's exit). The vanilla body runs and its glDrawArrays enters the Lane 3
+            // converter route under the program actually bound, the retained mirror of the
+            // immediate path's fallthrough, where a refused batch is likewise left to the
+            // vanilla body instead of being swallowed.
         }
     }
 

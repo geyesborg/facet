@@ -1223,6 +1223,17 @@ public final class Lane2ImmediateRecorder {
     String immediateLastRefusal = "unrecorded";
 
     /**
+     * The typed form of the most recent refusal's kind, beside its text: {@code true} only when the
+     * refusal that set {@link #immediateLastRefusal} was the custom-program shutter (a guest program
+     * bound - Lane 3's work, refused before anything was appended). Reset with the text at every
+     * offer's entry in {@code submitGeometryBatch}; set only in
+     * {@link #celtium$recordCustomProgramRefusal}. The one branching reader is the retained draw
+     * entry (DP-02's exit in {@code CeltiumNativeDraw}), which must not pattern-match the reason
+     * text to decide whether the Lane 3 excursion may take the draw.
+     */
+    boolean lastRefusalCustomProgram;
+
+    /**
      * The shape the unrecorded marker stands for, stored primitive: the offer path used to build the full
      * "unrecorded (format=.. stride=.. mode=.. count=..)" string on every offered batch - ~300 string
      * concatenations plus their garbage per frame on a busy scene, for a message that is read only when a refusal
@@ -6323,6 +6334,16 @@ public final class Lane2ImmediateRecorder {
         return reason;
     }
 
+    /**
+     * {@return whether the most recent refusal was the custom-program shutter} - the typed form of
+     * the refusal {@link #lastRefusal()} names in text, for the retained draw entry's branch on the
+     * kind (DP-02's exit). Read immediately after the refused offer returns, on the same thread;
+     * the next offer resets it.
+     */
+    public boolean lastRefusalWasCustomProgram() {
+        return this.lastRefusalCustomProgram;
+    }
+
     public String lastRefusal() {
         if (this.immediateLastRefusal != null && this.immediateLastRefusal.startsWith("unrecorded")) {
             // The refusal never named itself; the stage says where the batch stopped. Stages are set at the checkpoints of
@@ -9577,6 +9598,7 @@ public final class Lane2ImmediateRecorder {
     this.immediateOfferMode = drawMode;
     this.immediateOfferVertices = vertexCount;
     this.immediateLastRefusal = "unrecorded";
+    this.lastRefusalCustomProgram = false;
         if (REFERENCE_RENDER) {
             // Same reason as the pass entry: this method is called by the uploader hook directly, so reference mode has to
             // refuse it here as well.
@@ -11129,6 +11151,7 @@ this.frame.frameBufferOpen = false;
             System.out.println("[Celtium] CELTIUM_SHADER_PROGRAM_REFUSED_SITE" + frames);
         }
         this.immediateLastRefusal = "no shader program could be prepared for this batch";
+        this.lastRefusalCustomProgram = true;
         this.immediateStatistics.noteShaderProgramRefusals();
         this.immediateStatistics.noteRefusedBeforeAppend();
     }

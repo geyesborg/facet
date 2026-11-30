@@ -1808,6 +1808,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         return this.funnel.lastRefusal();
     }
 
+    /** {@return whether the funnel's most recent refusal was the custom-program shutter (DP-02)}. */
+    public boolean lastRefusalWasCustomProgram() {
+        return this.funnel.lastRefusalWasCustomProgram();
+    }
+
     @Override
     public void flushBeforeClear(int mask) {
         this.funnel.flushBeforeClear(mask);
