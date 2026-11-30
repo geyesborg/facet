@@ -62,6 +62,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -444,7 +445,19 @@ public final class FacetPackCompiler {
         defines.add(new StringPair("MC_VERSION", "11202"));
         defines.add(new StringPair("MC_GL_VERSION", String.valueOf(caps.maxGlslVersion())));
         defines.add(new StringPair("MC_GLSL_VERSION", String.valueOf(caps.maxGlslVersion())));
-        defines.add(new StringPair("MC_OS_LINUX", ""));
+        // The OS macro names the host's actual OS (Complementary audit INT-18;
+        // this was an unconditional MC_OS_LINUX). An OS outside the three Iris
+        // names gets no MC_OS_* define rather than a guessed one.
+        String osMacro = osMacroName(System.getProperty("os.name", ""));
+        if (osMacro != null) {
+            defines.add(new StringPair(osMacro, ""));
+        }
+        // MC_NORMAL_MAP / MC_SPECULAR_MAP / IRIS_TAG_SUPPORT are deliberately
+        // not defined: Facet has no supply seat for them yet (pack-side PBR
+        // textures are unresolved and there is no tag-condition machinery), so
+        // defining them would publish a capability that does not exist - the
+        // INT-06 honesty rule applied to environment macros. Add each define
+        // only together with its supply.
         defines.add(new StringPair("MC_RENDER_QUALITY", "1.0"));
         defines.add(new StringPair("MC_SHADOW_QUALITY", "1.0"));
         defines.add(new StringPair("MC_HAND_DEPTH", "0.125"));
@@ -463,6 +476,21 @@ public final class FacetPackCompiler {
             defines.add(new StringPair("MC_RENDER_STAGE_" + renderStages[i], String.valueOf(i)));
         }
         return defines;
+    }
+
+    /** The {@code MC_OS_*} macro for an {@code os.name} value, or null when the OS is none of the three. */
+    private static String osMacroName(String osName) {
+        String lower = osName.toLowerCase(Locale.ROOT);
+        if (lower.contains("windows")) {
+            return "MC_OS_WINDOWS";
+        }
+        if (lower.contains("mac") || lower.contains("darwin")) {
+            return "MC_OS_MAC";
+        }
+        if (lower.contains("linux") || lower.contains("unix")) {
+            return "MC_OS_LINUX";
+        }
+        return null;
     }
 
     /**
