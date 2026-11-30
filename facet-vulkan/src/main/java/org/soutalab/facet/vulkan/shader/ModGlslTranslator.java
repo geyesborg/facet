@@ -720,10 +720,10 @@ public final class ModGlslTranslator {
                 PackUniformLayout.UniformField field = packLayout.fieldNamed(member.name)
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "uniform " + member.name + " is not a field of the pack plan layout"));
-                int[] geometry = std140(member.type, member.arrayLength);
-                if (field.sizeBytes() != geometry[1]) {
+                int[] memberStd140 = std140(member.type, member.arrayLength);
+                if (field.sizeBytes() != memberStd140[1]) {
                     throw new IllegalArgumentException("uniform " + member.name + " is declared as "
-                            + member.type + " (" + geometry[1] + " bytes) but the pack plan layout carries it as "
+                            + member.type + " (" + memberStd140[1] + " bytes) but the pack plan layout carries it as "
                             + field.type() + " (" + field.sizeBytes() + " bytes)");
                 }
                 // Size alone does not prove agreement (diagnosis T1-2): a float
@@ -740,7 +740,7 @@ public final class ModGlslTranslator {
                             + field.type() + " - same size, different type category");
                 }
                 laidOut.add(new UniformMember(member.name, member.type, member.arrayLength,
-                        field.offsetBytes(), geometry[1]));
+                        field.offsetBytes(), memberStd140[1]));
             }
             laidOut.sort(Comparator.comparingInt(member -> member.offset));
             members = laidOut;
