@@ -583,7 +583,7 @@ class PackUniformLayoutContractTest {
         }
     }
 
-    // bsl: census=78 writer=43 custom=17 refusal=18 initializer=0
+    // bsl: census=78 writer=44 custom=17 refusal=17 initializer=0
     private static final Set<String> BSL_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -697,6 +697,7 @@ class PackUniformLayoutContractTest {
             Map.entry("nightVision", 4),
             Map.entry("previousCameraPosition", 12),
             Map.entry("rainStrength", 4),
+            Map.entry("renderStage", 4),
             Map.entry("screenBrightness", 4),
             Map.entry("shadowModelView", 64),
             Map.entry("shadowModelViewInverse", 64),
@@ -755,8 +756,6 @@ class PackUniformLayoutContractTest {
                     "the frame state carries no handedness"),
             Map.entry("relativeEyePosition",
                     "the eye position relative to Voxy's render origin; Voxy is not integrated"),
-            Map.entry("renderStage",
-                    "a per-program value in Iris; the one shared frame block cannot carry per-program values"),
             Map.entry("vxProj",
                     "Voxy supply; Voxy is not integrated, so no writer exists"),
             Map.entry("vxProjInv",
@@ -770,7 +769,7 @@ class PackUniformLayoutContractTest {
     // (deterministic scan of the extracted pack, PACK-UBO-FOLLOWUP-2026-11-30).
     private static final Map<String, InitializerDecl> BSL_INITIALIZER_DEFINED = Map.of();
 
-    // comp: census=95 writer=52 custom=22 refusal=18 initializer=3
+    // comp: census=95 writer=53 custom=22 refusal=17 initializer=3
     private static final Set<String> COMP_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -909,6 +908,7 @@ class PackUniformLayoutContractTest {
             Map.entry("previousCameraPositionFract", 12),
             Map.entry("previousCameraPositionInt", 12),
             Map.entry("rainStrength", 4),
+            Map.entry("renderStage", 4),
             Map.entry("screenBrightness", 4),
             Map.entry("shadowModelView", 64),
             Map.entry("shadowModelViewInverse", 64),
@@ -965,8 +965,6 @@ class PackUniformLayoutContractTest {
                     "its true source is the player entity's look vector, which the frame state does not carry; the camera forward coincides only in first person and is not substituted"),
             Map.entry("relativeEyePosition",
                     "the eye position relative to Voxy's render origin; Voxy is not integrated"),
-            Map.entry("renderStage",
-                    "a per-program value in Iris; the one shared frame block cannot carry per-program values"),
             Map.entry("velocity",
                     "declared in the pack's custom-uniform block but defined nowhere in the pack and never read as a uniform (the TAA reads of the name are locals)"),
             Map.entry("vxModelView",

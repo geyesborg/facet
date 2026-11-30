@@ -289,6 +289,12 @@ public final class FacetTerrainFetch {
                         facet_unpackNormalComponent(normalPacked, 20));
             }
             uint facet_fetchEntityRaw() {
+                // The defined fallback, not a stub: the mesher emits the
+                // mc_Entity column on the axis path only (MeshBuffers carries
+                // no general aux storage and the store's column is axis-sized),
+                // so a general-stream quad has no entity channel to read. 0u
+                // decodes through iris_Entity() to -1 - "no entity" - exactly
+                // what the axis fetch returns for a section with no column.
                 return 0u;
             }
             vec2 facet_fetchMidRaw() {

@@ -70,6 +70,20 @@ public interface FacetBackend {
     }
 
     /**
+     * Hands the Lane 1 store the active pack's terrain vertex requirements
+     * (diagnosis T1-2): which auxiliary columns the resident sections carry.
+     * The forge driver pushes them when a pack activates, changes or
+     * deactivates (NONE when no pack is active); the store materializes or
+     * releases only the columns whose requirement flipped. Until this seat
+     * existed the compiled requirements had no production consumer at all,
+     * so the columns were never generated and the packs' mc_Entity /
+     * mc_midTexCoord reads always took the fallback.
+     */
+    default void facet$lane1SetVertexRequirements(
+            org.soutalab.facet.core.shader.TerrainVertexRequirements requirements) {
+    }
+
+    /**
      * Draws one terrain layer (0 = solid, 1 = cutout, 2 = translucent) through the Lane 1 path.
      * The matrices are the game's current projection / modelView in column-major float form; the
      * camera position is the render view position for this frame.

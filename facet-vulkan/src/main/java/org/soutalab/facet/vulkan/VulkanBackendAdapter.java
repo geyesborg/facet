@@ -353,6 +353,13 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     }
 
     @Override
+    public void facet$lane1SetVertexRequirements(
+            org.soutalab.facet.core.shader.TerrainVertexRequirements requirements) {
+        facet$lane1().setVertexRequirements(requirements,
+                this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
+    }
+
+    @Override
     public void facet$lane1RemoveSection(int x, int y, int z) {
         if (this.lane1 != null) {
             this.lane1.removeSection(x, y, z,

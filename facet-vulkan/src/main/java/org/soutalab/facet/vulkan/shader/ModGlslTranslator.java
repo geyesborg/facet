@@ -456,6 +456,67 @@ public final class ModGlslTranslator {
             }
             offset += layout[1];
         }
+        // Declared spellings of the aliased standard matrices (diagnosis T1-2):
+        // the declaration supply further below covers a program that REFERENCES
+        // a bare name (modelViewMatrix and friends) without declaring it, but a
+        // program that DECLARES the bare name itself kept the bare member - a
+        // member no writer knows, because the packer's writers key on the
+        // canonical gbuffer* spellings - and the harvest zero-wrote it while an
+        // undeclared reference in the next program got the real matrix. A
+        // declared alias rests on the same host-declares premise as a referenced
+        // one, so it converges the same way: references in both stages are
+        // rewritten to the canonical spelling, the member takes the canonical
+        // name (when both spellings are declared the first declaration wins,
+        // as everywhere else in this lowering), and a declared default follows
+        // the name. The stage texts had their declarations stripped above, so
+        // the rewrite touches references only; the block is emitted from the
+        // member list under the canonical name.
+        if (!direct) {
+            boolean aliased = false;
+            for (UniformMember member : members) {
+                if (PER_FRAME_NAME_ALIASES.containsKey(member.name())) {
+                    aliased = true;
+                    break;
+                }
+            }
+            if (aliased) {
+                for (Map.Entry<String, String> alias : PER_FRAME_NAME_ALIASES.entrySet()) {
+                    boolean declaredBare = false;
+                    for (UniformMember member : members) {
+                        if (member.name().equals(alias.getKey())) {
+                            declaredBare = true;
+                            break;
+                        }
+                    }
+                    if (!declaredBare) {
+                        continue;
+                    }
+                    Pattern reference = Pattern.compile("\\b" + Pattern.quote(alias.getKey()) + "\\b");
+                    vertex = reference.matcher(vertex).replaceAll(alias.getValue());
+                    fragment = reference.matcher(fragment).replaceAll(alias.getValue());
+                    float[] declaredDefault = uniformDefaults.remove(alias.getKey());
+                    if (declaredDefault != null) {
+                        uniformDefaults.putIfAbsent(alias.getValue(), declaredDefault);
+                    }
+                }
+                List<UniformMember> resolved = new ArrayList<>(members.size());
+                java.util.Set<String> carried = new java.util.HashSet<>();
+                int repackedOffset = 0;
+                for (UniformMember member : members) {
+                    String name = PER_FRAME_NAME_ALIASES.getOrDefault(member.name(), member.name());
+                    if (!carried.add(name)) {
+                        continue;
+                    }
+                    int[] layout = std140(member.type, member.arrayLength);
+                    repackedOffset = align(repackedOffset, layout[0]);
+                    resolved.add(new UniformMember(name, member.type, member.arrayLength,
+                            repackedOffset, layout[1]));
+                    repackedOffset += layout[1];
+                }
+                members = resolved;
+                offset = repackedOffset;
+            }
+        }
         // Iris-environment standard uniforms a program references but never declares: a pack
         // program is written against the premise that the host declares the standard per-frame
         // set for it (Complementary's gbuffers_basic line branch reads projectionMatrix and
@@ -539,6 +600,19 @@ public final class ModGlslTranslator {
                     throw new IllegalArgumentException("uniform " + member.name + " is declared as "
                             + member.type + " (" + geometry[1] + " bytes) but the pack plan layout carries it as "
                             + field.type() + " (" + field.sizeBytes() + " bytes)");
+                }
+                // Size alone does not prove agreement (diagnosis T1-2): a float
+                // and an int are both 4 bytes, an ivec2 and a vec2 both 8, and
+                // the writer behind a plan field writes its own category's bit
+                // pattern - the eyeBrightnessSmooth defect (an ivec2 member
+                // written as float pairs) passed the size check silently. The
+                // member's GLSL type must map to the field's category, through
+                // the same table the harvest builds extras with.
+                PackUniformLayout.UniformType memberType = uniformTypeOf(member.type);
+                if (memberType != field.type()) {
+                    throw new IllegalArgumentException("uniform " + member.name + " is declared as "
+                            + member.type + " (" + memberType + ") but the pack plan layout carries it as "
+                            + field.type() + " - same size, different type category");
                 }
                 laidOut.add(new UniformMember(member.name, member.type, member.arrayLength,
                         field.offsetBytes(), geometry[1]));
@@ -3176,5 +3250,30 @@ public final class ModGlslTranslator {
 
     private static int align(int value, int alignment) {
         return (value + alignment - 1) / alignment * alignment;
+    }
+
+    /**
+     * The plan field type carrying a GLSL uniform type: the same category
+     * table the pack compiler's harvest builds extras with (signed and
+     * unsigned integer vectors share the plan's IVEC fields, as they share
+     * the std140 geometry; bool lowers onto INT).
+     */
+    private static PackUniformLayout.UniformType uniformTypeOf(String glslType) {
+        return switch (glslType) {
+            case "float" -> PackUniformLayout.UniformType.FLOAT;
+            case "int", "bool" -> PackUniformLayout.UniformType.INT;
+            case "uint" -> PackUniformLayout.UniformType.UINT;
+            case "vec2" -> PackUniformLayout.UniformType.VEC2;
+            case "vec3" -> PackUniformLayout.UniformType.VEC3;
+            case "vec4" -> PackUniformLayout.UniformType.VEC4;
+            case "ivec2", "uvec2", "bvec2" -> PackUniformLayout.UniformType.IVEC2;
+            case "ivec3", "uvec3", "bvec3" -> PackUniformLayout.UniformType.IVEC3;
+            case "ivec4", "uvec4", "bvec4" -> PackUniformLayout.UniformType.IVEC4;
+            case "mat2" -> PackUniformLayout.UniformType.MAT2;
+            case "mat3" -> PackUniformLayout.UniformType.MAT3;
+            case "mat4" -> PackUniformLayout.UniformType.MAT4;
+            default -> throw new IllegalArgumentException(
+                    "no plan field type for GLSL uniform type " + glslType);
+        };
     }
 }
