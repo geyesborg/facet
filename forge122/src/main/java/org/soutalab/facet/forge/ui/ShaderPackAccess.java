@@ -129,10 +129,17 @@ public final class ShaderPackAccess {
                     rt.compiledPack().terrainPrograms().vertexRequirements());
         }
         if (applied) {
-            FacetConfig cfg = config();
-            cfg.shaders.shaderPackOptionOverrides.clear();
-            cfg.shaders.shaderPackOptionOverrides.putAll(rt.pendingOptionValues());
-            cfg.save();
+            // Persist the pending values under the pack they were made for, and
+            // only that pack's entry: writing them into a pack-independent map
+            // replays them into every other pack on its next activation (BH8-2).
+            String packName = rt.activePackName();
+            if (packName != null && !packName.isEmpty()) {
+                FacetConfig cfg = config();
+                java.util.Map<String, String> saved = cfg.shaders.optionOverridesFor(packName);
+                saved.clear();
+                saved.putAll(rt.pendingOptionValues());
+                cfg.save();
+            }
         }
         return applied;
     }
@@ -170,7 +177,8 @@ public final class ShaderPackAccess {
             return true;
         }
         rt.pendingOptionValues().clear();
-        rt.pendingOptionValues().putAll(cfg.shaders.shaderPackOptionOverrides);
+        rt.pendingOptionValues().putAll(
+                cfg.shaders.shaderPackOptionOverrides.getOrDefault(wanted, java.util.Map.of()));
         boolean activated = rt.activate(wanted);
         if (activated && rt.compiledPack() != null) {
             // T1-2f: the terrain face table packs mc_Entity through this pack's
