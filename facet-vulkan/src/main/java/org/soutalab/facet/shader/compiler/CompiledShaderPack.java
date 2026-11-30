@@ -26,7 +26,8 @@ public record CompiledShaderPack(
         ShaderPack sourcePack,
         java.util.Map<String, java.util.List<NamedDescriptorBinding>> namedBindings,
         java.util.Map<String, int[]> computeModules,
-        java.util.Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers)
+        java.util.Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
+        int noiseTextureResolution)
         implements AutoCloseable {
 
     public CompiledShaderPack {

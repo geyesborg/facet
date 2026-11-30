@@ -586,7 +586,21 @@ public class ShaderPack {
 			if (parts[0].equals("minecraft") && (parts[1].equals("dynamic/lightmap_1") || parts[1].equals("dynamic/light_map_1"))) {
 				customTextureData = new CustomTextureData.LightmapMarker();
 			} else {
-				customTextureData = new CustomTextureData.ResourceData(parts[0], parts[1]);
+				// A resource location the game side can answer is read here, at
+				// parse time, through the installed bridge (hunt H3-05 evidence
+				// 4): until the bridge existed the ResourceData form was produced
+				// and then silently skipped at upload, so the sampler fell to
+				// the 1x1 white fallback. Unresolvable locations keep the
+				// ResourceData marker and that same fallback behaviour.
+				org.soutalab.facet.vulkan.ResourceTextureSource.ResourceTexture resolved =
+						org.soutalab.facet.vulkan.ResourceTextureSource.load(parts[0], parts[1]);
+				if (resolved != null) {
+					customTextureData = new CustomTextureData.PngData(
+							new TextureFilteringData(resolved.blur(), resolved.clamp()),
+							resolved.pngBytes());
+				} else {
+					customTextureData = new CustomTextureData.ResourceData(parts[0], parts[1]);
+				}
 			}
 		} else {
 			if (path.startsWith("/")) {

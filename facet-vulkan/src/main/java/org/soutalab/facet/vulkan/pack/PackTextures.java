@@ -63,6 +63,22 @@ final class PackTextures implements AutoCloseable {
     private final List<OwnedImage> ownedImages = new ArrayList<>();
     private final Map<String, Long> samplers = new LinkedHashMap<>();
     private final Map<String, TextureImage> customTextures = new LinkedHashMap<>();
+    /**
+     * Stage-scoped custom textures (hunt H3-05 evidence 3): the executor used
+     * to flatten every stage's declarations into {@link #customTextures}, so
+     * two stages declaring the same sampler name collided last-wins, and a
+     * stage's override of a render target name ({@code texture.composite.
+     * colortex7} in BSL) could not be honoured per stage at all. Stage tables
+     * are consulted before the flat map and before the frame's attachments.
+     */
+    private final Map<org.soutalab.facet.shader.shaderpack.texture.TextureStage,
+            Map<String, TextureImage>> stageCustomTextures = new LinkedHashMap<>();
+    /**
+     * Names declared as the vanilla lightmap ({@code minecraft:dynamic/
+     * lightmap_1}): the data carries no pixels - the frame environment's
+     * lightmap answers these names at resolve time.
+     */
+    private final java.util.Set<String> lightmapMarkerNames = new java.util.HashSet<>();
     private TextureImage fallback;
 
     // The iris_centerDepthSmooth supply (diagnosis T0-5d): a dedicated 1x1 float
@@ -207,22 +223,66 @@ final class PackTextures implements AutoCloseable {
         }
     }
 
-    /** Uploads every pack custom texture. Names resolve through {@link #custom(String)}. */
+    /** Uploads every stage-less pack custom texture. Names resolve through {@link #custom(String)}. */
     void loadCustomTextures(Map<String, CustomTextureData> textures) {
+        loadCustomTexturesInto(customTextures, textures);
+    }
+
+    /**
+     * Uploads one stage's custom textures into that stage's own table (hunt
+     * H3-05 evidence 3): a declaration under {@code texture.<stage>.<name>}
+     * overrides the same-named render target for that stage's programs only,
+     * and never collides with another stage's declaration of the same name.
+     */
+    void loadCustomTextures(org.soutalab.facet.shader.shaderpack.texture.TextureStage stage,
+                            Map<String, CustomTextureData> textures) {
+        loadCustomTexturesInto(
+                stageCustomTextures.computeIfAbsent(stage, key -> new LinkedHashMap<>()),
+                textures);
+    }
+
+    private void loadCustomTexturesInto(Map<String, TextureImage> target,
+                                        Map<String, CustomTextureData> textures) {
         for (Map.Entry<String, CustomTextureData> entry : textures.entrySet()) {
             CustomTextureData data = entry.getValue();
             if (data instanceof CustomTextureData.PngData png) {
-                customTextures.put(entry.getKey(), uploadPng(png));
+                target.put(entry.getKey(), uploadPng(png));
             } else if (data instanceof CustomTextureData.RawData raw) {
-                customTextures.put(entry.getKey(), uploadRaw(raw));
+                target.put(entry.getKey(), uploadRaw(raw));
+            } else if (data instanceof CustomTextureData.LightmapMarker) {
+                // No pixels to upload: the name is recorded so the executor can
+                // answer it with the frame environment's lightmap.
+                lightmapMarkerNames.add(entry.getKey());
             }
-            // LightmapMarker and ResourceData are host-resolved (lightmap / resource system);
-            // the frame environment answers those names, not the pack model.
+            // A ResourceData that reaches this seat was not resolvable through
+            // the host bridge at parse time; the name stays unregistered and
+            // the binding falls to the fallback, as it did before the bridge.
         }
     }
 
     TextureImage custom(String name) {
         return customTextures.get(name);
+    }
+
+    /**
+     * The custom texture answering {@code name} for one stage: the stage's own
+     * declaration first, then the stage-less declarations.
+     */
+    TextureImage customForStage(org.soutalab.facet.shader.shaderpack.texture.TextureStage stage,
+                                String name) {
+        Map<String, TextureImage> stageTable = stageCustomTextures.get(stage);
+        if (stageTable != null) {
+            TextureImage staged = stageTable.get(name);
+            if (staged != null) {
+                return staged;
+            }
+        }
+        return customTextures.get(name);
+    }
+
+    /** Whether {@code name} was declared as the vanilla lightmap marker. */
+    boolean isLightmapMarker(String name) {
+        return lightmapMarkerNames.contains(name);
     }
 
     /** The side length of the generated noise texture (the Iris convention). */
@@ -231,19 +291,28 @@ final class PackTextures implements AutoCloseable {
     /**
      * Registers the pack's noise texture under the Iris name {@code noisetex}
      * (diagnosis T0-5c): the pack's own {@code texture.noise} image when it declares
-     * one, a generated {@value #NOISE_SIZE}x{@value #NOISE_SIZE} procedural noise
-     * field otherwise. Iris always provides a noise texture, so an executor without
-     * this registration hands every {@code noisetex} sampler the 1x1 white fallback
-     * and clouds, water ripples, dither and PCF jitter all read a constant.
+     * one, a generated procedural noise field otherwise. Iris always provides a
+     * noise texture, so an executor without this registration hands every
+     * {@code noisetex} sampler the 1x1 white fallback and clouds, water ripples,
+     * dither and PCF jitter all read a constant.
+     * <p>
+     * The generated field's side is the pack's {@code noiseTextureResolution}
+     * directive (hunt H3-05 evidence 5) - it was generated at a fixed
+     * {@value #NOISE_SIZE} with NEAREST filtering whatever the pack declared;
+     * Iris generates at the declared resolution with LINEAR filtering. The
+     * side is clamped to [1, 4096]: the directive is pack-authored data and
+     * the field is allocated whole.
      */
-    void loadNoise(Optional<CustomTextureData> declared) {
+    void loadNoise(Optional<CustomTextureData> declared, int noiseTextureResolution) {
         declared.ifPresent(data -> loadCustomTextures(Map.of("noisetex", data)));
         if (customTextures.containsKey("noisetex")) {
             return;
         }
+        int size = noiseTextureResolution <= 0 ? NOISE_SIZE
+                : Math.min(noiseTextureResolution, 4096);
         customTextures.put("noisetex", uploadRgba(TextureType.TEXTURE_2D,
-                NOISE_SIZE, NOISE_SIZE, 1, proceduralNoiseRgba(NOISE_SIZE),
-                VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, false), null));
+                size, size, 1, proceduralNoiseRgba(size),
+                VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(true, false), null));
     }
 
     /**

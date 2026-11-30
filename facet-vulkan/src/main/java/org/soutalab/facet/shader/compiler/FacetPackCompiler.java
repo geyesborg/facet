@@ -291,7 +291,7 @@ public final class FacetPackCompiler {
         Map<String, List<String>> nonTerrainDrawTargets = new LinkedHashMap<>();
         List<CatalogPatch> catalogPatches = new ArrayList<>();
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
-            Optional<PatchedSources> patchedOpt = patchCatalogSource(resolver, id, caps, enablement);
+            Optional<PatchedSources> patchedOpt = patchCatalogSource(resolver, id, caps, directives, enablement);
             if (patchedOpt.isEmpty()) {
                 continue;
             }
@@ -437,7 +437,8 @@ public final class FacetPackCompiler {
                 pack,
                 namedBindings,
                 computeModules,
-                computeIndirectPointers);
+                computeIndirectPointers,
+                directives.getNoiseTextureResolution());
     }
 
     public static List<StringPair> defaultEnvironmentDefines(PackCompilerCapabilities caps) {
@@ -1161,7 +1162,7 @@ public final class FacetPackCompiler {
 
     private Optional<PatchedSources> patchCatalogSource(
             ProgramFallbackResolver resolver, ProgramId id, PackCompilerCapabilities caps,
-            EnablementFilter enablement) {
+            PackDirectives directives, EnablementFilter enablement) {
         Optional<ProgramSource> resolved = resolver.resolve(id);
         if (resolved.isEmpty() || !resolved.get().isValid()) {
             return Optional.empty();
@@ -1176,8 +1177,12 @@ public final class FacetPackCompiler {
         if (vsh == null || fsh == null) {
             return Optional.empty();
         }
+        // The pack's texture map travels with the patch (hunt H3-05 evidence 1):
+        // without it the catalog programs' custom-texture sampler renames never
+        // fire, because AttributeParameters carried a null map and the texture
+        // transformer returns immediately on one.
         Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
-                vsh, gsh, fsh, InputAvailability.ALL);
+                vsh, gsh, fsh, InputAvailability.ALL, directives.getTextureMap());
         if (transformed == null) {
             return Optional.empty();
         }
@@ -1261,7 +1266,7 @@ public final class FacetPackCompiler {
                     .ifPresent(patchedPrograms::add);
         }
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
-            patchCatalogSource(resolver, id, caps, enablement).ifPresent(patchedPrograms::add);
+            patchCatalogSource(resolver, id, caps, directives, enablement).ifPresent(patchedPrograms::add);
         }
         for (ProgramSource src : programSet.getPrepare()) {
             patchFullscreenSource(src, directives, caps, TextureStage.PREPARE, enablement)

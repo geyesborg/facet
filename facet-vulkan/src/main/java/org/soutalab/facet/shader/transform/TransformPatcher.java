@@ -145,6 +145,20 @@ public class TransformPatcher {
     }
 
     /**
+     * The attributes patch with the pack's texture map (hunt H3-05 evidence 1):
+     * catalog programs (entities / hand / shadow / sky / weather / dh) patch
+     * through here, and without the map their stage's custom-texture sampler
+     * renames never fire.
+     */
+    public static Map<PatchShaderType, String> patchAttributes(
+            String vertex, String geometry, String fragment, InputAvailability inputs,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
+        return transform(vertex, geometry, null, null, fragment,
+                new AttributeParameters(Patch.ATTRIBUTES, geometry != null,
+                        false, inputs, ShaderInstancing.NONE, false, textureMap));
+    }
+
+    /**
      * The attributes patch with an explicit instancing contract (the weather feed contract's
      * {@code ShaderInstancing.WEATHER} variant). The pack compiler's registered default
      * {@code gbuffers_weather} stays on {@link #patchAttributes} (instancing NONE - the
