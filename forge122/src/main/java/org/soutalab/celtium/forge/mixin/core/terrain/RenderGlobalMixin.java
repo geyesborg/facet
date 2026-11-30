@@ -231,16 +231,23 @@ public abstract class RenderGlobalMixin implements RenderGlobalDriverHolder {
         this.mc.entityRenderer.enableLightmap();
 
         double d3 = entityIn.lastTickPosX + (entityIn.posX - entityIn.lastTickPosX) * partialTicks;
-        // The terrain draw's camera Y is the eye position, not vanilla's feet Y: the backend
-        // strips the model-view translation (whose only content, relative to this feet origin,
-        // is the eye-height offset) and re-derives vertex positions from this pose, so a feet
-        // pose would displace the terrain one eye height up against the entities and the
-        // selection box. See CeltiumTerrainDriver.interpolatedEyeY.
+        // The terrain draw's camera pose is the model-view's effective viewpoint, not
+        // vanilla's feet position: the backend strips the model-view translation and
+        // re-derives vertex positions from this pose, and relative to this feet origin the
+        // stripped translation carries two contents - the eye-height offset and, in first
+        // person only, vanilla's 0.05 camera nudge along the look direction. A feet pose
+        // would displace the terrain one eye height up against the entities and the
+        // selection box; an eye pose without the nudge leaves the terrain that much behind
+        // them. See CeltiumTerrainDriver.interpolatedEyeY and
+        // CeltiumTerrainDriver.effectiveCameraOrigin.
         double d4 = CeltiumTerrainDriver.interpolatedEyeY(
                 entityIn.lastTickPosY, entityIn.posY, partialTicks, entityIn.getEyeHeight());
         double d5 = entityIn.lastTickPosZ + (entityIn.posZ - entityIn.lastTickPosZ) * partialTicks;
+        double[] cameraOrigin = CeltiumTerrainDriver.effectiveCameraOrigin(
+                d3, d4, d5, entityIn.getLook((float) partialTicks),
+                this.mc.gameSettings.thirdPersonView == 0);
 
-        this.renderer.drawChunkLayer(blockLayerIn, d3, d4, d5);
+        this.renderer.drawChunkLayer(blockLayerIn, cameraOrigin[0], cameraOrigin[1], cameraOrigin[2]);
 
         this.mc.entityRenderer.disableLightmap();
 
