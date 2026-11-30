@@ -8,6 +8,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 import org.soutalab.celtium.vulkan.CeltiumBackend;
@@ -1198,13 +1199,13 @@ public final class CeltiumTerrainDriver {
     /**
      * The Y of the camera position handed to the terrain draw: the view entity's interpolated
      * feet Y plus its eye height. The backend strips the model-view translation and re-derives
-     * every terrain vertex position from this pose, and the translation vanilla's camera setup
-     * leaves in that matrix - relative to the feet origin the renderBlockLayer arguments
-     * carry - is exactly the eye-height offset, so the pose paired with the translation-free
-     * matrix must be the eye position. Handing the feet Y instead renders the whole terrain
-     * one eye height too high against everything drawn through the matrices themselves
-     * (entities, the selection box): the draw-y-displacement defect of 2026-11-29, whose
-     * measured shift was +1.62, the standing eye height.
+     * every terrain vertex position from this pose. Relative to the feet origin the
+     * renderBlockLayer arguments carry, that stripped translation has two contents, not one:
+     * the eye-height offset recovered here, and - in first person only - the camera nudge
+     * recovered by {@link #effectiveCameraOrigin}. Handing the feet Y instead renders the
+     * whole terrain one eye height too high against everything drawn through the matrices
+     * themselves (entities, the selection box): the draw-y-displacement defect of 2026-11-29,
+     * whose measured shift was +1.62, the standing eye height.
      */
     public static double interpolatedEyeY(double lastTickPosY, double posY, double partialTicks,
                                           float eyeHeight) {
@@ -1212,8 +1213,42 @@ public final class CeltiumTerrainDriver {
     }
 
     /**
+     * Vanilla's first-person camera nudge: {@code EntityRenderer.orientCamera} executes
+     * {@code GlStateManager.translate(0, 0, 0.05)} - outside (before) its interpolated
+     * rotations - only when {@code thirdPersonView == 0}, so the model-view's effective
+     * viewpoint sits this far ahead of the eye position along the view direction.
+     */
+    static final double FIRST_PERSON_CAMERA_NUDGE = 0.05;
+
+    /**
+     * The pose paired with the backend's translation-free matrix: the model-view's effective
+     * viewpoint, not the bare eye position. Of the two contents of the translation the
+     * backend strips (see {@link #interpolatedEyeY}), the eye-height offset is already in the
+     * eye position this receives; the first-person nudge is not, so in first person the
+     * origin advances by {@link #FIRST_PERSON_CAMERA_NUDGE} along the view entity's look
+     * vector. The look vector is built from the same interpolated pitch/yaw orientCamera
+     * rotates by, and the nudge sits outside those rotations in the matrix product, so the
+     * advance matches the matrix exactly even while hurt/bobbing rotations are applied.
+     * In third person vanilla applies no nudge and the eye position passes through
+     * unchanged.
+     *
+     * @return a fresh {@code [x, y, z]} origin
+     */
+    public static double[] effectiveCameraOrigin(double eyeX, double eyeY, double eyeZ,
+                                                 Vec3d look, boolean firstPerson) {
+        if (!firstPerson) {
+            return new double[] {eyeX, eyeY, eyeZ};
+        }
+        return new double[] {
+                eyeX + FIRST_PERSON_CAMERA_NUDGE * look.x,
+                eyeY + FIRST_PERSON_CAMERA_NUDGE * look.y,
+                eyeZ + FIRST_PERSON_CAMERA_NUDGE * look.z};
+    }
+
+    /**
      * The renderBlockLayer seat: one backend draw for the vanilla layers, nothing for others.
-     * The camera position is the eye position (see {@link #interpolatedEyeY}).
+     * The camera position is the model-view's effective viewpoint (see
+     * {@link #interpolatedEyeY} and {@link #effectiveCameraOrigin}).
      */
     public void drawChunkLayer(BlockRenderLayer layer, double cameraX, double cameraY, double cameraZ) {
         // Celtium has a single cutout layer (the mesher does not split mipped from
