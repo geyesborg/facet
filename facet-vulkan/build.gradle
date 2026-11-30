@@ -1,5 +1,13 @@
 plugins {
     id 'java-library'
+    // Test fixtures (src/testFixtures): the host-backed SlabSpace fixture the terrain store
+    // tests drive lives here since the legacy-zero slice 6 retired it from production sources.
+    // This module compiles at release 25, where the FFM surface the fixture names is final;
+    // :forge122 compiles at release 21 (its Mixin/ASM safety boundary), where that surface is
+    // still preview, so its tests consume the fixture through this variant instead of holding
+    // a source copy. The fixtures artifact is separate from the jar below - nothing of it is
+    // embedded into the shipped mod.
+    id 'java-test-fixtures'
 }
 
 group = 'org.soutalab.facet'

@@ -6,8 +6,9 @@ import java.lang.foreign.MemorySegment;
 /**
  * A {@link SlabSpace} backed by one off-heap arena segment: the fixture shape unit tests drive.
  * Production drives the store through {@link VulkanSlabSpace} only - this class lives in the
- * test sources (moved there by the legacy-zero slice 6) and must not grow production consumers.
- * {@link #wrap(MemorySegment)} stays for tests that need a space over an existing segment.
+ * test-fixtures sources (moved out of production by the legacy-zero slice 6) and must not grow
+ * production consumers. {@link #wrap(MemorySegment)} stays for tests that need a space over an
+ * existing segment.
  */
 public final class HostSlabSpace implements SlabSpace, AutoCloseable {
 
