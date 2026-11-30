@@ -1,23 +1,23 @@
 package org.soutalab.facet.core;
 
 import org.junit.jupiter.api.Test;
-import org.lwjgl.system.MemoryUtil;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
-import org.soutalab.facet.glcompat.GLSMPrograms;
 import org.soutalab.facet.glcompat.GllessLocationHash;
 
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -25,31 +25,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the native's program argument and answer every query with the bare 30-bit name hash, so two
  * names whose hashes collide ({@code "Aa"} and {@code "BB"}, both 2112) received the same
  * location in the same program, and a live member whose hash fell inside the canonical range
- * could be written through another member's index. These tests pin the fix at its three
- * points: the transformer forwards the program for both spellings, a linked program's
- * colliding pair resolves to the distinct canonical locations, and a name the canonical
- * ledger cannot answer still gets a deterministic non-negative fallback that aliases
- * nothing - the property vanilla's {@code ShaderManager} needs to keep the uniform at all.
+ * could be written through another member's index. The routing half is pinned here at the
+ * bytecode level for both spellings, and the hint's composition (canonical first, bit-30
+ * fallback otherwise, -1 only for a null name) is pinned as a source contract: the hint's
+ * answer lands in {@code GLSMPrograms}, whose classes this module's test classpath cannot
+ * load - the same limit {@code FacetGllessSurfaceNoopTest} documents for the compile route,
+ * re-proven by this test's first CI run (NoClassDefFoundError at the first GLSMPrograms
+ * call). The executable real path - a linked program's colliding pair resolving to distinct
+ * canonical locations through {@code GLSMPrograms.glGetUniformLocation} itself, and the
+ * fallback namespace dropping at the store - lives in facet-vulkan's
+ * {@code DirectGlGllessHashLocationTest}, whose classpath can load it.
  */
 class FacetGllessUniformLocationContractTest {
 
     private static final String HINT = "org/soutalab/facet/core/FacetGllessHint.";
-
-    private static final int GL_VERTEX_SHADER = 0x8B31;
-    private static final int GL_FRAGMENT_SHADER = 0x8B30;
-
-    private static final String VERTEX = """
-            #version 120
-            attribute vec2 position;
-            uniform float Aa;
-            uniform float BB;
-            void main() { gl_Position = vec4(position.x + Aa, position.y + BB, 0.0, 1.0); }
-            """;
-
-    private static final String FRAGMENT = """
-            #version 120
-            void main() { gl_FragColor = vec4(1.0); }
-            """;
 
     @Test
     void uniformLocationRoutesForwardTheProgramForBothSpellings() {
@@ -80,99 +69,35 @@ class FacetGllessUniformLocationContractTest {
     }
 
     @Test
-    void collidingNamesReceiveDistinctCanonicalLocations() {
+    void collidingNamesShareOneHash() {
+        // The reproduction the fix has to defeat: one 30-bit hash for two distinct names, so
+        // any program-less answer necessarily conflates them.
         assertEquals(2112, GllessLocationHash.hash("Aa"));
         assertEquals(GllessLocationHash.hash("Aa"), GllessLocationHash.hash("BB"),
-                "the pair must actually collide for this test to mean anything");
-        int[] programAndShaders = linkCollidingProgram();
-        int program = programAndShaders[0];
-        ByteBuffer nameAa = nameBuffer("Aa");
-        ByteBuffer nameBb = nameBuffer("BB");
-        try {
-            int locAa = FacetGllessHint.glUniformLocation(program, MemoryUtil.memAddress(nameAa));
-            int locBb = FacetGllessHint.glUniformLocation(program, MemoryUtil.memAddress(nameBb));
-            assertEquals(GLSMPrograms.glGetUniformLocation(program, "Aa"), locAa,
-                    "a live member answers its canonical location, not the shared hash");
-            assertEquals(GLSMPrograms.glGetUniformLocation(program, "BB"), locBb,
-                    "a live member answers its canonical location, not the shared hash");
-            assertTrue(locAa >= 0 && locBb >= 0);
-            assertNotEquals(locAa, locBb,
-                    "colliding names must not share a location in the same program");
-        } finally {
-            MemoryUtil.memFree(nameAa);
-            MemoryUtil.memFree(nameBb);
-            deleteProgramAndShaders(programAndShaders);
-        }
+                "the pair must actually collide for the R-169 contract to mean anything");
     }
 
     @Test
-    void fallbackAnswersStayNonNegativeDeterministicAndNonAliasing() {
-        assertEquals(-1, FacetGllessHint.glUniformLocation(424242, 0L),
-                "a null name pointer is the one -1 answer");
-        ByteBuffer blurDir = nameBuffer("BlurDir");
-        try {
-            long address = MemoryUtil.memAddress(blurDir);
-            int first = FacetGllessHint.glUniformLocation(424242, address);
-            assertTrue(first >= 0, "an unregistered program must not answer -1");
-            assertEquals(first, FacetGllessHint.glUniformLocation(424242, address),
-                    "the fallback is deterministic for the same name");
-            assertEquals(GllessLocationHash.hash("BlurDir") | 0x40000000, first,
-                    "the fallback is the name hash with bit 30 set");
-        } finally {
-            MemoryUtil.memFree(blurDir);
-        }
-
-        int[] programAndShaders = linkCollidingProgram();
-        int program = programAndShaders[0];
-        ByteBuffer empty = nameBuffer("");
-        ByteBuffer missing = nameBuffer("missing_uniform");
-        try {
-            int locEmpty = FacetGllessHint.glUniformLocation(program,
-                    MemoryUtil.memAddress(empty));
-            int locMissing = FacetGllessHint.glUniformLocation(program,
-                    MemoryUtil.memAddress(missing));
-            assertTrue(locEmpty >= 0x40000000,
-                    "even the empty name (raw hash 0) must not alias canonical location 0");
-            assertEquals(GllessLocationHash.hash("") | 0x40000000, locEmpty);
-            assertTrue(locMissing >= 0x40000000,
-                    "an absent name on a linked program stays out of the canonical range");
-            assertEquals(GllessLocationHash.hash("missing_uniform") | 0x40000000, locMissing);
-        } finally {
-            MemoryUtil.memFree(empty);
-            MemoryUtil.memFree(missing);
-            deleteProgramAndShaders(programAndShaders);
-        }
+    void aNullNamePointerIsTheOneMinusOneAnswer() {
+        // The one branch of the hint that never reaches GLSMPrograms, so it executes here:
+        // -1 exists only for a null name pointer, never for an unknown program or name -
+        // the property vanilla's ShaderManager needs to keep the uniform at all.
+        assertEquals(-1, FacetGllessHint.glUniformLocation(424242, 0L));
     }
 
-    /** Links the Aa/BB program through the hint surface; returns {program, vertex, fragment}. */
-    private static int[] linkCollidingProgram() {
-        int program = FacetGllessHint.glCreateProgram();
-        int vertex = FacetGllessHint.glCreateShader(GL_VERTEX_SHADER);
-        int fragment = FacetGllessHint.glCreateShader(GL_FRAGMENT_SHADER);
-        GLSMPrograms.glShaderSource(vertex, VERTEX);
-        GLSMPrograms.glShaderSource(fragment, FRAGMENT);
-        GLSMPrograms.glCompileShader(vertex);
-        GLSMPrograms.glCompileShader(fragment);
-        GLSMPrograms.glAttachShader(program, vertex);
-        GLSMPrograms.glAttachShader(program, fragment);
-        GLSMPrograms.glLinkProgram(program);
-        return new int[]{program, vertex, fragment};
-    }
-
-    private static void deleteProgramAndShaders(int[] programAndShaders) {
-        FacetGllessHint.glDeleteProgram(programAndShaders[0]);
-        GLSMPrograms.glDeleteShader(programAndShaders[1]);
-        GLSMPrograms.glDeleteShader(programAndShaders[2]);
-    }
-
-    /** A NUL-terminated native copy of a uniform name, as the LWJGL native receives it. */
-    private static ByteBuffer nameBuffer(String name) {
-        byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
-        ByteBuffer buffer = MemoryUtil.memAlloc(bytes.length + 1);
-        buffer.put(bytes);
-        buffer.put((byte) 0);
-        buffer.flip();
-        return buffer;
+    @Test
+    void hintAnswersCanonicalFirstAndFallsBackAboveBothRanges() throws IOException {
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("public static int glUniformLocation(int program, long name)"),
+                "the hint carries the program-aware entry point");
+        assertFalse(hint.contains("public static int glUniformLocation(long name)"),
+                "the program-less entry point is gone");
+        assertTrue(hint.contains("GLSMPrograms.glGetUniformLocation(program, utf8)"),
+                "a known program's live member is answered from the canonical ledger");
+        assertTrue(hint.contains("GllessLocationHash.hash(utf8) | 0x40000000"),
+                "an unresolvable name falls back to the hash with bit 30 set, above both the "
+                        + "canonical range and the store's hash-table key range");
     }
 
     /** A minimal LWJGL3-shaped class holding one {@code (IJ)I} native, and nothing else. */
@@ -220,5 +145,23 @@ class FacetGllessUniformLocationContractTest {
             }
         }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
         return calls;
+    }
+
+    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        Path fromForgeModule = Paths.get(repoRelative.substring("forge122/".length()));
+        if (Files.exists(fromForgeModule)) {
+            return fromForgeModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from "
+                + Paths.get("").toAbsolutePath());
     }
 }

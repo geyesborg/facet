@@ -171,6 +171,41 @@ class DirectGlGllessHashLocationTest {
     }
 
     @Test
+    void gllessDelegateAnswersCanonicalForTheCollidingPairAndMinusOneOtherwise() {
+        // GLSMPrograms.glGetUniformLocation is the exact call the GL-less hint delegates to:
+        // a non-negative answer is returned to the caller as-is, and -1 is what switches the
+        // hint to its bit-30 fallback, so both directions of that contract are pinned here, in
+        // the module whose test classpath can load GLSMPrograms (forge122's cannot - see
+        // FacetGllessUniformLocationContractTest).
+        int vertex = org.soutalab.facet.glcompat.GLSMPrograms.glCreateShader(GL_VERTEX_SHADER);
+        org.soutalab.facet.glcompat.GLSMPrograms.glShaderSource(vertex, COLLIDING_VERTEX);
+        org.soutalab.facet.glcompat.GLSMPrograms.glCompileShader(vertex);
+        int fragment = org.soutalab.facet.glcompat.GLSMPrograms.glCreateShader(GL_FRAGMENT_SHADER);
+        org.soutalab.facet.glcompat.GLSMPrograms.glShaderSource(fragment, PLAIN_FRAGMENT);
+        org.soutalab.facet.glcompat.GLSMPrograms.glCompileShader(fragment);
+        int program = org.soutalab.facet.glcompat.GLSMPrograms.glCreateProgram();
+        try {
+            org.soutalab.facet.glcompat.GLSMPrograms.glAttachShader(program, vertex);
+            org.soutalab.facet.glcompat.GLSMPrograms.glAttachShader(program, fragment);
+            org.soutalab.facet.glcompat.GLSMPrograms.glLinkProgram(program);
+
+            int locAa = org.soutalab.facet.glcompat.GLSMPrograms.glGetUniformLocation(program, "Aa");
+            int locBb = org.soutalab.facet.glcompat.GLSMPrograms.glGetUniformLocation(program, "BB");
+            assertTrue(locAa >= 0 && locBb >= 0);
+            assertNotEquals(locAa, locBb,
+                    "the delegate itself separates the colliding pair canonically");
+            assertEquals(-1, org.soutalab.facet.glcompat.GLSMPrograms.glGetUniformLocation(
+                    program, "missing_uniform"), "an absent name is the fallback trigger");
+            assertEquals(-1, org.soutalab.facet.glcompat.GLSMPrograms.glGetUniformLocation(
+                    424242, "Aa"), "an unregistered program is the fallback trigger");
+        } finally {
+            org.soutalab.facet.glcompat.GLSMPrograms.glDeleteProgram(program);
+            org.soutalab.facet.glcompat.GLSMPrograms.glDeleteShader(vertex);
+            org.soutalab.facet.glcompat.GLSMPrograms.glDeleteShader(fragment);
+        }
+    }
+
+    @Test
     void fallbackNamespaceLocationsDropWithoutAliasingMembers() {
         DirectGlRuntime runtime = new DirectGlRuntime();
         int program = link(runtime, COLLIDING_VERTEX, PLAIN_FRAGMENT);
