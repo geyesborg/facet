@@ -550,12 +550,27 @@ public final class FacetPackCompiler {
         }
         List<String> gbufferOutputs = new ArrayList<>(sortedTargetUnion(gbufferDraw));
         gbufferOutputs.add("depthtex0");
+        // The Iris/OptiFine canonical stage order (T0-7): the G-buffer stage splits
+        // around the deferred passes. The opaque half (solid/cutout terrain, sky,
+        // entities) renders first; depthtex0 is then snapshotted into depthtex1, so
+        // the deferred passes - and everything after them - read the depth of the
+        // opaque scene only; the deferred passes light that scene; and only then does
+        // the translucent half (water terrain, hand/weather/particle tail) draw over
+        // it, followed by the depthtex2 snapshot the composite passes sample. Both
+        // halves declare the same input/output lists: the stage's attachment scope
+        // is one contract, split in time, not in scope.
+        List<TerrainPassKind> opaqueKinds = List.of(
+                TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT);
+        List<TerrainPassKind> translucentKinds = List.of(TerrainPassKind.MAIN_TRANSLUCENT);
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
-                mainKinds,
+                opaqueKinds,
                 List.copyOf(gbufferInputs),
                 List.copyOf(gbufferOutputs),
-                hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE));
+                hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE,
+                false));
+        passes.add(new OrderedPass.DepthCopyPass(
+                "depthtex1-copy", "depthtex0", "depthtex1", BarrierSpec.NONE));
 
         // Deferred passes
         for (ProgramSource src : programSet.getDeferred()) {
@@ -572,6 +587,16 @@ public final class FacetPackCompiler {
                         fullscreenFlips(src, outputs, renderTargetNames)));
             });
         }
+
+        passes.add(new OrderedPass.GBufferPass(
+                "gbuffers_translucent",
+                translucentKinds,
+                List.copyOf(gbufferInputs),
+                List.copyOf(gbufferOutputs),
+                BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                true));
+        passes.add(new OrderedPass.DepthCopyPass(
+                "depthtex2-copy", "depthtex0", "depthtex2", BarrierSpec.NONE));
 
         // Composite passes
         for (ProgramSource src : programSet.getComposite()) {

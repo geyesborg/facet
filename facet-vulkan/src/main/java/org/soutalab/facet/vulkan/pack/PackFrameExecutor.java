@@ -416,6 +416,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                         slot, env, null, prepare.flipTargets());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
+                applyBarrier(cmd, copy.barrier());
+                attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
@@ -531,6 +534,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass) {
             return "gbuffers";
         }
+        if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass) {
+            return "depthcopy";
+        }
         if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass
                 || pass instanceof PackExecutionPlan.OrderedPass.DeferredPass) {
             return "deferred";
@@ -626,9 +632,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
                 seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER, clear.width(), clear.height());
-        boolean first = true;
-        boolean entitiesDone = false;
-        if (env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
+        // The split stage's two halves (T0-7): the opaque half owns the sky window,
+        // the stage clear and the entity window; the translucent half owns only its
+        // terrain kinds and the translucent tail window, and never clears - it draws
+        // over the deferred-lit opaque scene. Seeding entitiesDone for the
+        // translucent half keeps the entity window (and its in-loop seat ahead of
+        // the translucent kind) on the opaque side, where Iris puts it.
+        boolean translucent = pass.translucent();
+        boolean first = !translucent;
+        boolean entitiesDone = translucent;
+        if (!translucent && env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
             // The sky window (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): ahead of
             // every terrain kind on the opaque side, taking the stage's clear - the sky
             // is the frame's first writer, as in the fixed path's order. With the NONE
@@ -638,7 +651,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             first = false;
         }
         for (TerrainPassKind kind : pass.terrainKinds()) {
-            if (kind == TerrainPassKind.MAIN_TRANSLUCENT && !entitiesDone) {
+            if (!translucent && kind == TerrainPassKind.MAIN_TRANSLUCENT && !entitiesDone) {
                 if (first) {
                     clearTargets(cmd, clear, pass.outputTargets());
                     first = false;
@@ -659,16 +672,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (!entitiesDone) {
             runLane2Window(cmd, load, slot, env, true);
         }
-        runLane2Window(cmd, load, slot, env, false);
+        if (translucent) {
+            runLane2Window(cmd, load, slot, env, false);
+        }
         alternateOutputs.forEach(attachments::flip);
 
-        // P3 tail: the depth copies later stages sample (depthtex1 / depthtex2).
-        if (attachments.has("depthtex1")) {
-            attachments.copyReadToWrite(cmd, "depthtex0", "depthtex1");
-        }
-        if (attachments.has("depthtex2")) {
-            attachments.copyReadToWrite(cmd, "depthtex0", "depthtex2");
-        }
+        // The depth snapshots (depthtex1 ahead of the deferred passes, depthtex2
+        // ahead of the composite passes) are plan records now (DepthCopyPass, T0-7):
+        // the executor runs them at their plan positions, not as this stage's tail.
     }
 
     private void clearTargets(VkCommandBuffer cmd, ActiveRenderTargets targets, List<String> outputs) {

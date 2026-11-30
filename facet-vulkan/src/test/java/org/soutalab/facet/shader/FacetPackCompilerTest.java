@@ -530,4 +530,127 @@ class FacetPackCompilerTest {
                     "pipeline and attachment agree on the shadow colour format");
         }
     }
+
+    /**
+     * The stage-order contract (NEON-PACK-DIAGNOSIS-2026-11-30, T0-7): the plan must
+     * follow the Iris/OptiFine canonical order - opaque G-buffers, the depthtex1
+     * snapshot, the deferred passes, the translucent G-buffers, the depthtex2
+     * snapshot, composite, final. The old single GBufferPass ran the translucent
+     * kinds (water, and with them the hand/weather/particle tail) BEFORE the
+     * deferred passes, so deferred lighting overwrote them wholesale, and both
+     * depth copies trailed the whole stage, leaving depthtex1 == depthtex0 ==
+     * depthtex2 at composite time and the water depth (depthtex1 - depthtex0)
+     * permanently zero.
+     */
+    @Test
+    void planSplitsTheGBufferStageAroundTheDeferredPasses(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeStageOrderPack(tempDir, true);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            List<OrderedPass.GBufferPass> halves = passes.stream()
+                    .filter(p -> p instanceof OrderedPass.GBufferPass)
+                    .map(p -> (OrderedPass.GBufferPass) p)
+                    .toList();
+            assertEquals(2, halves.size(), "the G-buffer stage is exactly two halves");
+            OrderedPass.GBufferPass opaque = halves.get(0);
+            OrderedPass.GBufferPass translucent = halves.get(1);
+            assertFalse(opaque.translucent(), "the first half is the opaque half");
+            assertEquals(
+                    List.of(TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT),
+                    opaque.terrainKinds(), "the opaque half carries solid/cutout only");
+            assertTrue(translucent.translucent(), "the second half is the translucent half");
+            assertEquals(List.of(TerrainPassKind.MAIN_TRANSLUCENT), translucent.terrainKinds(),
+                    "the translucent half carries the translucent kind only");
+            assertEquals(opaque.inputTargets(), translucent.inputTargets(),
+                    "both halves declare the one stage scope (inputs)");
+            assertEquals(opaque.outputTargets(), translucent.outputTargets(),
+                    "both halves declare the one stage scope (outputs)");
+
+            int copy1 = indexOfFirst(passes, p -> p instanceof OrderedPass.DepthCopyPass copy
+                    && copy.destinationTarget().equals("depthtex1"));
+            int copy2 = indexOfFirst(passes, p -> p instanceof OrderedPass.DepthCopyPass copy
+                    && copy.destinationTarget().equals("depthtex2"));
+            int deferred = indexOfFirst(passes, p -> p instanceof OrderedPass.DeferredPass);
+            int composite = indexOfFirst(passes, p -> p instanceof OrderedPass.CompositePass);
+            int last = indexOfFirst(passes, p -> p instanceof OrderedPass.FinalPass);
+            assertTrue(passes.indexOf(opaque) < copy1, "opaque G-buffers precede the depthtex1 copy");
+            assertTrue(copy1 < deferred, "the depthtex1 copy precedes the deferred passes");
+            assertTrue(deferred < passes.indexOf(translucent),
+                    "the deferred passes precede the translucent G-buffers");
+            assertTrue(passes.indexOf(translucent) < copy2,
+                    "the translucent G-buffers precede the depthtex2 copy");
+            assertTrue(copy2 < composite, "the depthtex2 copy precedes the composite passes");
+            assertTrue(composite < last, "the composite passes precede the final pass");
+
+            OrderedPass.DepthCopyPass depthCopy = (OrderedPass.DepthCopyPass) passes.get(copy1);
+            assertEquals("depthtex0", depthCopy.sourceTarget());
+            assertEquals(List.of("depthtex0"), depthCopy.inputTargets());
+            assertEquals(List.of("depthtex1"), depthCopy.outputTargets());
+            assertTrue(depthCopy.program().isEmpty(), "a depth copy carries no program");
+        }
+    }
+
+    /**
+     * The copies are structural, not deferred-driven: a pack with no deferred
+     * programs still snapshots depthtex1 between the halves (composite programs
+     * sample depthtex1) and depthtex2 after the translucent half.
+     */
+    @Test
+    void planKeepsTheDepthCopiesWithoutDeferredPrograms(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeStageOrderPack(tempDir, false);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            assertTrue(passes.stream().noneMatch(p -> p instanceof OrderedPass.DeferredPass));
+            List<String> skeleton = passes.stream().map(p -> {
+                if (p instanceof OrderedPass.GBufferPass gbuffer) {
+                    return gbuffer.translucent() ? "gbuffer-translucent" : "gbuffer-opaque";
+                }
+                if (p instanceof OrderedPass.DepthCopyPass copy) {
+                    return "copy->" + copy.destinationTarget();
+                }
+                return p.getClass().getSimpleName();
+            }).toList();
+            assertEquals(List.of(
+                    "gbuffer-opaque", "copy->depthtex1",
+                    "gbuffer-translucent", "copy->depthtex2",
+                    "CompositePass", "FinalPass"), skeleton,
+                    "the split and both copies survive with no deferred programs in the pack");
+        }
+    }
+
+    private static int indexOfFirst(List<OrderedPass> passes,
+                                    java.util.function.Predicate<OrderedPass> predicate) {
+        for (int i = 0; i < passes.size(); i++) {
+            if (predicate.test(passes.get(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static Path writeStageOrderPack(Path tempDir, boolean withDeferred) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        if (withDeferred) {
+            Files.writeString(shaders.resolve("deferred.vsh"), POST_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("deferred.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        }
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        return shaders;
+    }
 }
