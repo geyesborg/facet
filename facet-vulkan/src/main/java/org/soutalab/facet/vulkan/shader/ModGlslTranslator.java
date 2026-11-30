@@ -470,8 +470,10 @@ public final class ModGlslTranslator {
         // as everywhere else in this lowering), and a declared default follows
         // the name. The stage texts had their declarations stripped above, so
         // the rewrite touches references only; the block is emitted from the
-        // member list under the canonical name.
-        if (!direct) {
+        // member list under the canonical name. Pack route only: the
+        // extracting route's per-frame machinery keys on the bare spellings
+        // itself and classifies them there.
+        if (!direct && packRoute) {
             boolean aliased = false;
             for (UniformMember member : members) {
                 if (PER_FRAME_NAME_ALIASES.containsKey(member.name())) {
