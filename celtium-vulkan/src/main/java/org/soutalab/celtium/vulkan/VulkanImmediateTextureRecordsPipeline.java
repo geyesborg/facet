@@ -398,6 +398,11 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * it pushes nothing.
      */
     public int celtium$pushConstantBytes() {
+        if (this.context.celtium$pushConstantFallback()) {
+            // The narrow form's array fragment declares no push block either (its inputs arrive as flat
+            // varyings off the record), so an entry captured against it pushes nothing.
+            return 0;
+        }
         return this.arrayRecords ? PUSH_CONSTANT_BYTES : 0;
     }
 
@@ -1283,10 +1288,13 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 if (this.arrayLayout == VK_NULL_HANDLE) {
                     throw new IllegalStateException("the array-records pipeline needs the texture array layout");
                 }
-                VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
-                fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(PUSH_CONSTANT_BYTES);
-                create.pSetLayouts(stack.longs(this.arrayLayout, this.recordsLayout))
-                        .pPushConstantRanges(fragmentRange);
+                create.pSetLayouts(stack.longs(this.arrayLayout, this.recordsLayout));
+                if (!this.context.celtium$pushConstantFallback()) {
+                    // The narrow form's array fragment declares no push block, so its layout declares no range.
+                    VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
+                    fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(PUSH_CONSTANT_BYTES);
+                    create.pPushConstantRanges(fragmentRange);
+                }
             } else {
                 // Two sets: set 0 is the per-texture pair this class already builds, set 1 is the
                 // records buffer. The record-reading vertex shader declares no push constants at all.
@@ -1296,12 +1304,17 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 // The fragment stage still reads the alpha reference and the current colour from the push block, so the
                 // records layout keeps a range for it - declared for the fragment stage alone, because the record-reading
                 // vertex shader declares no push constants at all. Offset 0 keeps the block's own offsets.
-                VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
-                // The fragment file declares the block identically to the vertex stage (208 bytes in this family), so the
-                // range has to cover all of it even though only the alpha reference and colour are read here.
-                fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(PUSH_CONSTANT_BYTES);
-                create.pSetLayouts(stack.longs(this.descriptorSetLayout, this.recordsLayout))
-                        .pPushConstantRanges(fragmentRange);
+                create.pSetLayouts(stack.longs(this.descriptorSetLayout, this.recordsLayout));
+                if (!this.context.celtium$pushConstantFallback()) {
+                    VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
+                    // The fragment file declares the block identically to the vertex stage (208 bytes in this family), so the
+                    // range has to cover all of it even though only the alpha reference and colour are read here. The narrow
+                    // form declares no range at all: no fragment stage paired here reads the push range (the records pairs
+                    // take those inputs through varyings), and the range's mere declaration is what a 128-byte device
+                    // cannot host.
+                    fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(PUSH_CONSTANT_BYTES);
+                    create.pPushConstantRanges(fragmentRange);
+                }
             }
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreatePipelineLayout(this.context.device(), create, null, handle),
@@ -1315,15 +1328,21 @@ public final class VulkanImmediateTextureRecordsPipeline {
             // BH-30: the shared pair carries the world fog block at 128..207, which this layout declares 208 bytes for
             // and the backend writes for every group without a lighting payload. The lit ITEM variant has its own
             // fragment (IMMEDIATE_TEX_COLOR_LIT_FRAGMENT) because its block spends 128..215 on lighting.
+            // The narrow form swaps only the bindless array pair: it is the one records pair whose fragment
+            // stage still reads the push range, so it gets the varying-fed twin; every other pair already
+            // declares no push block and is shared between the forms.
+            boolean arrayFallback = this.arrayRecords && this.context.celtium$pushConstantFallback();
             ByteBuffer vertexCode = SpirvShaders.load(this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_VERTEX
                     : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_VERTEX
-                    : this.arrayRecords ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_VERTEX
+                    : this.arrayRecords ? (arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX
+                            : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_VERTEX)
                     : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_VERTEX
                     : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_VERTEX
                     : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_VERTEX);
             ByteBuffer fragmentCode = SpirvShaders.load(this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_FRAGMENT
                     : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_FRAGMENT
-                    : this.arrayRecords ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT
+                    : this.arrayRecords ? (arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT
+                            : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT)
                     : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT
                     : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT
                     : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_FRAGMENT);
