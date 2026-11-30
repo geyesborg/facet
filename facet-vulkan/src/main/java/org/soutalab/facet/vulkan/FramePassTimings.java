@@ -255,7 +255,16 @@ public final class FramePassTimings {
             // pass). All four are inclusive and report-only: none joins TOP_LEVEL,
             // FrameBudgetTimings' OTHER_BUCKETS or its WORLD_PASS_MEMBERS, so nothing here is
             // subtracted anywhere.
-            "packRegionIter", "packRegionBind", "packRegionDraw", "packSamplerClaim"};
+            "packRegionIter", "packRegionBind", "packRegionDraw", "packSamplerClaim",
+            // Diagnosis T1-1 (1e): the blockEntities world section's timed name.
+            // The section depth itself is maintained by the name dispatch in
+            // noteWorldSectionBegin/End (the Lane 2 capture seat's classification
+            // signal); this entry makes the bracket a first-class INSIDE name
+            // like its sibling sections - reported, never subtracted, and not a
+            // member of any budget split. It brackets the dispatcher's per-TE
+            // render and its batch flush, which nest inside entBlockEntities
+            // (the driver's whole phase) and inside entities on the vanilla path.
+            "blockEntities"};
 
     private static final int CAPACITY = 512;
 
@@ -712,18 +721,20 @@ public final class FramePassTimings {
 
     // -- world-section depths (Lane2Windows capture classification) ----------------
     // The Lane 2 capture seat classifies each submitted batch by the world section it
-    // was submitted inside - sky, entities, particles, clouds, hand, weather - and the
+    // was submitted inside - sky, entities, particles, clouds, hand, weather,
+    // blockEntities - and the
     // classification has to be answerable with the timings off, on the same rule as
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[6];
+    private static final int[] WORLD_SECTION_DEPTH = new int[7];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
     private static final int SECTION_CLOUDS = 3;
     private static final int SECTION_HAND = 4;
     private static final int SECTION_WEATHER = 5;
+    private static final int SECTION_BLOCK_ENTITIES = 6;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -755,6 +766,18 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0;
     }
 
+    /**
+     * Whether the {@code blockEntities} bracket is open right now: a tile entity
+     * special renderer is being rendered (or its batch flushed) through
+     * {@code TileEntityRendererDispatcher}. The Lane 2 capture seat reads this
+     * ahead of the entities section - TESR rendering nests inside the entity
+     * phase, and a batch submitted inside the dispatcher is a block entity
+     * draw whatever phase surrounds it (diagnosis T1-1 (1e)).
+     */
+    public static boolean blockEntitiesSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0;
+    }
+
     private static void noteWorldSectionBegin(String pass) {
         if (pass == "sky") {
             WORLD_SECTION_DEPTH[SECTION_SKY]++;
@@ -768,6 +791,8 @@ public final class FramePassTimings {
             WORLD_SECTION_DEPTH[SECTION_HAND]++;
         } else if (pass == "weather") {
             WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
+        } else if (pass == "blockEntities") {
+            WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
         }
     }
 
@@ -784,6 +809,8 @@ public final class FramePassTimings {
             if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--;
         } else if (pass == "weather") {
             if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--;
+        } else if (pass == "blockEntities") {
+            if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--;
         }
     }
 

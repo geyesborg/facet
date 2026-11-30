@@ -81,6 +81,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final PackPipelineFactory pipelines;
     private final PackSsboArena ssboArena;
     private final PackTextures textures;
+    private final PackCenterDepthSampler centerDepthSampler;
 
     private final Map<String, ProgramInfo> programs = new LinkedHashMap<>();
     private final Map<String, Long> nonTerrainPipelines = new HashMap<>();
@@ -142,6 +143,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.pipelines = new PackPipelineFactory(context);
         this.ssboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
         this.textures = new PackTextures(context, submitter);
+        this.centerDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
         for (Map<String, org.soutalab.facet.shader.shaderpack.texture.CustomTextureData> byStage
                 : pack.sourcePack().getCustomTextureDataMap().values()) {
             textures.loadCustomTextures(byStage);
@@ -379,6 +381,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         int slot = seatFrameSlot >= 0 ? java.util.Objects.checkIndex(seatFrameSlot, framesInFlight)
                 : Math.floorMod(ctx.frameId(), framesInFlight);
         writtenSets.clear();
+        // The centre-depth value computation (ledger R-171): fold the sample
+        // this slot's previous frame recorded into the frame state, under the
+        // same slot discipline readBackTimings relies on - before the supply
+        // below reads the state, so the freshest smoothed value reaches both
+        // supply paths in this same frame.
+        centerDepthSampler.pollSample(slot, pack.frameState());
         // The centre-depth supply (diagnosis T0-5d): the frame state's smoothed
         // value into the executor's 1x1 float texture before any pass binds it.
         // A no-op while the value is unchanged.
@@ -426,6 +434,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         List<String> stagesRan = new ArrayList<>();
         int skippedFinalBefore = skippedFinalPasses;
         boolean finalDrawn = false;
+        boolean centerDepthSampleRecorded = false;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
@@ -452,10 +461,24 @@ public final class PackFrameExecutor implements AutoCloseable {
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
+                if (!centerDepthSampleRecorded) {
+                    // The centre-depth sample (ledger R-171): the composite
+                    // phase opens here, so depthtex0's content is final for
+                    // this frame and equal to what the composite programs are
+                    // about to read - sample its centre texel for the series.
+                    centerDepthSampler.recordSample(cmd, attachments, slot);
+                    centerDepthSampleRecorded = true;
+                }
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                         slot, env, null, composite.flipTargets());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
+                if (!centerDepthSampleRecorded) {
+                    // A plan whose first post-gbuffer stage is the final (no
+                    // composite stage): depthtex0 is equally final here.
+                    centerDepthSampler.recordSample(cmd, attachments, slot);
+                    centerDepthSampleRecorded = true;
+                }
                 if (swapchain == null) {
                     skippedFinalPasses++;
                 } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
@@ -473,6 +496,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
             recordStageSpan(stage, stageStartQuery, stageEndQuery);
+        }
+        if (!centerDepthSampleRecorded) {
+            // A plan with no composite or final stage still owes the series
+            // its sample: depthtex0's content is final by now.
+            centerDepthSampler.recordSample(cmd, attachments, slot);
         }
         if (env.lane2() instanceof PackLane2Windows windows) {
             windows.unbind();
@@ -789,7 +817,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // unchecked in the factory - a 1-entry spec against the shadow scope's
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
                 colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
-                depthFormat != 0, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
         long pipeline = pipelines.graphicsPipeline(request);
         nonTerrainPipelines.put(cacheKey, pipeline);
         return pipeline;
@@ -1470,6 +1499,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         descriptors.close();
         pipelines.close();
+        centerDepthSampler.close();
         attachments.close();
         uniforms.close();
         ssboArena.close();

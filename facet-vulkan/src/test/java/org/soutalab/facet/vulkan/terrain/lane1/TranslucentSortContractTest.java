@@ -1,0 +1,182 @@
+package org.soutalab.facet.vulkan.terrain.lane1;
+
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.core.frame.CameraPose;
+import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.core.frame.VulkanCommandStream;
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
+import org.soutalab.facet.core.shader.AttachmentFormatKey;
+import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.DescriptorBindingPlan;
+import org.soutalab.facet.core.shader.SpirvModuleBundle;
+import org.soutalab.facet.core.shader.TerrainPassKind;
+import org.soutalab.facet.core.shader.TerrainStageProgram;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Issue #429 section 3: translucent terrain sections emit back-to-front. The retired
+ * lineage mechanism sorted quads within a section into a rewritten index buffer; Lane 1
+ * has no index buffer, so the contract lives at section granularity over the draw stage's
+ * CPU emission: sections are ordered by descending squared distance from a sort origin
+ * to the section centre, a section's own quads keep slab order (one range draw), and the
+ * origin only advances once the camera has moved at least one block (hysteresis), so a
+ * sub-block drift cannot flip near-tie sections. Translucent kinds never take the GPU
+ * indirect path, whose atomic-append order carries no back-to-front meaning.
+ */
+class TranslucentSortContractTest {
+
+    /** A frustum that contains everything: every plane is (0,0,0,1). */
+    private static FrustumPlanes allInside() {
+        float[] coefficients = new float[FrustumPlanes.FLOAT_COUNT];
+        for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+            coefficients[plane * 4 + 3] = 1f;
+        }
+        return FrustumPlanes.of(coefficients);
+    }
+
+    private static final class FakeStream implements VulkanCommandStream {
+        @Override
+        public long nativeCommandBuffer() {
+            return 42L;
+        }
+
+        @Override
+        public void beginRendering(ActiveRenderTargets targets) {
+        }
+
+        @Override
+        public void endRendering() {
+        }
+
+        @Override
+        public void bindTerrainProgram(TerrainStageProgram program) {
+        }
+
+        @Override
+        public int frameSlot() {
+            return 0;
+        }
+
+        @Override
+        public long frameId() {
+            return 0L;
+        }
+    }
+
+    private static final class PackedDraws implements TerrainDrawStage.DrawSink {
+        int[] copy = new int[0];
+        int count;
+
+        @Override
+        public void draw(VulkanCommandStream stream, TerrainPassKind kind, int[] packed,
+                         int offset, int commandCount) {
+            this.copy = Arrays.copyOfRange(packed, offset * 4, (offset + commandCount) * 4);
+            this.count = commandCount;
+        }
+
+        /** The section slots of the emitted commands, in emission order. */
+        List<Integer> slots() {
+            List<Integer> slots = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                slots.add(copy[i * 4 + 2]);
+            }
+            return slots;
+        }
+    }
+
+    private static TerrainStageProgram program() {
+        return new TerrainStageProgram(TerrainPassKind.MAIN_SOLID,
+                SpirvModuleBundle.of(new int[]{0x07230203}, new int[]{0x07230203}),
+                AttachmentFormatKey.of(new int[]{44}, 0, 0),
+                BlendStateSpec.opaque(1), 0.0f, true, true, DescriptorBindingPlan.empty());
+    }
+
+    private static PackedAxisQuad quad() {
+        return PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 0, 0, 0,
+                15, 15, 255, 0, 0, 0, 0);
+    }
+
+    /** A world whose sections carry only translucent axis quads (count per section). */
+    private static TerrainWorld worldWithTranslucent(int[][] sectionsAndCounts) {
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        for (int[] entry : sectionsAndCounts) {
+            List<PackedAxisQuad> quads = new ArrayList<>();
+            for (int i = 0; i < entry[3]; i++) {
+                quads.add(quad());
+            }
+            store.upload(entry[0], entry[1], entry[2], new SectionGeometry(
+                    List.of(), List.of(), quads, List.of(), List.of(), List.of(),
+                    new short[0]), 1L);
+        }
+        return new TerrainWorld(store);
+    }
+
+    private static ActiveRenderTargets targets() {
+        return new ActiveRenderTargets(List.of(), null, 64, 64);
+    }
+
+    @Test
+    void translucentEmissionIsBackToFrontBySectionDistance() {
+        // Slots follow descriptor key order: (0,0,0)=0, (2,0,0)=1, (4,0,0)=2.
+        TerrainWorld world = worldWithTranslucent(new int[][]{
+                {0, 0, 0, 1}, {2, 0, 0, 1}, {4, 0, 0, 2}});
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.prepareMainView(new CameraPose(8, 8, 8, 0, 0), allInside(), 1L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(List.of(2, 1, 0), drawn.slots(),
+                "farthest section first, nearest last");
+        assertEquals(12, drawn.copy[0],
+                "the far section's two translucent quads stay one slab-ordered range draw");
+    }
+
+    @Test
+    void subBlockCameraMoveKeepsTheSortedOrderUntilOneBlock() {
+        // Centres at x=8 (slot 0) and x=40 (slot 1); the distance bisector is x=24.
+        TerrainWorld world = worldWithTranslucent(new int[][]{{0, 0, 0, 1}, {2, 0, 0, 1}});
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+
+        stage.prepareMainView(new CameraPose(23.7, 8, 8, 0, 0), allInside(), 1L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(List.of(1, 0), drawn.slots(), "from x=23.7 the x=40 centre is farther");
+
+        stage.prepareMainView(new CameraPose(24.2, 8, 8, 0, 0), allInside(), 2L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(List.of(1, 0), drawn.slots(),
+                "a 0.5-block drift crosses the bisector but must not flip the order");
+
+        stage.prepareMainView(new CameraPose(25.0, 8, 8, 0, 0), allInside(), 3L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(List.of(0, 1), drawn.slots(),
+                "past one block from the sort origin the order is re-evaluated");
+    }
+
+    @Test
+    void translucentKindsNeverTakeTheIndirectPath() {
+        TerrainWorld world = worldWithTranslucent(new int[][]{{0, 0, 0, 1}});
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.setIndirectDrawSink((stream, kind, layer) -> {
+            throw new AssertionError("translucent kinds must not draw from the cull regions");
+        });
+        stage.armIndirect(1L);
+        stage.prepareMainView(new CameraPose(8, 8, 8, 0, 0), allInside(), 1L);
+        stage.recordTerrainPassIndirect(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(1, drawn.count, "the translucent pass fell back to the CPU emission");
+        assertTrue(stage.indirectArmed(1L), "the fallback does not disarm the indirect path");
+    }
+}

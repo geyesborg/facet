@@ -4,6 +4,7 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.VkBufferImageCopy;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
@@ -54,6 +55,7 @@ import static org.lwjgl.vulkan.VK13.VK_SHARING_MODE_EXCLUSIVE;
 import static org.lwjgl.vulkan.VK13.VK_SUCCESS;
 import static org.lwjgl.vulkan.VK13.vkBindImageMemory;
 import static org.lwjgl.vulkan.VK13.vkCmdCopyImage;
+import static org.lwjgl.vulkan.VK13.vkCmdCopyImageToBuffer;
 import static org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier;
 import static org.lwjgl.vulkan.VK13.vkCreateImage;
 import static org.lwjgl.vulkan.VK13.vkCreateImageView;
@@ -434,6 +436,40 @@ final class PackAttachments implements AutoCloseable {
             vkCmdCopyImage(cmd, source.read().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     dest.write().image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
         }
+    }
+
+    /**
+     * Copies the centre texel of the named target's read image into
+     * {@code buffer} at {@code offset} (the centre-depth sample, ledger R-171).
+     * The image is left in TRANSFER_SRC_OPTIMAL in the layout tracker; the
+     * next transition of the pass flow restores the layout it needs, exactly
+     * as after {@link #copyReadToWrite}. Returns false when the target does
+     * not exist or has no live image yet.
+     */
+    boolean copyReadCenterTexelToBuffer(VkCommandBuffer cmd, String name, long buffer, long offset) {
+        Target target = targets.get(name);
+        if (target == null || target.read().image == 0L) {
+            return false;
+        }
+        transition(cmd, target, target.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkBufferImageCopy.Buffer regions = VkBufferImageCopy.calloc(1, stack);
+            regions.get(0)
+                    .bufferOffset(offset)
+                    .bufferRowLength(0)
+                    .bufferImageHeight(0);
+            regions.get(0).imageSubresource()
+                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            regions.get(0).imageOffset()
+                    .x(Math.max(0, target.width / 2))
+                    .y(Math.max(0, target.height / 2))
+                    .z(0);
+            regions.get(0).imageExtent().width(1).height(1).depth(1);
+            vkCmdCopyImageToBuffer(cmd, target.read().image,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, regions);
+        }
+        return true;
     }
 
     private void destroyImages() {

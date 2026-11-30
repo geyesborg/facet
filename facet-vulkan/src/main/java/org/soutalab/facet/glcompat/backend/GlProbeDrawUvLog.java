@@ -17,18 +17,36 @@ import org.soutalab.facet.core.DebugProps;
  *
  * <p>Armed by {@code -Dfacet.debug.glprobeDrawUv=true}, default off, and
  * bounded to {@link #MAX_LINES} lines per process so a leg can leave it on for
- * a whole run. The lines pass through {@code FacetLogLimiter}'s per-tag
- * bound (16 by default), so an armed leg must also raise
- * {@code -Dfacet.debug.logLinesPerTag} for the full budget to reach the log.
+ * a whole run. The bound is {@code -Dfacet.debug.glprobeDrawUvLimit} when set
+ * (values below 1 fall back to the default of {@value #DEFAULT_MAX_LINES}, the
+ * bound every run before the property existed was capped by), and the first
+ * line the bound suppresses prints one {@code FACET_GLPROBE_DRAW_UV_CAP}
+ * marker, so a readout whose total equals the bound can be told apart as
+ * "capped" from "exactly that many draws" (glprobe evolution stage 1, design
+ * section 4.2 - the stage-0 proof run produced exactly 512 lines and the two
+ * readings were indistinguishable). The lines pass through {@code
+ * FacetLogLimiter}'s per-tag bound (16 by default), so an armed leg must also
+ * raise {@code -Dfacet.debug.logLinesPerTag} for the full budget to reach the
+ * log.
  */
 public final class GlProbeDrawUvLog {
 
-    static final int MAX_LINES = 512;
+    /** The line bound every run before the limit property existed was capped by. */
+    static final int DEFAULT_MAX_LINES = 512;
+
+    static final int MAX_LINES = boundedLimit(
+            Integer.getInteger("facet.debug.glprobeDrawUvLimit", DEFAULT_MAX_LINES), DEFAULT_MAX_LINES);
 
     private static volatile boolean enabled = DebugProps.bool("facet.debug.glprobeDrawUv");
     private static int lines;
+    private static int suppressed;
+    private static boolean capMarked;
 
     private GlProbeDrawUvLog() {}
+
+    private static int boundedLimit(int value, int defaultValue) {
+        return value >= 1 ? value : defaultValue;
+    }
 
     public static boolean enabled() {
         return enabled;
@@ -36,10 +54,42 @@ public final class GlProbeDrawUvLog {
 
     /** Emits one assembled draw line; the caller builds the field string. */
     public static synchronized void drawLine(String fields) {
-        if (!enabled || lines >= MAX_LINES) {
+        if (!enabled) {
+            return;
+        }
+        if (lines >= MAX_LINES) {
+            suppressed++;
+            if (!capMarked) {
+                capMarked = true;
+                System.out.println("[Facet] FACET_GLPROBE_DRAW_UV_CAP limit=" + MAX_LINES);
+            }
             return;
         }
         lines++;
         System.out.println("[Facet] FACET_GLPROBE_DRAW_UV " + fields);
+    }
+
+    // -- test seams (the flags are process properties; tests drive the state directly) --
+
+    static synchronized void setEnabledForTest(boolean value) {
+        enabled = value;
+    }
+
+    static synchronized void resetForTest() {
+        lines = 0;
+        suppressed = 0;
+        capMarked = false;
+    }
+
+    static synchronized int linesForTest() {
+        return lines;
+    }
+
+    static synchronized int suppressedForTest() {
+        return suppressed;
+    }
+
+    static synchronized boolean capMarkedForTest() {
+        return capMarked;
     }
 }

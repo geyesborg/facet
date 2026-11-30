@@ -361,6 +361,7 @@ public class ShaderTransformer {
                 patchMultiTexCoord3(transformer, parameters);
                 replaceMidTexCoord(transformer, MID_TEX_SCALE);
                 replaceMCEntity(transformer, parameters);
+                replaceTangent(transformer, parameters);
                 applyIntelHd4000Workaround(transformer);
             }
             case COMPOSITE -> CompositeDepthTransformer.transform(transformer, parameters, versionInt);
@@ -451,6 +452,44 @@ public class ShaderTransformer {
                     "ivec4 iris_Entity() { return ivec4(int(facet_fetchEntityRaw() >> 1u) - 1, facet_fetchEntityRaw() & 1u, 0, 1); }");
             default -> throw new IllegalStateException(
                     "Invalid format for mc_Entity (type token " + type + ").");
+        }
+    }
+
+    /**
+     * Replaces shader-declared at_tangent with the fetch header's in-shader derivation
+     * (Neon at_tangent ruling, Wave 3). Lane 1 carries no tangent column and binds no
+     * vertex buffer, so leaving the declaration in place would leave a live location-13
+     * vertex input no draw feeds (VUID-vkCmdDraw-None-04007 on every water frame, and
+     * a zero tangent collapsing the packs' TBN). The value is derived per vertex by
+     * {@code facet_fetchTangent()} - the axis stream from the packed quad's
+     * {@code (axis, negativeFacing)} closed form, the general stream from the quad
+     * record's own corners - and evaluated at each use. A shader that never declares
+     * at_tangent gets nothing injected and pays nothing.
+     */
+    public static void replaceTangent(Transformer transformer, Parameters parameters) {
+        if (parameters.type != ShaderType.VERTEX) {
+            return;
+        }
+        int type = transformer.findType("at_tangent");
+        if (type == 0) {
+            return;
+        }
+        transformer.removeVariable("at_tangent");
+        transformer.replaceExpression("at_tangent", "iris_Tangent()");
+        switch (type) {
+            case GLSLLexer.BOOL -> {
+                return;
+            }
+            case GLSLLexer.FLOAT -> transformer.injectFunction(
+                    "float iris_Tangent() { return facet_fetchTangent().x; }");
+            case GLSLLexer.VEC2 -> transformer.injectFunction(
+                    "vec2 iris_Tangent() { return facet_fetchTangent().xy; }");
+            case GLSLLexer.VEC3 -> transformer.injectFunction(
+                    "vec3 iris_Tangent() { return facet_fetchTangent().xyz; }");
+            case GLSLLexer.VEC4 -> transformer.injectFunction(
+                    "vec4 iris_Tangent() { return facet_fetchTangent(); }");
+            default -> throw new IllegalStateException(
+                    "Invalid format for at_tangent (type token " + type + ").");
         }
     }
 

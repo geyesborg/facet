@@ -69,14 +69,20 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // The executor gathered the shadow window's block entities from the world as
         // today (their batches are viewpoint products - the ruling's one permitted
         // extra processing); they are censused as gathered, beside the capture. The
-        // captured casters draw through this window.
+        // captured casters draw through this window: a gathered block entity's
+        // batch is its captured TESR input (the same world object, drawn in the
+        // main pass and classified as one since diagnosis T1-1 (1e)), recomposed
+        // into the shadow viewpoint by the uniform patch. The session keeps the
+        // gathered count and the drawn block-entity caster count as a pair, so
+        // the shadow block entities are accounted for as drawn, not only as
+        // gathered (T1-1 (1f)).
         session.noteShadowGatheredBlockEntities(blockEntities.size());
         if (executor == null) {
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.castsShadow()) {
-                emit(input, Lane2CaptureLedger.Input.shadowProgramName(), true, cmd, target);
+                emit(input, input.shadowProgramName(), true, cmd, target);
             }
         }
     }
@@ -144,6 +150,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (skip == null) {
             if (shadow) {
                 ledger.consumeDrawnShadow(input.id());
+                if (input.kind() == Lane2CaptureLedger.InputKind.BLOCK_ENTITY
+                        || input.kind() == Lane2CaptureLedger.InputKind.TESR) {
+                    session.noteShadowBlockEntityCasterDrawn();
+                }
             } else {
                 ledger.consumeDrawnMain(input.id());
             }
@@ -216,6 +226,17 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * the world pass lands where the shadow camera sees it, without re-running its
      * renderer; the recomposed view is written to both model-view seats the shadow
      * programs read.
+     *
+     * <p>The same composed values also fill the {@code iris_*} transform seats
+     * (diagnosis T1-1 (1b)): a converted program's vertex stage reads its
+     * per-draw transform through them ({@code iris_ftransform} is
+     * {@code iris_ProjectionMatrix * iris_ModelViewMatrix * iris_Vertex}), and
+     * the slice's frame-level copy carries the stage camera's matrices, not
+     * this draw's - a Lane 2 draw left with those would be transformed by the
+     * camera's own view a second time. The projection seat takes the draw's
+     * captured projection in the main windows and the shadow camera's (read
+     * back from the slice the frame supply filled) in the shadow window; the
+     * normal matrix is the model view's, in the packer's own derivation.
      */
     private void patchUniforms(MemorySegment slice, Lane2CaptureSession.Payload payload,
                                Lane2CaptureLedger.Input input, boolean shadow) {
@@ -263,6 +284,43 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             float[] projectionInverse = new float[16];
             if (PackMatrixMath.invert(payload.projection(), projectionInverse)) {
                 writeMatrix(slice, "gbufferProjectionInverse", projectionInverse);
+            }
+        }
+        writeMatrix(slice, "iris_ModelViewMatrix", modelView);
+        if (PackMatrixMath.invert(modelView, inverse)) {
+            writeMatrix(slice, "iris_ModelViewMatrixInverse", inverse);
+            writeNormalMatrix(slice, "iris_NormalMatrix", inverse);
+        }
+        float[] projection = shadow ? readMatrix(slice, "shadowProjection")
+                : payload.projection();
+        if (projection != null) {
+            writeMatrix(slice, "iris_ProjectionMatrix", projection);
+            float[] projectionInverse = new float[16];
+            if (PackMatrixMath.invert(projection, projectionInverse)) {
+                writeMatrix(slice, "iris_ProjectionMatrixInverse", projectionInverse);
+            }
+        }
+    }
+
+    /**
+     * Writes a mat3 field in std140 layout: three vec3 columns, each in a
+     * 16-byte column stride - the layout the uniform packer's own mat3 writer
+     * produces. The values are the normal matrix of the draw's model view,
+     * derived from its inverse by {@link PackMatrixMath#normalMatrix}.
+     */
+    private void writeNormalMatrix(MemorySegment slice, String fieldName,
+                                   float[] inverseModelView) {
+        int offset = executor.windowUniformFieldOffset(fieldName);
+        if (offset < 0) {
+            return;
+        }
+        float[] normal = new float[9];
+        PackMatrixMath.normalMatrix(inverseModelView, normal);
+        for (int col = 0; col < 3; col++) {
+            for (int row = 0; row < 3; row++) {
+                slice.set(ValueLayout.JAVA_FLOAT,
+                        offset + (long) col * 16 + (long) row * Float.BYTES,
+                        normal[col * 3 + row]);
             }
         }
     }

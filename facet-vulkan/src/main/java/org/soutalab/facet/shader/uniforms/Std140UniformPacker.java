@@ -413,6 +413,9 @@ public final class Std140UniformPacker {
         // vec4(worldpos, 0.0) idiom. The texture matrices are identity in every
         // slice: pack execution tracks no host texture-matrix state, and
         // identity is the state the vanilla passes a pack replaces run under.
+        // The one exception is the lightmap texture matrix, which is not host
+        // state but Minecraft's fixed light coordinate transform (see
+        // LIGHTMAP_TEXTURE_MATRIX).
         b.addMat4Sliced("iris_ModelViewMatrix", (c, s, slice) -> stageModelView(s, slice));
         b.addMat4Sliced("iris_ModelViewMatrixInverse",
                 (c, s, slice) -> stageModelViewInverse(s, slice));
@@ -420,7 +423,7 @@ public final class Std140UniformPacker {
         b.addMat4Sliced("iris_ProjectionMatrixInverse",
                 (c, s, slice) -> stageProjectionInverse(s, slice));
         b.addMat3Sliced("iris_NormalMatrix", (c, s, slice) -> normalMatrixOf(s, slice));
-        b.addMat4("iris_LightmapTextureMatrix", (c, s) -> IDENTITY_MATRIX);
+        b.addMat4("iris_LightmapTextureMatrix", (c, s) -> LIGHTMAP_TEXTURE_MATRIX);
         b.addMat4("iris_TextureMatrix", (c, s) -> IDENTITY_MATRIX);
         b.addMat4("textureMatrix", (c, s) -> IDENTITY_MATRIX);
         b.addMat3Sliced("normalMatrix", (c, s, slice) -> normalMatrixOf(s, slice));
@@ -505,6 +508,21 @@ public final class Std140UniformPacker {
     }
 
     private static final Matrix4f IDENTITY_MATRIX = new Matrix4f();
+
+    /**
+     * The lightmap texture matrix: Minecraft's standard light coordinate
+     * transform, mapping a raw light value {@code v} (0..240, the space every
+     * vertex path in this engine emits) to the lightmap texel centre
+     * {@code (v + 8) / 256} - scale 1/256 on both axes, bias 1/32. This matrix
+     * is not host texture-matrix state (the texture matrices proper stay
+     * identity, as the registration comment says): it is the fixed transform
+     * the pack shaders apply to {@code gl_MultiTexCoord1}, and leaving it
+     * identity put every pack draw's light lookup at the raw value read as a
+     * UV - off the texture entirely (diagnosis T1-1 (1d)).
+     */
+    private static final Matrix4f LIGHTMAP_TEXTURE_MATRIX = new Matrix4f()
+            .scaling(1.0f / 256.0f, 1.0f / 256.0f, 1.0f)
+            .setTranslation(1.0f / 32.0f, 1.0f / 32.0f, 0.0f);
 
     /**
      * The fullscreen slice's projection: the host draws its quad with the
