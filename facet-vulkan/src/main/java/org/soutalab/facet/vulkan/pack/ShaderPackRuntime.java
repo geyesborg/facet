@@ -668,6 +668,17 @@ public final class ShaderPackRuntime {
                 sink.settleCapture(frameId, false);
             }
             if (Boolean.TRUE.equals(attemptDue)) {
+                // A due attempt that cannot record is a failure the record must
+                // show: name the missing seat parts instead of letting the frame
+                // fall into backoff silently (diagnosis seat C).
+                ShaderLogger.LOGGER.warn("Shader pack '{}' seated frame {} failed without"
+                                + " recording: the seat is incomplete (context {}, command"
+                                + " buffer {}, terrain driver factory {}, environment {})",
+                        activePackName, frameId,
+                        context == null ? "missing" : "present",
+                        cmd == null ? "missing" : "present",
+                        factory == null ? "missing" : "present",
+                        env == null ? "missing" : "present");
                 machine.frameFailed(frameId);
             }
             return false;
@@ -682,7 +693,16 @@ public final class ShaderPackRuntime {
         noteSeatConsumption(sink, frameId, frameSlot);
         boolean recorded = false;
         boolean due = attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId);
-        if (due && (sink == null || sink.beginPackRecording(frameId))) {
+        boolean recordingBegun = false;
+        String recordingRefusal = null;
+        if (due) {
+            if (sink == null || sink.beginPackRecording(frameId)) {
+                recordingBegun = true;
+            } else {
+                recordingRefusal = sink.lastPackRecordingRejection();
+            }
+        }
+        if (recordingBegun) {
             try {
                 recorded = recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
             } finally {
@@ -691,6 +711,14 @@ public final class ShaderPackRuntime {
                 }
             }
         } else if (due) {
+            // The gate refused the seated frame: warn with the sink's reason
+            // before the failure settles. This branch used to be silent, and
+            // the silence is what made one screenshot-moment backoff cost a
+            // diagnosis of its own (diagnosis seat C).
+            ShaderLogger.LOGGER.warn("Shader pack '{}' seated frame {} failed without"
+                            + " recording: beginPackRecording refused ({})",
+                    activePackName, frameId,
+                    recordingRefusal != null ? recordingRefusal : "the sink gave no reason");
             machine.frameFailed(frameId);
         }
         boolean success = recorded && executor != null && executor.lastFrameFinalCompleted();

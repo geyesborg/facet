@@ -369,6 +369,27 @@ final class PackTextures implements AutoCloseable {
         centerDepthUploaded = false;
     }
 
+    /**
+     * The entry barrier's source half for one centre-depth upload, as
+     * {srcStageMask, srcAccessMask}. The first upload has no reader yet, so
+     * TOP_OF_PIPE beside an empty access mask is both legal and sufficient. A
+     * re-upload must wait on the stages that read the value - the fragment and
+     * compute consumers of the centre-depth texture: TOP_OF_PIPE supports no
+     * access mask, so pairing it with SHADER_READ was VUID-02819, and as an
+     * ordering claim it waited for nothing, leaving the rewrite free to race
+     * the previous frame's sampling (diagnosis seat D). The upload's own prior
+     * transfer needs no seat here: each upload is a submitAndWait, so the
+     * previous one has completed before the next begins.
+     */
+    static int[] centerDepthUploadEntryBarrier(boolean firstUpload) {
+        if (firstUpload) {
+            return new int[]{VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0};
+        }
+        return new int[]{
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT};
+    }
+
     private void uploadCenterDepthValue() {
         CENTER_DEPTH_UPLOADS.incrementAndGet();
         float value = centerDepthValue;
@@ -380,6 +401,7 @@ final class PackTextures implements AutoCloseable {
             long image = centerDepthOwned.image;
             submitter.submitAndWait("centerDepthSmooth upload", cmd -> {
                 try (MemoryStack stack = MemoryStack.stackPush()) {
+                    int[] entryBarrier = centerDepthUploadEntryBarrier(firstUpload);
                     VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
                     barrier.get(0)
                             .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
@@ -390,13 +412,13 @@ final class PackTextures implements AutoCloseable {
                             .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                             .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                             .image(image)
-                            .srcAccessMask(firstUpload ? 0 : VK_ACCESS_SHADER_READ_BIT)
+                            .srcAccessMask(entryBarrier[1])
                             .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
                     barrier.get(0).subresourceRange()
                             .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                             .baseMipLevel(0).levelCount(1)
                             .baseArrayLayer(0).layerCount(1);
-                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    vkCmdPipelineBarrier(cmd, entryBarrier[0],
                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
                     org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
 
