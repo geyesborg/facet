@@ -85,6 +85,41 @@ public final class ShaderFrameState {
     public float shadowDistance = 160.0f;
 
     /**
+     * The active pack's shadow camera field of view in degrees (its
+     * {@code shadow.fov} directive), refreshed by the host access seat with
+     * {@link #shadowDistance}. {@code null} - the directive's own unset value -
+     * keeps the orthographic shadow camera; a value switches the feeder's
+     * shadow projection to a perspective one with a square aspect.
+     */
+    public Float shadowFov = null;
+
+    /**
+     * The active pack's shadow camera near plane (its {@code shadow.nearPlane}
+     * directive), refreshed with {@link #shadowDistance}. 0.05 - the directive's
+     * own default - while no pack supplies one.
+     */
+    public float shadowNearPlane = 0.05f;
+
+    /**
+     * The active pack's shadow camera far plane (its {@code shadow.farPlane}
+     * directive), refreshed with {@link #shadowDistance}. 256 - the directive's
+     * own default - while no pack supplies one. (The pre-directive feeder built
+     * the far plane as twice the shadow distance; the directive form replaces
+     * that approximation.)
+     */
+    public float shadowFarPlane = 256.0f;
+
+    /**
+     * The active pack's shadow texel snapping interval in blocks (its
+     * {@code shadowIntervalSize} directive), refreshed with
+     * {@link #shadowDistance}. The feeder snaps the shadow camera centre to
+     * this grid in shadow view space so the shadow map does not swim as the
+     * camera moves. 2.0 - the directive's own default - while no pack supplies
+     * one; a non-positive value disables snapping.
+     */
+    public float shadowIntervalSize = 2.0f;
+
+    /**
      * The Y the current dimension's own cloud plane renders at - the value
      * the packs' {@code cloudHeight} reads as the base of their volumetric
      * cloud slab - filled by the host feeder each frame from the world

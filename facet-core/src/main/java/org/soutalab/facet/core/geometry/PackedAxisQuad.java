@@ -13,10 +13,11 @@ import java.lang.foreign.ValueLayout;
  * Bit layout, four 32-bit words:
  * <ul>
  *   <li>word 0: block-local min corner x/y/z at 6 bits each (the 18&sup3; meshing snapshot fits, with
- *       headroom), then the axis (0=X, 1=Y, 2=Z) at 2 bits and the facing sign at 1 bit.</li>
+ *       headroom), then the axis (0=X, 1=Y, 2=Z) at 2 bits and the facing sign at 1 bit. Bits
+ *       21..24 and 25..28 hold the high four bits of cell U and V, respectively.</li>
  *   <li>word 1: U/V extents at 6 bits each, stored as extent-1 (a quad spans 1..64 blocks), then the
  *       texture index at 20 bits (an index into the single bindless texture table).</li>
- *   <li>word 2: the texture cell origin U/V at 8 bits each, sky light and block light at 4 bits each,
+ *   <li>word 2: the low eight bits of the texture cell origin U/V, sky light and block light at 4 bits each,
  *       then the fixed-point shade byte.</li>
  *   <li>word 3: the tint R/G/B bytes, then a flags byte (bit 0: the tint is present).</li>
  * </ul>
@@ -32,6 +33,9 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
             ValueLayout.JAVA_INT.withName("word1"),
             ValueLayout.JAVA_INT.withName("word2"),
             ValueLayout.JAVA_INT.withName("word3"));
+
+    public static final int CELL_BITS = 12;
+    public static final int CELL_MASK = (1 << CELL_BITS) - 1;
 
     public static final int FLAG_TINT_PRESENT = 0x1;
 
@@ -54,8 +58,8 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         requireRange("extentU", extentU, 1, 64);
         requireRange("extentV", extentV, 1, 64);
         requireRange("textureIndex", textureIndex, 0, (1 << 20) - 1);
-        requireRange("cellU", cellU, 0, 255);
-        requireRange("cellV", cellV, 0, 255);
+        requireRange("cellU", cellU, 0, CELL_MASK);
+        requireRange("cellV", cellV, 0, CELL_MASK);
         requireRange("skyLight", skyLight, 0, 15);
         requireRange("blockLight", blockLight, 0, 15);
         requireRange("shade", shade, 0, 255);
@@ -64,8 +68,9 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         requireRange("tintB", tintB, 0, 255);
         requireRange("flags", flags, 0, 255);
         int w0 = minX | (minY << 6) | (minZ << 12) | (axis << 18) | ((negativeFacing ? 1 : 0) << 20);
+        w0 |= ((cellU >>> 8) << 21) | ((cellV >>> 8) << 25);
         int w1 = (extentU - 1) | ((extentV - 1) << 6) | (textureIndex << 12);
-        int w2 = cellU | (cellV << 8) | (skyLight << 16) | (blockLight << 20) | (shade << 24);
+        int w2 = (cellU & 0xFF) | ((cellV & 0xFF) << 8) | (skyLight << 16) | (blockLight << 20) | (shade << 24);
         int w3 = tintR | (tintG << 8) | (tintB << 16) | (flags << 24);
         return new PackedAxisQuad(w0, w1, w2, w3);
     }
@@ -111,12 +116,27 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         return word1 >>> 12;
     }
 
+    /** Packs a CPU-side cell key without discarding either axis. */
+    public static int packCell(int u, int v) {
+        requireRange("cellU", u, 0, CELL_MASK);
+        requireRange("cellV", v, 0, CELL_MASK);
+        return u | (v << CELL_BITS);
+    }
+
+    public static int cellU(int key) {
+        return key & CELL_MASK;
+    }
+
+    public static int cellV(int key) {
+        return (key >>> CELL_BITS) & CELL_MASK;
+    }
+
     public int cellU() {
-        return word2 & 0xFF;
+        return (word2 & 0xFF) | (((word0 >>> 21) & 0xF) << 8);
     }
 
     public int cellV() {
-        return (word2 >>> 8) & 0xFF;
+        return ((word2 >>> 8) & 0xFF) | (((word0 >>> 25) & 0xF) << 8);
     }
 
     public int skyLight() {
