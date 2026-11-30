@@ -39,6 +39,7 @@ import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.FramebufferClearState;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
+import org.soutalab.facet.vulkan.GlComputeLimits;
 import org.soutalab.facet.vulkan.GlsmBufferState;
 import org.soutalab.facet.vulkan.GlsmClientArrayState;
 import org.soutalab.facet.vulkan.GlsmEnableState;
@@ -3307,6 +3308,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /**
+     * The indexed half of the router, for LWJGL3's replaced {@code glGetIntegeri_v} /
+     * {@code glGetInteger64i_v} natives. The compute work-group family answers per index from
+     * the published device limits ({@link GlComputeLimits}); every other pname keeps the
+     * scalar answer, so an indexed query for a tracked scalar reads the same value it does
+     * today. {@link Integer#MIN_VALUE} remains the internal "untracked" signal - the writer
+     * settles it before it can reach a caller.
+     */
+    public static int getIntegerIndexed(int pname, int index) {
+        int compute = GlComputeLimits.answer(pname, index);
+        return compute != Integer.MIN_VALUE ? compute : getInteger(pname);
+    }
+
+    /**
      * Answers tracked integer state for LWJGL3's replaced native query. Untracked capability
      * limits are left to the caller, which can also answer them before this provider is installed.
      *
@@ -3580,6 +3594,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return TEXTURE_UNITS_COMBINED;
             case 0x8B4D: // GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS as LWJGL2 names it (GL20's constant is 35661)
                 return TEXTURE_UNITS_COMBINED;
+            // The scalar compute limits: the device values the snapshot publishes. The indexed
+            // pair (WORK_GROUP_COUNT 0x91BE / WORK_GROUP_SIZE 0x91BF) is answered per index by
+            // getIntegerIndexed, never here - a scalar read of a three-component pname has no
+            // honest single component to give.
+            case 0x90EB: // GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS
+            case 0x8262: // GL_MAX_COMPUTE_SHARED_MEMORY_SIZE
+            case 0x91BB: // GL_MAX_COMPUTE_UNIFORM_BLOCKS
+            case 0x91BC: // GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS
+            case 0x91BD: // GL_MAX_COMPUTE_IMAGE_UNIFORMS
+            case 0x90DB: // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+                return GlComputeLimits.answer(pname, 0);
             default:
                 return Integer.MIN_VALUE;
         }
