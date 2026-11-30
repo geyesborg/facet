@@ -244,13 +244,37 @@ final class DirectGlResourceStore {
         }
     }
 
+    /**
+     * The byte form of a typed client buffer, in native order, covering exactly the
+     * buffer's remaining elements. Every caller consumes the result synchronously
+     * (a copy into a buffer shadow, or the texture conversion's read), so the
+     * result is never retained - which is what makes the two no-allocation shapes
+     * below sound:
+     *
+     * <ul>
+     *   <li>A native-order buffer is handed back as a zero-copy view of the
+     *   caller's own memory. The old shape copied it into a fresh allocateDirect
+     *   on every call, and the receiving side (bufferDataImpl's shadow, the
+     *   texture conversion) copied again - two native allocations and two copies
+     *   per typed upload (R4-18).</li>
+     *   <li>A foreign-order buffer (whose values the old copy silently
+     *   re-encoded to native order) still takes a value copy, into one reusable
+     *   scratch instead of a fresh allocation.</li>
+     * </ul>
+     */
     static ByteBuffer bufferOf(IntBuffer buffer) {
         if (buffer == null) {
             return null;
         }
+        if (buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         IntBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 4;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asIntBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -258,9 +282,15 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         FloatBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 4;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asFloatBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -268,9 +298,15 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         DoubleBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 8).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 8;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asDoubleBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -278,10 +314,37 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         ShortBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 2).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 2;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asShortBuffer().put(view);
+        out.limit(bytes);
         return out;
+    }
+
+    private static final ThreadLocal<ByteBuffer> BUFFER_OF_SCRATCH = new ThreadLocal<>();
+
+    /**
+     * The one reusable scratch the foreign-order copy lands in, grown
+     * geometrically and handed out cleared (position 0, limit = capacity; the
+     * caller narrows the limit to the written length). Thread-local because
+     * bufferOf is static while its callers sit on whichever thread drives the
+     * runtime; the synchronous-consumption contract above is what makes sharing
+     * one scratch per thread sound.
+     */
+    private static ByteBuffer bufferOfScratch(int bytes) {
+        ByteBuffer scratch = BUFFER_OF_SCRATCH.get();
+        if (scratch == null || scratch.capacity() < bytes) {
+            int capacity = Math.max(bytes, scratch == null ? 256 : scratch.capacity() * 2);
+            scratch = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder());
+            BUFFER_OF_SCRATCH.set(scratch);
+        }
+        scratch.clear();
+        return scratch;
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height,
