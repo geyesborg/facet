@@ -24,9 +24,25 @@ public final class NativeGeometryBuffer implements AutoCloseable {
     private int stride;
     private int formatId;
     private boolean closed;
+    private final DrawProvenance provenance;
 
     public NativeGeometryBuffer() {
+        this(DrawProvenance.UNKNOWN);
+    }
+
+    public NativeGeometryBuffer(DrawProvenance provenance) {
+        this.provenance = provenance == null ? DrawProvenance.UNKNOWN : provenance;
         LIVE.put(this.id, this);
+    }
+
+    /**
+     * Who constructed the owning {@code VertexBuffer}, captured at its construction
+     * ({@link DrawProvenance}): the custom-program shutter's scope is decided by this tag.
+     * Buffers constructed away from the mixin's seat carry {@link DrawProvenance#UNKNOWN},
+     * which every reader treats as the vanilla-safe side.
+     */
+    public DrawProvenance provenance() {
+        return this.provenance;
     }
 
     /** An opaque API identity; only a mod's raw GL adapter resolves it back to this resource. */

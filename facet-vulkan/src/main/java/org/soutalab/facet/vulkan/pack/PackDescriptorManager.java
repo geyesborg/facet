@@ -297,6 +297,25 @@ final class PackDescriptorManager implements AutoCloseable {
         }
     }
 
+    /**
+     * {@return whether an image-shaped write names the handles its kind consumes}.
+     * <p>
+     * The freed-image guard (audit row X8) at this seat: every source the executor resolves
+     * (pack attachments, pack textures, the sampler cache, window-draw textures) is live by
+     * construction today, but the write itself is the last place a released handle can be
+     * stopped before it reaches a descriptor - a zero view written here is a destroyed image
+     * named at the draw, which is the device-lost shape the guard exists for. Buffer writes
+     * are not this predicate's concern and always answer true.
+     */
+    static boolean imageWriteIsLive(Write write) {
+        return switch (write.kind()) {
+            case COMBINED_IMAGE_SAMPLER -> write.imageView() != 0L && write.sampler() != 0L;
+            case SAMPLED_IMAGE, STORAGE_IMAGE -> write.imageView() != 0L;
+            case SAMPLER -> write.sampler() != 0L;
+            case UNIFORM_BUFFER, STORAGE_BUFFER -> true;
+        };
+    }
+
     /** Applies resolved writes to one set. Called during recording, before the set is bound. */
     void writeSet(long set, List<Write> writes) {
         if (writes.isEmpty()) {
@@ -324,6 +343,16 @@ final class PackDescriptorManager implements AutoCloseable {
                     bufferInfos.add(info);
                     vkWrite.pBufferInfo(info);
                 } else {
+                    if (!imageWriteIsLive(write)) {
+                        // Refused by name at the write seat rather than written: a descriptor
+                        // naming a released view or sampler is the freed-image fault (row X8),
+                        // and failing the recording here names the binding that disagreed.
+                        throw new IllegalStateException("pack descriptor write for binding "
+                                + write.binding() + " (" + write.kind() + ") names a released"
+                                + " image view or sampler (view=" + write.imageView()
+                                + ", sampler=" + write.sampler() + "); refused rather than"
+                                + " writing a freed image into the set");
+                    }
                     VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack);
                     info.get(0).imageView(write.imageView()).sampler(write.sampler())
                             .imageLayout(write.imageLayout());

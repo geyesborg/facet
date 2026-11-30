@@ -4,6 +4,7 @@ import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.vertex.VertexBuffer;
 import net.minecraft.client.renderer.vertex.VertexFormat;
 import org.soutalab.facet.glcompat.GLSMBuffers;
+import org.soutalab.facet.vulkan.DrawProvenance;
 import org.soutalab.facet.vulkan.NativeGeometryBuffer;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -29,7 +30,10 @@ public abstract class VertexBufferMixin {
     @Redirect(method = "<init>", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/renderer/OpenGlHelper;glGenBuffers()I"), require = 1)
     private int facet$createNativeBuffer() {
-        this.facet$geometry = new NativeGeometryBuffer();
+        // The one production construction seat of a NativeGeometryBuffer: provenance is
+        // captured here, off this constructor's stack, while the creator is still on it
+        // (audit #37 A中-1, ruling #19233 - see DrawProvenance).
+        this.facet$geometry = new NativeGeometryBuffer(DrawProvenance.capture());
         return this.facet$geometry.id();
     }
 

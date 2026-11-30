@@ -1273,6 +1273,16 @@ final class CopyReadSide {
         // atlas through paths that skip the call (leg gv-cohort-dev10: atlasGlId stayed -1, the pass was skipped and
         // draws stayed 0). The atlas object owns its name, and that is the one source this reads.
         int atlasId = LightmapIdSource.atlasTextureId();
+        if (PortalRingTrace.ENABLED && atlasId != 0) {
+            // The R-161 ring's refresh seat: the mirror this side holds for the atlas name and the
+            // registry's entry for the same name, read at the same moment - the pair candidate 2
+            // separates. Read without creating: the registry is born lazily with the first texture
+            // registration, and forcing it here would move that birth ahead of the establishment
+            // this method itself performs below.
+            VulkanTextureRegistry registry = funnel.textureRegistry;
+            PortalRingTrace.refresh(atlasId, seatOwner.atlasTexture,
+                    registry == null ? null : registry.existing(atlasId));
+        }
         // FACET_TEXTURE_DIAG: off by default. The atlas is the texture whose mip state matters, and this is the
         // only method that ever mirrors it, so the question is asked here - with the binding read rather than set, so
         // nothing the game is drawing can be disturbed.

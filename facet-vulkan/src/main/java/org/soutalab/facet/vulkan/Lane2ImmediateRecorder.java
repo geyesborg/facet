@@ -5386,6 +5386,7 @@ public final class Lane2ImmediateRecorder {
     VulkanGlTexture animationBatchTexture;
 
     public void beginAnimationUploads(int glTextureId) {
+        PortalRingTrace.noteAnimBatch();
         if (this.animationBatchTexture != null || glTextureId <= 0) {
             return;
         }
@@ -5426,6 +5427,7 @@ public final class Lane2ImmediateRecorder {
             return;
         }
         int bound = NativeTextureBindings.current().texture2d();
+        int boundUnit = NativeTextureBindings.current().activeUnit();
         compareBoundTextureWithGl(bound);
         if (!SKIP_ANIMATED_FLUSH && !this.immediateWindowBusy && queuedGroupUsesTexture(bound)) {
             this.animatedUploadFlushes++;
@@ -5455,9 +5457,11 @@ public final class Lane2ImmediateRecorder {
         // The animation runs in runTick, outside the frame bracket, so it is counted here rather than as a pass: in-world
         // calls only (after the first world pass), with their total and worst time.
         long mirrorStart = this.worldPassSeen ? System.nanoTime() : 0L;
+        boolean announced = false;
         FramePassTimings.begin("animMirror");
         try {
-            if (this.textureRegistry.announceFullPixels(bound, data, width, height, x, y)) {
+            announced = this.textureRegistry.announceFullPixels(bound, data, width, height, x, y);
+            if (announced) {
                 this.textureStats.noteAnimatedImageFill();
                 // The original body of func_147955_a issues the glTexSubImage2D for this same region next, and the
                 // stub would convert those pixels a second time to write a capture the mirror no longer needs. The
@@ -5470,6 +5474,14 @@ public final class Lane2ImmediateRecorder {
             }
         } finally {
             FramePassTimings.end("animMirror");
+        }
+        if (PortalRingTrace.ENABLED) {
+            // The R-161 ring's announce seat: which name this portal upload was filed under, which
+            // registry instance that name resolves to now, and the patch's own answer - the three
+            // values candidate 1 separates. Filtered to the portal rect inside the trace.
+            PortalRingTrace.announce(bound, boundUnit, this.atlasSourceGlId,
+                    this.textureRegistry.existing(bound), this.textureRegistry.isExternalImage(bound),
+                    announced, x, y, width, height);
         }
         if (mirrorStart != 0L) {
             long took = System.nanoTime() - mirrorStart;
@@ -10245,7 +10257,17 @@ public final class Lane2ImmediateRecorder {
             // A mod's own program is Lane 3's work (the direct-GL converter), never this path's: a batch
             // offered with a program bound is refused here so the GL capture draws it with the program
             // that is actually bound (ruling section 1.4 - the ModPrograms native prepare is retired).
-            if (boundProgram != 0) {
+            // The refusal is scoped by provenance (audit #37 A中-1, ruling #19233). A retained
+            // VertexBuffer batch is fixed-function by construction - its semantics never were the
+            // bound program's - so for the game's own buffers (sky, stars, horizon, Forge clouds)
+            // the bound guest program is ambient state, and refusing would either hand a vanilla
+            // draw to the converter (forbidden by v0.4.0 condition 2) or drop it for a guest
+            // program's sake. Only a mod's own retained buffer (DrawProvenance.MOD) is the program
+            // owner's work and stays refused, on its way to DP-02's exit or the Q5 counted skip.
+            // An immediate batch (retained == null) is geometry the bound program's owner just
+            // built, and stays refused unconditionally; a retained batch of unknown provenance
+            // takes the vanilla-safe side and is served here.
+            if (boundProgram != 0 && (retained == null || retained.provenance() == DrawProvenance.MOD)) {
                 facet$offerStage(9);
                 facet$recordCustomProgramRefusal(boundProgram, formatId, boundTexture);
                 org.soutalab.facet.vulkan.FramePassTimings.end("offPrepare");

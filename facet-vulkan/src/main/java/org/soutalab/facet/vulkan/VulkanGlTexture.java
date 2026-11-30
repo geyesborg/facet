@@ -2688,6 +2688,15 @@ public final class VulkanGlTexture {
     }
 
     /**
+     * {@return this mirror's construction serial} (item 529, instrument I1): the identity the
+     * cross-seat instruments (the R-161 portal ring among them) compare, because a GL name is
+     * reused and a VkImage handle is recycled while the serial is neither.
+     */
+    public long instanceSerial() {
+        return this.instanceSerial;
+    }
+
+    /**
      * Reports a mirror whose view or sampler is null at the moment a descriptor reads it.
      * <p>
      * Only the pathological case is printed: a descriptor built from handle 0 samples as nothing at all, which is what a
@@ -4419,6 +4428,22 @@ public final class VulkanGlTexture {
         return new int[] { VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0 };
     }
 
+    /**
+     * {@return whether a level-0 upload of {@code pixelWidth x pixelHeight} at
+     * {@code (offsetX, offsetY)} fits inside an image of {@code imageWidth x imageHeight}}.
+     * <p>
+     * The upload-extent refusal (audit row Y3): a copy that reaches past the mirror image
+     * writes past its allocation, which on RADV is a GPUVM fault - the large font atlas
+     * upload the black-screen logs end on. The comparison runs in {@code long} so an extent
+     * near the int range cannot wrap into a pass. Package-private and static so the refusal's
+     * exact shape is contract-testable without a device.
+     */
+    static boolean level0UploadFits(int pixelWidth, int pixelHeight, int offsetX, int offsetY,
+                                    int imageWidth, int imageHeight) {
+        return (long) offsetX + (long) pixelWidth <= (long) imageWidth
+                && (long) offsetY + (long) pixelHeight <= (long) imageHeight;
+    }
+
     private void copyToImage(ByteBuffer pixels, int pixelWidth, int pixelHeight, int level, int offsetX, int offsetY) {
         if (level > 0) {
             copyMipLevelToImage(pixels, pixelWidth, pixelHeight, level, offsetX, offsetY);
@@ -4443,7 +4468,7 @@ public final class VulkanGlTexture {
                         + " level=" + level + " texel=" + this.encodeLabel);
             }
         }
-        if (level == 0 && (offsetX + pixelWidth > this.width || offsetY + pixelHeight > this.height)) {
+        if (level == 0 && !level0UploadFits(pixelWidth, pixelHeight, offsetX, offsetY, this.width, this.height)) {
             // The copy's destination is level 0 of an image that is this.width x this.height. A copy wider or taller than
             // the image writes past its allocation, and on RADV that is a GPUVM fault (permission faults, RW=1) at a
             // fixed address - the large font atlas upload the black-screen logs end on. Refused by name instead, so a

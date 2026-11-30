@@ -21,7 +21,8 @@ package org.soutalab.facet.vulkan;
  * Counted here, beside the skips it was previously indistinguishable from, so a leg can tell
  * "refused and dropped" from "refused and drawn by the excursion". A shutter refusal with no frame
  * open stays a refused skip: opening a recording for it is the frame owner's design question, not
- * this entry's.</li>
+ * this entry's. Since ruling #19233 both populations are the program owner's own buffers only -
+ * the shutter does not refuse the game's own or unclassified buffers at all.</li>
  * </ul>
  * Always on; read through {@link #summary()} in the verification summary beside
  * {@code stalledGeometryDrops}.

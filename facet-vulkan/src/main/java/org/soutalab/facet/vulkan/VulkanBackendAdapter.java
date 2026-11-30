@@ -550,6 +550,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 // terrainRecord slot onto the seated recordPass call.
                 FramePassTimings.begin("terrainRecord");
                 try {
+                    if (PortalRingTrace.ENABLED) {
+                        // The R-161 ring's descriptor seat: the atlas instance and view this pass
+                        // is handed, against the registry's entry for the atlas name at the same
+                        // moment - the copy/submit/present side of the triple the REF seat reads.
+                        VulkanTextureRegistry registry = this.funnel.textureRegistry;
+                        PortalRingTrace.descriptor(this.frameCoordinator.frameId, this.atlasTexture,
+                                this.atlasTexture.view(),
+                                registry == null || this.funnel.atlasGlId <= 0 ? null
+                                        : registry.existing(this.funnel.atlasGlId));
+                    }
                     frontend.recordPass(
                             kind,
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,

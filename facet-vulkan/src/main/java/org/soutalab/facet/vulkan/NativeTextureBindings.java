@@ -28,6 +28,9 @@ public final class NativeTextureBindings {
     public int activeUnit() { return this.activeUnit; }
     public void activeUnit(int unit) {
         if (unit < 0 || unit >= this.texture2d.length) return;
+        if (PortalRingTrace.ENABLED && unit != this.activeUnit) {
+            PortalRingTrace.noteBinding("unit old=" + this.activeUnit + " new=" + unit);
+        }
         this.activeUnit = unit;
     }
     private int unitIndex(int unit) { return unit >= 0 && unit < this.texture2d.length ? unit : 0; }
@@ -39,6 +42,9 @@ public final class NativeTextureBindings {
         // A pending glyph run belongs to the previous material. The callback can temporarily bind that material;
         // preserve the requested unit across it rather than relying on what a callback leaves active.
         int unit = this.activeUnit;
+        if (PortalRingTrace.ENABLED) {
+            PortalRingTrace.noteBinding("bind unit=" + unit + " old=" + this.texture2d[unit] + " new=" + texture);
+        }
         this.boundaries.flushBeforeChange();
         this.texture2d[unit] = texture;
     }
@@ -90,6 +96,9 @@ public final class NativeTextureBindings {
         boolean bound = false;
         for (int value : this.texture2d) bound |= value == texture;
         if (!bound) return;
+        if (PortalRingTrace.ENABLED) {
+            PortalRingTrace.noteBinding("delete name=" + texture + " activeUnit=" + this.activeUnit);
+        }
         this.boundaries.flushBeforeChange();
         for (int unit = 0; unit < this.texture2d.length; unit++) {
             if (this.texture2d[unit] == texture) this.texture2d[unit] = 0;
