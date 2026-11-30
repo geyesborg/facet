@@ -73,6 +73,17 @@ final class DirectGlTexcoordStreamingContractTest {
 
     @AfterEach
     void disconnectSink() {
+        // The GLSM context is process-wide in this JVM and later classes draw
+        // through it: hand back the client states this class enabled and the
+        // default vertex array binding, or the leftover conventional arrays
+        // (colour/texcoord still enabled on this class's array) poison the
+        // next class's draws at the assembler's gates.
+        GLSMVertexInput.glDisableClientState(GL_COLOR_ARRAY);
+        GLSMVertexInput.glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        GLSMVertexInput.glDisableClientState(GL_VERTEX_ARRAY);
+        GLSMBuffers.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        GLSMBuffers.glBindBuffer(GL_ARRAY_BUFFER, 0);
+        GLSMVertexInput.glBindVertexArray(0);
         executor.setSink(null);
     }
 
