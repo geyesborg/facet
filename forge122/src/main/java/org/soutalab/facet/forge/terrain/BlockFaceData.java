@@ -89,6 +89,17 @@ public interface BlockFaceData {
     int faceTintIndex(int state, int dir);
 
     /**
+     * The baked vertex-colour alpha byte (0..255) of this face's representative baked quad -
+     * the alpha FaceBakery (255) or a mod baker wrote into the quad's vertex colour, carried
+     * into the axis record so a shaderpack sees the terrain vertex colour's real alpha
+     * (WATER-02). Tables that do not capture it answer 255 (opaque), which is what vanilla's
+     * own canonical faces carry.
+     */
+    default int faceAlpha(int state, int dir) {
+        return 255;
+    }
+
+    /**
      * Whether this full-cube state's face on side {@code dir} escapes the axis path into the
      * general pool: the face's baked quads carry partial-rectangle or rotated/flipped UVs (or
      * the face has more than one quad), which the packed axis form cannot express. The mesher
@@ -179,6 +190,14 @@ public interface BlockFaceData {
          * record's shade word verbatim (GRASS-SHADE-ORIGIN-CHECK-2026-11-29 section 6).
          */
         public int shade = 255;
+        /**
+         * The baked vertex-colour alpha byte (0..255) of the same baked vertex colour
+         * {@link #shade} came from - 255 for FaceBakery output, the fluid colour's alpha for
+         * Forge's BakedFluid, any value for a mod baker. Defaults to 255 (opaque) for tables
+         * that do not capture it; the mesher writes it into the general record's shade word
+         * alongside the shade (WATER-02).
+         */
+        public int alpha = 255;
         /**
          * The {@link TerrainDirs} index of the facing this quad was baked for, or -1 when
          * the quad carries no culling facing (unculled model geometry). The mesher drops

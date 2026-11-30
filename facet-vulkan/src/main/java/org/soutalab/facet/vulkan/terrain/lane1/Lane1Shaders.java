@@ -210,6 +210,13 @@ public final class Lane1Shaders {
                                      flipV ? (1.0 - corner.y) : corner.y);
                 fragLocalUv = uvCorner * vec2(float(extentU), float(extentV));
                 float shade = float((q.z >> 24) & 255u) / 255.0;
+                // The baked vertex-colour alpha byte is split across the record
+                // (PackedAxisQuad.alpha): its low seven bits ride in word3's flags
+                // byte and its top bit in word0 bit 29 - word0's old top byte now
+                // carries the 12-bit texture cells' high bits. 255 for canonical
+                // FaceBakery faces, a real translucency for a mod baker's quad
+                // (WATER-02).
+                float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;
                 vec3 tint = ((q.w & (1u << 24)) != 0u)
                         ? vec3(float(q.w & 255u), float((q.w >> 8) & 255u), float((q.w >> 16) & 255u)) / 255.0
                         : vec3(1.0);
@@ -225,7 +232,7 @@ public final class Lane1Shaders {
                 uint lightWord = auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
-                fragColor = vec4(tint * shade * aoFactor, 1.0);
+                fragColor = vec4(tint * shade * aoFactor, alpha);
                 fragLightMap = vec2(float((field >> 6) & 63u), float(field & 63u)) / 60.0;
                 fragWorldPos = worldPos;
                 // V2-5: the vertex stage evaluates the cluster's dynamic lights (findLSB walk).
@@ -310,7 +317,11 @@ public final class Lane1Shaders {
                 // 45-degree normals took the west/east 0.6 in the pre-fix form).
                 int shadeWord = floatBitsToInt(generalWords[wordBase + 20u]);
                 float shade = float(shadeWord & 255) / 255.0;
-                fragColor = vec4(tint * aoFactor * shade, 1.0);
+                // The shade word's second byte is the baked vertex-colour alpha
+                // (GeneralQuad.alpha): a mod fluid's or baker's real translucency
+                // survives into the vertex colour (WATER-02).
+                float alpha = float((shadeWord >> 8) & 255) / 255.0;
+                fragColor = vec4(tint * aoFactor * shade, alpha);
                 fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
                 fragWorldPos = worldPos;
                 fragDynamicLight = vec3(0.0);
