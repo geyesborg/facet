@@ -268,6 +268,7 @@ final class DirectGlProgramStore {
         }
         rec.linked = false;
         rec.failed = false;
+        rec.validateStatus = -1;
         rec.infoLog = "";
         String vertexSource = null;
         String fragmentSource = null;
@@ -296,7 +297,11 @@ final class DirectGlProgramStore {
         }
         if (compiled.ok() && this.shell.sink() != null) {
             try {
-                rec.sinkHandle = this.shell.sink().shaderOps().createProgram(compiled.bundle());
+                // A compute program takes the sink's compute seat: the graphics seat would
+                // build vertex/fragment modules from a bundle that carries neither.
+                rec.sinkHandle = compiled.compute()
+                        ? this.shell.sink().shaderOps().createComputeProgram(compiled.bundle()).handle()
+                        : this.shell.sink().shaderOps().createProgram(compiled.bundle());
                 if (rec.sinkHandle == 0) throw new IllegalStateException("invalid converter program handle");
                 this.shell.sink().shaderOps().registerProgramAttribs(rec.sinkHandle, attribDescs(compiled));
                 this.shell.sink().shaderOps().registerProgramResources(rec.sinkHandle, compiled.samplers().size(), compiled.fragmentOutputs());
@@ -400,6 +405,22 @@ final class DirectGlProgramStore {
     }
 
     public void validateProgram(int program) {
+        DirectGlRecords.Program rec = this.programs.get(program);
+        if (rec == null) {
+            return;
+        }
+        // The converter's link is the validation this layer can honestly run: it compiled
+        // and SPIR-V-linked every stage and created the sink program, which covers the
+        // static half of what glValidateProgram checks. The state-dependent half (sampler
+        // completeness against the currently bound textures) is resolved by the converter
+        // at draw time with its own defaults, so a successfully linked program validates
+        // and an unlinked one fails. On failure the info log carries the reason, as GL
+        // puts the validation log in the program's info log; a failed link's log is
+        // already that reason, so it is only filled in when it is empty.
+        rec.validateStatus = rec.linked ? 1 : 0;
+        if (!rec.linked && rec.infoLog.isEmpty()) {
+            rec.infoLog = "validation failed: program has not been linked successfully";
+        }
     }
 
     public void programParameteri(int program, int pname, int value) {
@@ -465,10 +486,15 @@ final class DirectGlProgramStore {
         }
         return switch (pname) {
             case GL_LINK_STATUS -> rec.linked ? 1 : 0;
+            // A program nobody validated yet answers from its link truth: that is what
+            // the recorded validation will say (validateProgram derives it from the
+            // link), and it keeps this path in agreement with the capture entry's
+            // fallback, which answers 1 for an id with no record at all.
+            case GL_VALIDATE_STATUS -> rec.validateStatus >= 0 ? rec.validateStatus : rec.linked ? 1 : 0;
             case GL_ACTIVE_UNIFORMS -> rec.compiled == null ? 0 : rec.compiled.uniforms().size();
             case GL_ACTIVE_ATTRIBUTES -> rec.compiled == null ? 0 : rec.compiled.attributes().size();
             case GL_INFO_LOG_LENGTH -> rec.infoLog.length();
-            case 0x8B85 -> rec.compiled == null ? 0 : rec.compiled.uniformBlockSize(); // ACTIVE_UNIFORM_BLOCKS size proxy
+            case GL_ATTACHED_SHADERS -> rec.attachedShaders.size();
             default -> 0;
         };
     }

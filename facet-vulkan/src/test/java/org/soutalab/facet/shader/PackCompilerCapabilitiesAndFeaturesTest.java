@@ -31,6 +31,34 @@ class PackCompilerCapabilitiesAndFeaturesTest {
     }
 
     @Test
+    void unimplementedFeatureFlagsStayUnusableUnderAnyCapabilities() {
+        // Complementary audit INT-06: these four flags name implementations
+        // Facet does not have (HW comparison samplers, the emission attribute
+        // supply, a tessellation compile path, a reversed-culling execution
+        // form). They must stay unusable - and report as engine-unsupported -
+        // even under a capabilities record granting every hardware bit, so
+        // ShaderPack never publishes their IRIS_FEATURE_* macros.
+        PackCompilerCapabilities allCapable = new PackCompilerCapabilities(
+                true, true, true, true, true, true, 450, 8, 8, 8);
+        for (FeatureFlags flag : List.of(
+                FeatureFlags.SEPARATE_HARDWARE_SAMPLERS,
+                FeatureFlags.BLOCK_EMISSION_ATTRIBUTE,
+                FeatureFlags.TESSELLATION_SHADERS,
+                FeatureFlags.REVERSED_CULLING)) {
+            assertFalse(flag.isUsable(allCapable), flag.name());
+            assertFalse(flag.isUsable(PackCompilerCapabilities.DEFAULT_VULKAN_13), flag.name());
+            assertTrue(FeatureFlags.isInvalid(flag.name(), allCapable), flag.name());
+            assertEquals("Unsupported by Facet shader engine",
+                    FeatureFlags.getInvalidStatus(List.of(flag), allCapable), flag.name());
+        }
+        // The flags tied to real capability seats keep working.
+        assertTrue(FeatureFlags.COMPUTE_SHADERS.isUsable(allCapable));
+        assertTrue(FeatureFlags.SSBO.isUsable(allCapable));
+        assertTrue(FeatureFlags.CUSTOM_IMAGES.isUsable(allCapable));
+        assertTrue(FeatureFlags.PER_BUFFER_BLENDING.isUsable(allCapable));
+    }
+
+    @Test
     void geometryShaderReflectsMeasuredDeviceFeature() {
         PackCompilerCapabilities withGeom = PackCompilerCapabilities.forDevice(true);
         PackCompilerCapabilities withoutGeom = PackCompilerCapabilities.forDevice(false);

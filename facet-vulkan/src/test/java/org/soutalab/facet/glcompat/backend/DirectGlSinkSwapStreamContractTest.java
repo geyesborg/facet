@@ -1,7 +1,6 @@
 package org.soutalab.facet.glcompat.backend;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,10 +16,10 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 /**
  * The draw assembler's streamed-upload buffers across a sink swap (side finding of
  * the checker byte-order lane, 2026-11-30). {@code streamVertexSinkId} /
- * {@code streamIndexSinkId} are handles issued by whichever sink was connected when
- * the previous streamed draw ran. The next streamed draw's
- * {@code freshStreamBuffer} creates its fresh buffer on the CURRENT sink and then
- * retires the remembered handle against that same sink - so after a swap, the
+ * {@code streamIndexSinkId} are the stream rings' handles, issued by whichever
+ * sink was connected when the previous streamed draw ran. The next streamed
+ * draw's ring claim creates its buffer on the CURRENT sink and retires the
+ * remembered ring against that same sink when it rotates - so after a swap, the
  * retire aims at the new sink's numbering. When the new sink renumbers from the
  * same start, the remembered handle is the fresh buffer itself: the destroy eats
  * it and the write that follows silently lands nowhere, leaving the span's bytes
@@ -37,8 +36,9 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
  * the vertex and the index buffer, and the second sink's counter is set to
  * reissue the stale vertex handle to its first stream create - the exact
  * collision - so the post-swap draw only lands if the stale handles were
- * forgotten. A third draw on the same sink pins that normal same-sink retirement
- * (each streamed upload retiring the previous one) is unchanged.
+ * forgotten. A third draw on the same sink pins the stream ring's same-sink
+ * shape (R4-17): both draws' slices sit at fresh offsets in the one ring buffer
+ * per stream kind, and the earlier draw's bytes survive the later draw.
  */
 final class DirectGlSinkSwapStreamContractTest {
 
@@ -87,21 +87,29 @@ final class DirectGlSinkSwapStreamContractTest {
         executor.drawElements(GL_TRIANGLES, INDICES.length, GL_UNSIGNED_SHORT, 0L);
         assertEquals(0, executor.droppedDraws(), "the post-swap draw is not dropped");
         assertEquals(1, sinkB.draws.size(), "exactly one draw reaches sink B");
-        // Before the fix, freshStreamBuffer destroyed both fresh buffers under
+        // Before the fix, the ring retire destroyed both fresh buffers under
         // their stale numbers and the writes landed nowhere: these are null.
         assertStreamLanded(sinkB, sinkB.draws.get(0));
 
-        // Same-sink retirement is unchanged: a third draw on sink B retires the
-        // second draw's stream buffers and lands its own.
+        // Same-sink shape under the stream ring: a third draw on sink B claims
+        // fresh slices in the same two ring buffers, past the second draw's
+        // slices, and the second draw's bytes survive it (the offset separation
+        // is what replaced the one-buffer-per-upload retirement).
         executor.drawElements(GL_TRIANGLES, INDICES.length, GL_UNSIGNED_SHORT, 0L);
         assertEquals(0, executor.droppedDraws(), "the third draw is not dropped");
         assertEquals(2, sinkB.draws.size(), "the third draw reaches sink B");
         DirectGlExecutorTest.FakeSink.Draw second = sinkB.draws.get(0);
-        assertFalse(sinkB.bufferBytes.containsKey(second.vertices().bufferHandle()),
-                "the third draw retires the second draw's vertex stream buffer");
-        assertFalse(sinkB.bufferBytes.containsKey(second.indices().bufferHandle()),
-                "the third draw retires the second draw's index stream buffer");
-        assertStreamLanded(sinkB, sinkB.draws.get(1));
+        DirectGlExecutorTest.FakeSink.Draw third = sinkB.draws.get(1);
+        assertEquals(second.vertices().bufferHandle(), third.vertices().bufferHandle(),
+                "the third draw streams into the same vertex ring buffer");
+        assertEquals(second.indices().bufferHandle(), third.indices().bufferHandle(),
+                "the third draw streams into the same index ring buffer");
+        assertTrue(third.vertices().offsetBytes() > second.vertices().offsetBytes(),
+                "the third draw's vertex slice sits past the second draw's");
+        assertTrue(third.indices().offsetBytes() > second.indices().offsetBytes(),
+                "the third draw's index slice sits past the second draw's");
+        assertStreamLanded(sinkB, second);
+        assertStreamLanded(sinkB, third);
     }
 
     // -- helpers ----------------------------------------------------------------
@@ -115,9 +123,10 @@ final class DirectGlSinkSwapStreamContractTest {
         ByteBuffer vertices = sink.bufferBytes.get(span.bufferHandle());
         assertNotNull(vertices, "the sink holds the streamed vertex bytes");
         ByteBuffer source = particleVertices();
+        int vertexBase = (int) span.offsetBytes();
         for (int v = 0; v < 4; v++) {
             for (int i = 0; i < 24; i++) {
-                assertEquals(source.get(v * 32 + i), vertices.get(v * 24 + i),
+                assertEquals(source.get(v * 32 + i), vertices.get(vertexBase + v * 24 + i),
                         "vertex " + v + " packed byte " + i);
             }
         }
@@ -125,8 +134,10 @@ final class DirectGlSinkSwapStreamContractTest {
         assertNotNull(indices, "the indexed draw carries a streamed index span");
         ByteBuffer indexBytes = sink.bufferBytes.get(indices.bufferHandle());
         assertNotNull(indexBytes, "the sink holds the streamed index bytes");
+        int indexBase = (int) indices.offsetBytes();
         for (int i = 0; i < INDICES.length; i++) {
-            assertEquals(INDICES[i], indexBytes.getShort(i * 2), "streamed index " + i);
+            assertEquals(INDICES[i], indexBytes.getShort(indexBase + i * 2),
+                    "streamed index " + i);
         }
     }
 

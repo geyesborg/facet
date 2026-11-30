@@ -244,13 +244,40 @@ final class DirectGlResourceStore {
         }
     }
 
+    /**
+     * The byte form of a typed client buffer, in native order, covering exactly the
+     * buffer's remaining elements. Every caller consumes the result synchronously
+     * (a copy into a buffer shadow, or the texture conversion's read), so the
+     * result is never retained - which is what makes the two no-allocation shapes
+     * below sound:
+     *
+     * <ul>
+     *   <li>A direct buffer in native order is handed back as a zero-copy view
+     *   of the caller's own memory. The old shape copied it into a fresh
+     *   allocateDirect on every call, and the receiving side (bufferDataImpl's
+     *   shadow, the texture conversion) copied again - two native allocations
+     *   and two copies per typed upload (R4-18).</li>
+     *   <li>Everything else takes a value copy into one reusable scratch
+     *   instead of a fresh allocation: a foreign-order buffer (whose values
+     *   the old copy silently re-encoded to native order), and every heap
+     *   buffer - a heap typed buffer reports the native order, but its memory
+     *   segment is not byte-array backed, so no byte view of it exists
+     *   (MemorySegment.asByteBuffer refuses it).</li>
+     * </ul>
+     */
     static ByteBuffer bufferOf(IntBuffer buffer) {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         IntBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 4;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asIntBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -258,9 +285,15 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         FloatBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 4;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asFloatBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -268,9 +301,15 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         DoubleBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 8).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 8;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asDoubleBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -278,10 +317,37 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         ShortBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 2).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 2;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asShortBuffer().put(view);
+        out.limit(bytes);
         return out;
+    }
+
+    private static final ThreadLocal<ByteBuffer> BUFFER_OF_SCRATCH = new ThreadLocal<>();
+
+    /**
+     * The one reusable scratch the foreign-order copy lands in, grown
+     * geometrically and handed out cleared (position 0, limit = capacity; the
+     * caller narrows the limit to the written length). Thread-local because
+     * bufferOf is static while its callers sit on whichever thread drives the
+     * runtime; the synchronous-consumption contract above is what makes sharing
+     * one scratch per thread sound.
+     */
+    private static ByteBuffer bufferOfScratch(int bytes) {
+        ByteBuffer scratch = BUFFER_OF_SCRATCH.get();
+        if (scratch == null || scratch.capacity() < bytes) {
+            int capacity = Math.max(bytes, scratch == null ? 256 : scratch.capacity() * 2);
+            scratch = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder());
+            BUFFER_OF_SCRATCH.set(scratch);
+        }
+        scratch.clear();
+        return scratch;
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height,
@@ -1015,9 +1081,9 @@ final class DirectGlResourceStore {
         nativeBuffer.onInvalidate(this, () -> markNativeAdoptionStale(buffer, nativeBuffer));
         rec.shadow = shadow;
         rec.nativeStale = false;
-        // The sink copy, if one exists, holds the previous generation's bytes; dropping
-        // the created flag re-creates it on the next sync, the grow path's idiom.
-        rec.sinkCreated = false;
+        // The sink copy, if one exists, holds the previous generation's bytes; retiring
+        // it re-creates it on the next sync, the grow path's idiom.
+        retireSinkCopy(rec);
         return rec;
     }
 
@@ -1042,6 +1108,25 @@ final class DirectGlResourceStore {
         this.shell.sink().bufferOps().writeBuffer(rec.sinkId, 0L, MemorySegment.ofBuffer(view));
     }
 
+    /**
+     * Retires the record's sink copy, destroying the sink buffer it names. The seats
+     * that replace the shadow under a live sink copy - native re-adoption and the
+     * sub-data grow - must destroy the old sink buffer the way bufferDataImpl's
+     * orphaning does: merely dropping the created flag leaves the old
+     * VulkanHostBuffer and its entry in the sink's buffer map alive across every
+     * replacement, an unbounded leak under a mod that re-uploads native geometry or
+     * grows buffers repeatedly (R2-11). The sink defers the destroyed buffer's free
+     * past the frame's timeline completion, so draws already recorded against it
+     * stay safe.
+     */
+    private void retireSinkCopy(DirectGlRecords.Buffer rec) {
+        if (rec.sinkCreated && this.shell.sink() != null) {
+            this.shell.sink().bufferOps().destroyBuffer(rec.sinkId);
+            rec.sinkId = 0L;
+        }
+        rec.sinkCreated = false;
+    }
+
     private void bufferSubDataImpl(DirectGlRecords.Buffer rec, long offset, ByteBuffer data) {
         if (rec == null || data == null) {
             return;
@@ -1059,7 +1144,7 @@ final class DirectGlResourceStore {
             old.position(0);
             grown.put(old);
             rec.shadow = grown;
-            rec.sinkCreated = false;
+            retireSinkCopy(rec);
             view = grown.duplicate();
         }
         view.position((int) offset);
@@ -1229,42 +1314,74 @@ final class DirectGlResourceStore {
         this.shell.sink().bufferOps().writeBuffer(rec.sinkId, offset, MemorySegment.ofBuffer(view.slice()));
     }
 
-    public void getBufferSubData(int target, long offset, ByteBuffer data) {
-        DirectGlRecords.Buffer rec = boundBuffer(target);
-        if (rec == null || rec.shadow == null || data == null) {
-            return;
+    /**
+     * Reads the bound buffer's bytes into {@code data} starting at its position,
+     * without moving that position.
+     *
+     * @return the number of bytes actually written, clamped to what the buffer
+     *         holds past {@code offset}; 0 when nothing was readable
+     */
+    public int getBufferSubData(int target, long offset, ByteBuffer data) {
+        if (data == null) {
+            return 0;
+        }
+        Integer id = this.boundBuffers.get(target);
+        if (id == null || id == 0) {
+            return 0;
+        }
+        // The read goes through the point-of-need shadow like every other reader: a
+        // buffer whose bytes live only in the capture mirror or a native residence
+        // has no shadow until it is adopted, and reading it unadopted silently left
+        // the caller's bytes untouched (R1-2, third layer).
+        DirectGlRecords.Buffer rec = recordWithShadow(id);
+        if (rec == null || rec.shadow == null) {
+            return 0;
+        }
+        // GL answers a negative offset, or one at or past the buffer's end, with an
+        // error and no bytes written; the converter keeps that shape. The previous
+        // form clamped the negative value into position() and threw.
+        if (offset < 0 || offset >= rec.shadow.capacity()) {
+            return 0;
         }
         ByteBuffer view = rec.shadow.duplicate();
-        view.position((int) Math.min(offset, view.capacity()));
+        view.position((int) offset);
         view.limit((int) Math.min(view.capacity(), offset + data.remaining()));
-        data.put(view.slice());
+        int written = view.remaining();
+        // The bytes land through a duplicate: glGetBufferSubData fills the caller's
+        // buffer starting at its position without moving it, and internal readers
+        // (the feedback and quad-conversion readbacks) consume the buffer relatively
+        // right after this call. The previous form's put() left the caller's
+        // position at the end of the written range (R1-2, second layer).
+        ByteBuffer out = data.duplicate();
+        out.put(view);
+        return written;
     }
 
     public void getBufferSubData(int target, long offset, ShortBuffer data) {
         ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 2).order(ByteOrder.nativeOrder());
-        getBufferSubData(target, offset, bytes);
-        bytes.flip();
+        int written = getBufferSubData(target, offset, bytes);
+        bytes.limit(written);
         data.put(bytes.asShortBuffer());
     }
 
     public void getBufferSubData(int target, long offset, IntBuffer data) {
         ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 4).order(ByteOrder.nativeOrder());
-        getBufferSubData(target, offset, bytes);
-        bytes.flip();
+        int written = getBufferSubData(target, offset, bytes);
+        bytes.limit(written);
         data.put(bytes.asIntBuffer());
     }
 
     public void getBufferSubData(int target, long offset, FloatBuffer data) {
         ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 4).order(ByteOrder.nativeOrder());
-        getBufferSubData(target, offset, bytes);
-        bytes.flip();
+        int written = getBufferSubData(target, offset, bytes);
+        bytes.limit(written);
         data.put(bytes.asFloatBuffer());
     }
 
     public void getBufferSubData(int target, long offset, DoubleBuffer data) {
         ByteBuffer bytes = ByteBuffer.allocateDirect(data.remaining() * 8).order(ByteOrder.nativeOrder());
-        getBufferSubData(target, offset, bytes);
-        bytes.flip();
+        int written = getBufferSubData(target, offset, bytes);
+        bytes.limit(written);
         data.put(bytes.asDoubleBuffer());
     }
 

@@ -1894,6 +1894,24 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     /** Provides the native seat before the pack starts holding world work. */
     public void facet$beginPackFrame() {
         this.funnel.frame.beginPackFrame();
+        // ATLAS-01 (R-190): the atlas and lightmap mirrors' only refresh seat
+        // was the Lane 1 layer entry, and the pack window suppresses that entry
+        // for the whole pack session - a pack active from the first frame never
+        // established the atlas mirror at all, and a mirror nulled mid-session
+        // by a texture reallocation (onGlTextureReallocated) was never
+        // re-established, so the pack environment's atlas answer stayed null
+        // and every atlas sample fell back to the 1x1 white texture (flat
+        // terrain, white water). This opening is the one seat that runs ahead
+        // of the feeder's capture on every pack frame, so the refresh rides
+        // here, after the frame opens. The call is unconditional but
+        // self-gating: atlas establishment runs only on a null mirror, a name
+        // change or the 400-frame cadence (whose countdown no other caller
+        // ticks while the window is open), and the lightmap's per-frame
+        // content refresh is its designed cadence - the pack consumes that
+        // mirror too, and without this call it stays frozen for the session.
+        // No non-pack frame passes this seat, so the vanilla path pays
+        // nothing.
+        refreshTextures();
     }
 
     /**

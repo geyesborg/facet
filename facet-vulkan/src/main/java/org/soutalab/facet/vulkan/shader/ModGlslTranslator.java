@@ -96,13 +96,17 @@ public final class ModGlslTranslator {
     public record Attribute(String name, String type, int location) { }
 
     /**
-     * A uniform or buffer block the source declares as a block (not as loose uniforms). The
-     * descriptor set and binding are the lowering's own assignment - private allocation,
-     * always in set 0, in first-appearance order - and say nothing about GL state. The GL
-     * binding point the source spelled in its layout is carried separately as
-     * {@code declaredPoint} (per storage class: uniform points and buffer points are
-     * separate index spaces in GL), or -1 when the source spelled none; that point, not
-     * the descriptor seat, is what supply resolves the guest's buffers against.
+     * A uniform or buffer block the source declares as a block (not as loose uniforms). On
+     * the guest routes the descriptor set and binding are the lowering's own assignment -
+     * private allocation, always in set 0, in first-appearance order - and say nothing
+     * about GL state: the GL binding point the source spelled in its layout is carried
+     * separately as {@code declaredPoint} (per storage class: uniform points and buffer
+     * points are separate index spaces in GL), or -1 when the source spelled none; that
+     * point, not the descriptor seat, is what supply resolves the guest's buffers against.
+     * On the pack route a spelled pair is a descriptor claim instead - pack sources are
+     * written against Vulkan, and the pack's binding plan is built from the spelled
+     * numbers (the terrain fetch ABI above all) - so the seat IS the spelled pair and
+     * {@code declaredPoint} records the same spelling.
      */
     public record BlockBinding(String name, String storage, int set, int binding, int declaredPoint) { }
 
@@ -346,6 +350,160 @@ public final class ModGlslTranslator {
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        PackUniformLayout packLayout) {
         return translate(vertexSource, fragmentSource, false, false, packLayout, true);
+    }
+
+    /**
+     * The converter's compute entry: lowers ONE compute stage under the direct route's
+     * conventions - the packed loose-uniform block at set 0, binding 0, samplers and images
+     * in set 1, and named blocks seated by {@link #assignBlockBindings} exactly as a graphics
+     * stage's blocks are (the spelled GL binding point survives as the block's declared
+     * point). The lowered source travels in {@link Result#vertex}; every graphics-only field
+     * of the result is empty. Never throws, like the pair entries.
+     * <p>
+     * The single-stage shape is deliberately narrower than the pair lowering. A compute
+     * stage has no attributes, no varyings and no fragment outputs, and its entry point
+     * needs no wrapper (there is no clip depth to remap), so the user's {@code main} stays
+     * the entry point and the {@code layout(local_size_...)} declaration - which matches
+     * none of the declaration patterns - stays in the body where it belongs. The
+     * fixed-function builtin lowering does not run: the legacy builtins it rewrites
+     * (gl_ModelViewMatrix and friends) are vertex-stage state a compute stage cannot read
+     * in GL either, so a source naming one is the compiler's own error, not a lowering.
+     * Shared variables match no declaration pattern either and stay in the body.
+     */
+    public static Result translateComputeDirect(String computeSource) {
+        try {
+            return translateComputeOrThrow(computeSource);
+        } catch (IllegalArgumentException outside) {
+            return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
+                    Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of());
+        }
+    }
+
+    private static Result translateComputeOrThrow(String computeSource) {
+        if (computeSource == null) {
+            throw new IllegalArgumentException("a stage has no source");
+        }
+        computeSource = withoutNulTerminator(computeSource, "compute");
+        Matcher laidOutImage = LAID_OUT_IMAGE.matcher(strip(computeSource));
+        if (laidOutImage.find()) {
+            String qualifier = laidOutImage.group(1).trim();
+            String reason = qualifier.matches("(?:rgba|rg|r)[a-zA-Z0-9_]*")
+                    ? "has a format qualifier, which the storage-image descriptor path does not preserve"
+                    : "has a layout qualifier, which the storage-image descriptor path does not preserve";
+            throw new IllegalArgumentException("image uniform " + laidOutImage.group(2) + " " + reason);
+        }
+        String body = renameReserved(strip(computeSource), modernDialect(computeSource));
+        body = renameBuiltinCollidingFunctions(body, dialectVersion(computeSource));
+        List<Declaration> decls = new ArrayList<>();
+        body = removeDeclarations(body, decls, false);
+
+        Map<String, Declaration> uniforms = new LinkedHashMap<>();
+        for (Declaration d : decls) {
+            if (!"uniform".equals(d.qualifier)) {
+                continue;
+            }
+            Declaration seen = uniforms.putIfAbsent(d.name, d);
+            if (seen != null && (!seen.type.equals(d.type) || seen.arrayLength != d.arrayLength)) {
+                throw new IllegalArgumentException("uniform " + d.name + " is declared as " + seen.type + " and "
+                        + d.type);
+            }
+        }
+        // The packed block is emitted without an instance name, so its member names land
+        // in the stage's global scope: a uniform whose name the stage also uses for a
+        // non-uniform global would redefine that name, so it is emitted under an internal
+        // name instead - the same collision the pair lowering renames around.
+        java.util.Set<String> ioNames = new java.util.HashSet<>();
+        for (Declaration d : decls) {
+            if (!"uniform".equals(d.qualifier)) {
+                ioNames.add(d.name);
+            }
+        }
+        Map<String, String> uniformBlockRenames = new LinkedHashMap<>();
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type) || d.type.toLowerCase(java.util.Locale.ROOT).contains("image")
+                    || !ioNames.contains(d.name)) {
+                continue;
+            }
+            uniformBlockRenames.put(glName(d.name), "facet_u_" + d.name);
+        }
+        if (!uniformBlockRenames.isEmpty()) {
+            body = renameUniformReferences(body, decls, uniformBlockRenames);
+        }
+        List<UniformMember> members = new ArrayList<>();
+        Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
+        List<SamplerBinding> samplers = new ArrayList<>();
+        int offset = 0;
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type)) {
+                if (d.arrayLength != 0) {
+                    throw new IllegalArgumentException("sampler arrays are not lowered: " + d.name);
+                }
+                samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size()));
+                continue;
+            }
+            if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
+                if (!List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
+                    throw new IllegalArgumentException("image uniform " + d.name + " has unsupported image type "
+                            + d.type);
+                }
+                if (d.arrayLength != 0) {
+                    throw new IllegalArgumentException("image uniform arrays are not lowered: " + d.name);
+                }
+                continue;
+            }
+            int[] layout = std140(d.type, d.arrayLength);
+            offset = align(offset, layout[0]);
+            members.add(new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]));
+            if (d.initializer != null) {
+                uniformDefaults.put(glName(d.name), constantInitializer(d));
+            }
+            offset += layout[1];
+        }
+        int blockSize = align(offset, 16);
+        List<ImageBinding> images = new ArrayList<>();
+        for (Declaration d : uniforms.values()) {
+            if (List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
+                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size()));
+            }
+        }
+
+        List<BlockBinding> blocks = new ArrayList<>();
+        String[] blockStages = assignBlockBindings(body, "", true, samplers.size(), images.size(),
+                true, false, false, false, blocks);
+        body = blockStages[0];
+
+        java.util.Set<String> shadowSamplers = new java.util.HashSet<>();
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type) && d.type.contains("Shadow")) {
+                shadowSamplers.add(d.name);
+            }
+        }
+        body = lowerTextureCalls(lowerModernShadowFetches(
+                lowerShadowCalls(guardFractionalPow(body)), shadowSamplers));
+
+        StringBuilder common = new StringBuilder();
+        if (!members.isEmpty()) {
+            common.append("layout(set = 0, binding = 0, std140) uniform FacetModUniforms {\n");
+            for (UniformMember m : members) {
+                common.append("    ").append(m.type).append(' ')
+                        .append(uniformBlockRenames.getOrDefault(m.name(), glslName(m.name())))
+                        .append(m.arrayLength > 0 ? "[" + m.arrayLength + "]" : "").append(";\n");
+            }
+            common.append("};\n");
+        }
+        for (SamplerBinding s : samplers) {
+            common.append("layout(set = 1, binding = ").append(s.binding).append(") uniform ").append(s.type)
+                    .append(' ').append(glslName(s.name)).append(";\n");
+        }
+        for (ImageBinding image : images) {
+            common.append("layout(set = 1, binding = ").append(image.binding).append(") uniform ")
+                    .append(image.type).append(' ').append(glslName(image.name)).append(";\n");
+        }
+        String lowered = "#version 450\n" + common + body;
+        return new Result(lowered, null, List.of(), Collections.unmodifiableList(members), blockSize,
+                Collections.unmodifiableList(samplers), Collections.unmodifiableList(images),
+                List.of(), 0, true, Collections.unmodifiableMap(uniformDefaults), null, null,
+                List.of(), List.of(), Collections.unmodifiableList(blocks));
     }
 
     private static Result translate(String vertexSource, String fragmentSource, boolean direct,
@@ -860,21 +1018,27 @@ public final class ModGlslTranslator {
         // unassigned block outright, so a source in the desktop language's regular form died
         // here. The blocks keep their place in the body text (their members reference the
         // source's own struct types, declared in the body in source order) and gain a
-        // deterministic (set, binding) in their layout instead: the pair is always the
-        // lowering's own assignment - the first set-0 binding this lowering does not itself
-        // own, in first-appearance order - because a spelled pair is GL state, not a
+        // deterministic (set, binding) in their layout instead. What a spelled pair means
+        // depends on the route. On the guest routes the pair is the lowering's own
+        // assignment - the first set-0 binding this lowering does not itself own, in
+        // first-appearance order - because a spelled pair there is GL state, not a
         // descriptor claim: desktop GL keeps uniform-block and buffer binding points in
         // separate index spaces, so two blocks may legally spell the same point, and a
         // spelled 0 is the common case, not a claim on the packed block's seat. The spelled
-        // binding survives in the block table as the block's declared GL point. The runtime
-        // half of the contract - supply resolving each block against the ledger point
-        // glUniformBlockBinding assigned, else that declared point, else 0 - is the program
-        // store's block table (Result.blocks).
+        // binding survives in the block table as the block's declared GL point, and the
+        // runtime half of that contract - supply resolving each block against the ledger
+        // point glUniformBlockBinding assigned, else that declared point, else 0 - is the
+        // program store's block table (Result.blocks). On the pack route the source is
+        // written against Vulkan and its binding plan is built from the spelled numbers
+        // (the terrain fetch ABI spells bindings 48-51 and the plan declares exactly
+        // those), so a spelled pair is a descriptor claim and is kept; a claim colliding
+        // with a seat this lowering owns or with another block's claim refuses the
+        // translation instead of silently re-pointing one side at the other's descriptor.
         List<BlockBinding> blocks = new ArrayList<>();
         boolean stage1Headers = glsmRegionMember != null || !glsmSharedPerFrame.isEmpty();
         String[] blockStages = assignBlockBindings(vertex, fragment, direct, samplers.size(), images.size(),
                 uniformsViaBuffer && (!members.isEmpty() || stage1Headers),
-                glsmRegionMember != null, !glsmSharedPerFrame.isEmpty(), blocks);
+                glsmRegionMember != null, !glsmSharedPerFrame.isEmpty(), packRoute, blocks);
         vertex = blockStages[0];
         fragment = blockStages[1];
 
@@ -1238,6 +1402,7 @@ public final class ModGlslTranslator {
         Integer specifiedBinding;
         int set;
         int binding;
+        boolean resolved;
 
         MergedBlock(BlockDecl first) {
             this.name = first.name;
@@ -1254,17 +1419,23 @@ public final class ModGlslTranslator {
      * Gives every named uniform/buffer block in the two stage bodies a deterministic descriptor
      * pair and rewrites the declarations' layouts to carry it, in place. Returns the rewritten
      * stage bodies and appends the resolved table to {@code out}, in first-appearance order
-     * (vertex stage first). The pair is always assigned here - the first set-0 binding this
-     * lowering does not itself own (the packed uniform block, the samplers and images, the
-     * GLSM stage-1 headers) - never taken from the source's spelling: a spelled binding is a
-     * GL binding point, state in a per-storage-class index space, and is recorded in the
-     * table as the block's declared point instead. A block declared in both stages must
+     * (vertex stage first). An unspelled block's pair is assigned here - the first set-0
+     * binding this lowering does not itself own (the packed uniform block, the samplers and
+     * images, the GLSM stage-1 headers). A spelled pair's fate depends on
+     * {@code spelledPairsAreClaims}: on the guest routes a spelled binding is a GL binding
+     * point, state in a per-storage-class index space, never a descriptor claim, so the pair
+     * is assigned the same way and the spelling is recorded in the table as the block's
+     * declared point instead; on the pack route the spelled pair is a descriptor claim the
+     * pack's binding plan is built from, so it is kept - and a claim that collides with a
+     * seat this lowering owns or with another block's claim is a refusal, never a silent
+     * renumbering of one side away from the other. A block declared in both stages must
      * agree on storage, member text and spelled layout, the same agreement GL's link step
      * demands.
      */
     private static String[] assignBlockBindings(String vertex, String fragment, boolean direct,
                                                 int samplerCount, int imageCount, boolean packedBlockReserved,
                                                 boolean regionReserved, boolean perFrameReserved,
+                                                boolean spelledPairsAreClaims,
                                                 List<BlockBinding> out) {
         List<BlockDecl> vertexBlocks = scanBlocks(vertex, "vertex");
         List<BlockDecl> fragmentBlocks = scanBlocks(fragment, "fragment");
@@ -1312,14 +1483,33 @@ public final class ModGlslTranslator {
                 used.add(descriptorPair(0, samplerCount + imageCount + 2));
             }
         }
-        for (MergedBlock block : merged.values()) {
-            int binding = 0;
-            while (used.contains(descriptorPair(0, binding))) {
-                binding++;
+        if (spelledPairsAreClaims) {
+            // Claims are seated before any assignment, so an unspelled block can never
+            // take a claimed seat; a claim on a seat this lowering owns, or on another
+            // block's claim, refuses instead of re-pointing either side.
+            for (MergedBlock block : merged.values()) {
+                if (block.specifiedBinding == null) {
+                    continue;
+                }
+                block.set = block.specifiedSet == null ? 0 : block.specifiedSet;
+                block.binding = block.specifiedBinding;
+                if (!used.add(descriptorPair(block.set, block.binding))) {
+                    throw new IllegalArgumentException("block " + block.name + " declares set " + block.set
+                            + ", binding " + block.binding + ", which another part of the lowered program owns");
+                }
+                block.resolved = true;
             }
-            block.set = 0;
-            block.binding = binding;
-            used.add(descriptorPair(0, binding));
+        }
+        for (MergedBlock block : merged.values()) {
+            if (!block.resolved) {
+                int binding = 0;
+                while (used.contains(descriptorPair(0, binding))) {
+                    binding++;
+                }
+                block.set = 0;
+                block.binding = binding;
+                used.add(descriptorPair(0, binding));
+            }
             out.add(new BlockBinding(block.name, block.storage, block.set, block.binding,
                     block.specifiedBinding == null ? -1 : block.specifiedBinding));
         }
