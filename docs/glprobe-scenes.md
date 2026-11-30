@@ -4,7 +4,10 @@ glprobe 汎用テストモッド化の場面カタログ。設計は
 `GLPROBE-EVOLUTION-DESIGN-2026-11-30.md`（移行段階 0: 宣言→生成のみ。
 移行段階 1: 上限のプロパティ化＋到達マーカー＋署名照準。いずれも
 Facet 本体・プローブ mod・判定基準の意味論は無変更で、バンドルと場面の
-版が「どの形で生成されるか」を記録する）。
+版が「どの形で生成されるか」を記録する。移行段階 2: mod 側の場面定義
+（glprobe 1.2.0 の `ProbeSceneDef`）。場面名が mod 内でも族集合を選び、
+活性化時に場面名と族集合が申告行で出る。第1段の描画・アンカー・色は
+バイト不変（ProbeScenes/ProbeState のクラスバイトが 1.1.0 と完全一致）。
 
 - **正本はこの文書と `docs/glprobe-scenes.json`**（機械可読形。内容は同一で、
   変更は同じコミットで両方へ入れる）。
@@ -43,18 +46,23 @@ Facet 本体・プローブ mod・判定基準の意味論は無変更で、バ�
 
 ## 場面定義
 
-### probe-core7（場面・版 1・較正済み）
+### probe-core7（場面・版 2・較正済み）
 
 第1段 7 族提示の主場面。全 glprobe leg の基準形。
 
 - ハーネス場面: `terrain`。世界: seed 12345678、worldType default、
   セーブ `saves/facet-validation`、時刻固定 6000。解像度 1280×720。
 - 姿勢: プレイヤー (0.5, 100.0, 0.5)、yaw 270、pitch 20。
-- プローブ: glprobe-1.0.0.jar（sha256 `cc90acba…`、ピン凍結）。
+- プローブ: glprobe-1.2.0.jar（sha256 `3eaf663d…`）。場面は mod 内でも
+  定義され（`ProbeSceneDef`）、生成ノブ `glprobeScene=probe-core7` で選ぶ。
   族 0〜6 = イミディエイト赤／リスト緑／配列青／行列黄菱形／
   テクスチャ 2×2 チェッカー／プログラム マゼンタ／照会シアン＋glGet* 11 項目。
+  凍結ピンの glprobe-1.0.0.jar（sha256 `cc90acba…`）は R-117 系の物差し
+  として残る（再証明 leg は従来どおり 1.0.0 をピンする）。1.2.0 の
+  第1段クラスは 1.1.0／1.0.0 とバイト完全一致を検証済み。
 - 活性化: P キー、失敗時はチャット `/glprobe on`。成立確認は
-  `[glprobe] scene ON` 行＋アンカー `base=(4.50, 101.00, 0.50) yaw=270.0` の一致。
+  `[glprobe] scene ON` 行＋アンカー `base=(4.50, 101.00, 0.50) yaw=270.0` の一致
+  ＋申告行 `[glprobe] scene declared: name=probe-core7 families=0,1,2,3,4,5,6`。
 - 物差し: バニラ GL 基準画像 `glprobe-baseline-scene3fix-tick300.png`
   （sha256 `9361ede0…`）。生産場面は `probe-core7-baseline`。
   #3 不在形の旧基準は歴史証拠としてのみ残る。
@@ -62,11 +70,12 @@ Facet 本体・プローブ mod・判定基準の意味論は無変更で、バ�
 - 判定軸: 族色 census（完全一致画素数。物差しへの適用で既知値を再現できた
   場合のみ有効）、照会 11 項目＋GL_ERROR、終端 VERIFY census、VUID、
   活性化・アンカー・提示フレームの identity 束縛。
-- 生成ノブ（15 件）: validation / scene=terrain / worldType=default /
+- 生成ノブ（16 件）: validation / scene=terrain / worldType=default /
   keepGui / minWorldFrames=5 / pinSections=64 / screenshotAtTick=300 /
   dumpPresentedImage / renderDistance=12 / cameraY=100 / cameraYaw=270 /
   cameraPitch=20 / holdUntilTick=420 / logLinesPerTag=100000 /
-  fml.readTimeout=120（frameDumpDir は stage_leg が run dir から自動設定）。
+  fml.readTimeout=120 / glprobeScene=probe-core7（版 2 で追加。
+  frameDumpDir は stage_leg が run dir から自動設定）。
 
 ### probe-core7-baseline（場面・版 1・較正済み）
 
@@ -77,6 +86,8 @@ Facet 本体・プローブ mod・判定基準の意味論は無変更で、バ�
 
 **新場面ではない。** `probe-core7` に対する判定軸プロファイル。
 チェッカー系 leg は一度も別場面を作っていないという実態を形にしたもの。
+mirror 系の読み出しは本プロファイルには含まれない（mirror は
+`probe-mirror-focus` 側が `bundle-mirror` で担う）。
 
 - 継承: `probe-core7` の全定義。
 - 追加バンドル: `bundle-drawuv`・`bundle-discriminator`。
@@ -93,22 +104,42 @@ Facet 本体・プローブ mod・判定基準の意味論は無変更で、バ�
   ffpMatrixDumpLimit=256）で、上限を引き上げるだけで読み出しの意味論は
   変えない。
 
-### probe-mirror-focus（判定軸プロファイル・版 2・未較正）
+### probe-mirror-focus（判定軸プロファイル・版 2・較正済み）
 
 `probe-core7`＋`bundle-mirror`。bind 名違いと内容白化の分離専用。
+較正の根拠: 段階0の実証 leg でチェッカー署名を完全再現し、段階1の
+実証2走で mirror watch が申告チェッカー id=118 の署名行
+（`watch=2x2:*`）を捕捉した（本体判断 2026-11-30、段階2の差分で転記）。
 前提条件だった移行段階 1（設計 §4.1）は着地済み: 自 run のチェッカー行は
 `bundle-mirror` 版 2 の署名照準（`2x2:*`）で狙い、16 行キャップに埋もれない。
 判定軸: (1) 自 run のチェッカー id についての FACET_MIRROR_SOURCE 行
 （`watch=2x2:*` を持ち、`id=` が `[glprobe] checker texture uploaded, id=N`
 の N と一致する 2×2 fill 行）、(2) ミラーダンプの内容と提示パターンの対応。
 
-### probe-forge-stage2（場面・版 1・未較正・未実走）
+### probe-forge-stage2（場面・版 2・未較正）
 
 第2段 6 族（TESR／Entity／IBakedModel／Hand／Item／GUI）。
-glprobe-1.1.0.jar（sha256 `8b024e8b…`）。2026-11-29 に実装・ビルド済みだが
-実走 leg は一度も無い。第2姿勢（第2段の列が画角に入る姿勢）は未確定で、
-初回実走と較正は移行段階 2 の仕事。族 8・11 は時刻依存のため
-判定軸は「在るか・形・色」で、画素完全一致にしない。
+glprobe-1.2.0.jar（sha256 `3eaf663d…`）。場面は mod 内でも定義され
+（`ProbeSceneDef`）、生成ノブ `glprobeScene=probe-forge-stage2` で選ぶ。
+第2段の族は場面定義で個別にゲートされる（配置は族ごと・10 は描画時・
+12 は `/glprobe gui` の可否）。2026-11-29 に実装・ビルドされたが、
+実走 leg は移行段階 2 が初回になる。
+
+- 継承: `probe-core7` の全定義（世界・物差し・バンドル）に、
+  ノブ `glprobeScene=probe-forge-stage2` を上書き。
+- 姿勢: 第1姿勢は core7 と同一（pitch 20。第1段の列＋族 10 が画角）。
+  **第2姿勢 = 同位置・同 yaw で pitch 40**（第2段の列は第1段の 2.4 下、
+  4 ブロック先で視線の約 37° 下が列中心。生成器の複数姿勢対応までは
+  `--knob cameraPitch=40` の上書きで適用する）。
+- 活性化: P キーまたは `/glprobe on`。成立確認は申告行
+  `[glprobe] scene declared: name=probe-forge-stage2 families=0,1,2,3,4,5,6,7,8,9,10,11,12`
+  ＋ `[glprobe] stage placed` 行。族 12 は活性化後にチャット
+  `/glprobe gui` を追加で送る。
+- 判定軸: 族 7 = 純橙の四角形がブロック上に在る／族 8 = チャートリューズの
+  四角形（時刻依存: 在・形・色のみ）／族 9 = **半サイズ**の紫キューブ
+  （通常サイズなら bake 差し替え不発）／族 10 = 画面右下のブロンズ小四角形／
+  族 11 = 深紅＋白中心のアイテム実体（時刻依存: 在・形・色のみ）／
+  族 12 = 四隅パネル＋白枠＋中央凡例テキスト。
 
 ### probe-present-diag（判別バリアント・版 1）
 
