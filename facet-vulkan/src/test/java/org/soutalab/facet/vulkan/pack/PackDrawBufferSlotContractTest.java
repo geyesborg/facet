@@ -1,0 +1,352 @@
+package org.soutalab.facet.vulkan.pack;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.lwjgl.vulkan.VK10;
+import org.soutalab.facet.core.shader.AttachmentBlendSpec;
+import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
+import org.soutalab.facet.core.shader.TerrainPassKind;
+import org.soutalab.facet.core.shader.TerrainStageProgram;
+import org.soutalab.facet.shader.compiler.CompiledShaderPack;
+import org.soutalab.facet.shader.compiler.FacetPackCompiler;
+import org.soutalab.facet.shader.compiler.NonTerrainProgramCatalog;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The DRAWBUFFERS slot contract (NEON-PACK-DIAGNOSIS-2026-11-30, T0-6): inside a
+ * stage scope, attachment position k is the k-th member of the sorted union of
+ * every stage program's declared draw targets - NOT the k-th entry of one
+ * program's own DRAWBUFFERS list. Every stage program must therefore be lowered
+ * against the union: its fragment outputs carry the union positions of its
+ * declared buffers, its pipeline formats are the union's formats, and its blend
+ * state sits at the union positions of its buffers (no-write elsewhere). The
+ * fixtures reproduce the diagnosis' own clashes: Complementary's terrain
+ * DRAWBUFFERS:064 against a union of [0,1,2,3,4,6,8], and a RENDERTARGETS
+ * program writing colortex1/2.
+ */
+class PackDrawBufferSlotContractTest {
+
+    private static final String TERRAIN_VSH = """
+            #version 120
+            attribute vec2 mc_Entity;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                texcoord = gl_MultiTexCoord0.xy;
+                tint = gl_Color;
+                float entityFlag = mc_Entity.x;
+                gl_Position = ftransform() + vec4(entityFlag * 0.0, 0.0, 0.0, 0.0);
+            }
+            """;
+
+    private static final String SIMPLE_VSH = """
+            #version 120
+            varying vec2 texcoord;
+            void main() {
+                texcoord = gl_MultiTexCoord0.xy;
+                gl_Position = ftransform();
+            }
+            """;
+
+    private static final String TERRAIN_064_FSH = """
+            #version 120
+            /* DRAWBUFFERS:064 */
+            /*
+            const int colortex6Format = R11F_G11F_B10F;
+            */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord) * tint;
+                gl_FragData[0] = c;
+                gl_FragData[1] = c * 0.5;
+                gl_FragData[2] = c * 0.25;
+            }
+            """;
+
+    private static final String WATER_03648_FSH = """
+            #version 120
+            /* DRAWBUFFERS:03648 */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord) * tint;
+                gl_FragData[0] = c;
+                gl_FragData[1] = c;
+                gl_FragData[2] = c;
+                gl_FragData[3] = c;
+                gl_FragData[4] = c;
+            }
+            """;
+
+    private static final String WEATHER_RT12_FSH = """
+            #version 120
+            /* RENDERTARGETS:12 */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord);
+                gl_FragData[0] = c;
+                gl_FragData[1] = c;
+            }
+            """;
+
+    private static final String SINGLE_FSH = """
+            #version 120
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(gtexture, texcoord);
+            }
+            """;
+
+    private static final String POST_FSH = """
+            #version 120
+            uniform sampler2D colortex0;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(colortex0, texcoord);
+            }
+            """;
+
+    private static final String SHADOW_01_FSH = """
+            #version 120
+            /* DRAWBUFFERS:01 */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord) * tint;
+                gl_FragData[0] = c;
+                gl_FragData[1] = vec4(0.25, 0.5, 0.75, 1.0);
+            }
+            """;
+
+    private static final String SHADOWWATER_12_FSH = """
+            #version 120
+            /* DRAWBUFFERS:12 */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord) * tint;
+                gl_FragData[0] = c;
+                gl_FragData[1] = c * 0.5;
+            }
+            """;
+
+    /** Buffer index (from the output's FragData name) -> SPIR-V location. */
+    private static Map<Integer, Integer> fragDataLocations(int[] fragmentWords) {
+        Pattern suffix = Pattern.compile("FragData(\\d+)$");
+        Map<Integer, Integer> out = new TreeMap<>();
+        for (SpirvReflection.InterfaceVariable variable
+                : SpirvReflection.reflect(fragmentWords).outputs()) {
+            Matcher matcher = suffix.matcher(variable.name());
+            assertTrue(matcher.find(),
+                    "every fragment output is a FragData output, got: " + variable.name());
+            out.put(Integer.parseInt(matcher.group(1)), variable.location());
+        }
+        return out;
+    }
+
+    @Test
+    void gbufferProgramsAreLoweredAgainstTheStageUnion(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                blend.gbuffers_water.colortex4 = off
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_064_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.fsh"), WATER_03648_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.fsh"), WEATHER_RT12_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.fsh"), SINGLE_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            // The scope itself: union [0,1,2,3,4,6,8] plus depth, in target order.
+            OrderedPass.GBufferPass gbuffer = compiled.executionPlan().passes().stream()
+                    .filter(OrderedPass.GBufferPass.class::isInstance)
+                    .map(OrderedPass.GBufferPass.class::cast)
+                    .findFirst().orElseThrow();
+            assertEquals(List.of("colortex0", "colortex1", "colortex2", "colortex3",
+                            "colortex4", "colortex6", "colortex8", "depthtex0"),
+                    gbuffer.outputTargets());
+
+            // Fragment outputs land on the union positions of the declared buffers:
+            // terrain 064 -> colortex0@0, colortex6@5, colortex4@4.
+            TerrainStageProgram terrain = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_SOLID).orElseThrow();
+            assertEquals(Map.of(0, 0, 1, 5, 2, 4),
+                    fragDataLocations(terrain.spirv().fragmentWords()),
+                    "terrain DRAWBUFFERS:064 outputs take union slots");
+            TerrainStageProgram terrainGeneral = compiled.terrainPrograms()
+                    .generalProgramFor(TerrainPassKind.MAIN_SOLID).orElseThrow();
+            assertEquals(Map.of(0, 0, 1, 5, 2, 4),
+                    fragDataLocations(terrainGeneral.spirv().fragmentWords()),
+                    "the general-stream variant takes the same union slots");
+
+            // Water 03648 -> colortex0@0, colortex3@3, colortex6@5, colortex4@4, colortex8@6.
+            TerrainStageProgram water = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
+            assertEquals(Map.of(0, 0, 1, 3, 2, 5, 3, 4, 4, 6),
+                    fragDataLocations(water.spirv().fragmentWords()),
+                    "water DRAWBUFFERS:03648 outputs take union slots");
+
+            // Catalog programs share the stage scope and the same remap.
+            NonTerrainProgramCatalog.ProgramSpec weather = compiled.nonTerrainPrograms()
+                    .program("gbuffers_weather").orElseThrow();
+            assertEquals(Map.of(0, 1, 1, 2),
+                    fragDataLocations(weather.spirv().fragmentWords()),
+                    "weather RENDERTARGETS:12 outputs take union slots");
+            NonTerrainProgramCatalog.ProgramSpec waterCatalog = compiled.nonTerrainPrograms()
+                    .program("gbuffers_water").orElseThrow();
+            assertEquals(Map.of(0, 0, 1, 3, 2, 5, 3, 4, 4, 6),
+                    fragDataLocations(waterCatalog.spirv().fragmentWords()),
+                    "catalog water takes the same union slots as terrain water");
+
+            // Pipeline formats are the union's formats, in union order - the
+            // colortex6 format sits at union position 5 for every stage program.
+            List<Integer> unionFormats = List.of(
+                    VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                    VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                    VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+                    VK10.VK_FORMAT_R8G8B8A8_UNORM);
+            assertEquals(unionFormats, terrain.targetFormats().colorFormats());
+            assertEquals(unionFormats, water.targetFormats().colorFormats());
+            assertEquals(unionFormats, weather.targetFormats().colorFormats());
+
+            // Blend state is scattered over the union: the program's own states at
+            // its buffers' union positions, no-write on the slots it skips.
+            BlendStateSpec terrainBlend = terrain.blendSpec();
+            assertEquals(7, terrainBlend.attachmentCount());
+            for (int slot : new int[]{0, 4, 5}) {
+                assertEquals(AttachmentBlendSpec.opaque(), terrainBlend.forAttachment(slot),
+                        "terrain's declared state sits at union slot " + slot);
+            }
+            for (int slot : new int[]{1, 2, 3, 6}) {
+                assertEquals(AttachmentBlendSpec.noWrite(), terrainBlend.forAttachment(slot),
+                        "terrain does not write union slot " + slot);
+            }
+
+            // The colortex4 blend override names its buffer by colortex number;
+            // in water's own list (03648) colortex4 is slot 3, whose union
+            // position is 4. The pre-fix indexing wrote the override onto slot 4
+            // of the program-sized list - colortex8's entry.
+            BlendStateSpec waterBlend = water.blendSpec();
+            assertEquals(7, waterBlend.attachmentCount());
+            assertEquals(AttachmentBlendSpec.opaque(), waterBlend.forAttachment(4),
+                    "the colortex4 override lands on colortex4's union slot");
+            for (int slot : new int[]{0, 3, 5, 6}) {
+                assertEquals(AttachmentBlendSpec.alphaBlend(), waterBlend.forAttachment(slot),
+                        "water's default blend sits at union slot " + slot);
+            }
+            for (int slot : new int[]{1, 2}) {
+                assertEquals(AttachmentBlendSpec.noWrite(), waterBlend.forAttachment(slot),
+                        "water does not write union slot " + slot);
+            }
+
+            BlendStateSpec weatherBlend = weather.blendSpec();
+            assertEquals(7, weatherBlend.attachmentCount());
+            assertEquals(AttachmentBlendSpec.opaque(), weatherBlend.forAttachment(1));
+            assertEquals(AttachmentBlendSpec.opaque(), weatherBlend.forAttachment(2));
+            assertEquals(AttachmentBlendSpec.noWrite(), weatherBlend.forAttachment(0));
+        }
+    }
+
+    @Test
+    void shadowProgramsAreLoweredAgainstTheShadowUnion(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), SHADOW_01_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowwater.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadowwater.fsh"), SHADOWWATER_12_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), SINGLE_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadowPass = compiled.executionPlan().passes().stream()
+                    .filter(OrderedPass.ShadowPass.class::isInstance)
+                    .map(OrderedPass.ShadowPass.class::cast)
+                    .findFirst().orElseThrow();
+            assertEquals(List.of("shadowtex0", "shadowcolor0", "shadowcolor1", "shadowcolor2"),
+                    shadowPass.outputTargets());
+
+            TerrainStageProgram shadow = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.SHADOW_SOLID).orElseThrow();
+            assertEquals(Map.of(0, 0, 1, 1),
+                    fragDataLocations(shadow.spirv().fragmentWords()),
+                    "shadow DRAWBUFFERS:01 outputs take shadow union slots");
+
+            // shadowwater declares shadowcolor1/2: its local outputs 0/1 must be
+            // remapped to union slots 1/2, or its first write overwrites
+            // shadowcolor0 (the diagnosis' weather-overwrites-colortex0 shape,
+            // one stage earlier).
+            TerrainStageProgram shadowWater = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.SHADOW_TRANSLUCENT).orElseThrow();
+            assertEquals(Map.of(0, 1, 1, 2),
+                    fragDataLocations(shadowWater.spirv().fragmentWords()),
+                    "shadowwater DRAWBUFFERS:12 outputs take shadow union slots");
+            assertEquals(List.of(VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                            VK10.VK_FORMAT_R8G8B8A8_UNORM),
+                    shadowWater.targetFormats().colorFormats(),
+                    "shadow pipelines carry the shadow union's formats");
+            assertEquals(3, shadowWater.blendSpec().attachmentCount());
+        }
+    }
+
+    @Test
+    void scatteredBlendSpecPlacesEntriesAndPadsWithNoWrite() {
+        BlendStateSpec local = new BlendStateSpec(List.of(
+                AttachmentBlendSpec.opaque(), AttachmentBlendSpec.alphaBlend()));
+        BlendStateSpec scattered = local.scattered(new int[]{2, 0}, 3);
+        assertEquals(AttachmentBlendSpec.alphaBlend(), scattered.forAttachment(0));
+        assertEquals(AttachmentBlendSpec.noWrite(), scattered.forAttachment(1));
+        assertEquals(AttachmentBlendSpec.opaque(), scattered.forAttachment(2));
+        assertThrows(IllegalArgumentException.class,
+                () -> local.scattered(new int[]{1, 1}, 3),
+                "two entries on one slot is a composition bug, not a merge");
+    }
+
+    @Test
+    void noIndependentBlendFallbackFlattensToTheFirstDeclaredState() {
+        // A stage-scattered spec whose attachment 0 is another program's
+        // no-write padding: flattening to attachment 0 (the pre-T0-6 fallback)
+        // would silence the program on devices without independentBlend.
+        BlendStateSpec scattered = new BlendStateSpec(List.of(AttachmentBlendSpec.alphaBlend()))
+                .scattered(new int[]{2}, 3);
+        BlendStateSpec effective = PackPipelineFactory.effectiveBlendSpec(scattered, false);
+        assertTrue(effective.uniformAcrossAttachments());
+        assertEquals(AttachmentBlendSpec.alphaBlend(), effective.forAttachment(0),
+                "the fallback shares the program's declared state, not the padding");
+        assertEquals(AttachmentBlendSpec.alphaBlend(), effective.forAttachment(2));
+    }
+}

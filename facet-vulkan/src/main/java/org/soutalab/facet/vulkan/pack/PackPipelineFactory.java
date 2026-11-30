@@ -224,7 +224,10 @@ final class PackPipelineFactory implements AutoCloseable {
      * The blend spec a pipeline may actually be created with: the request's own
      * spec when the device was created with {@code independentBlend} enabled (or
      * the spec is already uniform across its attachments), and the spec
-     * flattened to attachment 0 when it was not. Differing per-attachment blend
+     * flattened to its first declared state when it was not. (The declared state,
+     * not raw attachment 0: a stage-shared program's spec is scattered over the
+     * stage union, so attachment 0 may carry another program's no-write padding -
+     * see {@link BlendStateSpec#flattenedToFirstDeclared()}.) Differing per-attachment blend
      * states on a device without the feature are
      * VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605 (measured in
      * PACK-CONFIRM7, 10 hits per GPU on both fixture GPUs). The pack format
@@ -241,7 +244,7 @@ final class PackPipelineFactory implements AutoCloseable {
         if (spec == null || independentBlendEnabled || spec.uniformAcrossAttachments()) {
             return spec;
         }
-        return spec.flattenedToFirst();
+        return spec.flattenedToFirstDeclared();
     }
 
     /** Notes the frame subsequent creations belong to (called at every frame entry). */

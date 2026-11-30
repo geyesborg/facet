@@ -233,6 +233,13 @@ public final class FacetPackCompiler {
         boolean reqTangent = false;
         boolean reqMidTex = false;
 
+        // Patching runs ahead of compilation for every stage program (diagnosis
+        // T0-6): a program's fragment outputs, formats and blend state are all
+        // composed against the STAGE's attachment union - the scope the executor
+        // renders the whole stage into - and the union is only known once every
+        // program of the stage has declared its draw targets. So the loops below
+        // first patch and collect, then compile against the unions.
+        List<TerrainPatch> terrainPatches = new ArrayList<>();
         for (TerrainPassKind kind : TerrainPassKind.values()) {
             Optional<PatchedSources> patchedOpt = patchTerrainSource(
                     resolver, programSet, kind, directives, caps);
@@ -249,10 +256,6 @@ public final class FacetPackCompiler {
             reqTangent |= stageReqs.tangent();
             reqMidTex |= stageReqs.midTexCoord();
 
-            PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
-                    spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
-                            patched.geometry(), uniformPacker.layout()),
-                    caps);
             // Method A (diagnosis T0-2): the general-stream variant of the same kind.
             // Its vertex stage is transformed against the general fetch; the fragment
             // and geometry stages do not depend on the stream and are shared with the
@@ -261,19 +264,62 @@ public final class FacetPackCompiler {
                     resolver, programSet, kind, directives, caps,
                     org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.GENERAL)
                     .orElse(patched);
+            terrainDrawTargets.put(kind, drawTargetNames(src.getDirectives(), isShadowPass(kind)));
+            terrainPatches.add(new TerrainPatch(kind, src, patched, patchedGeneral));
+        }
+
+        // 3. Non-terrain program catalog (Interface 2 -> Lane 2): patch phase
+        Map<String, List<String>> nonTerrainDrawTargets = new LinkedHashMap<>();
+        List<CatalogPatch> catalogPatches = new ArrayList<>();
+        for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
+            Optional<PatchedSources> patchedOpt = patchCatalogSource(resolver, id, caps);
+            if (patchedOpt.isEmpty()) {
+                continue;
+            }
+            PatchedSources patched = patchedOpt.get();
+            ProgramSource src = patched.source();
+            boolean isShadow = id.getSourceName().startsWith("shadow");
+            nonTerrainDrawTargets.put(id.getSourceName(), drawTargetNames(src.getDirectives(), isShadow));
+            catalogPatches.add(new CatalogPatch(id, src, patched, isShadow));
+        }
+
+        // The stage attachment unions and their format keys: the exact lists the
+        // ordered passes attach (see buildOrderedPasses, which composes its
+        // scopes from the same helpers), in target-index order.
+        List<String> gbufferUnion = gbufferColorUnion(terrainDrawTargets, nonTerrainDrawTargets);
+        List<String> shadowUnion = shadowColorUnion(terrainDrawTargets, nonTerrainDrawTargets);
+        AttachmentFormatKey gbufferFormats = stageAttachmentFormats(directives, gbufferUnion, false);
+        AttachmentFormatKey shadowFormats = stageAttachmentFormats(directives, shadowUnion, true);
+
+        // Compile phase: every stage program is lowered with its fragment outputs
+        // remapped to the union slots of its declared draw buffers, and carries
+        // the stage's format key plus its blend spec scattered over the union
+        // (no-write on the slots it does not declare).
+        for (TerrainPatch patch : terrainPatches) {
+            TerrainPassKind kind = patch.kind();
+            ProgramSource src = patch.source();
+            PatchedSources patched = patch.axis();
+            boolean isShadowKind = isShadowPass(kind);
+            List<String> union = isShadowKind ? shadowUnion : gbufferUnion;
+            AttachmentFormatKey formats = isShadowKind ? shadowFormats : gbufferFormats;
+            int[] remap = slotRemap(terrainDrawTargets.get(kind), union, src.getName());
+            String fragment = remapFragOutputs(patched.fragment(), remap, src.getName());
+
+            PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
+                    spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
+                            patched.geometry(), uniformPacker.layout()),
+                    caps);
             PackSpirvCompiler.CompiledProgram compiledGeneral = trimToLimits(src.getName(),
-                    spirvCompiler.compileGraphics(src.getName(), patchedGeneral.vertex(),
-                            patched.fragment(), patched.geometry(), uniformPacker.layout()),
+                    spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(), fragment,
+                            patched.geometry(), uniformPacker.layout()),
                     caps);
             namedBindings.put("terrain:" + kind.name(),
                     withFetchNames(compiled.namedBindings(), false));
             namedBindings.put("terrain:" + kind.name() + ":general",
                     withFetchNames(compiledGeneral.namedBindings(), true));
 
-            boolean isShadowKind = isShadowPass(kind);
-            terrainDrawTargets.put(kind, drawTargetNames(src.getDirectives(), isShadowKind));
-            AttachmentFormatKey formats = buildAttachmentFormats(directives, src.getDirectives(), isShadowKind);
-            BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(), formats.colorAttachmentCount(), kind);
+            BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
+                    effectiveDrawBuffers(src.getDirectives()), kind).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaThreshold(src.getDirectives(), kind);
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
             boolean faceCull = !isShadowKind;
@@ -306,26 +352,23 @@ public final class FacetPackCompiler {
         CompiledTerrainProgramSet terrainProgramSet = new CompiledTerrainProgramSet(
                 terrainPrograms, combinedReqs, uniformPacker, frameState);
 
-        // 3. Non-terrain program catalog (Interface 2 -> Lane 2)
         Map<String, NonTerrainProgramCatalog.ProgramSpec> nonTerrainSpecs = new LinkedHashMap<>();
-        Map<String, List<String>> nonTerrainDrawTargets = new LinkedHashMap<>();
-        for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
-            Optional<PatchedSources> patchedOpt = patchCatalogSource(resolver, id, caps);
-            if (patchedOpt.isEmpty()) {
-                continue;
-            }
-            PatchedSources patched = patchedOpt.get();
-            ProgramSource src = patched.source();
+        for (CatalogPatch patch : catalogPatches) {
+            ProgramId id = patch.id();
+            ProgramSource src = patch.source();
+            PatchedSources patched = patch.patched();
+            List<String> union = patch.shadow() ? shadowUnion : gbufferUnion;
+            AttachmentFormatKey formats = patch.shadow() ? shadowFormats : gbufferFormats;
+            int[] remap = slotRemap(nonTerrainDrawTargets.get(id.getSourceName()), union, src.getName());
+            String fragment = remapFragOutputs(patched.fragment(), remap, src.getName());
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(id.getSourceName(),
-                    spirvCompiler.compileGraphics(id.getSourceName(), patched.vertex(), patched.fragment(),
+                    spirvCompiler.compileGraphics(id.getSourceName(), patched.vertex(), fragment,
                             patched.geometry(), uniformPacker.layout()),
                     caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
-            boolean isShadow = id.getSourceName().startsWith("shadow");
-            nonTerrainDrawTargets.put(id.getSourceName(), drawTargetNames(src.getDirectives(), isShadow));
-            AttachmentFormatKey formats = buildAttachmentFormats(directives, src.getDirectives(), isShadow);
-            BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(), formats.colorAttachmentCount(), null);
+            BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
+                    effectiveDrawBuffers(src.getDirectives()), null).scattered(remap, union.size());
             float alphaThreshold = src.getDirectives().getAlphaTestOverride()
                     .map(AlphaTestOverride::getReference)
                     .orElse(0.0f);
@@ -488,11 +531,9 @@ public final class FacetPackCompiler {
             // attachment here made the scope builder demote it to a
             // colour attachment, the composition both packs died on at shadow
             // generation time (PACK-CONFIRM-LEG-VERDICTS-2026-11-29).
-            List<List<String>> shadowDraw = drawTargetsOf(terrainDrawTargets, shadowKinds);
-            shadowDraw.add(nonTerrainDrawTargets.getOrDefault("shadow", List.of()));
             List<String> shadowOutputs = new ArrayList<>();
             shadowOutputs.add("shadowtex0");
-            shadowOutputs.addAll(sortedTargetUnion(shadowDraw));
+            shadowOutputs.addAll(shadowColorUnion(terrainDrawTargets, nonTerrainDrawTargets));
             List<String> shadowInputs = new ArrayList<>();
             for (TerrainPassKind kind : shadowKinds) {
                 addSampledTargets(shadowInputs, namedBindings.get("terrain:" + kind.name()),
@@ -535,7 +576,6 @@ public final class FacetPackCompiler {
         // full draw-buffer format list - and its declared inputs covered only
         // three shadow names while sampling is name-driven in the executor
         // (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F2: the 00344/09592/09600 family).
-        List<List<String>> gbufferDraw = drawTargetsOf(terrainDrawTargets, mainKinds);
         List<String> gbufferInputs = new ArrayList<>(
                 hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of());
         for (TerrainPassKind kind : mainKinds) {
@@ -543,12 +583,10 @@ public final class FacetPackCompiler {
                     renderTargetNames);
         }
         for (Map.Entry<String, List<String>> catalog : nonTerrainDrawTargets.entrySet()) {
-            if (!"shadow".equals(catalog.getKey())) {
-                gbufferDraw.add(catalog.getValue());
-            }
             addSampledTargets(gbufferInputs, namedBindings.get(catalog.getKey()), renderTargetNames);
         }
-        List<String> gbufferOutputs = new ArrayList<>(sortedTargetUnion(gbufferDraw));
+        List<String> gbufferOutputs = new ArrayList<>(
+                gbufferColorUnion(terrainDrawTargets, nonTerrainDrawTargets));
         gbufferOutputs.add("depthtex0");
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
@@ -677,6 +715,16 @@ public final class FacetPackCompiler {
     /** One program's resolved source and its patched stage sources, ready to lower. */
     private record PatchedSources(ProgramSource source, String vertex, String fragment,
                                   @Nullable String geometry) {
+    }
+
+    /** A terrain kind's patch-phase result: both stream variants, held until the stage unions are known. */
+    private record TerrainPatch(TerrainPassKind kind, ProgramSource source,
+                                PatchedSources axis, PatchedSources general) {
+    }
+
+    /** A catalog program's patch-phase result, held until the stage unions are known. */
+    private record CatalogPatch(ProgramId id, ProgramSource source,
+                                PatchedSources patched, boolean shadow) {
     }
 
     /**
@@ -939,16 +987,22 @@ public final class FacetPackCompiler {
     }
 
     /**
+     * The draw buffers a program effectively declares: its DRAWBUFFERS /
+     * RENDERTARGETS list, or buffer 0 when undeclared (the Iris default every
+     * consumer of the list applies).
+     */
+    private static int[] effectiveDrawBuffers(ProgramDirectives directives) {
+        int[] buffers = directives.getDrawBuffers();
+        return (buffers == null || buffers.length == 0) ? new int[]{0} : buffers;
+    }
+
+    /**
      * The draw-target names one program declares: {@code colortex<i>} per draw-buffer
      * index, or {@code shadowcolor<i>} on the shadow route (a shadow program's draw
-     * buffers index the shadow colour targets). An undeclared draw-buffer list means
-     * buffer 0, the same default {@link #buildAttachmentFormats} applies.
+     * buffers index the shadow colour targets).
      */
     private static List<String> drawTargetNames(ProgramDirectives directives, boolean shadow) {
-        int[] buffers = directives.getDrawBuffers();
-        if (buffers == null || buffers.length == 0) {
-            buffers = new int[]{0};
-        }
+        int[] buffers = effectiveDrawBuffers(directives);
         List<String> out = new ArrayList<>(buffers.length);
         for (int b : buffers) {
             out.add((shadow ? "shadowcolor" : "colortex") + b);
@@ -981,6 +1035,103 @@ public final class FacetPackCompiler {
         List<String> out = new ArrayList<>(names);
         out.sort(FacetPackCompiler::compareTargetNames);
         return out;
+    }
+
+    /**
+     * The gbuffer stage's colour attachment union: the terrain kinds plus every
+     * non-shadow catalog program, in target-index order. This is the ONE
+     * composition both the ordered passes (the scope's attachments) and the
+     * program lowering (fragment locations, formats, blend scatter) read, so the
+     * two cannot drift apart (diagnosis T0-6).
+     */
+    private static List<String> gbufferColorUnion(
+            Map<TerrainPassKind, List<String>> terrainDrawTargets,
+            Map<String, List<String>> nonTerrainDrawTargets) {
+        List<List<String>> draw = drawTargetsOf(terrainDrawTargets, List.of(
+                TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT, TerrainPassKind.MAIN_TRANSLUCENT));
+        for (Map.Entry<String, List<String>> catalog : nonTerrainDrawTargets.entrySet()) {
+            if (!"shadow".equals(catalog.getKey())) {
+                draw.add(catalog.getValue());
+            }
+        }
+        return sortedTargetUnion(draw);
+    }
+
+    /**
+     * The shadow stage's colour attachment union: the shadow terrain kinds plus
+     * the shadow catalog program, in target-index order. The scope's depth entry
+     * (shadowtex0) is not part of the colour union.
+     */
+    private static List<String> shadowColorUnion(
+            Map<TerrainPassKind, List<String>> terrainDrawTargets,
+            Map<String, List<String>> nonTerrainDrawTargets) {
+        List<List<String>> draw = drawTargetsOf(terrainDrawTargets, List.of(
+                TerrainPassKind.SHADOW_SOLID, TerrainPassKind.SHADOW_CUTOUT, TerrainPassKind.SHADOW_TRANSLUCENT));
+        List<String> shadowCatalog = nonTerrainDrawTargets.get("shadow");
+        if (shadowCatalog != null) {
+            draw.add(shadowCatalog);
+        }
+        return sortedTargetUnion(draw);
+    }
+
+    /**
+     * The slot remap for one program in a stage: {@code remap[k]} is the union
+     * position of the program's k-th declared draw target - the attachment index
+     * the fragment's k-th output must carry inside the stage scope. A target
+     * missing from the union is a composition bug, not a skippable case: it would
+     * silently drop the program's writes, so it fails the compile loudly.
+     */
+    private static int[] slotRemap(List<String> programTargets, List<String> stageUnion, String programName) {
+        int[] remap = new int[programTargets.size()];
+        for (int k = 0; k < remap.length; k++) {
+            remap[k] = stageUnion.indexOf(programTargets.get(k));
+            if (remap[k] < 0) {
+                throw new IllegalStateException("program '" + programName + "' declares draw target "
+                        + programTargets.get(k) + " which is missing from its stage union " + stageUnion);
+            }
+        }
+        return remap;
+    }
+
+    /**
+     * Matches the fragment-output declarations the core transform flattens
+     * {@code gl_FragData[k]} into ({@code CommonTransformer}):
+     * {@code layout (location = k) out vec4 iris_FragDataK;}.
+     */
+    private static final java.util.regex.Pattern FRAG_OUTPUT_DECLARATION = java.util.regex.Pattern.compile(
+            "layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+vec4\\s+iris_FragData(\\d+)\\s*;");
+
+    /**
+     * Rewrites a patched fragment's output locations from program-local draw-buffer
+     * indices to stage union slots (diagnosis T0-6). The transform numbers
+     * {@code gl_FragData[k]} by the program's own DRAWBUFFERS list, but inside the
+     * stage scope attachment position k is the k-th member of the union of every
+     * stage program's targets, so an unremapped write lands on a different
+     * colortex than the program declared. Only declarations whose location equals
+     * their buffer index - the transform's own shape - are rewritten; anything
+     * else is left untouched. A write past the declared list has no slot and fails
+     * loudly rather than silently targeting a wrong attachment.
+     */
+    private static String remapFragOutputs(String fragment, int[] remap, String programName) {
+        java.util.regex.Matcher matcher = FRAG_OUTPUT_DECLARATION.matcher(fragment);
+        StringBuffer out = new StringBuffer(fragment.length());
+        while (matcher.find()) {
+            int declared = Integer.parseInt(matcher.group(1));
+            int index = Integer.parseInt(matcher.group(2));
+            if (declared != index) {
+                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+                continue;
+            }
+            if (index >= remap.length) {
+                throw new IllegalStateException("program '" + programName + "' writes gl_FragData[" + index
+                        + "] but declares only " + remap.length
+                        + " draw buffers; no stage slot exists for that write");
+            }
+            matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
+                    "layout (location = " + remap[index] + ") out vec4 iris_FragData" + index + ";"));
+        }
+        matcher.appendTail(out);
+        return out.toString();
     }
 
     private static int compareTargetNames(String a, String b) {
@@ -1061,42 +1212,63 @@ public final class FacetPackCompiler {
                 || kind == TerrainPassKind.SHADOW_TRANSLUCENT;
     }
 
-    private static AttachmentFormatKey buildAttachmentFormats(
-            PackDirectives packDirectives, ProgramDirectives programDirectives, boolean isShadow) {
-        int[] drawBuffers = programDirectives.getDrawBuffers();
-        if (drawBuffers == null || drawBuffers.length == 0) {
-            drawBuffers = new int[]{0};
-        }
-        int[] vkFormats = new int[drawBuffers.length];
-        var rtSettings = packDirectives.getRenderTargetDirectives().getRenderTargetSettings();
-        var shadowSettings = packDirectives.getShadowDirectives().getColorSamplingSettings();
-        for (int i = 0; i < drawBuffers.length; i++) {
-            InternalTextureFormat fmt;
-            if (isShadow) {
-                // A shadow program's draw buffers index the SHADOW colour targets,
-                // whose formats come from the shadow settings table - the same table
-                // buildRenderTargets builds the shadowcolor specs from. Reading the
-                // colortex table here (what this method did while ignoring isShadow)
-                // built shadow pipelines in colortex formats over shadowcolor
-                // attachments: the leg-6 VUID-08910 shape, pipeline
-                // B10G11R11_UFLOAT_PACK32 against an R8G8B8A8_UNORM attachment
-                // (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F3).
-                var setting = drawBuffers[i] >= 0 && drawBuffers[i] < shadowSettings.size()
-                        ? shadowSettings.get(drawBuffers[i])
-                        : null;
-                fmt = setting != null ? setting.getFormat() : InternalTextureFormat.RGBA8;
-            } else {
-                var s = rtSettings.get(drawBuffers[i]);
-                fmt = s != null ? s.getInternalFormat() : InternalTextureFormat.RGBA8;
-            }
-            vkFormats[i] = fmt.getColorRenderableFallback().getVkFormat();
+    /**
+     * The format key of a whole stage scope: one colour format per union member,
+     * in union order, over the stage's depth format. Every program of the stage
+     * carries this key (diagnosis T0-6): the executor opens the scope with the
+     * union's attachments, so a pipeline built from a program's own target list
+     * disagrees with the open rendering in attachment count and order
+     * (VUID-vkCmdDraw-colorAttachmentCount-06179/08910).
+     */
+    private static AttachmentFormatKey stageAttachmentFormats(
+            PackDirectives packDirectives, List<String> unionTargets, boolean shadow) {
+        int[] vkFormats = new int[unionTargets.size()];
+        for (int i = 0; i < unionTargets.size(); i++) {
+            String name = unionTargets.get(i);
+            int targetIndex = Integer.parseInt(name.substring(targetIndexSplit(name)));
+            vkFormats[i] = targetVkFormat(packDirectives, targetIndex, shadow);
         }
         return AttachmentFormatKey.of(vkFormats, DEPTH_VK_FORMAT, AttachmentFormatKey.FORMAT_UNDEFINED);
     }
 
+    /**
+     * One target's Vulkan colour format. A shadow target's format comes from the
+     * SHADOW settings table - the same table buildRenderTargets builds the
+     * shadowcolor specs from. Reading the colortex table for a shadow program
+     * (what the pre-T0-6 per-program composition did) built shadow pipelines in
+     * colortex formats over shadowcolor attachments: the leg-6 VUID-08910 shape,
+     * pipeline B10G11R11_UFLOAT_PACK32 against an R8G8B8A8_UNORM attachment
+     * (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F3).
+     */
+    private static int targetVkFormat(PackDirectives packDirectives, int targetIndex, boolean shadow) {
+        InternalTextureFormat fmt;
+        if (shadow) {
+            var shadowSettings = packDirectives.getShadowDirectives().getColorSamplingSettings();
+            var setting = targetIndex >= 0 && targetIndex < shadowSettings.size()
+                    ? shadowSettings.get(targetIndex)
+                    : null;
+            fmt = setting != null ? setting.getFormat() : InternalTextureFormat.RGBA8;
+        } else {
+            var s = packDirectives.getRenderTargetDirectives().getRenderTargetSettings().get(targetIndex);
+            fmt = s != null ? s.getInternalFormat() : InternalTextureFormat.RGBA8;
+        }
+        return fmt.getColorRenderableFallback().getVkFormat();
+    }
+
+    /**
+     * A program's blend spec in PROGRAM-LOCAL indexing: one entry per declared
+     * draw buffer, in DRAWBUFFERS order. Per-buffer overrides name their buffer
+     * by COLORTEX NUMBER, so an override lands on the slot where that buffer sits
+     * in the program's own list - not on the slot the number itself names
+     * (diagnosis T0-6: with DRAWBUFFERS:03648 an override for colortex4 belongs
+     * to slot 2, and overrides for colortex8/12 were dropped outright when the
+     * list was program-sized). Overrides naming a buffer the program does not
+     * draw are inapplicable and skipped. The caller scatters the result over the
+     * stage union before it reaches a pipeline.
+     */
     private static BlendStateSpec buildBlendSpec(
-            ProgramDirectives directives, int attachmentCount, @Nullable TerrainPassKind kind) {
-        int count = Math.max(1, attachmentCount);
+            ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind) {
+        int count = Math.max(1, drawBuffers.length);
         AttachmentBlendSpec defaultSpec = (kind == TerrainPassKind.MAIN_TRANSLUCENT || kind == TerrainPassKind.SHADOW_TRANSLUCENT)
                 ? AttachmentBlendSpec.alphaBlend()
                 : AttachmentBlendSpec.opaque();
@@ -1112,8 +1284,15 @@ public final class FacetPackCompiler {
         }
         for (BufferBlendInformation info : directives.getBufferBlendOverrides()) {
             BufferBlendOverride bo = new BufferBlendOverride(info.getIndex(), info.getBlendMode());
-            if (bo.getIndex() >= 0 && bo.getIndex() < count) {
-                list.set(bo.getIndex(), bo.toAttachmentBlendSpec());
+            int slot = -1;
+            for (int i = 0; i < drawBuffers.length; i++) {
+                if (drawBuffers[i] == bo.getIndex()) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot >= 0) {
+                list.set(slot, bo.toAttachmentBlendSpec());
             }
         }
         return new BlendStateSpec(list);
