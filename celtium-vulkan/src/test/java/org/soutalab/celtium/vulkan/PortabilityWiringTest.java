@@ -29,7 +29,8 @@ class PortabilityWiringTest {
             "celtium-vulkan/src/main/java/org/soutalab/celtium/vulkan/VulkanBootstrap.java";
 
     private static String read(String repoRelative) throws IOException {
-        return Files.readString(findRepoFile(repoRelative));
+        // Windows checkouts hand the file back with CRLF endings; the pins are written against LF.
+        return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
     }
 
     private static Path findRepoFile(String repoRelative) {
