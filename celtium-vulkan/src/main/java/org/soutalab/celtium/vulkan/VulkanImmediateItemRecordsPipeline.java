@@ -97,6 +97,14 @@ public final class VulkanImmediateItemRecordsPipeline {
     private static final int PUSH_CONSTANT_BYTES_LIT = 256;
 
     /**
+     * The narrow form's range: on a device below {@link #PUSH_CONSTANT_BYTES_LIT} the fragment stages declare at
+     * most the shared 128-byte head - the lit fragment reads nothing past offset 124 (its fog arrives as varyings)
+     * and the unlit records fragment declares no push block at all - so the range and the per-entry push both cap
+     * at the 128 bytes Vulkan guarantees, and the lighting payload stays where it already lives: in the record.
+     */
+    private static final int PUSH_CONSTANT_FALLBACK_BYTES = 128;
+
+    /**
      * {@return the lit variant's declared push range}, for the layout test that holds the shader's explicit offsets to
      * it: a range shorter than the block a stage declares is a pipeline-creation error, and the fog block at 224/240 is
      * what moved this number.
@@ -301,6 +309,9 @@ public final class VulkanImmediateItemRecordsPipeline {
 
     /** {@return the push range this pipeline's layout declares}, so the draw clamps a wider shared block. */
     public int pushBytes() {
+        if (this.context.celtium$pushConstantFallback()) {
+            return PUSH_CONSTANT_FALLBACK_BYTES;
+        }
         return this.lit ? PUSH_CONSTANT_BYTES_LIT : PUSH_CONSTANT_BYTES;
     }
 
@@ -779,7 +790,9 @@ public final class VulkanImmediateItemRecordsPipeline {
             VkPipelineLayoutCreateInfo create = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default();
             VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
             // The fragment stage still declares the whole block, so the range covers it even though the vertex stage
-            // reads nothing from it; a range shorter than the declaration is a pipeline-creation error.
+            // reads nothing from it; a range shorter than the declaration is a pipeline-creation error. pushBytes()
+            // is the form-aware size: on a narrow device it caps at 128, which still covers every offset either
+            // fragment stage declares (the lit one's last member ends at 128; the unlit one declares none).
             fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(pushBytes());
             if (this.recordsLayout == VK_NULL_HANDLE) {
                 throw new IllegalStateException("the records pipeline needs the records set layout");

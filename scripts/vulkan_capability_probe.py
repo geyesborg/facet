@@ -49,9 +49,12 @@ VK_QUEUE_SPARSE_BINDING_BIT = 0x00000008
 
 DEVICE_TYPES = {0: "OTHER", 1: "INTEGRATED_GPU", 2: "DISCRETE_GPU", 3: "VIRTUAL_GPU", 4: "CPU"}
 
-# The hard device-selection gate in VulkanContext (PUSH_CONSTANT_BYTES_USED): a device below
-# this is refused in game, so the probe prints the same verdict out of game.
+# The device-selection gate in VulkanContext: the floor is the narrow form's budget
+# (PUSH_CONSTANT_BYTES_MINIMUM, the 128 bytes Vulkan guarantees). A device at or above the full
+# form's 256 runs it unchanged; 128..255 runs the narrow form; below 128 is refused in game, so
+# the probe prints the same verdict out of game.
 PUSH_CONSTANT_BYTES_USED = 256
+PUSH_CONSTANT_BYTES_MINIMUM = 128
 
 WANTED_EXTENSIONS = [
     "VK_KHR_swapchain",
@@ -316,8 +319,9 @@ class Probe:
             version_text(u32(props, OFF_API_VERSION)), u32(props, OFF_DRIVER_VERSION)))
         push = u32(props, OFF_MAX_PUSH_CONSTANTS_SIZE)
         print("  maxPushConstantsSize=%d -> celtium gate (>= %d): %s" % (
-            push, PUSH_CONSTANT_BYTES_USED,
-            "PASS" if push >= PUSH_CONSTANT_BYTES_USED else "REFUSED"))
+            push, PUSH_CONSTANT_BYTES_MINIMUM,
+            "PASS (full form)" if push >= PUSH_CONSTANT_BYTES_USED
+            else "PASS (narrow form)" if push >= PUSH_CONSTANT_BYTES_MINIMUM else "REFUSED"))
         print("  maxColorAttachments=%d maxImageDimension2D=%d" % (
             u32(props, OFF_MAX_COLOR_ATTACHMENTS), u32(props, OFF_MAX_IMAGE_DIMENSION_2D)))
         print("  perStage: samplers=%d sampledImages=%d storageImages=%d; descriptorSet "

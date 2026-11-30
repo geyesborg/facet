@@ -1203,7 +1203,23 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x0C11: NativeRasterState.current().noteScissorToggle();
                 NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
             case 0x8037: NativeRasterState.current().polygonOffsetFillEnabled(enabled); break; // GL_POLYGON_OFFSET_FILL
-            case 0x0DE1: NativeTextureBindings.current().enabled2d(enabled); break; // GL_TEXTURE_2D
+            case 0x0DE1: // GL_TEXTURE_2D
+                NativeTextureBindings.current().enabled2d(enabled);
+                // The converter's fixed-function key reads the GLSM unit state
+                // (FragmentKey.packFromState: enabled && bound), and this raw call
+                // used to land only in the native record - so a fixed-function
+                // caller that enabled texturing here still got the sampler-less
+                // fragment variant and every textured quad drew as flat vertex
+                // colour (glprobe checker family, residual hunt (b)). The GLSM
+                // door is the same one the bind forwarding above uses: it writes
+                // the active unit's state and, while a list records, records the
+                // enable instead of mutating live state, as GL requires.
+                if (enabled) {
+                    GLSMTextures.enableTexture();
+                } else {
+                    GLSMTextures.disableTexture();
+                }
+                break;
             default: break;
         }
         GlsmEnableState.current().set(capability, enabled);

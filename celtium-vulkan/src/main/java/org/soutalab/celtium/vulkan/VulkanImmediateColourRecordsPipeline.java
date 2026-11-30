@@ -186,9 +186,13 @@ public final class VulkanImmediateColourRecordsPipeline {
         return this.pipelineLayout;
     }
 
-    /** {@return the push-constant block size this family's fragment stage declares}. */
+    /**
+     * {@return the push-constant block size this family's fragment stage declares}: zero in the narrow form,
+     * whose fragment stage declares no push block at all - its alpha reference and fog arrive as flat varyings
+     * off the record (see {@code immediate_color_fallback.frag}) - so its entries push nothing either.
+     */
     public int celtium$pushConstantBytes() {
-        return PUSH_CONSTANT_BYTES;
+        return this.context.celtium$pushConstantFallback() ? 0 : PUSH_CONSTANT_BYTES;
     }
 
     /** {@return whether face culling is on}. */
@@ -250,9 +254,14 @@ public final class VulkanImmediateColourRecordsPipeline {
     private void createPipelineLayout() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPipelineLayoutCreateInfo create = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default();
-            VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
-            fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(PUSH_CONSTANT_BYTES);
-            create.pSetLayouts(stack.longs(this.recordsLayout)).pPushConstantRanges(fragmentRange);
+            create.pSetLayouts(stack.longs(this.recordsLayout));
+            if (!this.context.celtium$pushConstantFallback()) {
+                // The narrow form's fragment stage declares no push block, so its layout declares no range: a
+                // 208-byte range is exactly what a 128-byte device cannot host.
+                VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
+                fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(PUSH_CONSTANT_BYTES);
+                create.pPushConstantRanges(fragmentRange);
+            }
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreatePipelineLayout(this.context.device(), create, null, handle),
                     "vkCreatePipelineLayout(immediate colour records)");
@@ -262,8 +271,11 @@ public final class VulkanImmediateColourRecordsPipeline {
 
     private void createPipeline() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            ByteBuffer vertexCode = SpirvShaders.load(SpirvShaders.IMMEDIATE_COLOR_RECORDS_VERTEX);
-            ByteBuffer fragmentCode = SpirvShaders.load(SpirvShaders.IMMEDIATE_COLOR_FRAGMENT);
+            boolean pushFallback = this.context.celtium$pushConstantFallback();
+            ByteBuffer vertexCode = SpirvShaders.load(pushFallback
+                    ? SpirvShaders.IMMEDIATE_COLOR_FALLBACK_VERTEX : SpirvShaders.IMMEDIATE_COLOR_RECORDS_VERTEX);
+            ByteBuffer fragmentCode = SpirvShaders.load(pushFallback
+                    ? SpirvShaders.IMMEDIATE_COLOR_FALLBACK_FRAGMENT : SpirvShaders.IMMEDIATE_COLOR_FRAGMENT);
             long vertexModule = VK_NULL_HANDLE;
             long fragmentModule = VK_NULL_HANDLE;
             try {
