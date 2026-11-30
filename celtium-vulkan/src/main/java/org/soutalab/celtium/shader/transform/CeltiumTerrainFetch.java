@@ -1,0 +1,306 @@
+/*
+ * Built-in shader pack engine for Celtium (LGPL-3.0).
+ */
+package org.soutalab.celtium.shader.transform;
+
+import org.soutalab.celtium.core.shader.DescriptorBindingPlan;
+import org.soutalab.celtium.core.shader.ShaderStage;
+import org.soutalab.celtium.shader.compiler.NamedDescriptorBinding;
+
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+
+/**
+ * The Method A terrain vertex ABI (diagnosis T0-2): a pack terrain vertex shader no longer
+ * receives Lane 1 geometry through vertex attributes - Lane 1 draws are vertex-buffer-free
+ * {@code vkCmdDraw}/{@code vkCmdDrawIndirect} calls whose only per-draw state is
+ * {@code firstVertex = firstQuad * 6} and {@code firstInstance = sectionSlot}. Instead the
+ * transformed shader pulls its vertices from the same resident slabs the lane's own
+ * programs read ({@code Lane1Shaders}), through storage buffers at the fixed fetch
+ * bindings below, and the pack executor writes the lane's buffer handles into those
+ * bindings every frame (see {@code PackTerrainDriver.terrainFetchBuffers}).
+ * <p>
+ * The fetch bindings live at 48+ in set 0: the pack's own bindings (samplers, images, the
+ * one uniform block) are numbered from 0 by the lowering, and no real pack program reaches
+ * 48, so the spelled pairs survive {@code ModGlslTranslator}'s block-binding assignment
+ * untouched. The compiler refuses a program whose own plan already occupies a fetch
+ * binding rather than letting the two collide silently.
+ * <p>
+ * The fetch GLSL mirrors {@code Lane1Shaders}' unpacking exactly - the same corner order,
+ * the same winding mirror, the same A-1 canonical UV orientation rule, the same
+ * corner-light field decode - because the pack form and the built-in form must present the
+ * same geometry. Two variants exist because one draw call carries one quad stream: the
+ * axis variant unpacks the 16 B {@code PackedAxisQuad} stream, the general variant the
+ * 84 B {@code GeneralQuad} word stream (plus the texture-rectangle table). The draw stage
+ * binds the variant matching each run's stream.
+ * <p>
+ * Values without a Lane 1 counterpart decision yet: {@code celtium_Color} carries the
+ * lane's own composite (tint x shade x per-corner AO, alpha 1), and
+ * {@code celtium_LightCoord} carries the corner-light sums in the GL lightmap convention
+ * (sum x 4, range 0..240 for a 0..60 sum). The end-to-end light/color fidelity pass
+ * (diagnosis T1-1) owns re-checking those two scales; the ABI - which buffers, which
+ * fields, which per-corner values - is fixed here.
+ */
+public final class CeltiumTerrainFetch {
+
+    /** Set-0 binding of the section-descriptor array (64 B std430 records). */
+    public static final int DESCS_BINDING = 48;
+    /** Set-0 binding of the variant's quad stream (axis {@code uvec4}s / general words). */
+    public static final int QUADS_BINDING = 49;
+    /** Set-0 binding of the auxiliary slab (corner-light, mc_Entity and mid-tex columns). */
+    public static final int AUX_BINDING = 50;
+    /** Set-0 binding of the per-sprite atlas rectangle table (general variant only). */
+    public static final int RECTS_BINDING = 51;
+
+    /** Descriptor name the executor resolves the descriptor-array write by. */
+    public static final String DESCS_NAME = "CeltiumTerrainDescs";
+    /** Descriptor name the executor resolves the quad-stream write by. */
+    public static final String QUADS_NAME = "CeltiumTerrainQuads";
+    /** Descriptor name the executor resolves the auxiliary-slab write by. */
+    public static final String AUX_NAME = "CeltiumTerrainAux";
+    /** Descriptor name the executor resolves the texture-rectangle write by. */
+    public static final String RECTS_NAME = "CeltiumTerrainRects";
+
+    private CeltiumTerrainFetch() {
+    }
+
+    /** Whether a descriptor name is one of the terrain fetch bindings. */
+    public static boolean isFetchBinding(String name) {
+        return DESCS_NAME.equals(name) || QUADS_NAME.equals(name)
+                || AUX_NAME.equals(name) || RECTS_NAME.equals(name);
+    }
+
+    /** The fetch bindings a terrain program's descriptor plan must carry, per variant. */
+    public static List<DescriptorBindingPlan.Binding> planBindings(boolean generalStream) {
+        List<DescriptorBindingPlan.Binding> bindings = new ArrayList<>();
+        bindings.add(fetchBinding(DESCS_BINDING));
+        bindings.add(fetchBinding(QUADS_BINDING));
+        bindings.add(fetchBinding(AUX_BINDING));
+        if (generalStream) {
+            bindings.add(fetchBinding(RECTS_BINDING));
+        }
+        return bindings;
+    }
+
+    /** The named form of {@link #planBindings(boolean)}, for executor write resolution. */
+    public static List<NamedDescriptorBinding> namedBindings(boolean generalStream) {
+        List<NamedDescriptorBinding> named = new ArrayList<>();
+        named.add(new NamedDescriptorBinding(DESCS_NAME, DESCS_BINDING,
+                DescriptorBindingPlan.Kind.STORAGE_BUFFER));
+        named.add(new NamedDescriptorBinding(QUADS_NAME, QUADS_BINDING,
+                DescriptorBindingPlan.Kind.STORAGE_BUFFER));
+        named.add(new NamedDescriptorBinding(AUX_NAME, AUX_BINDING,
+                DescriptorBindingPlan.Kind.STORAGE_BUFFER));
+        if (generalStream) {
+            named.add(new NamedDescriptorBinding(RECTS_NAME, RECTS_BINDING,
+                    DescriptorBindingPlan.Kind.STORAGE_BUFFER));
+        }
+        return named;
+    }
+
+    private static DescriptorBindingPlan.Binding fetchBinding(int binding) {
+        return new DescriptorBindingPlan.Binding(binding,
+                DescriptorBindingPlan.Kind.STORAGE_BUFFER,
+                EnumSet.of(ShaderStage.VERTEX), 1);
+    }
+
+    /**
+     * The raw-text header prepended to a transformed terrain vertex shader: the descriptor
+     * struct and the fetch buffer declarations, the fetched-value globals, and the fetch
+     * functions themselves, in declaration order. It is one self-contained text block
+     * because the AST transformer's own injections (which run afterwards) may only rely on
+     * names declared here, never the other way round.
+     * <p>
+     * The 64-bit slab offsets of {@code SectionDesc} are declared as {@code uvec2} pairs:
+     * the std430 layout is identical (two 8 B fields at offsets 16 and 24; the record's
+     * fields end at byte 52 and the array stride is 64 - the std430 struct-array rounding
+     * measured on the built-in form, matched by SectionDesc.BYTE_SIZE = 64) and the fetch
+     * only ever needs the low word - slab capacities are far below 4 GiB - which keeps
+     * the header free of the int64 extension the built-in shaders must declare for their
+     * own form.
+     */
+    public static String headerGlsl(boolean generalStream) {
+        return (generalStream ? GENERAL_HEADER : AXIS_HEADER);
+    }
+
+    private static final String COMMON_HEADER = """
+            uniform vec3 cameraPosition;
+            uniform ivec2 atlasSize;
+            struct CeltiumSectionDesc {
+                ivec3 section;
+                int flags;
+                uvec2 axisOffset;
+                uvec2 generalOffset;
+                int axisCount;
+                int generalCount;
+                int lightBase;
+                int mcEntityBase;
+                int midTexCoordBase;
+            };
+            layout(std430, set = 0, binding = 48) readonly buffer CeltiumTerrainDescs {
+                CeltiumSectionDesc celtium_descs[];
+            };
+            layout(std430, set = 0, binding = 50) readonly buffer CeltiumTerrainAux {
+                uint celtium_auxWords[];
+            };
+            vec3 celtium_Position;
+            vec4 celtium_Color;
+            vec2 celtium_TexCoord;
+            ivec2 celtium_LightCoord;
+            vec3 celtium_Normal;
+            vec3 celtium_RegionOffset;
+            """;
+
+    private static final String AXIS_HEADER = COMMON_HEADER + """
+            layout(std430, set = 0, binding = 49) readonly buffer CeltiumTerrainQuads {
+                uvec4 celtium_quads[];
+            };
+            const vec2 celtium_CORNERS[6] = vec2[](
+                    vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(0, 1), vec2(1, 0), vec2(1, 1));
+            void celtium_fetchTerrain() {
+                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uvec4 q = celtium_quads[quadIndex];
+                vec2 corner = celtium_CORNERS[gl_VertexIndex % 6];
+                CeltiumSectionDesc d = celtium_descs[gl_InstanceIndex];
+                vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u),
+                        float((q.x >> 12) & 63u));
+                uint axis = (q.x >> 18) & 3u;
+                bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
+                if (negativeFacing == (axis == 2u)) {
+                    corner.x = 1.0 - corner.x;
+                }
+                uint extentU = (q.y & 63u) + 1u;
+                uint extentV = ((q.y >> 6) & 63u) + 1u;
+                vec3 local = minCorner;
+                if (axis == 0u) {
+                    local.z += corner.x * float(extentU);
+                    local.y += corner.y * float(extentV);
+                } else if (axis == 1u) {
+                    local.x += corner.x * float(extentU);
+                    local.z += corner.y * float(extentV);
+                } else {
+                    local.x += corner.x * float(extentU);
+                    local.y += corner.y * float(extentV);
+                }
+                celtium_Position = local;
+                celtium_RegionOffset = vec3(d.section) * 16.0 - cameraPosition;
+                float shade = float((q.z >> 24) & 255u) / 255.0;
+                vec3 tint = ((q.w & (1u << 24)) != 0u)
+                        ? vec3(float(q.w & 255u), float((q.w >> 8) & 255u),
+                                float((q.w >> 16) & 255u)) / 255.0
+                        : vec3(1.0);
+                uint localQuad = quadIndex - uint(d.axisOffset.x / 16u);
+                uint slot = uint(corner.x) + 2u * uint(corner.y);
+                uint lightWord = celtium_auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
+                uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
+                float aoFactor = float((field >> 12) & 15u) / 15.0;
+                celtium_Color = vec4(tint * shade * aoFactor, 1.0);
+                celtium_LightCoord = ivec2(int((field >> 6) & 63u) * 4, int(field & 63u) * 4);
+                float cellU = float(q.z & 255u);
+                float cellV = float((q.z >> 8) & 255u);
+                bool flipU = (axis == 0u && !negativeFacing) || (axis == 2u && negativeFacing);
+                bool flipV = (axis != 1u) || negativeFacing;
+                vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
+                        flipV ? (1.0 - corner.y) : corner.y);
+                float cellsAcross = float(max(atlasSize.x / 16, 1));
+                celtium_TexCoord = (vec2(cellU, cellV)
+                        + uvCorner * vec2(float(extentU), float(extentV))) / cellsAcross;
+                if (axis == 0u) {
+                    celtium_Normal = vec3(negativeFacing ? -1.0 : 1.0, 0.0, 0.0);
+                } else if (axis == 1u) {
+                    celtium_Normal = vec3(0.0, negativeFacing ? -1.0 : 1.0, 0.0);
+                } else {
+                    celtium_Normal = vec3(0.0, 0.0, negativeFacing ? -1.0 : 1.0);
+                }
+            }
+            uint celtium_fetchEntityRaw() {
+                CeltiumSectionDesc d = celtium_descs[gl_InstanceIndex];
+                if (d.mcEntityBase < 0) {
+                    return 0u;
+                }
+                uint localQuad = uint(gl_VertexIndex) / 6u - uint(d.axisOffset.x / 16u);
+                uint element = uint(d.mcEntityBase) + localQuad;
+                return (celtium_auxWords[element >> 1u] >> ((element & 1u) * 16u)) & 0xFFFFu;
+            }
+            vec2 celtium_fetchMidRaw() {
+                CeltiumSectionDesc d = celtium_descs[gl_InstanceIndex];
+                if (d.midTexCoordBase < 0) {
+                    return vec2(0.0);
+                }
+                uint localQuad = uint(gl_VertexIndex) / 6u - uint(d.axisOffset.x / 16u);
+                uint word = uint(d.midTexCoordBase) * 2u + localQuad * 2u;
+                return vec2(uintBitsToFloat(celtium_auxWords[word]),
+                        uintBitsToFloat(celtium_auxWords[word + 1u]));
+            }
+            """;
+
+    private static final String GENERAL_HEADER = COMMON_HEADER + """
+            layout(std430, set = 0, binding = 49) readonly buffer CeltiumTerrainQuads {
+                float celtium_generalWords[];
+            };
+            layout(std430, set = 0, binding = 51) readonly buffer CeltiumTerrainRects {
+                vec4 celtium_textureRects[];
+            };
+            const int celtium_CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
+            float celtium_unpackNormalComponent(int packed, int shift) {
+                int raw = (packed >> shift) & 0x3FF;
+                int signedValue = raw >= 512 ? raw - 1024 : raw;
+                return float(signedValue) / 511.0;
+            }
+            void celtium_fetchTerrain() {
+                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                int corner = celtium_CORNER_INDEX[gl_VertexIndex % 6];
+                CeltiumSectionDesc d = celtium_descs[gl_InstanceIndex];
+                uint wordBase = quadIndex * 21u;
+                vec3 local = vec3(celtium_generalWords[wordBase + uint(corner * 3)],
+                        celtium_generalWords[wordBase + uint(corner * 3) + 1u],
+                        celtium_generalWords[wordBase + uint(corner * 3) + 2u]);
+                celtium_Position = local;
+                celtium_RegionOffset = vec3(d.section) * 16.0 - cameraPosition;
+                int textureIndex = floatBitsToInt(celtium_generalWords[wordBase + 12u]);
+                vec4 rect = celtium_textureRects[0];
+                int cellCount = max(atlasSize.x / 16, 1) * max(atlasSize.y / 16, 1);
+                if (textureIndex > 0 && textureIndex < cellCount) {
+                    rect = celtium_textureRects[textureIndex];
+                }
+                int uvBits = floatBitsToInt(celtium_generalWords[wordBase + 16u + uint(corner)]);
+                vec2 localUv = vec2(float(uvBits & 0xFFFF), float((uvBits >> 16) & 0xFFFF))
+                        / 32768.0;
+                celtium_TexCoord = rect.xy + localUv * rect.zw;
+                int flags = floatBitsToInt(celtium_generalWords[wordBase + 15u]);
+                vec3 tint = ((flags & 1) != 0)
+                        ? vec3(float((flags >> 8) & 255), float((flags >> 16) & 255),
+                                float((flags >> 24) & 255)) / 255.0
+                        : vec3(1.0);
+                uint localQuad = quadIndex - uint(d.generalOffset.x / 84u);
+                uint gslot = uint(corner);
+                uint glightWord = celtium_auxWords[uint(d.lightBase)
+                        + (uint(d.axisCount) + localQuad) * 2u + (gslot >> 1u)];
+                uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
+                float aoFactor = float((gfield >> 12) & 15u) / 15.0;
+                int shadeWord = floatBitsToInt(celtium_generalWords[wordBase + 20u]);
+                float shade = float(shadeWord & 255) / 255.0;
+                celtium_Color = vec4(tint * aoFactor * shade, 1.0);
+                celtium_LightCoord = ivec2(int((gfield >> 6) & 63u) * 4, int(gfield & 63u) * 4);
+                int normalPacked = floatBitsToInt(celtium_generalWords[wordBase + 14u]);
+                celtium_Normal = vec3(celtium_unpackNormalComponent(normalPacked, 0),
+                        celtium_unpackNormalComponent(normalPacked, 10),
+                        celtium_unpackNormalComponent(normalPacked, 20));
+            }
+            uint celtium_fetchEntityRaw() {
+                return 0u;
+            }
+            vec2 celtium_fetchMidRaw() {
+                CeltiumSectionDesc d = celtium_descs[gl_InstanceIndex];
+                if (d.midTexCoordBase < 0) {
+                    return vec2(0.0);
+                }
+                uint localQuad = uint(d.axisCount)
+                        + (uint(gl_VertexIndex) / 6u - uint(d.generalOffset.x / 84u));
+                uint word = uint(d.midTexCoordBase) * 2u + localQuad * 2u;
+                return vec2(uintBitsToFloat(celtium_auxWords[word]),
+                        uintBitsToFloat(celtium_auxWords[word + 1u]));
+            }
+            """;
+}

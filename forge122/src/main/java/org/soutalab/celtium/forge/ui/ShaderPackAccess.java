@@ -7,6 +7,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.soutalab.celtium.core.frame.FrameContext;
 import org.soutalab.celtium.forge.ShaderFrameStateFeeder;
+import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
 import org.soutalab.celtium.vulkan.pack.PackActivationMachine;
 import org.soutalab.celtium.vulkan.pack.PackFrameEnvironment;
 import org.soutalab.celtium.vulkan.pack.ShaderPackRuntime;
@@ -123,6 +124,10 @@ public final class ShaderPackAccess {
     public static synchronized boolean applyPendingOptions() {
         ShaderPackRuntime rt = runtime();
         boolean applied = rt.applyPendingOptions();
+        if (applied && rt.compiledPack() != null) {
+            // The recompile produced a fresh settings instance (T1-2f seat refresh).
+            CeltiumTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+        }
         if (applied) {
             CeltiumConfig cfg = config();
             cfg.shaders.shaderPackOptionOverrides.clear();
@@ -157,12 +162,19 @@ public final class ShaderPackAccess {
         ShaderPackRuntime rt = runtime();
         if (wanted.isEmpty()) {
             rt.deactivate();
+            // T1-2f: no pack - the face table's mc_Entity column returns to raw ids.
+            CeltiumTerrainDriver.setPackBlockSettings(null);
             failedSelectionFingerprint = null;
             return true;
         }
         rt.pendingOptionValues().clear();
         rt.pendingOptionValues().putAll(cfg.shaders.shaderPackOptionOverrides);
         boolean activated = rt.activate(wanted);
+        if (activated && rt.compiledPack() != null) {
+            // T1-2f: the terrain face table packs mc_Entity through this pack's
+            // block.properties settings from the next table build on.
+            CeltiumTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+        }
         failedSelectionFingerprint = !activated
                 && rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
                 ? packFingerprint(wanted) : null;

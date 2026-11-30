@@ -19,6 +19,18 @@ public interface TerrainPackProgramSet extends AutoCloseable {
     /** The program for a pass kind, or empty when the pack does not define that pass. */
     Optional<TerrainStageProgram> programFor(TerrainPassKind kind);
 
+    /**
+     * The program serving the kind's general quad stream, when it differs from
+     * {@link #programFor(TerrainPassKind)}: under the Method A vertex-pulling ABI the axis
+     * and general streams unpack through different fetch code, so a pack kind is a pair of
+     * programs and the draw stage binds the variant matching each run's stream. The
+     * default reads the link the axis program itself carries.
+     */
+    default Optional<TerrainStageProgram> generalProgramFor(TerrainPassKind kind) {
+        return programFor(kind).map(TerrainStageProgram::generalStreamVariant)
+                .filter(java.util.Objects::nonNull);
+    }
+
     /** What the pack's terrain programs read per vertex; drives auxiliary-column generation. */
     TerrainVertexRequirements vertexRequirements();
 

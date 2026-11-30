@@ -27,10 +27,14 @@ import java.util.List;
  */
 public final class TerrainDrawStage implements PackTerrainDriver {
 
-    /** Receives the first commandCount records, each containing vertexCount, firstQuad, slot and stream. */
+    /**
+     * Receives commandCount records starting at record {@code offset} of the packed
+     * array, each record containing vertexCount, firstQuad, slot and stream.
+     */
     @FunctionalInterface
     public interface DrawSink {
-        void draw(VulkanCommandStream stream, TerrainPassKind kind, int[] packed, int commandCount);
+        void draw(VulkanCommandStream stream, TerrainPassKind kind, int[] packed,
+                  int offset, int commandCount);
     }
 
     @FunctionalInterface
@@ -78,16 +82,34 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     @Deprecated
     public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, LegacyDrawSink drawSink) {
-        this(world, cullStage, (stream, kind, packed, count) -> {
+        this(world, cullStage, (stream, kind, packed, offset, count) -> {
             List<DrawCommand> commands = new java.util.ArrayList<>(count);
             int layer = layerOf(kind);
             for (int index = 0; index < count; index++) {
-                int base = index * 4;
+                int base = (offset + index) * 4;
                 commands.add(new DrawCommand(packed[base], packed[base + 1], packed[base + 2],
                         layer, packed[base + 3] != 0));
             }
             drawSink.draw(stream, kind, List.copyOf(commands));
         });
+    }
+
+    private java.util.function.IntFunction<org.soutalab.celtium.core.shader.TerrainFetchBuffers>
+            fetchBuffersProvider;
+
+    /**
+     * Installs the source of the lane's per-slot fetch buffers (the frontend owns the
+     * buffers; the stage only forwards the query the pack executor makes through
+     * {@link PackTerrainDriver#terrainFetchBuffers(int)}).
+     */
+    public void setFetchBuffersProvider(
+            java.util.function.IntFunction<org.soutalab.celtium.core.shader.TerrainFetchBuffers> provider) {
+        this.fetchBuffersProvider = provider;
+    }
+
+    @Override
+    public org.soutalab.celtium.core.shader.TerrainFetchBuffers terrainFetchBuffers(int frameSlot) {
+        return fetchBuffersProvider == null ? null : fetchBuffersProvider.apply(frameSlot);
     }
 
     public void setIndirectDrawSink(IndirectDrawSink sink) {
@@ -109,7 +131,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     public void recordTerrainPassIndirect(VulkanCommandStream stream, TerrainPassKind kind,
                                           TerrainStageProgram program, ActiveRenderTargets targets) {
-        if (indirectSink == null) {
+        if (indirectSink == null
+                || (program != null && program.generalStreamVariant() != null)) {
+            // The prebuilt GPU-cull regions bind one program for the whole pass; a
+            // program pair (Method A) needs the CPU path's per-stream binding instead.
             recordTerrainPass(stream, kind, program, targets);
             return;
         }
@@ -233,8 +258,28 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         cmd.beginRendering(targets);
         try {
-            cmd.bindTerrainProgram(program);
-            drawSink.draw(cmd, kind, packed, count);
+            TerrainStageProgram generalVariant = program.generalStreamVariant();
+            if (generalVariant == null) {
+                cmd.bindTerrainProgram(program);
+                drawSink.draw(cmd, kind, packed, 0, count);
+            } else {
+                // Method A (diagnosis T0-2): the axis and general streams unpack
+                // through different fetch programs, so the variant is bound per
+                // maximal same-stream run group and the sink draws each group under
+                // its own binding. Grouped kinds cost at most two binds; translucent
+                // kinds keep their section order, one bind per run group.
+                int start = 0;
+                while (start < count) {
+                    boolean general = packed[start * 4 + 3] != 0;
+                    int end = start + 1;
+                    while (end < count && (packed[end * 4 + 3] != 0) == general) {
+                        end++;
+                    }
+                    cmd.bindTerrainProgram(general ? generalVariant : program);
+                    drawSink.draw(cmd, kind, packed, start, end - start);
+                    start = end;
+                }
+            }
         } finally {
             cmd.endRendering();
         }
