@@ -73,7 +73,7 @@ class DirectGlBlockWiringTest {
     @Test
     void linkRegistersAndDrawsPush() throws IOException {
         String store = read(PROGRAM_STORE);
-        assertEquals(1, occurrences(store, "registerProgramBlocks(rec.sinkHandle, blockDescs(compiled))"),
+        assertEquals(1, occurrences(store, "registerProgramBlocks(created, blockDescs(compiled))"),
                 "the block table is registered exactly once, at link, beside attribs and resources");
         String assembler = read(DRAW_ASSEMBLER);
         assertEquals(1, occurrences(assembler, "setProgramBlockBuffers(program.sinkHandle,"),
