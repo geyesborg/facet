@@ -156,12 +156,24 @@ final class InstanceDataStore {
         void delete();
     }
 
-    /** The A/B arm's source: the context's stage 2 frame-linear ring, shared with the geometry. */
+    /**
+     * The A/B arm's source: the context's stage 2 frame-linear ring, shared with the geometry.
+     * The records do not ride the ring's general bump here: the source reserves the ring's
+     * records window (the head of every slot, sized like a dedicated-pool region) and carves
+     * its slices from the window alone, so this slot's descriptor window is the window - base 0,
+     * the window's size as the range - and the 01979 sum (base + dynamic offset + range) stays
+     * inside the slot buffer the way the dedicated pool's tail region keeps it inside the
+     * pool's. Before this window existed, the descriptor named the whole slot and every slice
+     * past the slot's first broke that sum on this arm.
+     */
     private static final class FrameLinearRingSource implements RingSource {
         private final FrameLinearRing ring;
+        /** The reserved window's size: this source's descriptor range and allocation bound. */
+        private final long windowBytes;
 
         FrameLinearRingSource(FrameLinearRing ring) {
             this.ring = ring;
+            this.windowBytes = ring.reserveRecordsWindow(RecordsRing.defaultRegionBytes());
         }
 
         @Override
@@ -171,12 +183,12 @@ final class InstanceDataStore {
 
         @Override
         public long slotCapacity(int slot) {
-            return this.ring.slotCapacity(slot);
+            return this.windowBytes;
         }
 
         @Override
         public long alloc(int slot, long size, long alignment) {
-            return this.ring.alloc(slot, size, alignment);
+            return this.ring.allocRecords(slot, size, alignment);
         }
 
         @Override
@@ -201,7 +213,7 @@ final class InstanceDataStore {
 
         @Override
         public long usedBytes(int slot) {
-            return this.ring.used(slot);
+            return this.ring.recordsUsed(slot);
         }
 
         @Override
@@ -449,7 +461,10 @@ final class InstanceDataStore {
      * rule, VUID-vkCmdBindDescriptorSets-pDescriptorSets-01979, requires base + dynamic
      * offset + range to stay within the buffer's size; on the dedicated pool that room
      * comes from the pool's uncarved tail region (see {@code RecordsRing}), because the
-     * last slot's base + range alone already reaches the carved end.
+     * last slot's base + range alone already reaches the carved end. On the shared arm
+     * the room is the ring's records window itself: the range is the window's size and a
+     * dynamic offset is always smaller than the window it is relative to, so the sum
+     * stays under twice the window - and the window is at most half the slot.
      */
     private void writeRecordsDescriptor(MemoryStack stack, int slot) {
         VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack);
