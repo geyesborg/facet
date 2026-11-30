@@ -568,6 +568,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /**
+     * {@link #diagnosticsSummary()}'s full key set with every value at zero, for a run whose
+     * frontend never started (glprobe evolution stage 1, design section 4.4). The terminal
+     * line's readers key on names like {@code refusedUploads} and {@code axisUsed}; a
+     * generation whose summary omitted them when no terrain had started made those keys
+     * unreadable from the run rather than zero (the E7-generation absence). The fixed form
+     * carries the same keys - the draw stage's segment first, then this class's - with the
+     * absence named at the end instead of the keys missing.
+     */
+    public static final String NOT_STARTED_SUMMARY =
+            "lane1 terrain: sections=0 visible=0 lastPassQuads=0 axisBytes=0 generalBytes=0"
+                    + " auxBytes=0 blockEntities=0"
+                    + " sections=0 axisUsed=0 generalUsed=0 auxUsed=0 refusedUploads=0 refusedAxis=0"
+                    + " refusedGeneral=0 refusedAux=0 refusedCap=0 atlasCells=0 texCells=0"
+                    + " (lane1 not started)";
+
+    /**
      * The slab segment the driver's {@code FACET_LANE1_SETUP_STATS} line carries (D11-a
      * instrument, redeliberation ruling A-1): resident count, per-slab occupancy in MB and
      * the refusal split, read live at the line's drain so a refusal regime is visible in

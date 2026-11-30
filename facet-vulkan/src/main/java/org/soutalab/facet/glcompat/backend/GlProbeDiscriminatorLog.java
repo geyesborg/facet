@@ -21,22 +21,46 @@ import org.soutalab.facet.core.DebugProps;
  * <p>Armed by {@code -Dfacet.debug.glprobeDiscriminator=true} and bounded on both
  * sides (at most {@link #MAX_COMPILE_LINES} compile lines and {@link
  * #MAX_PLAYBACK_VAOS} distinct vertex arrays per process), so a leg can leave it on
- * for a whole run. The lines pass through {@code FacetLogLimiter}'s per-tag bound
- * (16 by default), so an armed leg must also raise
- * {@code -Dfacet.debug.logLinesPerTag} for the full budget to reach the log. This
- * is a diagnostic log, not a permanent census: once the branch is split and the fix
- * slice lands, the log's reason to exist is gone.
+ * for a whole run. Both bounds are properties when set
+ * ({@code -Dfacet.debug.glprobeDiscriminatorCompileLimit} /
+ * {@code -Dfacet.debug.glprobeDiscriminatorPlaybackLimit}; values below 1 fall back
+ * to the defaults of {@value #DEFAULT_MAX_COMPILE_LINES} /
+ * {@value #DEFAULT_MAX_PLAYBACK_VAOS}, the bounds every run before the properties
+ * existed was capped by), and the first reading a bound suppresses prints one
+ * {@code FACET_GLPROBE_LIST_COMPILE_CAP} / {@code FACET_GLPROBE_LIST_PLAYBACK_CAP}
+ * marker, so a capped readout is never silently indistinguishable from a complete
+ * one (glprobe evolution stage 1, design section 4.2). The lines pass through
+ * {@code FacetLogLimiter}'s per-tag bound (16 by default), so an armed leg must also
+ * raise {@code -Dfacet.debug.logLinesPerTag} for the full budget to reach the log.
+ * This is a diagnostic log, not a permanent census: once the branch is split and the
+ * fix slice lands, the log's reason to exist is gone.
  */
 public final class GlProbeDiscriminatorLog {
 
-    static final int MAX_COMPILE_LINES = 32;
-    static final int MAX_PLAYBACK_VAOS = 32;
+    /** The compile-line bound every run before the limit property existed was capped by. */
+    static final int DEFAULT_MAX_COMPILE_LINES = 32;
+    /** The playback-array bound every run before the limit property existed was capped by. */
+    static final int DEFAULT_MAX_PLAYBACK_VAOS = 32;
+
+    static final int MAX_COMPILE_LINES = boundedLimit(
+            Integer.getInteger("facet.debug.glprobeDiscriminatorCompileLimit", DEFAULT_MAX_COMPILE_LINES),
+            DEFAULT_MAX_COMPILE_LINES);
+    static final int MAX_PLAYBACK_VAOS = boundedLimit(
+            Integer.getInteger("facet.debug.glprobeDiscriminatorPlaybackLimit", DEFAULT_MAX_PLAYBACK_VAOS),
+            DEFAULT_MAX_PLAYBACK_VAOS);
 
     private static volatile boolean enabled = DebugProps.bool("facet.debug.glprobeDiscriminator");
     private static int compileLines;
+    private static int compileSuppressed;
+    private static boolean compileCapMarked;
+    private static boolean playbackCapMarked;
     private static final java.util.Set<Integer> PLAYBACK_SEEN = new java.util.HashSet<>();
 
     private GlProbeDiscriminatorLog() {}
+
+    private static int boundedLimit(int value, int defaultValue) {
+        return value >= 1 ? value : defaultValue;
+    }
 
     public static boolean enabled() {
         return enabled;
@@ -51,7 +75,15 @@ public final class GlProbeDiscriminatorLog {
      */
     public static synchronized void noteListCompile(int buffer, boolean storageBranch,
                                                     boolean recordPresent, int shadowCapacity) {
-        if (!enabled || compileLines >= MAX_COMPILE_LINES) {
+        if (!enabled) {
+            return;
+        }
+        if (compileLines >= MAX_COMPILE_LINES) {
+            compileSuppressed++;
+            if (!compileCapMarked) {
+                compileCapMarked = true;
+                System.out.println("[Facet] FACET_GLPROBE_LIST_COMPILE_CAP limit=" + MAX_COMPILE_LINES);
+            }
             return;
         }
         compileLines++;
@@ -66,7 +98,14 @@ public final class GlProbeDiscriminatorLog {
      * per distinct array while armed, until the playback bound is reached.
      */
     public static synchronized boolean firstPlayback(int vertexArray) {
-        if (!enabled || PLAYBACK_SEEN.size() >= MAX_PLAYBACK_VAOS) {
+        if (!enabled) {
+            return false;
+        }
+        if (PLAYBACK_SEEN.size() >= MAX_PLAYBACK_VAOS) {
+            if (!PLAYBACK_SEEN.contains(vertexArray) && !playbackCapMarked) {
+                playbackCapMarked = true;
+                System.out.println("[Facet] FACET_GLPROBE_LIST_PLAYBACK_CAP limit=" + MAX_PLAYBACK_VAOS);
+            }
             return false;
         }
         return PLAYBACK_SEEN.add(vertexArray);
@@ -88,11 +127,26 @@ public final class GlProbeDiscriminatorLog {
 
     static synchronized void resetForTest() {
         compileLines = 0;
+        compileSuppressed = 0;
+        compileCapMarked = false;
+        playbackCapMarked = false;
         PLAYBACK_SEEN.clear();
     }
 
     static synchronized int compileLinesForTest() {
         return compileLines;
+    }
+
+    static synchronized int compileSuppressedForTest() {
+        return compileSuppressed;
+    }
+
+    static synchronized boolean compileCapMarkedForTest() {
+        return compileCapMarked;
+    }
+
+    static synchronized boolean playbackCapMarkedForTest() {
+        return playbackCapMarked;
     }
 
     static synchronized int playbackSeenForTest() {

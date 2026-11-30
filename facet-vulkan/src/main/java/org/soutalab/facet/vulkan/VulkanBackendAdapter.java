@@ -305,7 +305,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     /** Lane 1 store/draw counters for the F3 panel and status reports; never starts the frontend. */
     public String facet$lane1DiagnosticsSummary() {
-        String base = this.lane1 == null ? "lane1 sections=0 (not started)" : this.lane1.diagnosticsSummary();
+        String base = this.lane1 == null
+                ? org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend.NOT_STARTED_SUMMARY
+                : this.lane1.diagnosticsSummary();
         base += " atlasW=" + (this.atlasTexture == null ? -1 : this.atlasTexture.width());
         return base + " drawCalls=" + this.lane1DrawCalls + " guardCmd=" + this.lane1GuardCmd
                 + " guardStall=" + this.lane1GuardStall + " guardTarget=" + this.lane1GuardTarget
