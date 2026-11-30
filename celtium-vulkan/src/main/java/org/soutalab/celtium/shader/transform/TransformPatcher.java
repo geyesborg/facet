@@ -171,6 +171,20 @@ public class TransformPatcher {
                 new CeltiumTerrainParameters(Patch.CELTIUM_TERRAIN, textureMap));
     }
 
+    /**
+     * As {@link #patchCeltiumTerrain(String, String, String, Object2ObjectMap)}, for one
+     * quad stream (Method A, diagnosis T0-2): the vertex stage is transformed against the
+     * stream's fetch variant; the fragment and geometry stages do not depend on the
+     * stream and come out identical for both.
+     */
+    public static Map<PatchShaderType, String> patchCeltiumTerrain(
+            String vertex, String geometry, String fragment,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+            CeltiumTerrainParameters.Stream stream) {
+        return transform(vertex, geometry, null, null, fragment,
+                new CeltiumTerrainParameters(Patch.CELTIUM_TERRAIN, textureMap, stream));
+    }
+
     public static Map<PatchShaderType, String> patchComposite(String vertex, String geometry, String fragment) {
         return patchComposite(vertex, geometry, null, null, fragment, TextureStage.COMPOSITE_AND_FINAL, null);
     }

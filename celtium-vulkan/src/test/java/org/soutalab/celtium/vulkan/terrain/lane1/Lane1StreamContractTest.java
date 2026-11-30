@@ -107,10 +107,10 @@ class Lane1StreamContractTest {
     private static void callSinkDraw(Lane1TerrainFrontend frontend, VulkanCommandStream stream)
             throws Exception {
         Method sink = Lane1TerrainFrontend.class.getDeclaredMethod("sinkDraw",
-                VulkanCommandStream.class, TerrainPassKind.class, int[].class, int.class);
+                VulkanCommandStream.class, TerrainPassKind.class, int[].class, int.class, int.class);
         sink.setAccessible(true);
         try {
-            sink.invoke(frontend, stream, TerrainPassKind.MAIN_SOLID, new int[0], 0);
+            sink.invoke(frontend, stream, TerrainPassKind.MAIN_SOLID, new int[0], 0, 0);
         } catch (InvocationTargetException e) {
             if (e.getCause() instanceof Exception exception) {
                 throw exception;

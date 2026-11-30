@@ -361,12 +361,18 @@ final class PackPipelineFactory implements AutoCloseable {
                         + ":fmt" + format + ":off" + stride);
                 stride += formatSize(format);
             }
-            VkVertexInputBindingDescription.Buffer bindingDescriptions =
-                    VkVertexInputBindingDescription.calloc(1, stack);
-            bindingDescriptions.get(0)
-                    .binding(0)
-                    .stride(Math.max(stride, 4))
-                    .inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
+            // A program whose vertex stage declares no inputs (the Method A terrain
+            // fetch programs: every value is pulled from storage buffers) gets an empty
+            // vertex input state - declaring the binding-0 vertex buffer anyway would
+            // make every draw require a bound vertex buffer nobody has (diagnosis T0-2).
+            VkVertexInputBindingDescription.Buffer bindingDescriptions = null;
+            if (!attributes.isEmpty()) {
+                bindingDescriptions = VkVertexInputBindingDescription.calloc(1, stack);
+                bindingDescriptions.get(0)
+                        .binding(0)
+                        .stride(Math.max(stride, 4))
+                        .inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
+            }
             VkPipelineVertexInputStateCreateInfo vertexInput = VkPipelineVertexInputStateCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO)
                     .pVertexBindingDescriptions(bindingDescriptions)
