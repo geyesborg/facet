@@ -17,17 +17,21 @@ import org.soutalab.celtium.shader.features.PackCompilerCapabilities;
 import org.soutalab.celtium.shader.transform.PatchShaderType;
 import org.soutalab.celtium.shader.transform.TransformPatcher;
 import org.soutalab.celtium.shader.uniforms.ShaderFrameState;
+import org.soutalab.celtium.shader.uniforms.Std140UniformPacker;
 import org.soutalab.celtium.vulkan.pack.SpirvReflection;
 import org.soutalab.celtium.vulkan.shader.ModGlslTranslator;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -111,13 +115,17 @@ class PackUniformLayoutContractTest {
             uniform sampler2D colortex0;
             uniform float frameTimeCounter;
             uniform float viewWidth;
+            uniform vec3 cameraPositionFract;
+            uniform bool is_invisible;
             uniform float packCustomGlow;
             uniform vec3 packCustomPalette[2];
             varying vec2 texcoord;
             void main() {
                 gl_FragData[0] = texture2D(colortex0, texcoord)
                         + vec4((frameTimeCounter + viewWidth + packCustomGlow) * 0.0000001)
-                        + vec4(packCustomPalette[1] * 0.0000001, 0.0);
+                        + vec4(packCustomPalette[1] * 0.0000001, 0.0)
+                        + vec4(cameraPositionFract * 0.0000001, 0.0)
+                        + vec4((is_invisible ? 1.0 : 0.0) * 0.0000001);
             }
             """;
 
@@ -252,4 +260,536 @@ class PackUniformLayoutContractTest {
                             + "other than the plan's");
         }
     }
+
+    // ------------------------------------------------------------------
+    // Yardstick pack census (SOL2-PACK-UBO-2026-11-30).
+    //
+    // Provenance: extracted 2026-11-30 by a deterministic declaration scan
+    // of every shader source in the yardstick assets BSL_v10.1.8.zip (292
+    // files) and ComplementaryReimagined_r5.9.3.zip (426 files), the
+    // fixture copies on the user's PC. Sampler and storage-image uniforms
+    // are excluded by kind: they bind through the attachment path, not
+    // this block (BSL: 31 samplers, 3 images; Complementary: 37 samplers,
+    // 7 images). Every VALUE uniform a yardstick pack declares sits in
+    // exactly one of three classes:
+    //   WRITER_BACKED  - a field of the standard layout with a real writer;
+    //   CUSTOM_DEFINED - defined by the pack itself in shaders.properties
+    //     and supplied through the stareval/customs channel, so it must
+    //     NOT be a builtin field of the standard layout;
+    //   NAMED_REFUSALS - no writer exists anywhere in the supply path; the
+    //     harvest's zero is the defined value and the reason is recorded
+    //     per name. A refusal name must stay OUT of the standard layout
+    //     until a real writer lands, at which point it moves classes here.
+    // ------------------------------------------------------------------
+
+    @Test
+    void yardstickCensusIsFullyClassified() {
+        PackUniformLayout layout = Std140UniformPacker.buildStandard(null, new ShaderFrameState()).layout();
+        assertCensusClassified(layout, "BSL",
+                BSL_CENSUS, BSL_WRITER_BACKED, BSL_CUSTOM_DEFINED, BSL_NAMED_REFUSALS);
+        assertCensusClassified(layout, "Complementary",
+                COMP_CENSUS, COMP_WRITER_BACKED, COMP_CUSTOM_DEFINED, COMP_NAMED_REFUSALS);
+    }
+
+    private static void assertCensusClassified(PackUniformLayout layout, String pack,
+                                               Set<String> census, Map<String, Integer> writerBacked,
+                                               Set<String> customDefined,
+                                               Map<String, String> namedRefusals) {
+        Set<String> classified = new HashSet<>();
+        writerBacked.keySet().forEach(n -> assertTrue(classified.add(n),
+                () -> pack + ": " + n + " is classified twice"));
+        customDefined.forEach(n -> assertTrue(classified.add(n),
+                () -> pack + ": " + n + " is classified twice"));
+        namedRefusals.keySet().forEach(n -> assertTrue(classified.add(n),
+                () -> pack + ": " + n + " is classified twice"));
+        assertEquals(census, classified,
+                () -> pack + ": the classification does not cover the declared set exactly");
+        writerBacked.forEach((name, size) -> {
+            PackUniformLayout.UniformField field = layout.fieldNamed(name).orElseThrow(
+                    () -> new AssertionError(
+                            pack + ": writer-backed " + name + " is not a standard layout field"));
+            assertEquals(size.intValue(), field.sizeBytes(), () -> pack + ": " + name + " size");
+        });
+        for (String name : customDefined) {
+            assertTrue(layout.fieldNamed(name).isEmpty(),
+                    () -> pack + ": pack-defined " + name
+                            + " must arrive via the customs channel, not the builtins");
+        }
+        namedRefusals.forEach((name, reason) -> {
+            assertFalse(reason.isBlank(), () -> pack + ": refusal " + name + " carries no reason");
+            assertTrue(layout.fieldNamed(name).isEmpty(),
+                    () -> pack + ": refused " + name + " entered the standard layout ("
+                            + reason + ")");
+        });
+    }
+
+    @Test
+    void eyeBrightnessSmoothIsAnIntegerPair() {
+        PackUniformLayout layout = Std140UniformPacker.buildStandard(null, new ShaderFrameState()).layout();
+        PackUniformLayout.UniformField field = layout.fieldNamed("eyeBrightnessSmooth").orElseThrow();
+        assertEquals(PackUniformLayout.UniformType.IVEC2, field.type(),
+                "the packs declare eyeBrightnessSmooth as ivec2 light levels (0..240); "
+                        + "a float pair writes bit patterns the shader reads as garbage integers");
+    }
+
+    @Test
+    void censusPromotionsWriteRealValues() {
+        ShaderFrameState state = new ShaderFrameState();
+        state.cameraPosition.set(10.25, 64.5, -3.75);
+        state.previousCameraPosition.set(-0.5, 63.25, 100.0);
+        state.darknessLightFactor = 0.375f;
+        state.isInvisible = true;
+        state.eyeBrightnessSmoothBlock = 37.0f;
+        state.eyeBrightnessSmoothSky = 240.0f;
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(0.375f, floatAt(ubo, layout, "darknessLightFactor"));
+            assertVec3(ubo, layout, "cameraPositionFract", 0.25f, 0.5f, 0.25f);
+            assertIVec3(ubo, layout, "cameraPositionInt", 10, 64, -4);
+            assertVec3(ubo, layout, "previousCameraPositionFract", 0.5f, 0.25f, 0.0f);
+            assertIVec3(ubo, layout, "previousCameraPositionInt", -1, 63, 100);
+            assertEquals(1, intAt(ubo, layout, "is_invisible"));
+            // The smooth pair is read back as INTEGERS: as floats, 37.0f's
+            // bit pattern would be 1108738048, not 37.
+            int smooth = layout.fieldNamed("eyeBrightnessSmooth").orElseThrow().offsetBytes();
+            assertEquals(37, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, smooth));
+            assertEquals(240, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, smooth + 4));
+        }
+    }
+
+    private static float floatAt(MemorySegment ubo, PackUniformLayout layout, String name) {
+        return ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED,
+                layout.fieldNamed(name).orElseThrow().offsetBytes());
+    }
+
+    private static int intAt(MemorySegment ubo, PackUniformLayout layout, String name) {
+        return ubo.get(ValueLayout.JAVA_INT_UNALIGNED,
+                layout.fieldNamed(name).orElseThrow().offsetBytes());
+    }
+
+    private static void assertVec3(MemorySegment ubo, PackUniformLayout layout, String name,
+                                   float x, float y, float z) {
+        int off = layout.fieldNamed(name).orElseThrow().offsetBytes();
+        assertEquals(x, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off), name + ".x");
+        assertEquals(y, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4), name + ".y");
+        assertEquals(z, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8), name + ".z");
+    }
+
+    private static void assertIVec3(MemorySegment ubo, PackUniformLayout layout, String name,
+                                    int x, int y, int z) {
+        int off = layout.fieldNamed(name).orElseThrow().offsetBytes();
+        assertEquals(x, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, off), name + ".x");
+        assertEquals(y, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, off + 4), name + ".y");
+        assertEquals(z, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, off + 8), name + ".z");
+    }
+
+    // bsl: census=78 writer=42 custom=17 refusal=19
+    private static final Set<String> BSL_CENSUS = Set.of(
+            "aspectRatio",
+            "atlasSize",
+            "bedrockLevel",
+            "blindFactor",
+            "blockEntityId",
+            "cameraPosition",
+            "cameraPositionFract",
+            "centerDepthSmooth",
+            "cloudHeight",
+            "darknessFactor",
+            "darknessLightFactor",
+            "dhFarPlane",
+            "dhNearPlane",
+            "dhPreviousProjection",
+            "dhProjection",
+            "dhProjectionInverse",
+            "dhRenderDistance",
+            "endFlashIntensity",
+            "endFlashPosition",
+            "entityColor",
+            "entityId",
+            "eyeBrightnessSmooth",
+            "far",
+            "fogColor",
+            "frameCounter",
+            "frameTime",
+            "frameTimeCounter",
+            "framemod2",
+            "framemod8",
+            "gbufferModelView",
+            "gbufferModelViewInverse",
+            "gbufferPreviousModelView",
+            "gbufferPreviousProjection",
+            "gbufferProjection",
+            "gbufferProjectionInverse",
+            "heightLimit",
+            "heldBlockLightValue",
+            "heldBlockLightValue2",
+            "heldItemId",
+            "heldItemId2",
+            "isBasalt",
+            "isCold",
+            "isCrimson",
+            "isDesert",
+            "isEyeInWater",
+            "isJungle",
+            "isMesa",
+            "isMushroom",
+            "isRightHanded",
+            "isSavanna",
+            "isSwamp",
+            "isValley",
+            "isWarped",
+            "moonPhase",
+            "near",
+            "nightVision",
+            "previousCameraPosition",
+            "rainStrength",
+            "relativeEyePosition",
+            "renderStage",
+            "screenBrightness",
+            "shadowFade",
+            "shadowModelView",
+            "shadowModelViewInverse",
+            "shadowProjection",
+            "shadowProjectionInverse",
+            "skyColor",
+            "sunPosition",
+            "timeAngle",
+            "timeBrightness",
+            "viewHeight",
+            "viewWidth",
+            "vxProj",
+            "vxProjInv",
+            "vxProjPrev",
+            "vxRenderDistance",
+            "wetness",
+            "worldTime"
+    );
+    private static final Map<String, Integer> BSL_WRITER_BACKED = Map.ofEntries(
+            Map.entry("aspectRatio", 4),
+            Map.entry("blockEntityId", 4),
+            Map.entry("cameraPosition", 12),
+            Map.entry("cameraPositionFract", 12),
+            Map.entry("centerDepthSmooth", 4),
+            Map.entry("darknessFactor", 4),
+            Map.entry("darknessLightFactor", 4),
+            Map.entry("entityColor", 16),
+            Map.entry("entityId", 4),
+            Map.entry("eyeBrightnessSmooth", 8),
+            Map.entry("far", 4),
+            Map.entry("fogColor", 12),
+            Map.entry("frameCounter", 4),
+            Map.entry("frameTime", 4),
+            Map.entry("frameTimeCounter", 4),
+            Map.entry("gbufferModelView", 64),
+            Map.entry("gbufferModelViewInverse", 64),
+            Map.entry("gbufferPreviousModelView", 64),
+            Map.entry("gbufferPreviousProjection", 64),
+            Map.entry("gbufferProjection", 64),
+            Map.entry("gbufferProjectionInverse", 64),
+            Map.entry("heldBlockLightValue", 4),
+            Map.entry("heldBlockLightValue2", 4),
+            Map.entry("heldItemId", 4),
+            Map.entry("heldItemId2", 4),
+            Map.entry("isEyeInWater", 4),
+            Map.entry("moonPhase", 4),
+            Map.entry("near", 4),
+            Map.entry("nightVision", 4),
+            Map.entry("previousCameraPosition", 12),
+            Map.entry("rainStrength", 4),
+            Map.entry("screenBrightness", 4),
+            Map.entry("shadowModelView", 64),
+            Map.entry("shadowModelViewInverse", 64),
+            Map.entry("shadowProjection", 64),
+            Map.entry("shadowProjectionInverse", 64),
+            Map.entry("skyColor", 12),
+            Map.entry("sunPosition", 12),
+            Map.entry("viewHeight", 4),
+            Map.entry("viewWidth", 4),
+            Map.entry("wetness", 4),
+            Map.entry("worldTime", 4)
+    );
+    private static final Set<String> BSL_CUSTOM_DEFINED = Set.of(
+            "blindFactor",
+            "framemod2",
+            "framemod8",
+            "isBasalt",
+            "isCold",
+            "isCrimson",
+            "isDesert",
+            "isJungle",
+            "isMesa",
+            "isMushroom",
+            "isSavanna",
+            "isSwamp",
+            "isValley",
+            "isWarped",
+            "shadowFade",
+            "timeAngle",
+            "timeBrightness"
+    );
+    private static final Map<String, String> BSL_NAMED_REFUSALS = Map.ofEntries(
+            Map.entry("atlasSize",
+                    "the frame state carries no atlas extent; the value lives in the terrain atlas object and plumbing it is a separate slice"),
+            Map.entry("bedrockLevel",
+                    "no source in the frame state; a member of the pack's Voxy uniform set"),
+            Map.entry("cloudHeight",
+                    "the frame state carries no cloud height; the pack-declared initializer some packs give it is not honored by the harvest either - initializer honoring is a separate translator question"),
+            Map.entry("dhFarPlane",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhNearPlane",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhPreviousProjection",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhProjection",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhProjectionInverse",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhRenderDistance",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("endFlashIntensity",
+                    "the host tracks no End-flash state to supply"),
+            Map.entry("endFlashPosition",
+                    "the host tracks no End-flash state to supply"),
+            Map.entry("heightLimit",
+                    "declared only by the DH/Voxy terrain program family, which is not compiled without DH/Voxy"),
+            Map.entry("isRightHanded",
+                    "the frame state carries no handedness"),
+            Map.entry("relativeEyePosition",
+                    "the eye position relative to Voxy's render origin; Voxy is not integrated"),
+            Map.entry("renderStage",
+                    "a per-program value in Iris; the one shared frame block cannot carry per-program values"),
+            Map.entry("vxProj",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxProjInv",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxProjPrev",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxRenderDistance",
+                    "Voxy supply; Voxy is not integrated, so no writer exists")
+    );
+
+    // comp: census=95 writer=51 custom=22 refusal=22
+    private static final Set<String> COMP_CENSUS = Set.of(
+            "aspectRatio",
+            "atlasSize",
+            "blindness",
+            "blockEntityId",
+            "cameraPosition",
+            "cameraPositionFract",
+            "cameraPositionInt",
+            "centerDepthSmooth",
+            "cloudHeight",
+            "currentRenderedItemId",
+            "darknessFactor",
+            "darknessLightFactor",
+            "dhPreviousProjection",
+            "dhProjection",
+            "dhProjectionInverse",
+            "dhRenderDistance",
+            "endFlashIntensityM",
+            "endFlashPosition",
+            "entityColor",
+            "entityId",
+            "eyeAltitude",
+            "eyeBrightness",
+            "eyeBrightnessM",
+            "eyeBrightnessM2",
+            "eyePosition",
+            "far",
+            "fogColor",
+            "frameCounter",
+            "frameTime",
+            "frameTimeCounter",
+            "frameTimeSmooth",
+            "framemod2",
+            "framemod4",
+            "framemod600",
+            "framemod8",
+            "gbufferModelView",
+            "gbufferModelViewInverse",
+            "gbufferPreviousModelView",
+            "gbufferPreviousProjection",
+            "gbufferProjection",
+            "gbufferProjectionInverse",
+            "heavyFog",
+            "heldBlockLightValue",
+            "heldBlockLightValue2",
+            "heldItemId",
+            "heldItemId2",
+            "inBasaltDeltas",
+            "inCrimsonForest",
+            "inDry",
+            "inNetherWastes",
+            "inPaleGarden",
+            "inRainy",
+            "inSnowy",
+            "inSoulValley",
+            "inSulfurCaves",
+            "inWarpedForest",
+            "isElytraFlying",
+            "isEyeInCave",
+            "isEyeInWater",
+            "is_invisible",
+            "lightningBoltPosition",
+            "maxBlindnessDarkness",
+            "moonPhase",
+            "near",
+            "nightVision",
+            "playerLookVector",
+            "playerMood",
+            "previousCameraPosition",
+            "previousCameraPositionFract",
+            "previousCameraPositionInt",
+            "rainFactor",
+            "rainStrength",
+            "relativeEyePosition",
+            "renderStage",
+            "screenBrightness",
+            "shadowModelView",
+            "shadowModelViewInverse",
+            "shadowProjection",
+            "shadowProjectionInverse",
+            "skyColor",
+            "starter",
+            "sunAngle",
+            "velocity",
+            "viewHeight",
+            "viewWidth",
+            "vxModelView",
+            "vxModelViewInv",
+            "vxModelViewPrev",
+            "vxProj",
+            "vxProjInv",
+            "vxProjPrev",
+            "vxRenderDistance",
+            "wetness",
+            "worldDay",
+            "worldTime"
+    );
+    private static final Map<String, Integer> COMP_WRITER_BACKED = Map.ofEntries(
+            Map.entry("aspectRatio", 4),
+            Map.entry("blindness", 4),
+            Map.entry("blockEntityId", 4),
+            Map.entry("cameraPosition", 12),
+            Map.entry("cameraPositionFract", 12),
+            Map.entry("cameraPositionInt", 12),
+            Map.entry("centerDepthSmooth", 4),
+            Map.entry("currentRenderedItemId", 4),
+            Map.entry("darknessFactor", 4),
+            Map.entry("darknessLightFactor", 4),
+            Map.entry("entityColor", 16),
+            Map.entry("entityId", 4),
+            Map.entry("eyeAltitude", 4),
+            Map.entry("eyeBrightness", 8),
+            Map.entry("far", 4),
+            Map.entry("fogColor", 12),
+            Map.entry("frameCounter", 4),
+            Map.entry("frameTime", 4),
+            Map.entry("frameTimeCounter", 4),
+            Map.entry("gbufferModelView", 64),
+            Map.entry("gbufferModelViewInverse", 64),
+            Map.entry("gbufferPreviousModelView", 64),
+            Map.entry("gbufferPreviousProjection", 64),
+            Map.entry("gbufferProjection", 64),
+            Map.entry("gbufferProjectionInverse", 64),
+            Map.entry("heldBlockLightValue", 4),
+            Map.entry("heldBlockLightValue2", 4),
+            Map.entry("heldItemId", 4),
+            Map.entry("heldItemId2", 4),
+            Map.entry("isEyeInWater", 4),
+            Map.entry("is_invisible", 4),
+            Map.entry("moonPhase", 4),
+            Map.entry("near", 4),
+            Map.entry("nightVision", 4),
+            Map.entry("playerMood", 4),
+            Map.entry("previousCameraPosition", 12),
+            Map.entry("previousCameraPositionFract", 12),
+            Map.entry("previousCameraPositionInt", 12),
+            Map.entry("rainStrength", 4),
+            Map.entry("screenBrightness", 4),
+            Map.entry("shadowModelView", 64),
+            Map.entry("shadowModelViewInverse", 64),
+            Map.entry("shadowProjection", 64),
+            Map.entry("shadowProjectionInverse", 64),
+            Map.entry("skyColor", 12),
+            Map.entry("sunAngle", 4),
+            Map.entry("viewHeight", 4),
+            Map.entry("viewWidth", 4),
+            Map.entry("wetness", 4),
+            Map.entry("worldDay", 4),
+            Map.entry("worldTime", 4)
+    );
+    private static final Set<String> COMP_CUSTOM_DEFINED = Set.of(
+            "endFlashIntensityM",
+            "eyeBrightnessM",
+            "eyeBrightnessM2",
+            "frameTimeSmooth",
+            "framemod2",
+            "framemod4",
+            "framemod600",
+            "framemod8",
+            "inBasaltDeltas",
+            "inCrimsonForest",
+            "inDry",
+            "inNetherWastes",
+            "inPaleGarden",
+            "inRainy",
+            "inSnowy",
+            "inSoulValley",
+            "inSulfurCaves",
+            "inWarpedForest",
+            "isEyeInCave",
+            "maxBlindnessDarkness",
+            "rainFactor",
+            "starter"
+    );
+    private static final Map<String, String> COMP_NAMED_REFUSALS = Map.ofEntries(
+            Map.entry("atlasSize",
+                    "the frame state carries no atlas extent; the value lives in the terrain atlas object and plumbing it is a separate slice"),
+            Map.entry("cloudHeight",
+                    "the frame state carries no cloud height; the pack-declared initializer some packs give it is not honored by the harvest either - initializer honoring is a separate translator question"),
+            Map.entry("dhPreviousProjection",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhProjection",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhProjectionInverse",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("dhRenderDistance",
+                    "Distant Horizons supply; DH is not integrated, so no writer exists"),
+            Map.entry("endFlashPosition",
+                    "the host tracks no End-flash state to supply"),
+            Map.entry("eyePosition",
+                    "declared in the pack's central uniform file but never read by any program; the frame state carries no separate eye position"),
+            Map.entry("heavyFog",
+                    "the frame state carries no heavy-fog flag; the pack-declared initializer (false) is not honored by the harvest either - initializer honoring is a separate translator question"),
+            Map.entry("isElytraFlying",
+                    "the frame state carries no elytra-flight flag; the pack-declared initializer (false) is not honored by the harvest either - initializer honoring is a separate translator question"),
+            Map.entry("lightningBoltPosition",
+                    "declared but never read by any program; the host tracks no lightning bolt"),
+            Map.entry("playerLookVector",
+                    "its true source is the player entity's look vector, which the frame state does not carry; the camera forward coincides only in first person and is not substituted"),
+            Map.entry("relativeEyePosition",
+                    "the eye position relative to Voxy's render origin; Voxy is not integrated"),
+            Map.entry("renderStage",
+                    "a per-program value in Iris; the one shared frame block cannot carry per-program values"),
+            Map.entry("velocity",
+                    "declared in the pack's custom-uniform block but defined nowhere in the pack and never read as a uniform (the TAA reads of the name are locals)"),
+            Map.entry("vxModelView",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxModelViewInv",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxModelViewPrev",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxProj",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxProjInv",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxProjPrev",
+                    "Voxy supply; Voxy is not integrated, so no writer exists"),
+            Map.entry("vxRenderDistance",
+                    "Voxy supply; Voxy is not integrated, so no writer exists")
+    );
 }
