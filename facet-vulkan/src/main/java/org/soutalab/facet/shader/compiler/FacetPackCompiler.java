@@ -1607,12 +1607,15 @@ public final class FacetPackCompiler {
     }
 
     /**
-     * Matches the fragment-output declarations the core transform flattens
-     * {@code gl_FragData[k]} into ({@code CommonTransformer}):
-     * {@code layout (location = k) out vec4 iris_FragDataK;}.
+     * Matches a fragment-output declaration carrying an explicit location:
+     * {@code layout (location = k) out <type> <name>;}. Two shapes land here:
+     * the core transform's flattening of {@code gl_FragData[k]} writes
+     * ({@code CommonTransformer} emits {@code iris_FragDataK} vec4s), and a
+     * pack's own explicitly-located outputs, whose location is the
+     * program-local draw-buffer index just the same.
      */
     private static final java.util.regex.Pattern FRAG_OUTPUT_DECLARATION = java.util.regex.Pattern.compile(
-            "layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+vec4\\s+iris_FragData(\\d+)\\s*;");
+            "layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+(\\w+)\\s+(\\w+)\\s*;");
 
     /**
      * Rewrites a patched fragment's output locations from program-local draw-buffer
@@ -1620,31 +1623,62 @@ public final class FacetPackCompiler {
      * {@code gl_FragData[k]} by the program's own DRAWBUFFERS list, but inside the
      * stage scope attachment position k is the k-th member of the union of every
      * stage program's targets, so an unremapped write lands on a different
-     * colortex than the program declared. Only declarations whose location equals
-     * their buffer index - the transform's own shape - are rewritten; anything
-     * else is left untouched. A write past the declared list has no slot and fails
-     * loudly rather than silently targeting a wrong attachment.
+     * colortex than the program declared. A pack's own
+     * {@code layout (location = k) out} declarations carry the same program-local
+     * numbering and take the same remap (audit INT-05: they used to fall outside
+     * the iris_FragData-only pattern and kept their local locations, silently
+     * writing the union's first attachments instead of their declared buffers).
+     * For the transform's own shape, only declarations whose location equals
+     * their buffer index are rewritten; anything else is left untouched. A write
+     * past the declared list has no slot and fails loudly rather than silently
+     * targeting a wrong attachment.
      */
     private static String remapFragOutputs(String fragment, int[] remap, String programName) {
         java.util.regex.Matcher matcher = FRAG_OUTPUT_DECLARATION.matcher(fragment);
         StringBuffer out = new StringBuffer(fragment.length());
         while (matcher.find()) {
             int declared = Integer.parseInt(matcher.group(1));
-            int index = Integer.parseInt(matcher.group(2));
-            if (declared != index) {
-                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+            String type = matcher.group(2);
+            String name = matcher.group(3);
+            Integer fragDataIndex = irisFragDataIndex(name);
+            if (fragDataIndex != null) {
+                if (declared != fragDataIndex) {
+                    matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+                    continue;
+                }
+                if (fragDataIndex >= remap.length) {
+                    throw new IllegalStateException("program '" + programName + "' writes gl_FragData["
+                            + fragDataIndex + "] but declares only " + remap.length
+                            + " draw buffers; no stage slot exists for that write");
+                }
+                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
+                        "layout (location = " + remap[fragDataIndex] + ") out " + type + " " + name + ";"));
                 continue;
             }
-            if (index >= remap.length) {
-                throw new IllegalStateException("program '" + programName + "' writes gl_FragData[" + index
-                        + "] but declares only " + remap.length
+            if (declared >= remap.length) {
+                throw new IllegalStateException("program '" + programName + "' declares fragment output '"
+                        + name + "' at location " + declared + " but declares only " + remap.length
                         + " draw buffers; no stage slot exists for that write");
             }
             matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
-                    "layout (location = " + remap[index] + ") out vec4 iris_FragData" + index + ";"));
+                    "layout (location = " + remap[declared] + ") out " + type + " " + name + ";"));
         }
         matcher.appendTail(out);
         return out.toString();
+    }
+
+    /** The buffer index an {@code iris_FragDataK} name carries, or null for any other name. */
+    private static Integer irisFragDataIndex(String name) {
+        String prefix = "iris_FragData";
+        if (!name.startsWith(prefix) || name.length() == prefix.length()) {
+            return null;
+        }
+        for (int i = prefix.length(); i < name.length(); i++) {
+            if (!Character.isDigit(name.charAt(i))) {
+                return null;
+            }
+        }
+        return Integer.parseInt(name.substring(prefix.length()));
     }
 
     private static int compareTargetNames(String a, String b) {
