@@ -413,7 +413,7 @@ final class PackPipelineFactory implements AutoCloseable {
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                             .depthTestEnable(request.depthTest())
                             .depthWriteEnable(request.depthWrite())
-                            .depthCompareOp(VK_COMPARE_OP_LESS_OR_EQUAL)
+                            .depthCompareOp(VK_COMPARE_OP_LESS)
                             .depthBoundsTestEnable(false)
                             .stencilTestEnable(false);
 

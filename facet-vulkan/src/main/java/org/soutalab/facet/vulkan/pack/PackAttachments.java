@@ -73,7 +73,17 @@ final class PackAttachments implements AutoCloseable {
     private static final class TargetImage {
         long image;
         long view;
+        long sampledView;
         int layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        /**
+         * The next write of this image clears it: armed at (re)creation for every
+         * image, and at every frame head for the write image of a target whose
+         * spec clears. A non-clearing target is armed only until its first write,
+         * so its content is loaded - never cleared - from then on.
+         */
+        boolean clearArmed = true;
+        /** Written since the mip chain was last generated. */
+        boolean mipDirty;
         TransientAttachmentSlab.Allocation allocation;
         long requirementSize;
         long requirementAlignment;
@@ -86,6 +96,7 @@ final class PackAttachments implements AutoCloseable {
         int readIndex;
         int width;
         int height;
+        int mipLevels = 1;
 
         Target(PackExecutionPlan.RenderTargetSpec spec) {
             this.spec = spec;
@@ -141,11 +152,19 @@ final class PackAttachments implements AutoCloseable {
         for (Target target : targets.values()) {
             boolean shadowSized = target.spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
                     || target.spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_COLOR;
+            // Per-axis sizing: a fixed extent pins the axis, otherwise the axis
+            // scales the view extent (the plan's size.buffer.* resolution).
             target.width = shadowSized ? shadowExtent
+                    : target.spec.fixedWidth() > 0 ? target.spec.fixedWidth()
                     : Math.max(1, Math.round(viewWidth * target.spec.sizeScale()));
             target.height = shadowSized ? shadowExtent
-                    : Math.max(1, Math.round(viewHeight * target.spec.sizeScale()));
+                    : target.spec.fixedHeight() > 0 ? target.spec.fixedHeight()
+                    : Math.max(1, Math.round(viewHeight * target.spec.sizeScaleY()));
+            target.mipLevels = target.spec.mipmapEnabled()
+                    ? mipLevelsFor(target.width, target.height) : 1;
             for (TargetImage image : target.images) {
+                image.clearArmed = true;
+                image.mipDirty = false;
                 createImage(target, image);
             }
         }
@@ -185,7 +204,7 @@ final class PackAttachments implements AutoCloseable {
                     .sType(org.lwjgl.vulkan.VK13.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
                     .imageType(VK_IMAGE_TYPE_2D)
                     .format(target.spec.format())
-                    .mipLevels(1)
+                    .mipLevels(target.mipLevels)
                     .arrayLayers(1)
                     .samples(VK_SAMPLE_COUNT_1_BIT)
                     .tiling(VK_IMAGE_TILING_OPTIMAL)
@@ -234,7 +253,41 @@ final class PackAttachments implements AutoCloseable {
                         + target.spec.name() + " failed: " + result);
             }
             out.view = handle.get(0);
+            if (target.mipLevels > 1) {
+                // The sampled view spans the whole chain; the attachment view
+                // above stays at level 0, the only level a rendering scope may
+                // attach.
+                viewInfo.subresourceRange().levelCount(target.mipLevels);
+                result = vkCreateImageView(device, viewInfo, null, handle);
+                if (result != VK_SUCCESS) {
+                    throw new IllegalStateException("vkCreateImageView (sampled) for pack target "
+                            + target.spec.name() + " failed: " + result);
+                }
+                out.sampledView = handle.get(0);
+            } else {
+                out.sampledView = out.view;
+            }
             out.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        }
+    }
+
+    /** The full mip chain length of an extent: floor(log2(max(w, h))) + 1. */
+    static int mipLevelsFor(int width, int height) {
+        int max = Math.max(width, height);
+        return max <= 1 ? 1 : 32 - Integer.numberOfLeadingZeros(max);
+    }
+
+    /**
+     * Arms the frame's clears: the write image of every target whose spec
+     * clears is cleared by its first write of the frame. Non-clearing targets
+     * keep the arm state their content dictates (armed only until first written
+     * after a resize), so history content is loaded, never cleared.
+     */
+    void beginFrame() {
+        for (Target target : targets.values()) {
+            if (target.spec.clear()) {
+                target.write().clearArmed = true;
+            }
         }
     }
 
@@ -261,7 +314,7 @@ final class PackAttachments implements AutoCloseable {
 
     /** The image view sampled by later passes (the read side of a ping-pong pair). */
     long readView(String name) {
-        return targets.get(name).read().view;
+        return targets.get(name).read().sampledView;
     }
 
     boolean pingPong(String name) {
@@ -314,10 +367,22 @@ final class PackAttachments implements AutoCloseable {
             if (target == null) {
                 continue;
             }
+            TargetImage writeImage = alternateOutputs.contains(name) ? target.write() : target.read();
+            // The load op is per target, not per pass: a target clears only
+            // while its clear is armed (see TargetImage.clearArmed) and this
+            // variant may clear at all. Building the view consumes the arm, so
+            // the first writer of a frame clears a clearing target and every
+            // later writer loads - and a non-clearing history target loads from
+            // its second write onward, across frames.
+            boolean clearThis = clear && writeImage.clearArmed;
+            if (clear) {
+                writeImage.clearArmed = false;
+            }
+            writeImage.mipDirty = true;
             ActiveRenderTargets.RenderTargetView view = new ActiveRenderTargets.RenderTargetView(
-                    (alternateOutputs.contains(name) ? target.write() : target.read()).view,
+                    writeImage.view,
                     target.spec.format(),
-                    clear ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
+                    clearThis ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
                     ActiveRenderTargets.StoreOp.STORE);
             if (isDepth(target.spec)) {
                 if (depth != null) {
@@ -361,7 +426,97 @@ final class PackAttachments implements AutoCloseable {
         if (target == null) {
             return;
         }
-        transition(cmd, target, target.read(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        TargetImage read = target.read();
+        if (target.mipLevels > 1 && read.mipDirty) {
+            // The chain is generated from the written level 0 before the image
+            // is sampled: LOD reads (bloom, exposure, SSR, DoF) otherwise clamp
+            // to level 0 whatever the shader asks for.
+            generateMipmaps(cmd, target, read);
+            read.mipDirty = false;
+        }
+        transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    /** Notes a storage-image write of a target's read image (a compute pass output). */
+    void noteStorageWrite(String name) {
+        Target target = targets.get(name);
+        if (target == null) {
+            return;
+        }
+        TargetImage read = target.read();
+        read.mipDirty = true;
+        read.clearArmed = false;
+    }
+
+    /**
+     * Generates the mip chain of one written image by successive blits. On
+     * entry the image sits in its tracked layout; on exit every level is in
+     * TRANSFER_SRC and the tracked layout says so, leaving the caller's
+     * transition to carry the whole chain to its sampled layout.
+     */
+    private void generateMipmaps(VkCommandBuffer cmd, Target target, TargetImage image) {
+        barrierLevel(cmd, target, image, 0, image.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        int width = target.width;
+        int height = target.height;
+        for (int level = 1; level < target.mipLevels; level++) {
+            barrierLevel(cmd, target, image, level,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            int nextWidth = Math.max(1, width >> 1);
+            int nextHeight = Math.max(1, height >> 1);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                org.lwjgl.vulkan.VkImageBlit.Buffer blits =
+                        org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
+                blits.get(0).srcSubresource()
+                        .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                : VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(level - 1).baseArrayLayer(0).layerCount(1);
+                blits.get(0).srcOffsets(0).set(0, 0, 0);
+                blits.get(0).srcOffsets(1).set(width, height, 1);
+                blits.get(0).dstSubresource()
+                        .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                : VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(level).baseArrayLayer(0).layerCount(1);
+                blits.get(0).dstOffsets(0).set(0, 0, 0);
+                blits.get(0).dstOffsets(1).set(nextWidth, nextHeight, 1);
+                org.lwjgl.vulkan.VK13.vkCmdBlitImage(cmd,
+                        image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        blits, org.lwjgl.vulkan.VK13.VK_FILTER_LINEAR);
+            }
+            barrierLevel(cmd, target, image, level,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            width = nextWidth;
+            height = nextHeight;
+        }
+        image.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    }
+
+    /** One mip level's layout barrier, with the whole image's access masks. */
+    private void barrierLevel(VkCommandBuffer cmd, Target target, TargetImage image,
+                              int level, int oldLayout, int newLayout) {
+        if (oldLayout == newLayout) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
+            barriers.get(0)
+                    .sType(org.lwjgl.vulkan.VK13.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                    .oldLayout(oldLayout)
+                    .newLayout(newLayout)
+                    .srcQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
+                    .image(image.image)
+                    .srcAccessMask(accessMaskFor(oldLayout))
+                    .dstAccessMask(accessMaskFor(newLayout));
+            barriers.get(0).subresourceRange()
+                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT
+                            : VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(level).levelCount(1).baseArrayLayer(0).layerCount(1);
+            vkCmdPipelineBarrier(cmd,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    0, null, null, barriers);
+            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+        }
     }
 
     /** Transitions the read image of a target to GENERAL (storage image access). */
@@ -390,7 +545,7 @@ final class PackAttachments implements AutoCloseable {
                     .dstAccessMask(accessMaskFor(newLayout));
             barriers.get(0).subresourceRange()
                     .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+                    .baseMipLevel(0).levelCount(target.mipLevels).baseArrayLayer(0).layerCount(1);
             vkCmdPipelineBarrier(cmd,
                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     0, null, null, barriers);
@@ -440,6 +595,10 @@ final class PackAttachments implements AutoCloseable {
         org.lwjgl.vulkan.VkDevice device = context.device();
         for (Target target : targets.values()) {
             for (TargetImage image : target.images) {
+                if (image.sampledView != 0L && image.sampledView != image.view) {
+                    vkDestroyImageView(device, image.sampledView, null);
+                }
+                image.sampledView = 0L;
                 if (image.view != 0L) {
                     vkDestroyImageView(device, image.view, null);
                     image.view = 0L;

@@ -87,6 +87,7 @@ public class ShaderPack {
 	private final boolean mappedByDimensionProperties;
 	private final String legacyDefaultFolder;
 	private final Function<AbsolutePackPath, String> sourceProvider;
+	private final List<String> disabledPrograms;
 	private final ImmutableList<AbsolutePackPath> sourceFiles;
 	private final ShaderProperties shaderProperties;
 	private boolean hasLoggedCacheLimitReached = false;
@@ -270,12 +271,16 @@ public class ShaderPack {
 		List<String> disabledPrograms = new ArrayList<>();
 		this.profile.current.ifPresent(profile -> disabledPrograms.addAll(profile.disabledPrograms));
 		shaderProperties.getConditionallyEnabledPrograms().forEach((program, shaderOption) -> {
-			if ("true".equals(shaderOption)) return;
-
-			if ("false".equals(shaderOption) || !this.shaderPackOptions.getOptionValues().getBooleanValueOrDefault(shaderOption)) {
+			// The value is an option expression, not a bare option name: the
+			// yardstick packs gate passes on compounds (FXAA && !RETRO_FILTER)
+			// and numeric comparisons (COLORED_LIGHTING == 0), which a plain
+			// boolean lookup reads as an unknown option and defaults to true -
+			// running every gated pass unconditionally.
+			if (!ProgramEnablement.evaluate(shaderOption, this.shaderPackOptions.getOptionValues())) {
 				disabledPrograms.add(program);
 			}
 		});
+		this.disabledPrograms = List.copyOf(disabledPrograms);
 
 		{
 			String profileName = getCurrentProfileName();
@@ -384,6 +389,18 @@ public class ShaderPack {
 
 		this.idMap = await(idMapFuture);
 		this.languageMap = await(languageMapFuture);
+	}
+
+	/**
+	 * The programs this pack disables for the current option values: profile
+	 * exclusions plus every {@code program.*.enabled} expression that evaluated
+	 * to false, keyed as {@code <folder>/<program>} (or the bare program name
+	 * for the base folder). The source provider already withholds their sources;
+	 * the plan compiler consults the same set so a disabled program cannot
+	 * reach the frame graph through any other route.
+	 */
+	public List<String> getDisabledPrograms() {
+		return disabledPrograms;
 	}
 
 	public OptionMenuContainer getMenuContainer() {

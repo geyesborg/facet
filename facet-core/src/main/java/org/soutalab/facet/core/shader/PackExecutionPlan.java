@@ -19,26 +19,51 @@ import java.util.Optional;
 public record PackExecutionPlan(
         List<RenderTargetSpec> renderTargets,
         PackUniformLayout uniformLayout,
-        List<OrderedPass> passes) {
+        List<OrderedPass> passes,
+        List<CustomImageSpec> customImages) {
 
     public PackExecutionPlan {
         renderTargets = List.copyOf(Objects.requireNonNull(renderTargets, "renderTargets"));
         Objects.requireNonNull(uniformLayout, "uniformLayout");
         passes = List.copyOf(Objects.requireNonNull(passes, "passes"));
+        customImages = List.copyOf(Objects.requireNonNull(customImages, "customImages"));
+    }
+
+    public PackExecutionPlan(
+            List<RenderTargetSpec> renderTargets,
+            PackUniformLayout uniformLayout,
+            List<OrderedPass> passes) {
+        this(renderTargets, uniformLayout, passes, List.of());
     }
 
     public Optional<RenderTargetSpec> targetNamed(String name) {
         return renderTargets.stream().filter(target -> target.name().equals(name)).findFirst();
     }
 
-    /** One named render target of the plan. */
+    /**
+     * One named render target of the plan.
+     *
+     * <p>Sizing is per-axis: {@code sizeScale} / {@code sizeScaleY} scale the view extent,
+     * and a positive {@code fixedWidth} / {@code fixedHeight} pins that axis to an absolute
+     * pixel extent instead (the pack's {@code size.buffer.*} directive in its two forms).
+     * {@code clear} is the pack's per-target clear directive ({@code colortexNClear}):
+     * a clearing target is cleared on its first write of each frame; a non-clearing
+     * target is loaded after its first-ever write, so history buffers survive frames.
+     * {@code mipmapEnabled} asks for a full mip chain, generated after writes and
+     * before sampled reads (the pack's {@code colortexNMipmapEnabled} directive).
+     */
     public record RenderTargetSpec(
             String name,
             Kind kind,
             int format,
             float sizeScale,
             boolean pingPong,
-            float[] clearColor) {
+            float[] clearColor,
+            boolean clear,
+            boolean mipmapEnabled,
+            float sizeScaleY,
+            int fixedWidth,
+            int fixedHeight) {
 
         public RenderTargetSpec {
             Objects.requireNonNull(name, "name");
@@ -46,7 +71,22 @@ public record PackExecutionPlan(
             if (sizeScale <= 0.0f) {
                 throw new IllegalArgumentException("sizeScale must be positive: " + sizeScale);
             }
+            if (sizeScaleY <= 0.0f) {
+                throw new IllegalArgumentException("sizeScaleY must be positive: " + sizeScaleY);
+            }
+            if (fixedWidth < 0 || fixedHeight < 0) {
+                throw new IllegalArgumentException("fixed extent must not be negative: "
+                        + fixedWidth + "x" + fixedHeight);
+            }
             clearColor = clearColor == null ? new float[4] : checkedClearColor(clearColor);
+        }
+
+        /** The pre-directive shape: clears every frame, no mip chain, uniform scale. */
+        public RenderTargetSpec(
+                String name, Kind kind, int format, float sizeScale, boolean pingPong,
+                float[] clearColor) {
+            this(name, kind, format, sizeScale, pingPong, clearColor,
+                    true, false, sizeScale, 0, 0);
         }
 
         private static float[] checkedClearColor(float[] clearColor) {
@@ -70,14 +110,18 @@ public record PackExecutionPlan(
                 return false;
             }
             return format == spec.format && pingPong == spec.pingPong
+                    && clear == spec.clear && mipmapEnabled == spec.mipmapEnabled
                     && Float.compare(sizeScale, spec.sizeScale) == 0
+                    && Float.compare(sizeScaleY, spec.sizeScaleY) == 0
+                    && fixedWidth == spec.fixedWidth && fixedHeight == spec.fixedHeight
                     && name.equals(spec.name) && kind == spec.kind
                     && Arrays.equals(clearColor, spec.clearColor);
         }
 
         @Override
         public int hashCode() {
-            int result = Objects.hash(name, kind, format, sizeScale, pingPong);
+            int result = Objects.hash(name, kind, format, sizeScale, pingPong,
+                    clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight);
             return 31 * result + Arrays.hashCode(clearColor);
         }
 
@@ -87,6 +131,65 @@ public record PackExecutionPlan(
             COLOR_TEXTURE,
             DEPTH_TEXTURE,
             CUSTOM_TEXTURE
+        }
+    }
+
+    /**
+     * One custom image of the pack (the {@code image.*} directives): a storage-first image
+     * the pack's compute and graphics programs address by {@code name} (their sampler /
+     * image uniform name is {@code samplerName}). Extents are absolute pixels, or scaled
+     * by the view extent when the matching {@code relative*} component is positive.
+     * {@code depth} above 1 makes the image three-dimensional. {@code clear} asks for a
+     * zero clear when the image is (re)created.
+     */
+    public record CustomImageSpec(
+            String name,
+            String samplerName,
+            int format,
+            int width,
+            int height,
+            int depth,
+            boolean clear,
+            float relativeWidth,
+            float relativeHeight) {
+
+        public CustomImageSpec {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(samplerName, "samplerName");
+            if (relativeWidth < 0.0f || relativeHeight < 0.0f) {
+                throw new IllegalArgumentException("relative extent must not be negative: "
+                        + relativeWidth + "x" + relativeHeight);
+            }
+            // Each axis is sized either absolutely (positive extent) or
+            // relatively (positive scale of the view extent); a relative
+            // image carries a zero absolute extent on that axis.
+            if (depth <= 0
+                    || (width <= 0 && relativeWidth <= 0.0f)
+                    || (height <= 0 && relativeHeight <= 0.0f)) {
+                throw new IllegalArgumentException("custom image extent must be positive: "
+                        + width + "x" + height + "x" + depth
+                        + " (relative " + relativeWidth + "x" + relativeHeight + ")");
+            }
+        }
+    }
+
+    /**
+     * A fullscreen pass' viewport inside its targets (the pack's {@code scale.*}
+     * directive): the pass renders into the sub-rectangle of its targets whose size is
+     * the targets' extent times {@code scale}, positioned at the fractional offset.
+     */
+    public record PassViewport(float scale, float offsetX, float offsetY) {
+
+        public static final PassViewport FULL = new PassViewport(1.0f, 0.0f, 0.0f);
+
+        public PassViewport {
+            if (scale <= 0.0f) {
+                throw new IllegalArgumentException("viewport scale must be positive: " + scale);
+            }
+        }
+
+        public boolean isFull() {
+            return scale == 1.0f && offsetX == 0.0f && offsetY == 0.0f;
         }
     }
 
@@ -151,30 +254,39 @@ public record PackExecutionPlan(
 
         BarrierSpec barrier();
 
-        /** A compute pass that runs before everything else (the template's {@code begin} programs). */
-        record BeginComputePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
-                                List<String> outputTargets, BarrierSpec barrier) implements OrderedPass {
-            public BeginComputePass {
-                name = requireName(name);
-                inputTargets = List.copyOf(inputTargets);
-                outputTargets = List.copyOf(outputTargets);
-                Objects.requireNonNull(barrier, "barrier");
-            }
-
-            @Override
-            public Optional<SpirvModuleBundle> program() {
-                return Optional.ofNullable(spirv);
-            }
+        /** The frame-graph position a compute pass belongs to. */
+        enum ComputeStage {
+            /** Before every other pass (the template's {@code begin} programs). */
+            BEGIN,
+            /** After the shadow rendering stage (the template's {@code shadowcomp} programs). */
+            SHADOW,
+            /** After its prepare pass. */
+            PREPARE,
+            /** After its deferred pass. */
+            DEFERRED,
+            /** After its composite pass. */
+            COMPOSITE,
+            /** After the final pass. */
+            FINAL
         }
 
-        /** A compute pass belonging to the shadow stage (the template's {@code shadowcomp} programs). */
-        record ShadowComputePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
-                                 List<String> outputTargets, BarrierSpec barrier) implements OrderedPass {
-            public ShadowComputePass {
+        /**
+         * One compute pass of the frame graph. The pass list's order is the execution
+         * order; {@code stage} names the graph position the pass was compiled for, which
+         * selects its uniform slice. Input targets are the render targets the program
+         * samples or reads; output targets are the render targets it writes through
+         * storage images (custom images are executor resources, not plan targets, and
+         * never appear in either list).
+         */
+        record ComputePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                           List<String> outputTargets, BarrierSpec barrier,
+                           ComputeStage stage) implements OrderedPass {
+            public ComputePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
                 Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(stage, "stage");
             }
 
             @Override
@@ -203,13 +315,21 @@ public record PackExecutionPlan(
         /** A fullscreen prepare pass ahead of the G-buffer stage. */
         record PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                            List<String> outputTargets, BarrierSpec barrier,
-                            List<String> flipTargets) implements OrderedPass {
+                            List<String> flipTargets, PassViewport viewport) implements OrderedPass {
             public PreparePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        PassViewport.FULL);
             }
 
             public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -285,13 +405,21 @@ public record PackExecutionPlan(
         /** A deferred lighting pass over the G-buffers. */
         record DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                             List<String> outputTargets, BarrierSpec barrier,
-                            List<String> flipTargets) implements OrderedPass {
+                            List<String> flipTargets, PassViewport viewport) implements OrderedPass {
             public DeferredPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        PassViewport.FULL);
             }
 
             public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -308,13 +436,21 @@ public record PackExecutionPlan(
         /** One composite pass of the post chain with per-target swaps. */
         record CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              List<String> outputTargets, BarrierSpec barrier,
-                             List<String> flipTargets) implements OrderedPass {
+                             List<String> flipTargets, PassViewport viewport) implements OrderedPass {
             public CompositePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                 List<String> outputTargets, BarrierSpec barrier,
+                                 List<String> flipTargets) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        PassViewport.FULL);
             }
 
             public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -334,7 +470,7 @@ public record PackExecutionPlan(
 
         /** The final pass: writes the swapchain image directly (the template's P5). */
         record FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
-                         BarrierSpec barrier) implements OrderedPass {
+                         BarrierSpec barrier, PassViewport viewport) implements OrderedPass {
             /** The reserved output name of the swapchain image. */
             public static final String SWAPCHAIN = "swapchain";
 
@@ -342,6 +478,12 @@ public record PackExecutionPlan(
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
                 Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             BarrierSpec barrier) {
+                this(name, spirv, inputTargets, barrier, PassViewport.FULL);
             }
 
             @Override

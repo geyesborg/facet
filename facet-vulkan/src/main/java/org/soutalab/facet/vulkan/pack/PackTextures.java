@@ -190,6 +190,99 @@ final class PackTextures implements AutoCloseable {
         uploadCenterDepthValue();
     }
 
+    private TextureImage storagePlaceholder;
+
+    /**
+     * A 1x1 image that lives in GENERAL with storage usage: the write target of
+     * a STORAGE_IMAGE binding whose name resolves to nothing the frame owns.
+     * Writing the combined-sampler fallback into such a binding instead was a
+     * descriptor-type violation (VUID-VkWriteDescriptorSet-descriptorType-00337);
+     * a storage placeholder keeps the write type-correct and the shader's stores
+     * harmless.
+     */
+    TextureImage storagePlaceholder() {
+        if (storagePlaceholder == null) {
+            storagePlaceholder = createStoragePlaceholder();
+        }
+        return storagePlaceholder;
+    }
+
+    private TextureImage createStoragePlaceholder() {
+        VkDevice device = context.device();
+        OwnedImage owned = new OwnedImage();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageCreateInfo imageInfo = VkImageCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
+                    .imageType(VK_IMAGE_TYPE_2D)
+                    .format(VK_FORMAT_R8G8B8A8_UNORM)
+                    .mipLevels(1)
+                    .arrayLayers(1)
+                    .samples(VK_SAMPLE_COUNT_1_BIT)
+                    .tiling(VK_IMAGE_TILING_OPTIMAL)
+                    .usage(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT
+                            | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+            imageInfo.extent().width(1).height(1).depth(1);
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkCreateImage(device, imageInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateImage for storage placeholder failed");
+            }
+            owned.image = handle.get(0);
+
+            VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
+            vkGetImageMemoryRequirements(device, owned.image, requirements);
+            int memoryType = context.memoryTypeIndex(requirements.memoryTypeBits(),
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "storage placeholder texture");
+            VkMemoryAllocateInfo allocInfo = VkMemoryAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO)
+                    .allocationSize(requirements.size())
+                    .memoryTypeIndex(memoryType);
+            if (vkAllocateMemory(device, allocInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkAllocateMemory for storage placeholder failed");
+            }
+            owned.memory = handle.get(0);
+            vkBindImageMemory(device, owned.image, owned.memory, 0L);
+
+            VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                    .image(owned.image)
+                    .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                    .format(VK_FORMAT_R8G8B8A8_UNORM);
+            viewInfo.subresourceRange()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+            if (vkCreateImageView(device, viewInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateImageView for storage placeholder failed");
+            }
+            owned.view = handle.get(0);
+        }
+        ownedImages.add(owned);
+        long image = owned.image;
+        submitter.submitAndWait("storage placeholder layout", cmd -> {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+                barrier.get(0)
+                        .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                        .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+                        .newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                        .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                        .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                        .image(image)
+                        .srcAccessMask(0)
+                        .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                barrier.get(0).subresourceRange()
+                        .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                        .baseMipLevel(0).levelCount(1)
+                        .baseArrayLayer(0).layerCount(1);
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier);
+                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            }
+        });
+        return new TextureImage(owned.image, owned.view, fallback().sampler());
+    }
+
     /** The 1x1 centre-depth texture, created with the frame state's default if never fed. */
     TextureImage centerDepthSmooth() {
         if (centerDepthTexture == null) {
