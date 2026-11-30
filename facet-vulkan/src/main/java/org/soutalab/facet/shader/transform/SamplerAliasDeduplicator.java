@@ -1,8 +1,12 @@
 package org.soutalab.facet.shader.transform;
 
+import org.antlr.v4.runtime.tree.TerminalNode;
 import org.soutalab.facet.shader.transform.parameter.Parameters;
 import org.taumc.glsl.Transformer;
+import org.taumc.glsl.grammar.GLSLLexer;
+import org.taumc.glsl.grammar.GLSLParser;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -55,7 +59,8 @@ final class SamplerAliasDeduplicator {
         String canonical = group.canonical();
         for (String alias : group.aliases()) {
             for (Transformer t : trees.values()) {
-                if (t == null || t.findType(alias) == 0) continue;
+                if (t == null) continue;
+                if (!foldable(t, alias, canonical)) continue;
                 if (t.findType(canonical) != 0) {
                     t.removeVariable(alias);
                     t.rename(alias, canonical);
@@ -64,5 +69,120 @@ final class SamplerAliasDeduplicator {
                 }
             }
         }
+    }
+
+    /**
+     * The fold renames by name across the whole tree, so it may only fire when
+     * the alias names exactly one thing in the tree: a global sampler uniform
+     * declaration. The first version fired on any declaration of the name, and
+     * BSL's lighting code keeps a float local named "shadow": the fold renamed
+     * that local onto the sampler2DShadow uniform "shadowtex0", producing
+     * assignments to a uniform that shaderc rejects at frame 0 (regression
+     * record LOOK-CLUSTER-RELEG-PC-VERDICTS-2026-12-01). The fold is therefore
+     * vetoed when the alias — or the canonical target name — is also declared
+     * as anything else in the tree (a local variable, a function parameter, or
+     * a non-sampler global), because the rename cannot tell those apart.
+     * Skipping the fold only leaves the alias spelling to the executor's
+     * fallback for that one program; folding into a shadowed name breaks the
+     * whole pack's compilation.
+     */
+    private static boolean foldable(Transformer t, String alias, String canonical) {
+        boolean[] flags = new boolean[3];
+        // flags[0]: the alias is declared as a global sampler uniform.
+        // flags[1]: the alias is also declared as something else.
+        // flags[2]: the canonical name is declared as something other than a
+        //           global sampler uniform (renaming onto it would capture
+        //           that declaration's scope).
+        t.mutateTree(tree -> {
+            for (GLSLParser.Init_declarator_listContext list :
+                    GlslAstHelpers.collectAll(tree, GLSLParser.Init_declarator_listContext.class)) {
+                GLSLParser.Single_declarationContext single = list.single_declaration();
+                if (single == null) continue;
+                List<String> names = declaratorNames(single, list);
+                boolean samplerUniform = isGlobalDeclaration(list) && isSamplerUniform(single);
+                if (names.contains(alias)) {
+                    if (samplerUniform) flags[0] = true;
+                    else flags[1] = true;
+                }
+                if (names.contains(canonical) && !samplerUniform) flags[2] = true;
+            }
+            for (GLSLParser.Parameter_declarationContext parameter :
+                    GlslAstHelpers.collectAll(tree, GLSLParser.Parameter_declarationContext.class)) {
+                String name = parameterName(parameter);
+                if (alias.equals(name)) flags[1] = true;
+                if (canonical.equals(name)) flags[2] = true;
+            }
+        });
+        return flags[0] && !flags[1] && !flags[2];
+    }
+
+    private static boolean isGlobalDeclaration(GLSLParser.Init_declarator_listContext list) {
+        if (GlslAstHelpers.enclosingOfType(list, GLSLParser.Declaration_statementContext.class) != null) {
+            return false;
+        }
+        return GlslAstHelpers.enclosingOfType(list, GLSLParser.External_declarationContext.class) != null;
+    }
+
+    private static boolean isSamplerUniform(GLSLParser.Single_declarationContext single) {
+        GLSLParser.Fully_specified_typeContext type = single.fully_specified_type();
+        if (type == null || type.type_qualifier() == null) return false;
+        boolean uniform = false;
+        for (GLSLParser.Single_type_qualifierContext qualifier : type.type_qualifier().single_type_qualifier()) {
+            if (qualifier.storage_qualifier() != null
+                    && "uniform".equals(qualifier.storage_qualifier().getText())) {
+                uniform = true;
+                break;
+            }
+        }
+        if (!uniform) return false;
+        GLSLParser.Type_specifierContext specifier = type.type_specifier();
+        if (specifier == null || specifier.type_specifier_nonarray() == null) return false;
+        // Sampler types are keyword tokens (sampler2D, isampler3D,
+        // sampler2DShadow, ...). A struct specifier sits here instead for
+        // uniform-block instances and is not a TerminalNode, so it never
+        // qualifies. A precision qualifier may precede the type token, so
+        // scan every child rather than only the first.
+        for (int i = 0, n = specifier.type_specifier_nonarray().getChildCount(); i < n; i++) {
+            if (specifier.type_specifier_nonarray().getChild(i) instanceof TerminalNode token
+                    && token.getText().contains("sampler")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> declaratorNames(GLSLParser.Single_declarationContext single,
+                                                GLSLParser.Init_declarator_listContext list) {
+        List<String> names = new ArrayList<>();
+        addDeclaratorName(names, single.typeless_declaration());
+        for (GLSLParser.Typeless_declarationContext declarator : list.typeless_declaration()) {
+            addDeclaratorName(names, declarator);
+        }
+        return names;
+    }
+
+    private static void addDeclaratorName(List<String> names, GLSLParser.Typeless_declarationContext declarator) {
+        if (declarator != null && declarator.IDENTIFIER() != null) {
+            names.add(declarator.IDENTIFIER().getText());
+        }
+    }
+
+    private static String parameterName(GLSLParser.Parameter_declarationContext parameter) {
+        GLSLParser.Parameter_declaratorContext declarator = parameter.parameter_declarator();
+        if (declarator != null && declarator.IDENTIFIER() != null) {
+            return declarator.IDENTIFIER().getText();
+        }
+        // The parameter_specifier form carries the name without a declarator
+        // node; the only IDENTIFIER in its subtree is that name (a named
+        // struct type would also match, which only ever vetoes a fold — the
+        // safe direction).
+        List<TerminalNode> terminals = new ArrayList<>();
+        GlslAstHelpers.walk(parameter, TerminalNode.class, terminals);
+        for (TerminalNode terminal : terminals) {
+            if (terminal.getSymbol().getType() == GLSLLexer.IDENTIFIER) {
+                return terminal.getText();
+            }
+        }
+        return null;
     }
 }

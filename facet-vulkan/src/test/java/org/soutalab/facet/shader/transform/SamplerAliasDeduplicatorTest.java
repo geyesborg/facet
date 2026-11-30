@@ -59,4 +59,107 @@ class SamplerAliasDeduplicatorTest {
                 """);
         assertTrue(formatted.contains("shadowtex0HW"), formatted);
     }
+
+    @Test
+    void localVariableSharingTheAliasNameIsNotFolded() {
+        // The INT-19 regression (LOOK-CLUSTER-RELEG-PC-VERDICTS-2026-12-01):
+        // BSL's lighting code keeps a float local named "shadow" while the
+        // canonical sampler2DShadow "shadowtex0" is declared. The fold used
+        // to fire on the local's declaration alone and rename it onto the
+        // uniform, producing assignments to a uniform that shaderc rejects.
+        // With no sampler uniform declared under the alias, nothing folds
+        // and the local keeps its name and its assignments.
+        String formatted = transformFragment("""
+                #version 120
+                uniform sampler2DShadow shadowtex0;
+                float getShadow(vec2 uv) {
+                    float shadow = texture2D(shadowtex0, uv).r;
+                    shadow = shadow * 0.5;
+                    return shadow;
+                }
+                void main() {
+                    gl_FragColor = vec4(getShadow(vec2(0.5)));
+                }
+                """);
+        assertTrue(formatted.contains("float shadow"), formatted);
+        assertFalse(formatted.contains("float shadowtex0"), formatted);
+        assertTrue(formatted.contains("shadow = shadow"), formatted);
+    }
+
+    @Test
+    void samplerAliasShadowedByALocalVariableIsNotFolded() {
+        // Both declarations exist: a global sampler under the alias and a
+        // same-named local. GLSL scoping keeps them apart, but the rename
+        // works by name across the tree and cannot, so the fold is vetoed
+        // and both declarations keep their names.
+        String formatted = transformFragment("""
+                #version 120
+                uniform sampler2D shadow;
+                float shade(float x) {
+                    float shadow = x * 0.5;
+                    return shadow;
+                }
+                void main() {
+                    vec4 a = texture2D(shadow, vec2(0.5));
+                    gl_FragColor = a * shade(0.5);
+                }
+                """);
+        assertTrue(formatted.contains("sampler2D shadow;"), formatted);
+        assertTrue(formatted.contains("float shadow"), formatted);
+        assertFalse(formatted.contains("shadowtex0"), formatted);
+    }
+
+    @Test
+    void samplerAliasShadowedByAParameterIsNotFolded() {
+        // A function parameter carrying the alias name vetoes the fold for
+        // the same reason: renaming the sampler's uses would capture the
+        // parameter inside its function.
+        String formatted = transformFragment("""
+                #version 120
+                uniform sampler2D shadow;
+                float shade(float shadow) {
+                    return shadow * 0.5;
+                }
+                void main() {
+                    vec4 a = texture2D(shadow, vec2(0.5));
+                    gl_FragColor = a * shade(0.5);
+                }
+                """);
+        assertTrue(formatted.contains("sampler2D shadow;"), formatted);
+        assertFalse(formatted.contains("shadowtex0"), formatted);
+    }
+
+    @Test
+    void samplerAliasWhoseCanonicalNameIsShadowedByALocalIsNotFolded() {
+        // The mirror image: the canonical name is taken by a local, so
+        // renaming the alias onto it would bind the sampler's uses to the
+        // local inside its scope.
+        String formatted = transformFragment("""
+                #version 120
+                uniform sampler2D shadow;
+                void main() {
+                    vec4 shadowtex0 = texture2D(shadow, vec2(0.5));
+                    gl_FragColor = shadowtex0;
+                }
+                """);
+        assertTrue(formatted.contains("sampler2D shadow;"), formatted);
+        assertTrue(formatted.contains("vec4 shadowtex0 = texture2D(shadow,"), formatted);
+    }
+
+    @Test
+    void samplerAliasStillFoldsWhenOtherNamesAreUnrelated() {
+        // Positive control for the veto: a local with an unrelated name
+        // does not block the fold of a sampler uniform declared under the
+        // alias.
+        String formatted = transformFragment("""
+                #version 120
+                uniform sampler2D shadow;
+                void main() {
+                    float shade = 0.5;
+                    gl_FragColor = texture2D(shadow, vec2(shade));
+                }
+                """);
+        assertTrue(formatted.contains("shadowtex0"), formatted);
+        assertFalse(formatted.contains("sampler2D shadow;"), formatted);
+    }
 }
