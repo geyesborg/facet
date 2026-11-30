@@ -181,6 +181,7 @@ public interface DirectGlVulkanSink {
      * viewport/scissor/line-width values. {@code hash} folds every pipeline-relevant field; the
      * dynamic values ride along for the record step but are excluded from the hash by the
      * caller's convention (they are set per draw, not baked into pipelines).
+     * Negative scissor dimensions represent an unset box; zero dimensions are an empty box.
      * <p>
      * The enum-valued fields carry Vulkan enum values as plain ints (the same opaque carrying
      * this contract already uses for buffer usage flags and texture formats), so this core type
@@ -195,8 +196,10 @@ public interface DirectGlVulkanSink {
             int depthFunc, int logicOp,
             int stencilFunc, int stencilRef, int stencilFuncMask, int stencilWriteMask,
             int stencilFail, int stencilDepthFail, int stencilPass,
-            boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
+            boolean frontFaceCcw, boolean polygonOffsetFillEnabled,
+            float polygonOffsetFactor, float polygonOffsetUnits,
             int viewportX, int viewportY, int viewportWidth, int viewportHeight,
+            boolean scissorTestEnabled,
             int scissorX, int scissorY, int scissorWidth, int scissorHeight,
             float lineWidth, long hash) {
 
@@ -211,8 +214,8 @@ public interface DirectGlVulkanSink {
                 7, 0, 0xFFFFFFFF, 0xFFFFFFFF,
                 0, 0,
                 0,
-                true, 0.0f, 0.0f,
-                0, 0, 0, 0, 0, 0, 0, 0, 1.0f);
+                true, false, 0.0f, 0.0f,
+                0, 0, 0, 0, false, 0, 0, -1, -1, 1.0f);
 
         public static ExtendedFixedState of(
                 int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
@@ -221,14 +224,16 @@ public interface DirectGlVulkanSink {
                 int depthFunc, int logicOp,
                 int stencilFunc, int stencilRef, int stencilFuncMask, int stencilWriteMask,
                 int stencilFail, int stencilDepthFail, int stencilPass,
-                boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
+                boolean frontFaceCcw, boolean polygonOffsetFillEnabled,
+                float polygonOffsetFactor, float polygonOffsetUnits,
                 int viewportX, int viewportY, int viewportWidth, int viewportHeight,
+                boolean scissorTestEnabled,
                 int scissorX, int scissorY, int scissorWidth, int scissorHeight,
                 float lineWidth) {
             long hash = 0x9E3779B97F4A7C15L;
             int[] fields = {srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb, blendEquationAlpha,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
-                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw ? 1 : 0,
+                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw ? 1 : 0, polygonOffsetFillEnabled ? 1 : 0,
                     Float.floatToIntBits(polygonOffsetFactor), Float.floatToIntBits(polygonOffsetUnits),
                     Float.floatToIntBits(blendConstantR), Float.floatToIntBits(blendConstantG),
                     Float.floatToIntBits(blendConstantB), Float.floatToIntBits(blendConstantA)};
@@ -239,8 +244,9 @@ public interface DirectGlVulkanSink {
             return new ExtendedFixedState(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb,
                     blendEquationAlpha, blendConstantR, blendConstantG, blendConstantB, blendConstantA,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
-                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFactor,
-                    polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFillEnabled,
+                    polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth, hash);
         }
 
@@ -251,8 +257,9 @@ public interface DirectGlVulkanSink {
             return new ExtendedFixedState(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb,
                     blendEquationAlpha, blendConstantR, blendConstantG, blendConstantB, blendConstantA,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
-                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFactor,
-                    polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    stencilFail, stencilDepthFail, stencilPass, frontFaceCcw, polygonOffsetFillEnabled,
+                    polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth, hash);
         }
     }
