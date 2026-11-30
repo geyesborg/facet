@@ -47,11 +47,13 @@ class PortalRingTraceTest {
         assertTrue(lines.get(0).contains("bound=13"));
         assertTrue(lines.get(0).contains("mismatch=0"));
 
-        // The candidate-1 signature: the same rect filed under another name.
+        // The candidate-1 signature: the same rect filed under another name. The first
+        // mismatch also dumps the binding ring, so the announce adds two sink entries.
         portalAnnounce(7, texture, true);
-        assertEquals(2, lines.size());
+        assertEquals(3, lines.size());
         assertTrue(lines.get(1).contains("bound=7"));
         assertTrue(lines.get(1).contains("mismatch=1"));
+        assertTrue(lines.get(2).contains("BINDTRACE"));
     }
 
     @Test
