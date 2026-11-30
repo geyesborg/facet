@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * filtering for every render-target binding, so a pack declaring nearest
  * sampling silently got interpolated depth across shadow-map discontinuities.
  * The wiring follows the mipmap shape: directives -&gt; plan spec
- * ({@code RenderTargetSpec.nearestFiltering}) -&gt; executor sampler choice.
+ * ({@code RenderTargetSpec.nearestFilter}) -&gt; executor sampler choice.
  */
 class PackShadowSamplingContractTest {
 
@@ -108,13 +108,13 @@ class PackShadowSamplingContractTest {
         FacetPackCompiler compiler = new FacetPackCompiler();
         try (CompiledShaderPack compiled = compiler.compile(
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
-            assertTrue(target(compiled, "shadowtex0").nearestFiltering(),
+            assertTrue(target(compiled, "shadowtex0").nearestFilter(),
                     "shadowtex0Nearest=true must mark the shadowtex0 spec nearest");
-            assertFalse(target(compiled, "shadowtex1").nearestFiltering(),
+            assertFalse(target(compiled, "shadowtex1").nearestFilter(),
                     "shadowtex1 has no Nearest directive and stays linear");
-            assertTrue(target(compiled, "shadowcolor0").nearestFiltering(),
+            assertTrue(target(compiled, "shadowcolor0").nearestFilter(),
                     "shadowcolor0Nearest=true must mark the shadowcolor0 spec nearest");
-            assertFalse(target(compiled, "shadowcolor1").nearestFiltering(),
+            assertFalse(target(compiled, "shadowcolor1").nearestFilter(),
                     "shadowcolor1 has no Nearest directive and stays linear");
         }
     }
@@ -127,9 +127,9 @@ class PackShadowSamplingContractTest {
         FacetPackCompiler compiler = new FacetPackCompiler();
         try (CompiledShaderPack compiled = compiler.compile(
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
-            assertTrue(target(compiled, "shadowtex0").nearestFiltering(),
+            assertTrue(target(compiled, "shadowtex0").nearestFilter(),
                     "the legacy shadowtexNearest alias is an alias for shadowtex0Nearest");
-            assertFalse(target(compiled, "shadowtex1").nearestFiltering());
+            assertFalse(target(compiled, "shadowtex1").nearestFilter());
         }
     }
 
@@ -140,7 +140,7 @@ class PackShadowSamplingContractTest {
         try (CompiledShaderPack compiled = compiler.compile(
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             for (PackExecutionPlan.RenderTargetSpec spec : compiled.executionPlan().renderTargets()) {
-                assertFalse(spec.nearestFiltering(),
+                assertFalse(spec.nearestFilter(),
                         "no directive declared: " + spec.name() + " must keep the default linear filtering");
             }
         }
@@ -158,10 +158,10 @@ class PackShadowSamplingContractTest {
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             PackExecutionPlan.RenderTargetSpec tex0 = target(compiled, "shadowtex0");
             assertTrue(tex0.mipmapEnabled(), "shadowtex0Mipmap still builds the mip chain");
-            assertFalse(tex0.nearestFiltering(), "a mipmap directive alone does not switch filtering");
+            assertFalse(tex0.nearestFilter(), "a mipmap directive alone does not switch filtering");
             PackExecutionPlan.RenderTargetSpec tex1 = target(compiled, "shadowtex1");
             assertTrue(tex1.mipmapEnabled(), "shadowtex1Mipmap still builds the mip chain");
-            assertTrue(tex1.nearestFiltering(), "nearest and mipmap are independent settings");
+            assertTrue(tex1.nearestFilter(), "nearest and mipmap are independent settings");
         }
     }
 
@@ -174,10 +174,12 @@ class PackShadowSamplingContractTest {
     @Test
     void executorResolvesAttachmentFilteringFromTheTargetSpec() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
-        assertTrue(executor.contains("textures.sampler(targetFiltering(name), shadowSampler)"),
+        assertTrue(executor.contains("targetNamed(name)"),
+                "the attachments seat must resolve the target's spec from the plan");
+        assertTrue(executor.contains("RenderTargetSpec::nearestFilter"),
+                "the filtering resolution must read the plan spec's nearestFilter");
+        assertTrue(executor.contains("TextureFilteringData(!nearest, true)"),
                 "the attachments seat must sample with the target's declared filtering");
-        assertTrue(executor.contains("spec.nearestFiltering()"),
-                "the filtering resolution must read the plan spec's nearestFiltering");
     }
 
     private static String source(String relative) throws IOException {

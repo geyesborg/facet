@@ -226,9 +226,12 @@ public final class FacetPackCompiler {
                 directives.shouldUseSeparateAo(),
                 writeStainedGlassDepth);
 
-        // 1. Render targets
-        boolean hasShadow = programSet.getShadow().isPresent()
-                || programSet.getShadowWater().isPresent();
+        // 1. Render targets. A pack that declares shadow.enabled = false has no
+        // shadow stage at all: no shadow targets, and its shadow terrain programs
+        // leave the set below so the plan carries no shadow pass either.
+        boolean shadowEnabled = directives.getShadowDirectives().isShadowEnabled().orElse(true);
+        boolean hasShadow = shadowEnabled
+                && (programSet.getShadow().isPresent() || programSet.getShadowWater().isPresent());
         Set<Integer> mipmappedBuffers = collectMipmappedBuffers(programSet, resolver);
         List<RenderTargetSpec> renderTargets = buildRenderTargets(directives, hasShadow, mipmappedBuffers);
 
@@ -368,6 +371,14 @@ public final class FacetPackCompiler {
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
                 reqMcEntity, reqNormal, reqTangent, reqMidTex);
+        if (!shadowEnabled) {
+            // The pack turned shadows off: its shadow terrain programs leave the
+            // set, so hasShadowPass() is false, no shadow pass is planned below
+            // and the executor never prepares a shadow view. The programs were
+            // still compiled above - the vertex requirements they contributed
+            // stay in combinedReqs, a harmless superset for the main fetch.
+            terrainPrograms.keySet().removeIf(FacetPackCompiler::isShadowPass);
+        }
         CompiledTerrainProgramSet terrainProgramSet = new CompiledTerrainProgramSet(
                 terrainPrograms, combinedReqs, uniformPacker, frameState);
 
@@ -532,24 +543,37 @@ public final class FacetPackCompiler {
             PackShadowDirectives shadowDir = directives.getShadowDirectives();
             var depthSettings = shadowDir.getDepthSamplingSettings();
             for (int i = 0; i < 2; i++) {
-                boolean mipmap = i < depthSettings.size() && depthSettings.get(i).getMipmap();
-                boolean nearest = i < depthSettings.size() && depthSettings.get(i).getNearest();
+                // The pack's per-buffer sampling settings carry the spec whole:
+                // clear flag and clear colour (shadowcolorNClear / ClearColor and
+                // their depth counterparts), the mip chain and the nearest filter.
+                // The settings' own defaults are the pre-directive shape (clear
+                // every frame to white), so an undeclared buffer is unchanged.
+                var setting = i < depthSettings.size() ? depthSettings.get(i) : null;
+                var depthClear = setting != null ? setting.getClearColor() : null;
                 specs.add(new RenderTargetSpec(
                         "shadowtex" + i, RenderTargetSpec.Kind.SHADOW_MAP, DEPTH_VK_FORMAT,
-                        1.0f, false, new float[]{1, 1, 1, 1}, true, mipmap, 1.0f, 0, 0, nearest));
+                        1.0f, false,
+                        depthClear != null
+                                ? new float[]{depthClear.x, depthClear.y, depthClear.z, depthClear.w}
+                                : new float[]{1, 1, 1, 1},
+                        setting == null || setting.getClear(),
+                        setting != null && setting.getMipmap(),
+                        1.0f, 0, 0,
+                        setting != null && setting.getNearest()));
             }
             var buffers = shadowDir.getColorSamplingSettings();
             for (int i = 0; i < buffers.size(); i++) {
                 var setting = buffers.get(i);
                 int vkFormat = setting.getFormat().getColorRenderableFallback().getVkFormat();
+                var clearColor = setting.getClearColor();
                 specs.add(new RenderTargetSpec(
                         "shadowcolor" + i,
                         RenderTargetSpec.Kind.SHADOW_COLOR,
                         vkFormat,
                         1.0f,
                         false,
-                        new float[]{1, 1, 1, 1},
-                        true,
+                        new float[]{clearColor.x, clearColor.y, clearColor.z, clearColor.w},
+                        setting.getClear(),
                         setting.getMipmap(),
                         1.0f, 0, 0,
                         setting.getNearest()));
@@ -669,10 +693,20 @@ public final class FacetPackCompiler {
 
         // Shadow stage
         if (hasShadowPass) {
-            List<TerrainPassKind> shadowKinds = List.of(
-                    TerrainPassKind.SHADOW_SOLID,
-                    TerrainPassKind.SHADOW_CUTOUT,
-                    TerrainPassKind.SHADOW_TRANSLUCENT);
+            // The pack's content directives shape the stage: terrain shadow
+            // rendering off empties the kind list (the stage then draws only
+            // its Lane 2 casters), translucent shadow rendering off drops the
+            // translucent kind, and the entity / block-entity directives ride
+            // on the pass for the executor's shadow window.
+            PackShadowDirectives shadowDir = directives.getShadowDirectives();
+            List<TerrainPassKind> shadowKinds = new ArrayList<>();
+            if (shadowDir.shouldRenderTerrain()) {
+                shadowKinds.add(TerrainPassKind.SHADOW_SOLID);
+                shadowKinds.add(TerrainPassKind.SHADOW_CUTOUT);
+                if (shadowDir.shouldRenderTranslucent()) {
+                    shadowKinds.add(TerrainPassKind.SHADOW_TRANSLUCENT);
+                }
+            }
             // The stage attaches exactly the shadow colours its programs declare as
             // draw targets - the union over the terrain shadow kinds and the shadow
             // program, in target-index order so attachment position == shadowcolor
@@ -692,10 +726,12 @@ public final class FacetPackCompiler {
             addSampledTargets(shadowInputs, namedBindings.get("shadow"), renderTargetNames);
             passes.add(new OrderedPass.ShadowPass(
                     "shadow",
-                    shadowKinds,
+                    List.copyOf(shadowKinds),
                     List.copyOf(shadowInputs),
                     List.copyOf(shadowOutputs),
-                    passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS));
+                    passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
+                    shadowDir.shouldRenderEntities(),
+                    shadowDir.shouldRenderBlockEntities()));
 
             // The shadow stage's compute runs AFTER the shadow rendering: the
             // shadow companions (shadow.csh) and the shadowcomp programs read
