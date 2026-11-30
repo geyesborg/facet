@@ -4866,6 +4866,21 @@ public final class VulkanContext {
             this.maxClipDistances = deviceProperties.limits().maxClipDistances();
             this.maxCullDistances = deviceProperties.limits().maxCullDistances();
             this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
+            // The compute capability answers GL queries give (GlComputeLimits): the same limits
+            // read, published once for the query routers, which have no device handle of their own.
+            GlComputeLimits.publish(
+                    new int[]{deviceProperties.limits().maxComputeWorkGroupCount(0),
+                            deviceProperties.limits().maxComputeWorkGroupCount(1),
+                            deviceProperties.limits().maxComputeWorkGroupCount(2)},
+                    new int[]{deviceProperties.limits().maxComputeWorkGroupSize(0),
+                            deviceProperties.limits().maxComputeWorkGroupSize(1),
+                            deviceProperties.limits().maxComputeWorkGroupSize(2)},
+                    deviceProperties.limits().maxComputeWorkGroupInvocations(),
+                    deviceProperties.limits().maxComputeSharedMemorySize(),
+                    deviceProperties.limits().maxPerStageDescriptorUniformBuffers(),
+                    deviceProperties.limits().maxPerStageDescriptorSampledImages(),
+                    deviceProperties.limits().maxPerStageDescriptorStorageImages(),
+                    deviceProperties.limits().maxPerStageDescriptorStorageBuffers());
 
             // What a shared-descriptor design (architecture section 11.6) can build here: the array sizes the device
             // promises and whether it can index them non-uniformly. Logged once per device because the answer decides

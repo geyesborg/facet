@@ -584,6 +584,12 @@ final class DirectGlStateTracker {
     // -- generic state queries ---------------------------------------------------------
 
     public int getInteger(int pname) {
+        // The compute-limit family answers from the published device limits, the same supply
+        // the capture router reads; this mirror's other answers stay the fixed claims below.
+        int compute = org.soutalab.facet.vulkan.GlComputeLimits.answer(pname, 0);
+        if (compute != Integer.MIN_VALUE) {
+            return compute;
+        }
         return switch (pname) {
             case GL_MAX_TEXTURE_SIZE -> 16384;
             case GL_MAX_TEXTURE_IMAGE_UNITS -> 32;
@@ -606,11 +612,12 @@ final class DirectGlStateTracker {
     }
 
     public int getIntegerIndexed(int pname, int index) {
-        return getInteger(pname);
+        int compute = org.soutalab.facet.vulkan.GlComputeLimits.answer(pname, index);
+        return compute != Integer.MIN_VALUE ? compute : getInteger(pname);
     }
 
     public long getInteger64Indexed(int pname, int index) {
-        return getInteger(pname);
+        return getIntegerIndexed(pname, index);
     }
 
     public float getFloat(int pname) {
