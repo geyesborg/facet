@@ -281,7 +281,66 @@ final class PackTextures implements AutoCloseable {
         uploadCenterDepthValue();
     }
 
-    private TextureImage storagePlaceholder;
+    private final Map<PlaceholderShape, TextureImage> storagePlaceholders =
+            new LinkedHashMap<>();
+    private final Map<PlaceholderShape, TextureImage> typedFallbacks =
+            new LinkedHashMap<>();
+
+    /**
+     * The shape a placeholder for one declared GLSL image/sampler type must
+     * take: the declaration's dimensionality and component class. A binding
+     * whose name resolves to nothing is bound a placeholder of its own
+     * declared shape - a {@code uimage3D} binding answered by a 2D UNORM
+     * image is a view-type and format VUID violation at the dispatch
+     * (VUID-vkCmdDispatch-viewType-07752 / -format-07753, shadow hunt C4-07),
+     * so the one 2D float placeholder the executor started with is now the
+     * (2D, float) member of a family. Spellings outside 1D/2D/3D (cube,
+     * rectangle, buffer, multisample, and the arrayed forms) keep the base
+     * dimensionality's shape: their view-type mismatch is recorded as a
+     * known remainder in the bundle record, not silently claimed fixed.
+     */
+    record PlaceholderShape(TextureType type, int vkFormat) {
+
+        int imageType() {
+            return switch (type) {
+                case TEXTURE_1D -> VK_IMAGE_TYPE_1D;
+                case TEXTURE_2D, TEXTURE_RECTANGLE -> VK_IMAGE_TYPE_2D;
+                case TEXTURE_3D -> VK_IMAGE_TYPE_3D;
+            };
+        }
+
+        int viewType() {
+            return switch (type) {
+                case TEXTURE_1D -> VK_IMAGE_VIEW_TYPE_1D;
+                case TEXTURE_2D, TEXTURE_RECTANGLE -> VK_IMAGE_VIEW_TYPE_2D;
+                case TEXTURE_3D -> VK_IMAGE_VIEW_TYPE_3D;
+            };
+        }
+    }
+
+    /** The placeholder shape of one GLSL type spelling (null: the 2D float default). */
+    static PlaceholderShape placeholderShape(String glslType) {
+        if (glslType == null) {
+            return new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_UNORM);
+        }
+        int vkFormat;
+        if (glslType.matches("u(sampler|texture|image).*")) {
+            vkFormat = VK_FORMAT_R8G8B8A8_UINT;
+        } else if (glslType.matches("i(sampler|texture|image).*")) {
+            vkFormat = VK_FORMAT_R8G8B8A8_SINT;
+        } else {
+            vkFormat = VK_FORMAT_R8G8B8A8_UNORM;
+        }
+        TextureType type;
+        if (glslType.contains("3D")) {
+            type = TextureType.TEXTURE_3D;
+        } else if (glslType.contains("1D")) {
+            type = TextureType.TEXTURE_1D;
+        } else {
+            type = TextureType.TEXTURE_2D;
+        }
+        return new PlaceholderShape(type, vkFormat);
+    }
 
     /**
      * A 1x1 image that lives in GENERAL with storage usage: the write target of
@@ -292,10 +351,42 @@ final class PackTextures implements AutoCloseable {
      * harmless.
      */
     TextureImage storagePlaceholder() {
-        if (storagePlaceholder == null) {
-            storagePlaceholder = createStoragePlaceholder();
+        return storagePlaceholder(null);
+    }
+
+    /** The storage placeholder of one declared type's shape (see {@link PlaceholderShape}). */
+    TextureImage storagePlaceholder(String glslType) {
+        PlaceholderShape shape = placeholderShape(glslType);
+        TextureImage existing = storagePlaceholders.get(shape);
+        if (existing != null) {
+            return existing;
         }
-        return storagePlaceholder;
+        TextureImage created = createStoragePlaceholder(shape);
+        storagePlaceholders.put(shape, created);
+        return created;
+    }
+
+    /**
+     * The sampled fallback of one declared type's shape: the (2D, float)
+     * member is {@link #fallback()} itself; the other shapes are 1x1 white
+     * uploads of their own dimensionality and component class, so an
+     * unresolved {@code usampler3D} no longer reads a float 2D view.
+     */
+    TextureImage fallback(String glslType) {
+        PlaceholderShape shape = placeholderShape(glslType);
+        if (shape.type() == TextureType.TEXTURE_2D
+                && shape.vkFormat() == VK_FORMAT_R8G8B8A8_UNORM) {
+            return fallback();
+        }
+        TextureImage existing = typedFallbacks.get(shape);
+        if (existing != null) {
+            return existing;
+        }
+        TextureImage created = uploadRgba(shape.type(), 1, 1, 1,
+                new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
+                shape.vkFormat(), new TextureFilteringData(false, true), null);
+        typedFallbacks.put(shape, created);
+        return created;
     }
 
     /**
@@ -311,14 +402,14 @@ final class PackTextures implements AutoCloseable {
         vkBindImageMemory(device, owned.image, slab.memoryHandle(), owned.allocation.offset());
     }
 
-    private TextureImage createStoragePlaceholder() {
+    private TextureImage createStoragePlaceholder(PlaceholderShape shape) {
         VkDevice device = context.device();
         OwnedImage owned = new OwnedImage();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageCreateInfo imageInfo = VkImageCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
-                    .imageType(VK_IMAGE_TYPE_2D)
-                    .format(VK_FORMAT_R8G8B8A8_UNORM)
+                    .imageType(shape.imageType())
+                    .format(shape.vkFormat())
                     .mipLevels(1)
                     .arrayLayers(1)
                     .samples(VK_SAMPLE_COUNT_1_BIT)
@@ -341,8 +432,8 @@ final class PackTextures implements AutoCloseable {
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
                     .image(owned.image)
-                    .viewType(VK_IMAGE_VIEW_TYPE_2D)
-                    .format(VK_FORMAT_R8G8B8A8_UNORM);
+                    .viewType(shape.viewType())
+                    .format(shape.vkFormat());
             viewInfo.subresourceRange()
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);

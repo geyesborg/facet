@@ -468,7 +468,8 @@ public interface PackSpirvCompiler {
                     var variable = reflected.get(i);
                     named.add(new NamedDescriptorBinding(
                             declared.get(i).name(), variable.binding(),
-                            kindOf(variable.kind()), declared.get(i).shadowSampler()));
+                            kindOf(variable.kind()), declared.get(i).shadowSampler(),
+                            declared.get(i).type()));
                 }
                 return List.copyOf(named);
             }
@@ -491,7 +492,8 @@ public interface PackSpirvCompiler {
                 if (index < candidates.size()) {
                     named.add(new NamedDescriptorBinding(
                             candidates.get(index).name(), variable.binding(), kind,
-                            candidates.get(index).shadowSampler()));
+                            candidates.get(index).shadowSampler(),
+                            candidates.get(index).type()));
                     consumed.put(kind, index + 1);
                 }
             }
@@ -512,7 +514,7 @@ public interface PackSpirvCompiler {
 
         /** One descriptor declaration of a compute source, in source order. */
         private record DeclaredName(String name, DescriptorBindingPlan.Kind kind,
-                                    boolean shadowSampler) {
+                                    boolean shadowSampler, String type) {
         }
 
         /**
@@ -539,18 +541,29 @@ public interface PackSpirvCompiler {
             while (matcher.find()) {
                 if (matcher.group(3) != null) {
                     declared.add(new DeclaredName(matcher.group(3),
-                            DescriptorBindingPlan.Kind.STORAGE_BUFFER, false));
+                            DescriptorBindingPlan.Kind.STORAGE_BUFFER, false, null));
                     continue;
                 }
                 String type = matcher.group(1);
                 String name = matcher.group(2);
-                if (type.startsWith("sampler") || type.startsWith("texture")) {
+                // The integer spellings (usampler*, uimage*, ...) carry their
+                // family after the component prefix: without stripping it a
+                // compute uimage declaration was not harvested at all, so its
+                // binding paired with no name and no declared type.
+                String family = type;
+                for (String word : List.of("sampler", "texture", "image")) {
+                    if (type.startsWith("u" + word) || type.startsWith("i" + word)) {
+                        family = type.substring(1);
+                        break;
+                    }
+                }
+                if (family.startsWith("sampler") || family.startsWith("texture")) {
                     declared.add(new DeclaredName(name,
                             DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
-                            type.contains("Shadow")));
-                } else if (type.startsWith("image")) {
+                            type.contains("Shadow"), type));
+                } else if (family.startsWith("image")) {
                     declared.add(new DeclaredName(name,
-                            DescriptorBindingPlan.Kind.STORAGE_IMAGE, false));
+                            DescriptorBindingPlan.Kind.STORAGE_IMAGE, false, type));
                 }
             }
             return declared;
@@ -563,12 +576,12 @@ public interface PackSpirvCompiler {
                 named.add(new NamedDescriptorBinding(
                         sampler.name(), sampler.binding(),
                         DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
-                        sampler.type().contains("Shadow")));
+                        sampler.type().contains("Shadow"), sampler.type()));
             }
             for (ModGlslTranslator.ImageBinding image : lowered.images()) {
                 named.add(new NamedDescriptorBinding(
                         image.name(), image.binding(),
-                        DescriptorBindingPlan.Kind.STORAGE_IMAGE));
+                        DescriptorBindingPlan.Kind.STORAGE_IMAGE, false, image.type()));
             }
             return named;
         }

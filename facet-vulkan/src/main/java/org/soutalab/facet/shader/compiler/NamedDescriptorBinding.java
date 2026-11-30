@@ -18,9 +18,16 @@ import java.util.Objects;
  * {@code sampler*Shadow} - because the executor must choose a comparison sampler from the
  * declaration, never from the name: colour targets named {@code shadowcolor*} are not shadow
  * samplers and plainly-named {@code sampler2DShadow} declarations are (diagnosis T0-5f).
+ * <p>
+ * {@code declaredType} is the full GLSL type spelling the binding was declared under
+ * ({@code uimage3D}, {@code sampler2D}, {@code usampler2D}, ...), or {@code null} when the
+ * declaring route does not surface one (buffer blocks, terrain fetch bindings). The
+ * executor needs the spelling when a name resolves to nothing: the placeholder it binds
+ * instead must match the declaration's dimensionality and component class, or the draw
+ * that touches it is a view-type / format VUID violation (shadow hunt C4-07).
  */
 public record NamedDescriptorBinding(String name, int binding, DescriptorBindingPlan.Kind kind,
-                                     boolean shadowSampler) {
+                                     boolean shadowSampler, String declaredType) {
 
     public NamedDescriptorBinding {
         Objects.requireNonNull(name, "name");
@@ -30,8 +37,14 @@ public record NamedDescriptorBinding(String name, int binding, DescriptorBinding
         }
     }
 
+    /** A binding whose declaring route surfaces no GLSL type spelling. */
+    public NamedDescriptorBinding(String name, int binding, DescriptorBindingPlan.Kind kind,
+                                  boolean shadowSampler) {
+        this(name, binding, kind, shadowSampler, null);
+    }
+
     /** A binding with no shadow-sampler declaration (the common case). */
     public NamedDescriptorBinding(String name, int binding, DescriptorBindingPlan.Kind kind) {
-        this(name, binding, kind, false);
+        this(name, binding, kind, false, null);
     }
 }
