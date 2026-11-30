@@ -254,7 +254,7 @@ public final class ShaderFrameStateFeeder {
         java.util.Set<String> biomeTypeNames = new java.util.HashSet<>();
         for (net.minecraftforge.common.BiomeDictionary.Type type
                 : net.minecraftforge.common.BiomeDictionary.getTypes(biome)) {
-            biomeTypeNames.add(type.name());
+            biomeTypeNames.add(type.getName());
         }
         state.biomeCategory = BiomeCategoryMapping.categoryFor(biomeTypeNames);
         state.biomeTemperature = biome.getTemperature(viewPos);
