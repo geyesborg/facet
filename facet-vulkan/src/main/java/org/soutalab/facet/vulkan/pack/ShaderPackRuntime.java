@@ -365,7 +365,13 @@ public final class ShaderPackRuntime {
                 + " packFallbackNullSupply=" + PackTextures.fallbackNullSupply()
                 + " packFallbackNameUnresolved=" + PackTextures.fallbackNameUnresolved()
                 + " packFallbackOther=" + PackTextures.fallbackOther()
-                + " packFallbackFirstFrame=" + PackTextures.fallbackFirstFrame();
+                + " packFallbackFirstFrame=" + PackTextures.fallbackFirstFrame()
+                // The raw-refusal census (bug hunt 9, BH9-1): raw custom
+                // textures whose declared shape cannot be materialised are
+                // answered with the fallback too, but each refusal is counted
+                // here under its name with its reason - never silently.
+                + " packRawRefusals=" + PackTextures.rawRefusals()
+                + " packRawRefusalNames=" + PackTextures.rawRefusalNames();
     }
 
     /** The final poison's VERIFY label: its AARRGGBB colour, or OFF when unset. */

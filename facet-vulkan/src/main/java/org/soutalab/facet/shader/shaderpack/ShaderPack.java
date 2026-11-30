@@ -576,8 +576,20 @@ public class ShaderPack {
 	 */
 	public CustomTextureData readTexture(Path root, String path) throws IOException {
 		CustomTextureData customTextureData;
-		if (path.contains(":")) {
-			String[] parts = path.split(":");
+		// A trailing colon ("minecraft:") splits to a single part: there is no
+		// location to resolve, so warn and treat the value as a plain pack
+		// path below (its read then fails as an ordinary missing file, which
+		// callers already skip per-texture). Indexing parts[1] unguarded used
+		// to throw ArrayIndexOutOfBoundsException, which the IOException-only
+		// catch at the call sites never caught, killing the whole pack load
+		// (bug hunt 9, BH9-2 seat 3).
+		String[] resourceParts = path.contains(":") ? path.split(":") : null;
+		if (resourceParts != null && resourceParts.length < 2) {
+			ShaderLogger.LOGGER.warn("Resource location " + path + " has no location part, treating it as a plain texture path");
+			resourceParts = null;
+		}
+		if (resourceParts != null) {
+			String[] parts = resourceParts;
 
 			if (parts.length > 2) {
 				ShaderLogger.LOGGER.warn("Resource location " + path + " contained more than two parts?");

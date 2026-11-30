@@ -11,6 +11,9 @@ import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.lwjgl.vulkan.VkSamplerCreateInfo;
+import org.soutalab.facet.shader.ShaderLogger;
+import org.soutalab.facet.shader.model.PixelFormat;
+import org.soutalab.facet.shader.model.PixelType;
 import org.soutalab.facet.shader.model.TextureType;
 import org.soutalab.facet.shader.shaderpack.texture.CustomTextureData;
 import org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData;
@@ -25,6 +28,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -145,6 +149,41 @@ final class PackTextures implements AutoCloseable {
         return FALLBACK_NAME_UNRESOLVED.get();
     }
 
+    // The raw-refusal census (bug hunt 9, BH9-1): a raw custom texture whose
+    // declared shape cannot be materialised byte-for-byte is answered with
+    // the shared 1x1 white fallback, but the refusal is recorded here under
+    // the texture's name with its reason, and both readings print on the
+    // FACET_VERIFY summary. The old silent fallback registered the name as
+    // resolved, so the defect never appeared in any instrument.
+    private static final AtomicLong RAW_REFUSALS = new AtomicLong();
+    /** How many refused names the census keeps (the count itself is unbounded). */
+    private static final int RAW_REFUSAL_NAME_CAP = 16;
+    private static final List<String> RAW_REFUSAL_NAMES =
+            Collections.synchronizedList(new ArrayList<>());
+
+    /** Notes one raw texture's refusal, under its name, with the reason it cannot upload. */
+    static void noteRawRefusal(String name, String reason) {
+        RAW_REFUSALS.incrementAndGet();
+        synchronized (RAW_REFUSAL_NAMES) {
+            if (RAW_REFUSAL_NAMES.size() < RAW_REFUSAL_NAME_CAP) {
+                RAW_REFUSAL_NAMES.add(name + " (" + reason + ")");
+            }
+        }
+        ShaderLogger.LOGGER.warn("Refusing raw pack texture '{}': {}", name, reason);
+    }
+
+    /** How many raw custom textures have been refused at upload. */
+    static long rawRefusals() {
+        return RAW_REFUSALS.get();
+    }
+
+    /** The refused raw textures' names with their reasons (the first few, in refusal order). */
+    static List<String> rawRefusalNames() {
+        synchronized (RAW_REFUSAL_NAMES) {
+            return List.copyOf(RAW_REFUSAL_NAMES);
+        }
+    }
+
     /** How many falls match no supply seat (a binding with no recorded name, above all). */
     static long fallbackOther() {
         return FALLBACK_OTHER.get();
@@ -214,7 +253,7 @@ final class PackTextures implements AutoCloseable {
             if (data instanceof CustomTextureData.PngData png) {
                 customTextures.put(entry.getKey(), uploadPng(png));
             } else if (data instanceof CustomTextureData.RawData raw) {
-                customTextures.put(entry.getKey(), uploadRaw(raw));
+                customTextures.put(entry.getKey(), uploadRaw(entry.getKey(), raw));
             }
             // LightmapMarker and ResourceData are host-resolved (lightmap / resource system);
             // the frame environment answers those names, not the pack model.
@@ -540,23 +579,172 @@ final class PackTextures implements AutoCloseable {
         }
     }
 
-    private TextureImage uploadRaw(CustomTextureData.RawData raw) {
-        // Raw pack textures are uploaded byte-for-byte in their declared internal format; the
-        // definition's dimensions live on the matching TextureDefinition, whose sizes the
-        // caller folds into the data's content length for the common RGBA8 case. Only the
-        // 2D RGBA-family shapes are materialised here; exotic raw shapes resolve to the
-        // fallback rather than a malformed image.
+    /**
+     * The materialised shape of one raw upload: the declared target kind and
+     * dimensions with the internal format's Vulkan format, or the reason the
+     * declaration cannot be materialised ({@code refusal != null}).
+     */
+    record RawUploadPlan(TextureType type, int width, int height, int depth, int vkFormat,
+                         String refusal) {
+        boolean accepted() {
+            return refusal == null;
+        }
+
+        private static RawUploadPlan refused(String reason) {
+            return new RawUploadPlan(null, 0, 0, 0, 0, reason);
+        }
+    }
+
+    /**
+     * Derives the upload shape of a raw custom texture from its declaration
+     * alone (no device state, so the contract tests can pin it): the target
+     * kind and dimensions ride on the {@link CustomTextureData.RawData}
+     * subclass (ShaderPack's readRawTexture folds the TextureDefinition's
+     * sizes into the matching 1D/2D/3D/Rect class), and the content must be
+     * exactly the declared texel count in a byte layout that copies verbatim
+     * into the internal format's Vulkan texel size - the declaration's pixel
+     * format/type on one side, the storage format on the other.
+     */
+    static RawUploadPlan planRawUpload(CustomTextureData.RawData raw) {
+        TextureType type;
+        int width;
+        int height;
+        int depth;
+        if (raw instanceof CustomTextureData.RawData1D data1d) {
+            type = TextureType.TEXTURE_1D;
+            width = data1d.getSizeX();
+            height = 1;
+            depth = 1;
+        } else if (raw instanceof CustomTextureData.RawDataRect rect) {
+            // Rect before 2D: RawDataRect extends RawData2D.
+            type = TextureType.TEXTURE_RECTANGLE;
+            width = rect.getSizeX();
+            height = rect.getSizeY();
+            depth = 1;
+        } else if (raw instanceof CustomTextureData.RawData2D data2d) {
+            type = TextureType.TEXTURE_2D;
+            width = data2d.getSizeX();
+            height = data2d.getSizeY();
+            depth = 1;
+        } else if (raw instanceof CustomTextureData.RawData3D data3d) {
+            type = TextureType.TEXTURE_3D;
+            width = data3d.getSizeX();
+            height = data3d.getSizeY();
+            depth = data3d.getSizeZ();
+        } else {
+            return RawUploadPlan.refused("unknown raw data shape "
+                    + raw.getClass().getSimpleName());
+        }
+        if (width <= 0 || height <= 0 || depth <= 0) {
+            return RawUploadPlan.refused("declared dimensions must be positive, got "
+                    + width + "x" + height + "x" + depth);
+        }
         int vkFormat = raw.getInternalFormat().getVkFormat();
-        byte[] content = raw.getContent();
-        int bytesPerPixel = 4;
-        int pixels = content.length / bytesPerPixel;
-        int side = (int) Math.sqrt(pixels);
-        if (side * side != pixels || vkFormat != VK_FORMAT_R8G8B8A8_UNORM
-                && vkFormat != VK_FORMAT_R8G8B8A8_SRGB) {
+        int texelBytes = vkTexelBytes(vkFormat);
+        if (texelBytes < 0) {
+            return RawUploadPlan.refused("no texel size for the Vulkan format of "
+                    + raw.getInternalFormat());
+        }
+        int dataBytes = dataTexelBytes(raw.getPixelFormat(), raw.getPixelType());
+        if (dataBytes < 0) {
+            return RawUploadPlan.refused("unsupported pixel layout "
+                    + raw.getPixelFormat() + "/" + raw.getPixelType());
+        }
+        if (dataBytes != texelBytes) {
+            return RawUploadPlan.refused("declared pixel layout is " + dataBytes
+                    + " bytes/texel but " + raw.getInternalFormat() + " stores " + texelBytes
+                    + " bytes/texel; the bytes cannot be copied verbatim");
+        }
+        long expectedBytes = (long) width * height * depth * texelBytes;
+        if (raw.getContent().length != expectedBytes) {
+            return RawUploadPlan.refused("content is " + raw.getContent().length
+                    + " bytes but the declared shape needs " + expectedBytes);
+        }
+        return new RawUploadPlan(type, width, height, depth, vkFormat, null);
+    }
+
+    /** Bytes per texel of a Vulkan format the pack model can name, or -1 when unknown. */
+    private static int vkTexelBytes(int vkFormat) {
+        return switch (vkFormat) {
+            case VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_SINT, VK_FORMAT_R8_UINT ->
+                    1;
+            case VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_SINT,
+                    VK_FORMAT_R8G8_UINT, VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM,
+                    VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16_SINT, VK_FORMAT_R16_UINT,
+                    VK_FORMAT_R4G4B4A4_UNORM_PACK16, VK_FORMAT_R5G5B5A1_UNORM_PACK16,
+                    VK_FORMAT_R5G6B5_UNORM_PACK16 -> 2;
+            case VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_SNORM,
+                    VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R16G16_UNORM,
+                    VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16_SINT,
+                    VK_FORMAT_R16G16_UINT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_SINT,
+                    VK_FORMAT_R32_UINT, VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+                    VK_FORMAT_A2B10G10R10_UINT_PACK32, VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+                    VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 -> 4;
+            case VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R16G16B16A16_SNORM,
+                    VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SINT,
+                    VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32_SINT,
+                    VK_FORMAT_R32G32_UINT -> 8;
+            case VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_SINT,
+                    VK_FORMAT_R32G32B32A32_UINT -> 16;
+            default -> -1;
+        };
+    }
+
+    /**
+     * Bytes per texel of the declared client layout: the packed pixel types
+     * carry their texel in one fixed-size word; the rest are component count
+     * times component size. -1 when the layout cannot be sized.
+     */
+    private static int dataTexelBytes(PixelFormat pixelFormat, PixelType pixelType) {
+        int packed = switch (pixelType) {
+            case UNSIGNED_BYTE_3_3_2, UNSIGNED_BYTE_2_3_3_REV -> 1;
+            case UNSIGNED_SHORT_5_6_5, UNSIGNED_SHORT_5_6_5_REV, UNSIGNED_SHORT_4_4_4_4,
+                    UNSIGNED_SHORT_4_4_4_4_REV, UNSIGNED_SHORT_5_5_5_1,
+                    UNSIGNED_SHORT_1_5_5_5_REV -> 2;
+            case UNSIGNED_INT_8_8_8_8, UNSIGNED_INT_8_8_8_8_REV, UNSIGNED_INT_10_10_10_2,
+                    UNSIGNED_INT_2_10_10_10_REV -> 4;
+            default -> -1;
+        };
+        if (packed > 0) {
+            return packed;
+        }
+        int componentBytes = switch (pixelType) {
+            case BYTE, UNSIGNED_BYTE -> 1;
+            case SHORT, UNSIGNED_SHORT, HALF_FLOAT -> 2;
+            case INT, UNSIGNED_INT, FLOAT -> 4;
+            default -> -1;
+        };
+        if (componentBytes < 0) {
+            return -1;
+        }
+        int components = switch (pixelFormat) {
+            case RED, RED_INTEGER -> 1;
+            case RG, RG_INTEGER -> 2;
+            case RGB, BGR, RGB_INTEGER, BGR_INTEGER -> 3;
+            case RGBA, BGRA, RGBA_INTEGER, BGRA_INTEGER -> 4;
+        };
+        return components * componentBytes;
+    }
+
+    private TextureImage uploadRaw(String name, CustomTextureData.RawData raw) {
+        // Raw pack textures upload byte-for-byte in their declared shape: the
+        // target kind, dimensions and byte layout all come from the
+        // declaration (see planRawUpload). The old form read none of them -
+        // it assumed 4 bytes per texel, guessed a square side from the
+        // content length and silently fell back for every non-RGBA8 format,
+        // so a non-square 2D upload whose texel count was a perfect square
+        // was row-scrambled into the wrong shape, a 1D LUT became a 16x16 2D
+        // image under a sampler1D declaration, and R8 / RGBA16F / float
+        // formats all went 1x1 white (bug hunt 9, BH9-1). A declaration
+        // whose bytes cannot be copied verbatim is now refused by name into
+        // the raw-refusal census instead of whitening silently.
+        RawUploadPlan plan = planRawUpload(raw);
+        if (!plan.accepted()) {
+            noteRawRefusal(name, plan.refusal());
             return fallback();
         }
-        return uploadRgba(TextureType.TEXTURE_2D, side, side, 1, content, vkFormat,
-                raw.getFilteringData(), null);
+        return uploadRgba(plan.type(), plan.width(), plan.height(), plan.depth(),
+                raw.getContent(), plan.vkFormat(), raw.getFilteringData(), null);
     }
 
     /**
@@ -685,7 +873,10 @@ final class PackTextures implements AutoCloseable {
                         regions.get(0).imageExtent()
                                 .width(Math.max(1, width >> level))
                                 .height(Math.max(1, height >> level))
-                                .depth(1);
+                                // The depth follows the image's own depth: a 3D
+                                // upload copies every declared slice, not just
+                                // the first (bug hunt 9, BH9-1).
+                                .depth(Math.max(1, depth >> level));
                         vkCmdCopyBufferToImage(cmd, staging.bufferHandle(), owned.image,
                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
                         bufferOffset += finalLevels.get(level).length;
