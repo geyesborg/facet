@@ -1,0 +1,323 @@
+package org.soutalab.facet.forge.terrain;
+
+import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.FacetBackend;
+import org.soutalab.facet.vulkan.FacetBackends;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * DS-AUDIT F-3 / F-5: the backend's texture cell/rect tables are pushed through a
+ * size-only gate ({@code pushTextureCellTableIfGrown}), so a rebuilt sprite index
+ * whose size happens to equal the old one leaves the backend sampling the previous
+ * numbering while remeshed sections already resolve through the new one. The fix
+ * re-arms the gate (count back to -1) at the two seats that can invalidate the
+ * pushed numbering - the sprite-index rebuild inside {@code ensureBuildSide} and
+ * {@code setWorld} - and re-checks the gate after the build drain, whose
+ * LittleTiles appends grow the index after the frame's first push (F-5).
+ *
+ * <p>The gate itself is exercised behaviourally against a recording backend. The
+ * re-arm seats live inside world-bound methods (the rebuild needs the live atlas
+ * and block registry), so - like the other forge wiring pins - their placement is
+ * pinned by source shape, and the behavioural half proves what the re-arm buys:
+ * once the count is back at -1, the same-size remap is pushed.
+ */
+class TextureCellTableRearmContractTest {
+
+    /** A backend that records the two table pushes; every other seat is a default. */
+    private static final class RecordingBackend implements FacetBackend {
+        final List<int[]> cellPushes = new ArrayList<>();
+        final List<float[]> rectPushes = new ArrayList<>();
+
+        @Override
+        public String getName() {
+            return "recording";
+        }
+
+        @Override
+        public void updateTimings() {
+        }
+
+        @Override
+        public String getTransferQueueDebugString() {
+            return "";
+        }
+
+        @Override
+        public void delete() {
+        }
+
+        @Override
+        public void facet$setTextureCellTable(int[] packedCells) {
+            cellPushes.add(packedCells.clone());
+        }
+
+        @Override
+        public void facet$setTextureRectTable(float[] packedRects) {
+            rectPushes.add(packedRects.clone());
+        }
+    }
+
+    private RecordingBackend backend;
+    private FacetBackend previousBackend;
+
+    @BeforeEach
+    void installRecordingBackend() {
+        previousBackend = FacetBackends.current();
+        backend = new RecordingBackend();
+        FacetBackends.install(backend);
+    }
+
+    @AfterEach
+    void restoreBackend() {
+        FacetBackends.install(previousBackend);
+    }
+
+    @Test
+    void gatePushesOnceAndStaysQuietWhileTheSizeIsStable() {
+        // Pin 2: the perf gate survives the fix - with no rebuild and no growth,
+        // a count-stable index is pushed exactly once, however often the gate runs.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        AtlasSpriteIndex index = indexA();
+        setField(driver, "spriteIndex", index);
+        pushGate(driver);
+        assertEquals(1, backend.cellPushes.size(), "the first gate run pushes the tables");
+        assertEquals(1, backend.rectPushes.size());
+        assertArrayEquals(index.cellTable(), backend.cellPushes.get(0));
+        assertArrayEquals(index.rectTable(), backend.rectPushes.get(0));
+        assertEquals(index.size(), intField(driver, "pushedTextureCellCount"));
+        pushGate(driver);
+        pushGate(driver);
+        assertEquals(1, backend.cellPushes.size(), "size unchanged: no re-push");
+        assertEquals(1, backend.rectPushes.size());
+    }
+
+    @Test
+    void sameSizeRemapIsPushedOnceTheCountIsRearmed() {
+        // Pin 1, operative half: a same-size index with a different mapping is
+        // exactly what the size-only gate cannot see (the defect form); writing
+        // the count back to -1 - the one write the rebuild and setWorld seats
+        // perform - makes the very next gate run push the new numbering.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        AtlasSpriteIndex first = indexA();
+        setField(driver, "spriteIndex", first);
+        pushGate(driver);
+        assertEquals(1, backend.cellPushes.size());
+
+        AtlasSpriteIndex rebuilt = indexB();
+        assertEquals(first.size(), rebuilt.size(), "the remap keeps the size");
+        assertFalse(java.util.Arrays.equals(first.cellTable(), rebuilt.cellTable()),
+                "the remap changes the cell table");
+        setField(driver, "spriteIndex", rebuilt);
+        pushGate(driver);
+        assertEquals(1, backend.cellPushes.size(),
+                "size-only gate: the remap alone does not re-push (the F-3 defect form)");
+
+        setIntField(driver, "pushedTextureCellCount", -1);
+        pushGate(driver);
+        assertEquals(2, backend.cellPushes.size(), "re-armed: the remap is pushed");
+        assertArrayEquals(rebuilt.cellTable(), backend.cellPushes.get(1));
+        assertArrayEquals(rebuilt.rectTable(), backend.rectPushes.get(1));
+    }
+
+    @Test
+    void rebuildSeatRearmsNextToTheAnimationLedgerClear() throws Exception {
+        // Pin 1, wiring half: reload() drops faceData, and the rebuild block in
+        // ensureBuildSide is where the fresh index is born - the re-arm must sit
+        // in that block, beside the animation ledger clear that the renumbering
+        // already forces.
+        String source = driverSource();
+        String reload = methodBody(source, "public void reload()", 1200);
+        assertTrue(reload.contains("faceData = null;"),
+                "reload drops the face table, so the rebuild seat runs again");
+        String ensure = methodBody(source, "private void ensureBuildSide()", 6000);
+        int block = ensure.indexOf("if (faceData == null) {");
+        assertTrue(block >= 0, "the rebuild block is present");
+        String rebuild = ensure.substring(block, block + 1200);
+        int clear = rebuild.indexOf("animatedTextures.clear();");
+        int rearm = rebuild.indexOf("pushedTextureCellCount = -1;");
+        assertTrue(clear >= 0, "the rebuild clears the animation ledger");
+        assertTrue(rearm > clear,
+                "the rebuild re-arms the table push next to the animation clear");
+    }
+
+    @Test
+    void setWorldRearmsThePush() throws Exception {
+        // Pin 3: setWorld does not drop faceData, so its re-arm is its own write.
+        // Behaviourally: after a push, a world switch returns the count to -1 and
+        // the next gate run pushes again.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        setField(driver, "spriteIndex", indexA());
+        pushGate(driver);
+        assertEquals(1, backend.cellPushes.size());
+
+        driver.setWorld(allocateWorldClient());
+        assertEquals(-1, intField(driver, "pushedTextureCellCount"),
+                "setWorld re-arms the table push");
+        pushGate(driver);
+        assertEquals(2, backend.cellPushes.size(), "the push follows the re-arm");
+
+        String setWorld = methodBody(driverSource(), "public void setWorld(", 1600);
+        assertTrue(setWorld.contains("pushedTextureCellCount = -1;"),
+                "the re-arm is written in setWorld itself");
+    }
+
+    @Test
+    void drainGrowthIsPushedByThePostDrainGateCall() throws Exception {
+        // Pin 4 (F-5): the drain appends fresh sprite numbers after the frame's
+        // first push. The second gate call is effective against exactly that
+        // growth - and setupTerrain must place it after the drain.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        AtlasSpriteIndex index = indexA();
+        setField(driver, "spriteIndex", index);
+        pushGate(driver);
+        assertEquals(1, backend.cellPushes.size(), "the frame's first push (ensureBuildSide)");
+
+        index.indexFor(sprite("minecraft:blocks/littletiles_late", 0.875f, 0.0f));
+        pushGate(driver);
+        assertEquals(2, backend.cellPushes.size(),
+                "the post-drain gate call pushes the drain's growth in the same frame");
+        assertArrayEquals(index.cellTable(), backend.cellPushes.get(1));
+
+        String source = driverSource();
+        assertEquals(2, countOccurrences(source, "pushTextureCellTableIfGrown();"),
+                "exactly two gate call sites: ensureBuildSide and post-drain");
+        String frame = methodBody(source, "public void setupTerrain(", 8000);
+        int drain = frame.indexOf("drainFinishedBuilds();");
+        int postDrainPush = frame.indexOf("pushTextureCellTableIfGrown();");
+        assertTrue(drain >= 0, "setupTerrain drains finished builds");
+        assertTrue(postDrainPush > drain,
+                "the second gate call sits after the drain inside setupTerrain");
+    }
+
+    // ------------------------------------------------------------------
+    // Fixtures
+    // ------------------------------------------------------------------
+
+    /** Two sprites on the left half of a 1024px atlas (16px cells, 64 across). */
+    private static AtlasSpriteIndex indexA() {
+        AtlasSpriteIndex index = new AtlasSpriteIndex();
+        index.setAtlasSize(1024, 1024);
+        index.indexFor(sprite("minecraft:blocks/a_first", 0.0f, 0.0f));
+        index.indexFor(sprite("minecraft:blocks/a_second", 0.25f, 0.0f));
+        return index;
+    }
+
+    /** The same sprite count as {@link #indexA()}, mapped to different cells. */
+    private static AtlasSpriteIndex indexB() {
+        AtlasSpriteIndex index = new AtlasSpriteIndex();
+        index.setAtlasSize(1024, 1024);
+        index.indexFor(sprite("minecraft:blocks/b_first", 0.5f, 0.0f));
+        index.indexFor(sprite("minecraft:blocks/b_second", 0.75f, 0.0f));
+        return index;
+    }
+
+    /** A sprite with a fixed UV origin, the AtlasSpriteIndexTest fabrication. */
+    private static TextureAtlasSprite sprite(String name, float minU, float minV) {
+        return new TextureAtlasSprite(name) {
+            @Override
+            public float getMinU() {
+                return minU;
+            }
+
+            @Override
+            public float getMinV() {
+                return minV;
+            }
+        };
+    }
+
+    private static WorldClient allocateWorldClient() throws Exception {
+        // setWorld only identity-compares the world and clears driver state; no
+        // world method is ever called, so an unconstructed instance is enough
+        // (the allocateInstance idiom of the vulkan contract tests).
+        Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        sun.misc.Unsafe unsafe = (sun.misc.Unsafe) unsafeField.get(null);
+        return (WorldClient) unsafe.allocateInstance(WorldClient.class);
+    }
+
+    // ------------------------------------------------------------------
+    // Reflection / source helpers (the FacetTerrainDriverTest idiom)
+    // ------------------------------------------------------------------
+
+    private static void pushGate(FacetTerrainDriver driver) {
+        try {
+            Method gate = FacetTerrainDriver.class
+                    .getDeclaredMethod("pushTextureCellTableIfGrown");
+            gate.setAccessible(true);
+            gate.invoke(driver);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void setField(Object target, String fieldName, Object value) {
+        try {
+            Field field = target.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            field.set(target, value);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void setIntField(Object target, String fieldName, int value) {
+        try {
+            Field field = target.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            field.setInt(target, value);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static int intField(Object target, String fieldName) {
+        try {
+            Field field = target.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            return field.getInt(target);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static String driverSource() throws Exception {
+        Path moduleRelative = Path.of("src/main/java",
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        if (Files.exists(moduleRelative)) {
+            return Files.readString(moduleRelative);
+        }
+        return Files.readString(Path.of("forge122/src/main/java",
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java"));
+    }
+
+    /** The method's source window starting at its declaration. */
+    private static String methodBody(String source, String declaration, int window) {
+        int at = source.indexOf(declaration);
+        assertTrue(at >= 0, "declaration present: " + declaration);
+        return source.substring(at, Math.min(source.length(), at + window));
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        for (int at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+            count++;
+        }
+        return count;
+    }
+}
