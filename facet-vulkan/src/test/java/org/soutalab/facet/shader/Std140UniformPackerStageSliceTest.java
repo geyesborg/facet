@@ -56,6 +56,30 @@ class Std140UniformPackerStageSliceTest {
     }
 
     @Test
+    void lightmapTextureMatrixIsTheMinecraftStandardTransform() {
+        // Diagnosis T1-1 (1d): the lightmap texture matrix maps a raw light
+        // value v (0..240) to the lightmap texel centre (v + 8) / 256 - scale
+        // 1/256 on both axes, bias 1/32 - and is stage-independent. It was the
+        // identity, which put every pack draw's light lookup at the raw value
+        // read as a UV.
+        ShaderFrameState state = distinctState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = writeSlice(arena, packer, state, PackStageSlice.GBUFFER);
+            assertEquals(1.0f / 256.0f, f(ubo, layout, "iris_LightmapTextureMatrix", 0), 1e-9f);
+            assertEquals(1.0f / 256.0f, f(ubo, layout, "iris_LightmapTextureMatrix", 5), 1e-9f);
+            assertEquals(1.0f, f(ubo, layout, "iris_LightmapTextureMatrix", 10), 1e-9f);
+            assertEquals(1.0f / 32.0f, f(ubo, layout, "iris_LightmapTextureMatrix", 12), 1e-9f);
+            assertEquals(1.0f / 32.0f, f(ubo, layout, "iris_LightmapTextureMatrix", 13), 1e-9f);
+            assertEquals(1.0f, f(ubo, layout, "iris_LightmapTextureMatrix", 15), 1e-9f);
+            // The texture matrices proper stay identity (no host state tracked).
+            assertEquals(1.0f, f(ubo, layout, "iris_TextureMatrix", 0), 1e-9f);
+            assertEquals(0.0f, f(ubo, layout, "iris_TextureMatrix", 12), 1e-9f);
+        }
+    }
+
+    @Test
     void matrixAliasesFollowTheSlice() {
         ShaderFrameState state = distinctState();
         Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);

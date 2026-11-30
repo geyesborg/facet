@@ -94,6 +94,22 @@ public final class PackMatrixMath {
         return true;
     }
 
+    /**
+     * Writes the normal matrix of a model view into {@code out} as nine floats in
+     * column-major order (column {@code c} at {@code out[c * 3 + row]}): the
+     * transpose of the inverse's upper 3x3, the GL normal matrix definition the
+     * uniform packer's own stage supply uses. {@code inverseModelView} is the
+     * output of {@link #invert} on the model view, so column {@code c} of the
+     * result is row {@code c} of the inverse's upper 3x3 read across.
+     */
+    public static void normalMatrix(float[] inverseModelView, float[] out) {
+        for (int col = 0; col < 3; col++) {
+            for (int row = 0; row < 3; row++) {
+                out[col * 3 + row] = inverseModelView[row * 4 + col];
+            }
+        }
+    }
+
     /** Writes the identity matrix into {@code out}. */
     public static void identity(float[] out) {
         for (int i = 0; i < 16; i++) {

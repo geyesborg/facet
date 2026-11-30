@@ -42,8 +42,13 @@ import java.util.List;
  *
  * <p>Value conventions, each the reading the fixed path already works in:
  * colour bytes are normalised ({@code /255}); normals are signed bytes ({@code /127},
- * clamped); the light map shorts are read as unsigned and normalised ({@code /65535}) -
- * the scale the yardstick packs' shaders expect of {@code gl_MultiTexCoord1}. A field a
+ * clamped); the light map shorts are read as unsigned and carried raw (0..240) -
+ * Minecraft's own light coordinate space, the one the terrain path emits and the
+ * lightmap texture matrix (scale 1/256, bias 1/32) maps into the lightmap texture.
+ * An earlier form normalised them ({@code /65535}) on the theory that the yardstick
+ * packs expect a 0..1 coordinate; combined with an identity lightmap matrix that
+ * left every Lane 2 draw sampling the lightmap's dark corner (diagnosis T1-1 (1d)).
+ * A field a
  * layout does not carry falls back to the draw's constant value, then to the GL default
  * (white colour, zero texcoord, full-bright light map is <em>not</em> a GL default: the
  * constant is what the game set, and only a draw that set nothing gets {@code (0, 0)} -
@@ -356,12 +361,21 @@ public final class PackVertexRepack {
             case LIGHTMAP -> {
                 GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.LIGHTMAP);
                 if (spec != null) {
-                    out[0] = (in.getShort(sourceBase + spec.offsetBytes()) & 0xFFFF) / 65535.0f;
-                    out[1] = (in.getShort(sourceBase + spec.offsetBytes() + 2) & 0xFFFF) / 65535.0f;
+                    // Raw Minecraft light values (0..240), the space the terrain
+                    // path emits and the constants below already travel in; the
+                    // lightmap texture matrix performs the only normalisation.
+                    out[0] = in.getShort(sourceBase + spec.offsetBytes()) & 0xFFFF;
+                    out[1] = in.getShort(sourceBase + spec.offsetBytes() + 2) & 0xFFFF;
                 } else if (constants.lightmap() != null) {
                     out[0] = constants.lightmap()[0];
                     out[1] = constants.lightmap().length > 1 ? constants.lightmap()[1] : 0.0f;
                 }
+                // The lightmap texture matrix is applied to this attribute as
+                // matrix * vec4(lm, 0, 1) everywhere it is consumed (the GL
+                // default w, and the form the transformer's own substitutions
+                // write); a zero w would drop the matrix's bias column and
+                // with it the texel-centre offset the matrix exists for.
+                out[3] = 1.0f;
             }
             case NORMAL -> {
                 GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.NORMAL);

@@ -14,8 +14,8 @@ import org.junit.jupiter.api.Test;
 /**
  * The vertex repack's contract: a captured GL quad stream expands to the pack ABI's
  * triangle list with the converter's attribute vocabulary resolved by name, lightmap
- * normalised to [0,1], entity ids bit-exact in the integer seat, and layouts or modes
- * without a pack equivalent refused by name.
+ * carried raw in Minecraft's light space, entity ids bit-exact in the integer seat,
+ * and layouts or modes without a pack equivalent refused by name.
  */
 class PackVertexRepackTest {
 
@@ -79,8 +79,11 @@ class PackVertexRepackTest {
     }
 
     @Test
-    void lightmapShortsNormaliseToUnitRange() {
+    void lightmapShortsTravelRawInMinecraftLightSpace() {
         // BLOCK format (3): pos3f, col4ub, tex2f, lm2s = 28 bytes; lightmap (240, 15).
+        // The values travel raw (0..240): the lightmap texture matrix performs
+        // the only normalisation (diagnosis T1-1 (1d)); the attribute's w is 1
+        // so the matrix's bias column applies.
         ByteBuffer buffer = ByteBuffer.allocate(28 * 4).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < 4; i++) {
             buffer.putFloat(i).putFloat(0f).putFloat(0f);
@@ -92,8 +95,24 @@ class PackVertexRepackTest {
                 List.of(VERTEX4, UV1), 0, NONE);
         assertNotNull(result);
         ByteBuffer out = out(result);
-        assertEquals(240 / 65535.0f, out.getFloat(16), 1.0e-6f);
-        assertEquals(15 / 65535.0f, out.getFloat(20), 1.0e-6f);
+        assertEquals(240.0f, out.getFloat(16), 0.0f);
+        assertEquals(15.0f, out.getFloat(20), 0.0f);
+        assertEquals(1.0f, out.getFloat(28), 0.0f);
+    }
+
+    @Test
+    void lightmapConstantTravelsRawToo() {
+        // ITEM format (4) carries no lightmap field, so the draw's constant is
+        // the source; it travels in the same raw space as the per-vertex form.
+        var constants = new PackVertexRepack.DrawConstants(null, null,
+                new float[]{200.0f, 100.0f});
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(VERTEX4, UV1), 0, constants);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        assertEquals(200.0f, out.getFloat(16), 0.0f);
+        assertEquals(100.0f, out.getFloat(20), 0.0f);
+        assertEquals(1.0f, out.getFloat(28), 0.0f);
     }
 
     @Test

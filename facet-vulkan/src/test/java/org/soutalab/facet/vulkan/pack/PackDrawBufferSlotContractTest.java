@@ -324,6 +324,98 @@ class PackDrawBufferSlotContractTest {
         }
     }
 
+    /**
+     * Writes the raster-state fixture pack: terrain, water, entities, weather,
+     * shadow and shadow water programs plus a final pass. When
+     * {@code waterBlendOff} is set, the properties carry the program-level
+     * {@code blend.gbuffers_water = off} override the stained-glass depth
+     * derivation reads.
+     */
+    private static Path rasterStateFixture(Path tempDir, boolean waterBlendOff)
+            throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        if (waterBlendOff) {
+            Files.writeString(shaders.resolve("shaders.properties"), """
+                    blend.gbuffers_water = off
+                    """, StandardCharsets.UTF_8);
+        }
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_064_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.fsh"), WATER_03648_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.fsh"), SINGLE_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.fsh"), WEATHER_RT12_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), SHADOW_01_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow_water.fsh"), SHADOWWATER_12_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        return shaders;
+    }
+
+    @Test
+    void nonTerrainProgramsCarryTheirStageRasterState(@TempDir Path tempDir)
+            throws IOException {
+        // Diagnosis T1-1 (1c): the non-terrain pipeline factory hardcoded
+        // depthWrite=false / cullBack=false, so entities, block entities and
+        // shadow casters wrote no depth and culled nothing. The catalog spec
+        // now carries the stage's raster state, derived exactly as the
+        // terrain programs derive theirs.
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                rasterStateFixture(tempDir, false), Map.of(),
+                PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            TerrainStageProgram terrainWater = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
+            assertEquals(false, terrainWater.depthWrite(),
+                    "fixture premise: no blend override, so translucent terrain "
+                            + "does not write depth");
+
+            NonTerrainProgramCatalog.ProgramSpec entities = compiled.nonTerrainPrograms()
+                    .program("gbuffers_entities").orElseThrow();
+            assertEquals(true, entities.depthWrite(), "opaque-stage programs write depth");
+            assertEquals(true, entities.faceCullEnabled(), "main-stage programs cull");
+
+            // Translucent-stage catalog programs resolve depth write through
+            // the same stained-glass derivation as the translucent terrain kind.
+            for (String name : new String[]{"gbuffers_water", "gbuffers_weather"}) {
+                NonTerrainProgramCatalog.ProgramSpec spec = compiled.nonTerrainPrograms()
+                        .program(name).orElseThrow();
+                assertEquals(terrainWater.depthWrite(), spec.depthWrite(),
+                        name + " shares the translucent depth-write derivation");
+                assertEquals(true, spec.faceCullEnabled(), name + " culls");
+            }
+
+            // The shadow stage writes depth (it produces the shadow map) and
+            // does not cull, the terrain shadow rule - for the plain shadow
+            // program and its water variant alike.
+            for (String name : new String[]{"shadow", "shadow_water"}) {
+                NonTerrainProgramCatalog.ProgramSpec spec = compiled.nonTerrainPrograms()
+                        .program(name).orElseThrow();
+                assertEquals(true, spec.depthWrite(), name + " writes the shadow depth");
+                assertEquals(false, spec.faceCullEnabled(), name + " does not cull");
+            }
+        }
+
+        // With the water program's blending forced off, the derivation flips:
+        // translucent programs write depth, terrain and catalog together.
+        try (CompiledShaderPack compiled = compiler.compile(
+                rasterStateFixture(tempDir.resolve("off"), true), Map.of(),
+                PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            TerrainStageProgram terrainWater = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
+            assertEquals(true, terrainWater.depthWrite());
+            NonTerrainProgramCatalog.ProgramSpec water = compiled.nonTerrainPrograms()
+                    .program("gbuffers_water").orElseThrow();
+            assertEquals(true, water.depthWrite(),
+                    "blend off on the water program makes translucent depth write");
+        }
+    }
+
     @Test
     void scatteredBlendSpecPlacesEntriesAndPadsWithNoWrite() {
         BlendStateSpec local = new BlendStateSpec(List.of(

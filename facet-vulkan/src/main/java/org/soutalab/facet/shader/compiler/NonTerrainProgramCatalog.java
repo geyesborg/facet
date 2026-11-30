@@ -32,7 +32,9 @@ public final class NonTerrainProgramCatalog {
             AttachmentFormatKey targetFormats,
             BlendStateSpec blendSpec,
             float alphaDiscardThreshold,
-            DescriptorBindingPlan bindings) {
+            DescriptorBindingPlan bindings,
+            boolean depthWrite,
+            boolean faceCullEnabled) {
         public ProgramSpec {
             Objects.requireNonNull(programName, "programName");
             Objects.requireNonNull(spirv, "spirv");
