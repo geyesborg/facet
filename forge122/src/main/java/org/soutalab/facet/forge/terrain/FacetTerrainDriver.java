@@ -90,6 +90,16 @@ public final class FacetTerrainDriver {
         configuredPackBlockSettings = settings;
     }
 
+    /**
+     * The active pack's block rendering settings as last pushed, or null when
+     * no pack is active. The frame-state feeder reads the same seat to resolve
+     * the held items' pack ids (item.properties) for heldItemId / heldItemId2.
+     */
+    public static org.soutalab.facet.shader.block_rendering.BlockRenderingSettings
+            packBlockSettings() {
+        return configuredPackBlockSettings;
+    }
+
     // ---- the pack vertex-requirements seat (diagnosis T1-2) ------------------------------------
     // Pushed by ShaderPackAccess at the same three seats as the block settings:
     // the compiled pack's terrain vertex requirements. They steer both sides of
