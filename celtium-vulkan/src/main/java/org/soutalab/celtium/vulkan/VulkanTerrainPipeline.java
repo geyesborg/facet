@@ -1,5 +1,6 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.DynamicLightService;
 import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
@@ -198,7 +199,7 @@ public final class VulkanTerrainPipeline {
             Integer.getInteger("celtium.vulkan.colourAttrOffset", 12).intValue();
 
     /** The depth-test A/B switch: a frame that stays black without depth says the loss is not in depth. */
-    private static final boolean NO_TERRAIN_DEPTH = Boolean.getBoolean("celtium.vulkan.noTerrainDepth");
+    private static final boolean NO_TERRAIN_DEPTH = DebugProps.bool("celtium.vulkan.noTerrainDepth");
 
     /**
      * {@return the vanilla-like layout's attribute offsets, built when a layout is asked for}.
@@ -1821,7 +1822,11 @@ vkDestroyDescriptorPool(device, descriptorPool, null);
                     // Depth writes stay enabled for every pass, including translucent, matching the pass contract
                     // used by this backend; the vanilla GL renderer disables them for its translucent layer.
                     .depthWriteEnable(depth && !this.blended) // Minecraft draws its translucent layer with depth writes off
-                    .depthCompareOp(VK_COMPARE_OP_LESS_OR_EQUAL)
+                    // LESS, the vanilla terrain compare (GlStateManager's default 513
+                    // persists through the block layers; the game never overrides it).
+                    // LESS_OR_EQUAL inverted the winner of exactly coplanar pairs
+                    // (ZFIGHT-STATIC-HUNT-2026-11-30 section 1; TerrainDepthFuncContractTest).
+                    .depthCompareOp(VK_COMPARE_OP_LESS)
                     .depthBoundsTestEnable(false)
                     .stencilTestEnable(false)
                     .minDepthBounds(0.0f)

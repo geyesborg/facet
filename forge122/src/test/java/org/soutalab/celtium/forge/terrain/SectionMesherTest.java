@@ -40,6 +40,7 @@ class SectionMesherTest {
             boolean fullCube = true;
             boolean occludes = true;
             boolean cullsSame = false;
+            int sameBlockGroup = 0;
             int liquidGroup = 0;
             int layer = TerrainLayer.SOLID.ordinal();
             int texture = 10;
@@ -130,6 +131,11 @@ class SectionMesherTest {
         @Override
         public boolean cullsSameState(int state) {
             return rows[state].cullsSame;
+        }
+
+        @Override
+        public int sameBlockCullGroup(int state) {
+            return rows[state].sameBlockGroup;
         }
 
         @Override

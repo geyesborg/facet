@@ -35,6 +35,7 @@ import org.lwjgl.vulkan.VkSamplerCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.core.frame.ActiveRenderTargets;
 import org.soutalab.celtium.core.frame.CameraPose;
 import org.soutalab.celtium.core.frame.FrustumPlanes;
@@ -138,7 +139,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     static boolean celtium$gpuFeatureDefault(String explicitValue, int deviceType) {
         if (explicitValue != null) {
-            return Boolean.parseBoolean(explicitValue);
+            return DebugProps.parse(explicitValue, false);
         }
         return deviceType != VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     }
@@ -1663,7 +1664,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                     .depthTestEnable(true)
                     .depthWriteEnable(program.depthWrite())
-                    .depthCompareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL)
+                    // LESS is the vanilla terrain compare: the game never sets a depth
+                    // function around its block layers, so GlStateManager's default 513
+                    // (LESS) is the state that persists there. The baked LESS_OR_EQUAL
+                    // this replaces made the later draw win exactly coplanar pairs,
+                    // where vanilla keeps the earlier one (ZFIGHT-STATIC-HUNT-2026-11-30
+                    // section 1, settling the item R-136 left undecided; pinned by
+                    // TerrainDepthFuncContractTest).
+                    .depthCompareOp(VK10.VK_COMPARE_OP_LESS)
                     .depthBoundsTestEnable(false)
                     .stencilTestEnable(false);
             AttachmentBlendSpec blendSpec = program.blendSpec().forAttachment(0);

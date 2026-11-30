@@ -105,6 +105,9 @@ class CeltiumPackCompilerTest {
 
         Files.writeString(shaders.resolve("shaders.properties"), """
                 uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                flip.prepare.colortex0 = false
+                flip.prepare.colortex1 = true
+                flip.composite1.colortex0 = true
                 """, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("block.properties"), """
                 block.10008 = minecraft:water
@@ -119,10 +122,14 @@ class CeltiumPackCompilerTest {
         Files.writeString(shaders.resolve("gbuffers_water.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_entities.vsh"), ENTITY_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_entities.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("prepare.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("prepare.fsh"), POST_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("deferred.vsh"), POST_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("deferred.fsh"), POST_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.fsh"), POST_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
 
@@ -140,8 +147,19 @@ class CeltiumPackCompilerTest {
             List<OrderedPass> passes = plan.passes();
             assertTrue(passes.stream().anyMatch(p -> p instanceof OrderedPass.ShadowPass));
             assertTrue(passes.stream().anyMatch(p -> p instanceof OrderedPass.GBufferPass));
-            assertTrue(passes.stream().anyMatch(p -> p instanceof OrderedPass.DeferredPass));
-            assertTrue(passes.stream().anyMatch(p -> p instanceof OrderedPass.CompositePass cp && cp.flip()));
+            var prepare = passes.stream().filter(OrderedPass.PreparePass.class::isInstance)
+                    .map(OrderedPass.PreparePass.class::cast).findFirst().orElseThrow();
+            assertEquals(List.of("colortex0"), prepare.outputTargets());
+            assertEquals(List.of("colortex1"), prepare.flipTargets());
+            var deferred = passes.stream().filter(OrderedPass.DeferredPass.class::isInstance)
+                    .map(OrderedPass.DeferredPass.class::cast).findFirst().orElseThrow();
+            assertEquals(deferred.outputTargets(), deferred.flipTargets());
+            var composites = passes.stream().filter(OrderedPass.CompositePass.class::isInstance)
+                    .map(OrderedPass.CompositePass.class::cast).toList();
+            assertEquals(List.of("composite", "composite1"),
+                    composites.stream().map(OrderedPass.CompositePass::name).toList());
+            assertEquals(List.of("colortex0"), composites.get(0).flipTargets());
+            assertEquals(List.of(), composites.get(1).flipTargets());
             OrderedPass.FinalPass finalPass = passes.stream()
                     .filter(p -> p instanceof OrderedPass.FinalPass)
                     .map(p -> (OrderedPass.FinalPass) p)

@@ -10,6 +10,7 @@ import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Celtium's F3 debug overlay panel, separated from the mod entry class.
@@ -33,7 +34,7 @@ public final class CeltiumF3Overlay {
      * restores the full panel on demand; the authoritative counter surface is the log's
      * {@code CELTIUM_VERIFY} line.
      */
-    private static final boolean FULL_SUMMARY = Boolean.getBoolean("celtium.f3.fullSummary");
+    private static final boolean FULL_SUMMARY = DebugProps.bool("celtium.f3.fullSummary");
 
     /** How many F3 frames a built section is shown for; {@code -Dceltium.f3.sectionRefreshFrames} overrides it. */
     private static final int SECTION_REFRESH_FRAMES =

@@ -10,6 +10,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.client.CloudRenderer;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.celtium.core.DebugProps;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -19,6 +20,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.soutalab.celtium.core.CeltiumNativeDraw;
+import org.soutalab.celtium.forge.util.CloudCellIndex;
 
 /**
  * Forge's clouds with geometry that only covers the clouds.
@@ -49,8 +51,7 @@ public abstract class ForgeCloudCellsMixin {
      * shipped path stays the per-sample form until a same-protocol A/B leg adopts it.
      */
     @Unique
-    private static final boolean CELTIUM_FAST_BUILD = Boolean.getBoolean(
-            "celtium.native.cloudCellsFastBuild");
+    private static final boolean CELTIUM_FAST_BUILD = DebugProps.bool("celtium.native.cloudCellsFastBuild");
     @Unique
     private static final float CELTIUM_PX = 1 / 256F;
     @Unique

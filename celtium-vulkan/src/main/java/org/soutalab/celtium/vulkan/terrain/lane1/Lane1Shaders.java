@@ -418,7 +418,15 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** R-125 axis capture records the delivered atlas cell. */
+    /**
+     * R-125 axis capture records the delivered atlas cell. The variant is generated from
+     * {@link #TERRAIN_FRAGMENT} itself (see {@link #sampledFragment}), so its atlas UV is the
+     * production form by construction: the hand-written predecessor never declared
+     * {@code fragLocalUv} and read {@code fragColor.ba} (the tint's blue channel and the
+     * constant alpha 1.0) as the face-local UV, so every texel and LOD it recorded was
+     * sampled at a shifted UV. The wiring test pins that the generated variant differs from
+     * the production stage only by the capture buffer and write.
+     */
     public static final String TERRAIN_FRAGMENT_CAPTURE = sampledFragment(
             TERRAIN_FRAGMENT, "uv", "vec2 cell = fragCell;", SampledTexelCapture.STREAM_AXIS);
 

@@ -1,6 +1,7 @@
 package org.soutalab.celtium.forge.mixin.core;
 
 import net.minecraft.client.shader.Framebuffer;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.CeltiumBackend;
 import org.soutalab.celtium.vulkan.CeltiumBackends;
 import org.spongepowered.asm.mixin.Mixin;
@@ -35,7 +36,7 @@ public abstract class FramebufferMixin {
      * phase and never reached the world, where the question arises - E2E-E's HUD landed in a non-main framebuffer
      * ({@code CELTIUM_HUD_GROUP ... route=chain-pair}) and only its identity said which one.
      */
-    private static final boolean FBO_BIND_LOG = Boolean.getBoolean("celtium.debug.fboBind");
+    private static final boolean FBO_BIND_LOG = DebugProps.bool("celtium.debug.fboBind");
     private static final java.util.Set<Long> FBO_BIND_SEEN =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
 

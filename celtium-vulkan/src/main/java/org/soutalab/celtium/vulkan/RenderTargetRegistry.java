@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.ints.IntIterator;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Which real image each framebuffer identity is drawn into, at which generation, in which layout - and who clears it.
@@ -54,7 +55,7 @@ public final class RenderTargetRegistry {
      * one framebuffer between the icon atlas and its own texture) must not land both in one image; see
      * docs/evidence/xaero-radar-icons-2026-11-05.md.
      */
-    public static final boolean RAW_TEXTURE_IDENTITY = Boolean.getBoolean("celtium.vulkan.rawFboTextureIdentity");
+    public static final boolean RAW_TEXTURE_IDENTITY = DebugProps.bool("celtium.vulkan.rawFboTextureIdentity");
 
     /** The identity of the image a raw framebuffer's colour texture owns under {@link #RAW_TEXTURE_IDENTITY}. */
     public static long rawColorTextureIdentity(int colorTexture) {

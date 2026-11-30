@@ -4,6 +4,7 @@
 package org.soutalab.celtium.vulkan.pack;
 
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.VulkanContext;
 
 import java.security.MessageDigest;
@@ -36,7 +37,7 @@ import static org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceProperties;
 final class PackPipelineCreationLog {
 
     static final boolean ENABLED =
-            Boolean.parseBoolean(System.getProperty("celtium.vulkan.packPipelineRecord", "true"));
+            DebugProps.bool("celtium.vulkan.packPipelineRecord", true);
 
     private static final AtomicLong GENERATION = new AtomicLong();
     private static volatile String deviceHeader;

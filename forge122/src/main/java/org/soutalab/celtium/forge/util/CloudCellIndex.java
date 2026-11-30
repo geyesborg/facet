@@ -1,9 +1,9 @@
-package org.soutalab.celtium.forge.mixin.core;
+package org.soutalab.celtium.forge.util;
 
 /**
  * Wrapped texel indices for one cloud-cell build (item 672).
  * <p>
- * {@link ForgeCloudCellsMixin}'s build samples the cloud mask once per grid cell and, in fancy
+ * The cloud-cell build samples the cloud mask once per grid cell and, in fancy
  * mode, four more times per occupied cell for the neighbour checks. Every sample used to run two
  * {@link Math#floorMod(int, int)} divisions, so a single rebuild paid on the order of ten thousand
  * integer divisions for indices that only ever move one step at a time along each axis. The wrapped
@@ -14,7 +14,7 @@ package org.soutalab.celtium.forge.mixin.core;
  * This class is pure arithmetic with no Minecraft dependency so the equivalence with the
  * per-sample {@code floorMod} form is pinned by unit tests.
  */
-final class CloudCellIndex {
+public final class CloudCellIndex {
     private CloudCellIndex() {
     }
 
@@ -22,7 +22,7 @@ final class CloudCellIndex {
      * {@return} an array of {@code count} wrapped indices where element {@code k} is
      * {@code Math.floorMod(offset + from + k, period)}.
      */
-    static int[] axisIndices(int offset, int from, int count, int period) {
+    public static int[] axisIndices(int offset, int from, int count, int period) {
         int[] indices = new int[count];
         for (int k = 0; k < count; k++) {
             indices[k] = Math.floorMod(offset + from + k, period);
@@ -38,7 +38,7 @@ final class CloudCellIndex {
      * {@code j + extent + 1} is the wrapped index of grid position {@code i} / {@code j} and the
      * arrays also cover the {@code i - 1} / {@code i + 1} neighbour positions the build reads.
      */
-    static boolean occupied(boolean[] mask, int[] columns, int[] rowBases, int extent, int i, int j) {
+    public static boolean occupied(boolean[] mask, int[] columns, int[] rowBases, int extent, int i, int j) {
         return mask[rowBases[j + extent + 1] + columns[i + extent + 1]];
     }
 }

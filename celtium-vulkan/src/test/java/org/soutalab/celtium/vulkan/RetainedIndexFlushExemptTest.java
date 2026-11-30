@@ -46,7 +46,7 @@ class RetainedIndexFlushExemptTest {
         int flag = source.indexOf("RETAINED_INDEX_FLUSH_EXEMPT");
         assertTrue(flag >= 0, "the backend declares the exemption switch");
         int read = source.indexOf(
-                "Boolean.getBoolean(\"celtium.vulkan.retainedIndexFlushExempt\")", flag);
+                "DebugProps.bool(\"celtium.vulkan.retainedIndexFlushExempt\")", flag);
         assertTrue(read > flag, "the switch reads celtium.vulkan.retainedIndexFlushExempt (default off)");
     }
 

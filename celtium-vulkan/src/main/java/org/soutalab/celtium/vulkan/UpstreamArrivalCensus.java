@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * The {@code -Dceltium.vulkan.upstreamArrivalCensus=true} per-frame series for QUEUE 727: one
  * {@code CELTIUM_UPSTREAM} line per world frame, printed from the same frame-end point as
@@ -25,7 +27,7 @@ package org.soutalab.celtium.vulkan;
  * nothing and behaves exactly as before.
  */
 public final class UpstreamArrivalCensus {
-    public static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.upstreamArrivalCensus");
+    public static final boolean ENABLED = DebugProps.bool("celtium.vulkan.upstreamArrivalCensus");
     private static final int MAX_FRAMES =
             Integer.getInteger("celtium.vulkan.upstreamArrivalCensusFrames", 900).intValue();
 

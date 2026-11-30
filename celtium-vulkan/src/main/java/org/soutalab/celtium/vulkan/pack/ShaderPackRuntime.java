@@ -51,7 +51,7 @@ import static org.lwjgl.vulkan.VK13.*;
 public final class ShaderPackRuntime {
 
     /** Frames in flight the executor rings its per-frame state over. */
-    public static final int FRAMES_IN_FLIGHT = 2;
+    public static final int FRAMES_IN_FLIGHT = org.soutalab.celtium.vulkan.FrameSubmissionScheduler.FRAME_SLOTS;
 
     private final Path shaderpacksRoot;
     private final CeltiumPackCompiler compiler = new CeltiumPackCompiler();
@@ -231,6 +231,13 @@ public final class ShaderPackRuntime {
         if (!machine.frameAttemptDue(seatFrameId)) {
             return false;
         }
+        return recordFrame(context, cmd, ctx, env, terrainDriverFactory, seatFrameId, seatFrameSlot);
+    }
+
+    private boolean recordFrame(VulkanContext context, VkCommandBuffer cmd, FrameContext ctx,
+                                PackFrameEnvironment env,
+                                Function<VulkanContext, PackTerrainDriver> terrainDriverFactory,
+                                long seatFrameId, int seatFrameSlot) {
         try {
             if (executor == null) {
                 PackTerrainDriver driver = terrainDriverFactory.apply(context);
@@ -451,6 +458,7 @@ public final class ShaderPackRuntime {
         seatTerrainDriverFactory = null;
         seatSink = null;
         seatCapture = null;
+        seatAttemptDue = null;
         seatFrameSlot = -1;
     }
 
@@ -464,6 +472,7 @@ public final class ShaderPackRuntime {
         // A capture reference left by a pass whose return never ran is dropped here;
         // the sink's own backstop has already settled that capture as failed.
         seatCapture = null;
+        seatAttemptDue = null;
         if (seatSink != null) {
             seatSink.closePackWindow();
         }
@@ -490,6 +499,8 @@ public final class ShaderPackRuntime {
 
     /** The open Lane 2 capture of the seated frame (the HEAD/RETURN split's hand-off). */
     private static Lane2CaptureSession seatCapture;
+    // Nullable when the seat opened after HEAD and only RETURN observes it.
+    private static Boolean seatAttemptDue;
 
     /**
      * The HEAD of the Lane2Windows wiring (Sol ruling): at the world pass' head -
@@ -510,7 +521,14 @@ public final class ShaderPackRuntime {
             sink = seatSink;
             frameId = seatFrameId;
         }
-        if (sink == null || compiledPack == null || !machine.frameAttemptDue(frameId)) {
+        if (sink == null || compiledPack == null) {
+            return null;
+        }
+        boolean attemptDue = machine.frameAttemptDue(frameId);
+        synchronized (ShaderPackRuntime.class) {
+            seatAttemptDue = attemptDue;
+        }
+        if (!attemptDue) {
             return null;
         }
         Lane2CaptureSession session = sink.beginCapture(frameId);
@@ -545,6 +563,7 @@ public final class ShaderPackRuntime {
         long frameId;
         int frameSlot;
         Lane2CaptureSession session;
+        Boolean attemptDue;
         synchronized (ShaderPackRuntime.class) {
             context = seatContext;
             cmd = seatCommandBuffer;
@@ -553,13 +572,18 @@ public final class ShaderPackRuntime {
             frameId = seatFrameId;
             frameSlot = seatFrameSlot;
             session = seatCapture;
+            attemptDue = seatAttemptDue;
             seatCapture = null;
+            seatAttemptDue = null;
         }
         if (context == null || cmd == null || factory == null || env == null) {
             if (session != null && sink != null) {
                 // No recording can happen: the capture settles as failed so its held
                 // work is consumed through the fixed path, never stranded.
                 sink.settleCapture(frameId, false);
+            }
+            if (Boolean.TRUE.equals(attemptDue)) {
+                machine.frameFailed(frameId);
             }
             return false;
         }
@@ -571,7 +595,19 @@ public final class ShaderPackRuntime {
         // counters and R-111's fifth seat read here - observation only, the
         // recording below runs exactly as it would without the census.
         noteSeatConsumption(sink, frameId, frameSlot);
-        boolean recorded = onFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
+        boolean recorded = false;
+        boolean due = attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId);
+        if (due && (sink == null || sink.beginPackRecording(frameId))) {
+            try {
+                recorded = recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
+            } finally {
+                if (sink != null) {
+                    sink.endPackRecording();
+                }
+            }
+        } else if (due) {
+            machine.frameFailed(frameId);
+        }
         boolean success = recorded && executor != null && executor.lastFrameFinalCompleted();
         if (session != null && sink != null) {
             sink.settleCapture(frameId, success);

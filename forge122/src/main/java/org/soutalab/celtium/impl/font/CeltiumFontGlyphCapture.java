@@ -1,6 +1,7 @@
 package org.soutalab.celtium.impl.font;
 
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.CeltiumBackend;
 import org.soutalab.celtium.vulkan.CeltiumBackends;
 import org.lwjgl.system.MemoryUtil;
@@ -47,7 +48,7 @@ import java.util.Map;
 public final class CeltiumFontGlyphCapture {
 
     /** Per-glyph diagnostics: which path served which char and the UVs it computed - the box-glyph hunt. */
-    private static final boolean GLYPH_DEBUG = Boolean.getBoolean("celtium.fontGlyph.debug");
+    private static final boolean GLYPH_DEBUG = DebugProps.bool("celtium.fontGlyph.debug");
     private static int debugLogged;
     private static int openLogged;
     private static int endLogged;
@@ -235,7 +236,7 @@ public final class CeltiumFontGlyphCapture {
      * quad that covers the whole frame: if the frame does not turn magenta, the batch was accepted into an image the
      * present never shows, and no amount of glyph arithmetic can fix that.
      */
-    private static final boolean SCREEN_FILL = Boolean.getBoolean("celtium.font.screenFill");
+    private static final boolean SCREEN_FILL = DebugProps.bool("celtium.font.screenFill");
     private static boolean screenFillUsed;
 
     /**
@@ -245,7 +246,7 @@ public final class CeltiumFontGlyphCapture {
      * than the ones the rest of the GUI uses. The two look identical in every counter; the matrices at the moment of
      * the glyph are what tells them apart, and they are read from the same mirror the backend pushes.
      */
-    private static final boolean MATRIX_PROBE = Boolean.getBoolean("celtium.font.matrixProbe");
+    private static final boolean MATRIX_PROBE = DebugProps.bool("celtium.font.matrixProbe");
     private static int matrixProbeLines;
 
     /**
@@ -259,7 +260,7 @@ public final class CeltiumFontGlyphCapture {
      * and invisible is either drawn with the wrong matrix or not drawn at all. In the bridge the same line is the
      * reference: that is the state real OpenGL draws these glyphs correctly under, with the same vanilla vertex order.
      */
-    private static final boolean STATE_PROBE = Boolean.getBoolean("celtium.font.stateProbe");
+    private static final boolean STATE_PROBE = DebugProps.bool("celtium.font.stateProbe");
     private static int stateProbeLines;
     private static int stateProbeGuiLines;
 
@@ -353,7 +354,7 @@ public final class CeltiumFontGlyphCapture {
      * legs read. Only the millisecond columns depend on this switch, and the summary says {@code timings=off} when
      * they are zero for that reason rather than because nothing was drawn.
      */
-    private static final boolean TIMINGS = Boolean.getBoolean("celtium.font.timings");
+    private static final boolean TIMINGS = DebugProps.bool("celtium.font.timings");
     /** Glyphs drawn by {@link #fastDefaultGlyph} rather than through vanilla's body, and the texture re-binds it needed. */
     private static long fastGlyphs;
     private static long fontTextureRebinds;

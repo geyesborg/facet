@@ -3,6 +3,7 @@ package org.soutalab.celtium.vulkan;
 import java.nio.LongBuffer;
 import java.util.Locale;
 import java.util.Map;
+import org.soutalab.celtium.core.DebugProps;
 
 
 import static org.lwjgl.vulkan.VK10.VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT;
@@ -84,9 +85,9 @@ public final class TerrainStatisticsReport {
     /** How often the window line is printed, in frames. */
     private static final int EVERY_FRAME = 200;
 
-    private static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.terrainStatistics");
-    private static final boolean FORCE_DISABLED = Boolean.getBoolean("celtium.vulkan.forceNoTerrainStatistics");
-    private static final boolean FORCE_NO_CULLING = Boolean.getBoolean("celtium.vulkan.forceNoTerrainCulling");
+    private static final boolean ENABLED = DebugProps.bool("celtium.vulkan.terrainStatistics");
+    private static final boolean FORCE_DISABLED = DebugProps.bool("celtium.vulkan.forceNoTerrainStatistics");
+    private static final boolean FORCE_NO_CULLING = DebugProps.bool("celtium.vulkan.forceNoTerrainCulling");
 
     private TerrainStatisticsReport() {
     }

@@ -158,6 +158,18 @@ class PackShadowGenerationContractTest {
     }
 
     @Test
+    void opaqueShadowDepthIsCopiedAfterTheShadowWindowAndBeforeTranslucentTerrain() throws IOException {
+        String executor = source("org/soutalab/celtium/vulkan/pack/PackFrameExecutor.java");
+        int translucent = executor.indexOf("kind == TerrainPassKind.SHADOW_TRANSLUCENT");
+        int window = executor.indexOf("runShadowWindow(cmd,", translucent);
+        int snapshot = executor.indexOf("snapshotShadowDepth(cmd);", window);
+        int draw = executor.indexOf("terrainDriver.recordTerrainPass", translucent);
+        assertTrue(translucent >= 0 && translucent < window && window < snapshot && snapshot < draw);
+        assertTrue(executor.contains("attachments.copyReadToWrite(cmd, \"shadowtex0\", \"shadowtex1\");"));
+        assertTrue(executor.contains("attachments.transitionWriteToAttachment(cmd, \"shadowtex0\");"));
+    }
+
+    @Test
     void theScopeBuilderFailsOnASecondDepthTargetInsteadOfDemotingIt() throws IOException {
         String attachments = source("org/soutalab/celtium/vulkan/pack/PackAttachments.java");
         assertTrue(attachments.contains("name two depth targets"),

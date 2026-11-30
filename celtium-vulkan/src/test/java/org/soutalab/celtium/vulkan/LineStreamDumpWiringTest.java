@@ -54,8 +54,8 @@ class LineStreamDumpWiringTest {
     void dumpIsArmedByItsOwnPropertyAndPrintsItsMarker() throws IOException {
         String dump = read(DUMP);
 
-        assertTrue(dump.contains("Boolean.getBoolean(\"celtium.debug.lineStreamDump\")"),
-                "the dump arms on its own default-off property");
+        assertTrue(dump.contains("DebugProps.bool(\"celtium.debug.lineStreamDump\")"),
+                "the dump arms on its own default-off property, through the shared switch parse");
         assertTrue(dump.contains("CELTIUM_LINE_STREAM"),
                 "the dump prints under its index marker");
     }

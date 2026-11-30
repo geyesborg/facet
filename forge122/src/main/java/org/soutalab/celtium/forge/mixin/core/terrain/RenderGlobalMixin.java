@@ -18,6 +18,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.soutalab.celtium.FacetMod;
 import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
+import org.soutalab.celtium.forge.terrain.RenderGlobalDriverHolder;
 
 import java.util.*;
 
@@ -43,7 +44,15 @@ public abstract class RenderGlobalMixin implements RenderGlobalDriverHolder {
      * never reaches this method is a layer the native renderer cannot draw, and the log line is what separates "the
      * mod never asked" from "the renderer dropped it".
      */
-    private final java.util.Set<String> celtium$blockLayersSeen = new java.util.LinkedHashSet<String>();
+    // No field initializer here, deliberately: the set is assigned in the <init> injection
+    // below. Mixin extracts a mixin class's field initializers from its compiled constructor
+    // by source line range, and a static field with an initializer declared later in this
+    // file (celtium$markSections) puts its line on that constructor's RETURN, widening the
+    // range so this field's initializer fell inside it and was silently never mixed in -
+    // the field stayed null and the first renderBlockLayer call threw (see
+    // BLOCKLAYER-NPE-DISCRIM-2026-11-30). The shape is pinned by
+    // MixinInitialiserShapeContractTest.
+    private java.util.Set<String> celtium$blockLayersSeen;
 
     @Shadow
     @Final
@@ -138,6 +147,7 @@ public abstract class RenderGlobalMixin implements RenderGlobalDriverHolder {
     @Inject(method = "<init>", at = @At("RETURN"))
     private void init(Minecraft minecraft, CallbackInfo ci) {
         this.renderer = new CeltiumTerrainDriver();
+        this.celtium$blockLayersSeen = new java.util.LinkedHashSet<String>();
     }
 
     /**

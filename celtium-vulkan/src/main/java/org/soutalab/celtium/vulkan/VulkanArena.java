@@ -4,6 +4,7 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.util.Collection;
+import org.soutalab.celtium.core.DebugProps;
 
 import static org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
 import static org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -72,9 +73,9 @@ public final class VulkanArena {
      * a diagnostics/validation run ({@link VulkanDiagnostics}) or when asked for explicitly.
      */
     private static final boolean CENSUS_ENABLED =
-            Boolean.getBoolean("celtium.vulkan.arenaCensus") || VulkanDiagnostics.enabled();
+            DebugProps.bool("celtium.vulkan.arenaCensus") || VulkanDiagnostics.enabled();
     /** Off by default: the check drains the queue per write, which is a diagnostic cost, not a frame cost. */
-    private static final boolean VERIFY_ENABLED = Boolean.getBoolean("celtium.vulkan.arenaVerify");
+    private static final boolean VERIFY_ENABLED = DebugProps.bool("celtium.vulkan.arenaVerify");
     /** Bytes of one write the check compares; a mesh is compared up to this prefix. */
     private static final int VERIFY_MAX_BYTES = Math.max(4, Integer.getInteger("celtium.vulkan.arenaVerifyBytes",
             64 * 1024).intValue());

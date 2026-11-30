@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * The switch for diagnostic lines that repeat for the whole session ("every Nth frame / group / draw").
  * <p>
@@ -9,7 +11,7 @@ package org.soutalab.celtium.vulkan;
  * The bounded first-N lines stay as they are; only the periodic repeats need {@code -Dceltium.debug.periodicLogs=true}.
  */
 public final class PeriodicLog {
-    public static final boolean ENABLED = Boolean.getBoolean("celtium.debug.periodicLogs");
+    public static final boolean ENABLED = DebugProps.bool("celtium.debug.periodicLogs");
 
     /**
      * The video settings screen's override, or null when unset: the property above stays

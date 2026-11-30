@@ -2,6 +2,7 @@ package org.soutalab.celtium.vulkan;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.vulkan.RenderTargetRegistry.TargetFormatClass;
 
 /**
@@ -54,7 +55,7 @@ public final class TargetFormatCensus {
      * regardless; only the printing and the distribution are gated, as item 394's plan fixed for the stub
      * instrument (the switch is shared, so one leg flag turns the whole census on).
      */
-    public static final boolean ENABLED = Boolean.getBoolean("celtium.vulkan.targetFormatCensus");
+    public static final boolean ENABLED = DebugProps.bool("celtium.vulkan.targetFormatCensus");
 
     /** Printed {@code CELTIUM_TARGET_FORMAT} lines per process; the counters are not capped with them. */
     static final int MAX_LINES = 16;

@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.WeakHashMap;
+import org.soutalab.celtium.core.DebugProps;
 
 /**
  * Item 387 (361-B, absorption rank #9 - the TexFix rule): give back the CPU-side texture data that nothing
@@ -39,7 +40,7 @@ import java.util.WeakHashMap;
  */
 public final class CeltiumFrameRelease {
     /** Master switch for both releases; the census runs either way. Default off (361-B condition 3). */
-    public static final boolean RELEASE = Boolean.getBoolean("celtium.releaseTextureCpuData");
+    public static final boolean RELEASE = DebugProps.bool("celtium.releaseTextureCpuData");
 
     /** Icon-name substrings that are never released, from {@code -Dceltium.releaseTextureCpuData.exclude}. */
     private static final String[] EXCLUDED = parseExcluded();

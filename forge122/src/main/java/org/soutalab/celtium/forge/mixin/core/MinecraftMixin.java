@@ -2,6 +2,7 @@ package org.soutalab.celtium.forge.mixin.core;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.LoadingScreenRenderer;
+import org.soutalab.celtium.core.DebugProps;
 import org.soutalab.celtium.harness.HarnessConfig;
 import org.objectweb.asm.Opcodes;
 import org.soutalab.celtium.impl.profile.GameLoopTiming;
@@ -17,7 +18,7 @@ import org.soutalab.celtium.FacetMod;
 public class MinecraftMixin {
     /** {@code -Dceltium.vulkan.displaySync=true} restores the game's fps-sync sleep under the GL-less renderer. */
     private static final boolean GL_LESS_SYNC_SKIPPED =
-            !"true".equalsIgnoreCase(System.getProperty("celtium.vulkan.displaySync", "false"));
+            !DebugProps.bool("celtium.vulkan.displaySync");
 
 
     /**

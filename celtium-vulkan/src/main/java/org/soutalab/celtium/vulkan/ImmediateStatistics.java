@@ -1,5 +1,7 @@
 package org.soutalab.celtium.vulkan;
 
+import org.soutalab.celtium.core.DebugProps;
+
 /**
  * The immediate domain's counters (refactoring plan R2, stage 7).
  * <p>
@@ -634,7 +636,7 @@ public final class ImmediateStatistics {
      * diagnostics restores it. A settable counter ({@link #setImmediateStateCalls}) bypasses the gate on purpose.
      */
     private static final boolean COUNT_IMMEDIATE_STATE_CALLS =
-            "true".equalsIgnoreCase(System.getProperty("celtium.vulkan.immediateStateCalls", "false"))
+            DebugProps.bool("celtium.vulkan.immediateStateCalls")
                     || VulkanDiagnostics.enabled();
 
     /** Records one immediateStateCalls. */

@@ -23,6 +23,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.soutalab.celtium.forge.terrain.CeltiumTerrainDriver;
+import org.soutalab.celtium.forge.terrain.RenderGlobalDriverHolder;
 import org.soutalab.celtium.impl.render.entity.EntityGatherer;
 
 import java.util.List;
