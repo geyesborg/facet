@@ -1137,6 +1137,18 @@ public final class VulkanSwapchain {
                     surface = handle.get(0);
                     return buildForSurface(context, window, surface, where + "-wayland-raw", width, height, reasons, outcome);
                 }
+                if (compositor != null && compositor.equalsIgnoreCase("COCOA")) {
+                    // macOS: SDL builds the surface from the window's CAMetalLayer through
+                    // VK_EXT_metal_surface, which is an instance extension. Without it enabled at
+                    // instance creation SDL can only fail, and its error does not name the missing
+                    // extension - name it here, in the same shape as the WIN32 branch above.
+                    if (!context.hasInstanceExtension("VK_KHR_surface")
+                            || !context.hasInstanceExtension("VK_EXT_metal_surface")) {
+                        reasons.add("macOS presentation requires enabled VK_KHR_surface and "
+                                + "VK_EXT_metal_surface instance extensions");
+                        return null;
+                    }
+                }
                 if (!org.lwjgl.sdl.SDLVulkan.SDL_Vulkan_CreateSurface(sdlWindow, context.instance(), null, handle)) {
                     reasons.add("SDL_Vulkan_CreateSurface failed for compositor " + compositor
                             + ": " + org.lwjgl.sdl.SDLError.SDL_GetError());
