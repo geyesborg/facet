@@ -122,6 +122,38 @@ public final class CeltiumGllessHint {
     }
 
     /**
+     * The kind-aware form of the array generators, for the families the name ledger
+     * classifies (textures, buffers, framebuffers and the rest of
+     * {@code GlsmNameLedger.kindForGenerateName}'s table). The transformer rewrites a
+     * classified generator to this entry carrying the kind constant of the function it
+     * rewrote - the one place the original function name survives - so every name handed
+     * out here enters the ledger with its kind, and this surface's own glIs* answers
+     * (which consult the ledger alone) stop answering false for names this surface
+     * itself issued (seam census C-2). Unclassified generators keep the plain form
+     * above: their families have no kind query either, and display-list names in
+     * particular never enter the ledger by design.
+     */
+    public static void glGenNames(int count, long out, int kind) {
+        if (out == 0L || count <= 0) {
+            return;
+        }
+        org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind ledgerKind = kindOfOrdinal(kind);
+        for (int i = 0; i < count; i++) {
+            int name = glGenName();
+            org.soutalab.celtium.vulkan.GlsmNameLedger.current().addName(name, ledgerKind);
+            org.lwjgl.system.MemoryUtil.memPutInt(out + (long) i * 4L, name);
+        }
+    }
+
+    /** The ledger kind an ordinal carried from the transformer names, or UNKNOWN when out of range. */
+    private static org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind kindOfOrdinal(int kind) {
+        org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind[] kinds =
+                org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.values();
+        return kind >= 0 && kind < kinds.length ? kinds[kind]
+                : org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.UNKNOWN;
+    }
+
+    /**
      * A fresh, non-zero object name for the {@code glGen*} and {@code glCreate*} families.
      * <p>
      * Measured 2026-10-15 (leg {@code gv-e2e-268-fix128w}, the 268-mod pack): after the atlas was built the pack died
@@ -263,7 +295,14 @@ public final class CeltiumGllessHint {
      * nothing and makes the classification the caller's own statement.
      */
     public static int glCreateShader(int type) {
-        return org.soutalab.celtium.glcompat.GLSMPrograms.glCreateShader(type);
+        int shader = org.soutalab.celtium.glcompat.GLSMPrograms.glCreateShader(type);
+        // The program machine's counter is not a ledger registration seat, so without
+        // this the name the caller was just handed answers this surface's glIsShader
+        // false (seam census C-2). The capture entry registers its own create seat the
+        // same way; addName is a set add, so a name both surfaces see stays one entry.
+        org.soutalab.celtium.vulkan.GlsmNameLedger.current().addName(shader,
+                org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.SHADER);
+        return shader;
     }
 
     /**
@@ -305,7 +344,13 @@ public final class CeltiumGllessHint {
      * glprobe (b), one drop per frame on the bound id).
      */
     public static int glCreateProgram() {
-        return org.soutalab.celtium.glcompat.GLSMPrograms.glCreateProgram();
+        int program = org.soutalab.celtium.glcompat.GLSMPrograms.glCreateProgram();
+        // Ledger registration, as in glCreateShader above (seam census C-2): the
+        // program machine's own counter never enters the name ledger, so this
+        // surface's glIsProgram answered false for its own programs.
+        org.soutalab.celtium.vulkan.GlsmNameLedger.current().addName(program,
+                org.soutalab.celtium.vulkan.GlsmNameLedger.NameKind.PROGRAM);
+        return program;
     }
 
     public static void glLinkProgram(int program) {
@@ -313,6 +358,10 @@ public final class CeltiumGllessHint {
     }
 
     public static void glDeleteProgram(int program) {
+        // The ledger retirement the capture entry's delete seat performs for its own
+        // surface: the program machine's delete never touches the ledger, so a name
+        // registered at glCreateProgram above would otherwise stay live forever.
+        org.soutalab.celtium.vulkan.GlsmNameLedger.current().removeName(program);
         org.soutalab.celtium.glcompat.GLSMPrograms.glDeleteProgram(program);
     }
 
@@ -450,12 +499,28 @@ public final class CeltiumGllessHint {
                 writeOffset, size);
     }
 
-    /** Raw {@code glDelete*}: the object-name and array spellings, forwarded to the stub's delete families. */
+    /**
+     * Raw {@code glDelete*}: the object-name and array spellings, forwarded to the stub's delete families.
+     * The names retire from the name ledger here as well as in the capture entry's delete
+     * seat: the families this surface registers at generation time (seam census C-2) must
+     * retire on this surface too, whichever of the two raw-GL surfaces serves the delete
+     * (their runtime split is not statically decidable, census T-1), and the capture seat's
+     * own retirement is a set remove, so retiring twice is a no-op. The texture and
+     * framebuffer routes already retire in this class for the same reason.
+     */
     public static void glDeleteObjects(String name, int count, long names) {
+        if (names != 0L && count > 0) {
+            int bounded = Math.min(count, 1 << 16);
+            for (int i = 0; i < bounded; i++) {
+                int retired = org.lwjgl.system.MemoryUtil.memGetInt(names + (long) i * 4L);
+                org.soutalab.celtium.vulkan.GlsmNameLedger.current().removeName(retired);
+            }
+        }
         org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry.deleteObjects(name, count, names);
     }
 
     public static void glDeleteObject(String name, int object) {
+        org.soutalab.celtium.vulkan.GlsmNameLedger.current().removeName(object);
         org.soutalab.celtium.glcompat.capture.DirectGlCaptureEntry.deleteObject(name, object);
     }
 
