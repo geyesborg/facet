@@ -53,7 +53,7 @@ class FramebufferAttachmentLifetimeContractTest {
     }
 
     @Test
-    void attachingCountsOneReferencePerSlotAndDetachingDropsIt() {
+    void attachingCountsOneReferencePerSlotAndDetachingDropsIt() throws Exception {
         GLContextState ctx = GLStateManager.ctx();
         GLSMTextureLifetime.trackFramebufferAttachment(ctx, FBO_A, GL30.GL_COLOR_ATTACHMENT0, TEX_A);
         assertEquals(1, references().get(TEX_A), "one slot holds one reference");
@@ -70,7 +70,7 @@ class FramebufferAttachmentLifetimeContractTest {
     }
 
     @Test
-    void aDeferredTextureStaysAttachedUntilItsLastSlotDropsIt() {
+    void aDeferredTextureStaysAttachedUntilItsLastSlotDropsIt() throws Exception {
         GLContextState ctx = GLStateManager.ctx();
         GLSMTextureLifetime.trackFramebufferAttachment(ctx, FBO_A, GL30.GL_COLOR_ATTACHMENT0, TEX_B);
         GLSMTextureLifetime.trackFramebufferAttachment(ctx, FBO_B, GL30.GL_COLOR_ATTACHMENT0, TEX_B);
@@ -87,7 +87,7 @@ class FramebufferAttachmentLifetimeContractTest {
     }
 
     @Test
-    void aDeferredTextureWithNoAttachmentIsScheduledAtOnce() {
+    void aDeferredTextureWithNoAttachmentIsScheduledAtOnce() throws Exception {
         GLSMTextureLifetime.markDeferred(TEX_C);
         long state = deferred().get(TEX_C);
         assertTrue(state >= 0,
@@ -95,7 +95,7 @@ class FramebufferAttachmentLifetimeContractTest {
     }
 
     @Test
-    void deletingAFramebufferDropsItsSlotsAndUnbindsIt() {
+    void deletingAFramebufferDropsItsSlotsAndUnbindsIt() throws Exception {
         GLContextState ctx = GLStateManager.ctx();
         GLSMTextureLifetime.trackFramebufferAttachment(ctx, FBO_A, GL30.GL_COLOR_ATTACHMENT0, TEX_A);
         GLSMTextureLifetime.trackFramebufferAttachment(ctx, FBO_A, GL30.GL_DEPTH_ATTACHMENT, TEX_A);
