@@ -171,6 +171,35 @@ class PackActivationMachineTest {
     }
 
     @Test
+    void lastTransitionReasonTracksTheLatestTransition() {
+        PackActivationMachine m = machine();
+        assertEquals(null, m.lastTransitionReason(), "no transition yet, no reason");
+        m.activated("pack", 0L);
+        assertEquals("activated", m.lastTransitionReason());
+        m.compileFailed("pack", 1L);
+        assertEquals(PackActivationMachine.State.COMPILE_FAILED, m.state());
+        assertEquals("compile_failed", m.lastTransitionReason(),
+                "the screen's reason for a compile failure is the transition's token");
+        m.cleared(2L);
+        assertEquals("selection_cleared", m.lastTransitionReason());
+    }
+
+    @Test
+    void lastTransitionReasonNamesTheTerminalBudget() {
+        PackActivationMachine m = machine();
+        m.activated("pack", 0L);
+        m.frameFailed(1L);
+        assertEquals("frame_failed", m.lastTransitionReason());
+        assertEquals(60, pollsUntilDue(m, 10_000));
+        m.frameFailed(2L);
+        assertEquals(600, pollsUntilDue(m, 10_000));
+        m.frameFailed(3L);
+        assertEquals(PackActivationMachine.State.FAILED, m.state());
+        assertEquals("consecutive_failure_limit", m.lastTransitionReason(),
+                "a terminal pack keeps the reason it died with");
+    }
+
+    @Test
     void transitionsAreReportedInOrder() {
         List<String> seen = new ArrayList<>();
         PackActivationMachine m = new PackActivationMachine(

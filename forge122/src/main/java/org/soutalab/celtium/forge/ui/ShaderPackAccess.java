@@ -1,8 +1,11 @@
 package org.soutalab.celtium.forge.ui;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.I18n;
+import net.minecraft.util.text.TextComponentString;
 import org.soutalab.celtium.core.frame.FrameContext;
 import org.soutalab.celtium.forge.ShaderFrameStateFeeder;
+import org.soutalab.celtium.vulkan.pack.PackActivationMachine;
 import org.soutalab.celtium.vulkan.pack.PackFrameEnvironment;
 import org.soutalab.celtium.vulkan.pack.ShaderPackRuntime;
 
@@ -46,8 +49,31 @@ public final class ShaderPackAccess {
         if (runtime == null) {
             Path gameDir = Minecraft.getMinecraft().gameDir.toPath();
             runtime = new ShaderPackRuntime(gameDir.resolve("shaderpacks"));
+            runtime.addTransitionListener((packName, from, to, reason, failures, frame) -> {
+                if (to == PackActivationMachine.State.FAILED) {
+                    notifyPackFailed(packName, reason);
+                }
+            });
         }
         return runtime;
+    }
+
+    /**
+     * The ruling Q-A section 7 notification: when a pack's failure budget is spent
+     * and it terminates into FAILED, the user hears about it exactly once, in the
+     * in-game chat. The machine fires the FAILED transition only on entry and
+     * FAILED is terminal until the user re-selects the pack, so a second
+     * notification always means a new activation failed again. The persisted
+     * selection is never erased by a failure (section 7 (iii)).
+     */
+    private static void notifyPackFailed(String packName, String reason) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.ingameGUI == null) {
+            return;
+        }
+        mc.ingameGUI.getChatGUI().printChatMessage(new TextComponentString(
+                I18n.format("celtium.chat.packFailed",
+                        packName == null ? "" : packName, reason)));
     }
 
     /**
