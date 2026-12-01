@@ -1123,10 +1123,11 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     /**
      * The hand stage (EXE-04): the hand window alone, over the G-buffer stage's
-     * attachment scope, seated by the plan between the depthtex2 snapshot and the
-     * composite passes - Iris defines depthtex2 as the depth before the hand is
-     * drawn, so the hand must not ride inside the translucent half the snapshot
-     * follows. The stage never clears: the hand accumulates over the translucent
+     * attachment scope, seated by the plan after the depthtex2 snapshot (taken at
+     * the opaque boundary) and ahead of the composite passes - Iris defines
+     * depthtex2 as the depth before the hand is drawn, and the snapshot precedes
+     * the translucent half as well, so neither the tail nor the hand may ride
+     * ahead of it. The stage never clears: the hand accumulates over the translucent
      * half's result. Feedback isolation mirrors the G-buffer stage's rule but is
      * computed from the hand pass's own input list (the hand program's sampled
      * targets): a target the hand both samples and writes goes to its alternate

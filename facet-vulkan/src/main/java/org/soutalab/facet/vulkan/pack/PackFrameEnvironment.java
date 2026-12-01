@@ -128,16 +128,18 @@ public interface PackFrameEnvironment {
 
         /**
          * Particles, weather, clouds and translucent entities inside the gbuffer stage,
-         * after TRANSLUCENT - the tail the {@code depthtex2} snapshot includes. The hand
-         * is not part of this window: it draws in {@link #drawMainHand} after the
-         * snapshot (EXE-04).
+         * after TRANSLUCENT. The {@code depthtex2} snapshot is taken at the opaque
+         * boundary ahead of this window, so none of the tail enters it. The hand
+         * is not part of this window either: it draws in {@link #drawMainHand},
+         * likewise after the snapshot (EXE-04).
          */
         void drawMainTranslucentTail(VkCommandBuffer cmd, NonTerrainPackTarget target);
 
         /**
          * The hand, in its own stage after the {@code depthtex0 -> depthtex2} snapshot
-         * and ahead of the composite passes: Iris defines {@code depthtex2} as the
-         * scene depth before the hand is drawn (EXE-04).
+         * (taken at the opaque boundary, ahead of the deferred passes, the translucent
+         * half and this stage) and ahead of the composite passes: Iris defines
+         * {@code depthtex2} as the scene depth before the hand is drawn (EXE-04).
          */
         void drawMainHand(VkCommandBuffer cmd, NonTerrainPackTarget target);
 

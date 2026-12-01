@@ -24,8 +24,9 @@ import java.util.List;
  * its input id in the session's ledger, so capture and drawing are counted as
  * separate units and an input that reaches no window stays visible as unconsumed
  * instead of vanishing. The hand is its own window, seated after the
- * {@code depthtex2} snapshot: the rest of the tail is part of the snapshotted
- * scene, the hand is not (EXE-04).
+ * {@code depthtex2} snapshot - and so is the rest of the tail: the snapshot
+ * is taken at the opaque boundary, so neither the tail nor the hand is part
+ * of the snapshotted scene (EXE-04).
  *
  * <p>Every window draw is per draw end to end (the ruling's prerequisite): the
  * captured vertices are repacked against the program's reflected vertex ABI, staged
@@ -398,9 +399,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
 
     /**
      * Whether an input belongs to the translucent tail window: the tail-window kinds
-     * and the translucent entity-window inputs, minus the hand. The tail is the part
-     * of the post-translucent scene the {@code depthtex2} snapshot includes; the
-     * hand is excluded and consumed by {@link #drawMainHand} after the snapshot
+     * and the translucent entity-window inputs, minus the hand. The tail draws
+     * after the {@code depthtex2} snapshot (taken at the opaque boundary), so
+     * none of it enters {@code depthtex2}; the hand is likewise excluded from
+     * the tail and consumed by {@link #drawMainHand} after the snapshot
      * (EXE-04), so the two predicates partition the tail family with no overlap and
      * no gap.
      */
