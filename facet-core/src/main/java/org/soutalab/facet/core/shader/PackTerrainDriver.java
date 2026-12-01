@@ -27,6 +27,19 @@ public interface PackTerrainDriver {
     void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum, float shadowDistance, long frameId);
 
     /**
+     * Installs the shadow stage's terrain distance gate for this frame (issue #442):
+     * the pack's {@code shadowDistanceRenderMul} resolved against the frame's base
+     * shadow distance by the executor. Shadow sections whose centre lies beyond
+     * {@code maxDistance} from the shadow view's origin are culled from the shadow
+     * passes; a negative value disables the gate (the undeclared state - no distance
+     * culling at all). The executor calls this once per frame, after {@link
+     * #prepareShadowView}; drivers that record no CPU visible set leave the default
+     * no-op.
+     */
+    default void prepareShadowDistanceGate(float maxDistance) {
+    }
+
+    /**
      * Installs the pack's shadow-pass culling directives for this frame (the plan's
      * {@link ShadowCulling}: the {@code shadow.culling} mode, the {@code frustum.culling}
      * switch and the reversed mode's safe-zone radius). The executor calls this once per

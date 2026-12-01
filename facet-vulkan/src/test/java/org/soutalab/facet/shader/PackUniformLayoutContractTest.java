@@ -586,7 +586,64 @@ class PackUniformLayoutContractTest {
         }
     }
 
-    // bsl: census=78 writer=45 custom=17 refusal=16 initializer=0
+    /**
+     * The R-218 promotions: {@code isRightHanded} and {@code playerLookVector}
+     * are writer-backed now - the block carries the frame state's values (the
+     * feeder's main hand and the player's own look vector), with the ruling's
+     * defaults (right hand, north-facing look) before any feed.
+     */
+    @Test
+    void r218PromotionsWriteRealValues() {
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(1, intAt(ubo, layout, "isRightHanded"),
+                    "the default main hand is the right hand");
+            assertVec3(ubo, layout, "playerLookVector", 0.0f, 0.0f, -1.0f);
+            state.isRightHanded = false;
+            state.playerLookVector.set(0.25f, -0.5f, 0.75f);
+            packer.writeFrame(ubo, new FrameContext(2L, 0, 0.0f), state);
+            assertEquals(0, intAt(ubo, layout, "isRightHanded"));
+            assertVec3(ubo, layout, "playerLookVector", 0.25f, -0.5f, 0.75f);
+        }
+    }
+
+    /**
+     * The R-218 unsupplied visibility: a harvested member that is neither a
+     * builtin, nor a custom, nor declared with an initializer falls to the
+     * zero writer AND is retained by name on the packer, in harvest order,
+     * so the compile-time report can name it. A member with an initializer
+     * is supplied by its constant writer, and a member whose name a builtin
+     * already carries is supplied by the registered writer; neither is
+     * reported. The reported members keep their zero-writer fields - the
+     * report names them, it does not drop them from the layout.
+     */
+    @Test
+    void unsuppliedExtrasAreCollectedByName() {
+        List<Std140UniformPacker.ExtraUniform> extras = List.of(
+                new Std140UniformPacker.ExtraUniform("dhProjection",
+                        PackUniformLayout.UniformType.MAT4, 16, 64),
+                new Std140UniformPacker.ExtraUniform("declaredLevel",
+                        PackUniformLayout.UniformType.FLOAT, 4, 4, 0, new float[]{192.0f}),
+                new Std140UniformPacker.ExtraUniform("worldTime",
+                        PackUniformLayout.UniformType.INT, 4, 4),
+                new Std140UniformPacker.ExtraUniform("vxProj",
+                        PackUniformLayout.UniformType.MAT4, 16, 64));
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(
+                null, new ShaderFrameState(), extras);
+        assertEquals(List.of("dhProjection", "vxProj"), packer.unsuppliedUniforms());
+        assertEquals(2, packer.unsuppliedUniformCount());
+        assertTrue(packer.layout().fieldNamed("dhProjection").isPresent());
+        assertTrue(packer.layout().fieldNamed("vxProj").isPresent());
+        Std140UniformPacker bare = Std140UniformPacker.buildStandard(null, new ShaderFrameState());
+        assertEquals(List.of(), bare.unsuppliedUniforms());
+        assertEquals(0, bare.unsuppliedUniformCount());
+    }
+
+    // bsl: census=78 writer=46 custom=17 refusal=15 initializer=0
     private static final Set<String> BSL_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -696,6 +753,7 @@ class PackUniformLayoutContractTest {
             Map.entry("heldItemId", 4),
             Map.entry("heldItemId2", 4),
             Map.entry("isEyeInWater", 4),
+            Map.entry("isRightHanded", 4),
             Map.entry("moonPhase", 4),
             Map.entry("near", 4),
             Map.entry("nightVision", 4),
@@ -754,8 +812,6 @@ class PackUniformLayoutContractTest {
                     "the host tracks no End-flash state to supply"),
             Map.entry("heightLimit",
                     "declared only by the DH/Voxy terrain program family, which is not compiled without DH/Voxy"),
-            Map.entry("isRightHanded",
-                    "the frame state carries no handedness"),
             Map.entry("relativeEyePosition",
                     "the eye position relative to Voxy's render origin; Voxy is not integrated"),
             Map.entry("vxProj",
@@ -771,9 +827,12 @@ class PackUniformLayoutContractTest {
     // (deterministic scan of the extracted pack, PACK-UBO-FOLLOWUP-2026-11-30).
     private static final Map<String, InitializerDecl> BSL_INITIALIZER_DEFINED = Map.of();
 
-    // comp: census=95 writer=55 custom=22 refusal=16 initializer=2
+    // comp: census=95 writer=56 custom=22 refusal=15 initializer=2
     // (lightningBoltPosition moved refusal -> writer-backed with bundle L-H:
-    // the feeder now tracks the live bolt, so the host does supply it.)
+    // the feeder now tracks the live bolt, so the host does supply it.
+    // isRightHanded (BSL) and playerLookVector (below) moved refusal ->
+    // writer-backed with the R-218 ruling: the feeder now supplies the game
+    // settings' main hand and the player entity's own look vector.)
     private static final Set<String> COMP_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -909,6 +968,7 @@ class PackUniformLayoutContractTest {
             Map.entry("moonPhase", 4),
             Map.entry("near", 4),
             Map.entry("nightVision", 4),
+            Map.entry("playerLookVector", 12),
             Map.entry("playerMood", 4),
             Map.entry("previousCameraPosition", 12),
             Map.entry("previousCameraPositionFract", 12),
@@ -965,8 +1025,6 @@ class PackUniformLayoutContractTest {
                     "the host tracks no End-flash state to supply"),
             Map.entry("eyePosition",
                     "declared in the pack's central uniform file but never read by any program; the frame state carries no separate eye position"),
-            Map.entry("playerLookVector",
-                    "its true source is the player entity's look vector, which the frame state does not carry; the camera forward coincides only in first person and is not substituted"),
             Map.entry("relativeEyePosition",
                     "the eye position relative to Voxy's render origin; Voxy is not integrated"),
             Map.entry("velocity",

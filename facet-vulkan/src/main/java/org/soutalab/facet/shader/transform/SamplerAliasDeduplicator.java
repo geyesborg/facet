@@ -39,10 +39,15 @@ final class SamplerAliasDeduplicator {
         // "shadow" is the classic OptiFine-era name for shadowtex0 and
         // "shadowcolor" for shadowcolor0; both canonical targets are real
         // attachments the executor resolves. The hardware-sampler spellings
-        // (shadowtex0HW / shadowtex1HW) are deliberately absent: there is no
-        // HW sampler entity behind them and SEPARATE_HARDWARE_SAMPLERS is not
-        // engine-supported (INT-06), so folding them would only rename an
-        // unresolvable sampler into another unresolvable one.
+        // (shadowtex0HW / shadowtex1HW) are deliberately absent from this
+        // fold: the fold renames declarations in the GLSL tree, and folding a
+        // sampler2DShadow HW declaration onto "shadowtex0" could collide
+        // with a same-program shadowtex0 declaration of a different type.
+        // The spellings instead resolve at the binding-name seats
+        // (PackImageNames.hardwareSamplerTarget), where each spelling keeps
+        // its own binding and its own per-binding sampler over the one depth
+        // target (ledger R-208). SEPARATE_HARDWARE_SAMPLERS also stays
+        // unadvertised (INT-06): resolution is not publication.
         new AliasGroup("shadowtex0", List.of("watershadow", "shadow")),
         new AliasGroup("shadowcolor0", List.of("shadowcolor"))
     );

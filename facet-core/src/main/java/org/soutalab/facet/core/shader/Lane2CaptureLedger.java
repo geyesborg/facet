@@ -81,7 +81,14 @@ public final class Lane2CaptureLedger {
         /** The window's per-frame staging (vertex bytes or uniform slices) ran out. */
         STAGING_OVERFLOW,
         /** The pack's own directives turned this input's kind off for the stage. */
-        DISABLED_BY_DIRECTIVE
+        DISABLED_BY_DIRECTIVE,
+        /**
+         * An entity caster beyond the pack's entity shadow distance
+         * ({@code entityShadowDistanceMul} scaled base distance): the caster
+         * is real and enabled, but too far from the viewpoint to enter the
+         * shadow map (issue #442).
+         */
+        DISTANCE_CULLED
     }
 
     /**
@@ -89,17 +96,24 @@ public final class Lane2CaptureLedger {
      * The two texture components are the draw's raw texture state at the capture seat
      * (the bound texture name and whether texturing was enabled), carried uninterpreted
      * so a leg can read the classification's inputs beside its result: the sky split
-     * turns on them, and a bound name alone does not mean the draw sampled. The last
-     * component is the sky sub-stage the capture seat read for a {@link InputKind#SKY}
-     * input ({@link SkySubStage#NONE} for every other kind).
+     * turns on them, and a bound name alone does not mean the draw sampled. The sky
+     * sub-stage is the one the capture seat read for a {@link InputKind#SKY} input
+     * ({@link SkySubStage#NONE} for every other kind). The last component marks an
+     * input the shadow supply sweep drove (R-176 ruling, NEON-R176-RULING-2026-12-01):
+     * it exists for the shadow window alone, its {@link #window()} is
+     * {@link Window#SHADOW} ahead of every kind classification, and the main windows
+     * refuse it - it was never part of the game's own main pass.
      */
     public record Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
                         int formatId, int vertexCount, int drawMode,
                         int boundTextureName, boolean texture2dEnabled,
-                        SkySubStage skySubStage) {
+                        SkySubStage skySubStage, boolean shadowOnly) {
 
         /** The window of the main view this input is consumed by. */
         public Window window() {
+            if (shadowOnly) {
+                return Window.SHADOW;
+            }
             return switch (kind) {
                 case SKY -> Window.SKY;
                 case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY -> Window.ENTITIES;
@@ -154,7 +168,15 @@ public final class Lane2CaptureLedger {
         OPEN, SEALED, CLOSED
     }
 
-    /** A point-in-time copy of the session's counters, for the verification summary. */
+    /**
+     * A point-in-time copy of the session's counters, for the verification summary.
+     * The capture side splits into the main pass' own inputs and the shadow supply
+     * sweep's (R-176 ruling): {@code captured == capturedMain + capturedShadowOnly}
+     * holds by construction, and each view's conservation law is stated over its
+     * own population - the main law over {@code capturedMain}, the shadow law over
+     * {@code shadowEligible} (the inputs the shadow window may consume: the kind
+     * casters and every shadow-only input).
+     */
     public record Counters(
             long captured,
             Map<InputKind, Long> capturedByKind,
@@ -166,12 +188,27 @@ public final class Lane2CaptureLedger {
             long duplicateConsume,
             long consumeBeforeSeal,
             long unmatchedConsume,
-            long captureAfterSeal) {
+            long captureAfterSeal,
+            long capturedMain,
+            long capturedShadowOnly,
+            long shadowEligible) {
 
-        /** Inputs captured but not yet consumed in the main view. */
+        /** Main-pass inputs captured but not yet consumed in the main view. */
         public long unconsumedMain() {
             long skipped = skippedMain.values().stream().mapToLong(Long::longValue).sum();
-            return captured - drawnMain - skipped;
+            return capturedMain - drawnMain - skipped;
+        }
+
+        /**
+         * Shadow-eligible inputs not yet consumed in the shadow view. On a frame
+         * whose shadow window ran this reads zero once every eligible input was
+         * drawn or skipped; on a frame with no shadow pass it simply reports the
+         * unrun window's population - the sweep never runs there, so
+         * {@code capturedShadowOnly} is zero and the reading is not a defect.
+         */
+        public long unconsumedShadow() {
+            long skipped = skippedShadow.values().stream().mapToLong(Long::longValue).sum();
+            return shadowEligible - drawnShadow - skipped;
         }
     }
 
@@ -223,6 +260,20 @@ public final class Lane2CaptureLedger {
                         int formatId, int vertexCount, int drawMode,
                         int boundTextureName, boolean texture2dEnabled,
                         SkySubStage skySubStage) {
+        return capture(kind, translucent, samplesTexture, formatId, vertexCount, drawMode,
+                boundTextureName, texture2dEnabled, skySubStage, false);
+    }
+
+    /**
+     * The shadow supply sweep's form of {@link #capture}: the input is marked
+     * shadow-only (R-176 ruling) - the shadow window is its only consumer, and the
+     * main windows refuse it. The plain form above delegates here with
+     * {@code shadowOnly = false}, so every pre-ruling capture keeps its meaning.
+     */
+    public long capture(InputKind kind, boolean translucent, boolean samplesTexture,
+                        int formatId, int vertexCount, int drawMode,
+                        int boundTextureName, boolean texture2dEnabled,
+                        SkySubStage skySubStage, boolean shadowOnly) {
         if (state != State.OPEN) {
             captureAfterSeal++;
             return -1L;
@@ -231,7 +282,7 @@ public final class Lane2CaptureLedger {
         ensureMarkCapacity((int) (id - 1L));
         inputs.add(new Input(id, kind, translucent, samplesTexture,
                 formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled,
-                skySubStage == null ? SkySubStage.NONE : skySubStage));
+                skySubStage == null ? SkySubStage.NONE : skySubStage, shadowOnly));
         return id;
     }
 
@@ -270,8 +321,27 @@ public final class Lane2CaptureLedger {
         return true;
     }
 
+    /**
+     * Whether a main-view consumption of this id names a shadow-only input. The
+     * main windows must never consume one (R-176 ruling): the attempt is refused
+     * and counted as unmatched, beside the ledger's other refusal counters, so a
+     * window bug that reached for one stays visible instead of silently absorbing
+     * a shadow supply input into the main view's accounting.
+     */
+    private boolean refuseShadowOnlyForMain(long id) {
+        int index = (int) (id - 1L);
+        if (index >= 0 && index < inputs.size() && inputs.get(index).shadowOnly()) {
+            unmatchedConsume++;
+            return true;
+        }
+        return false;
+    }
+
     /** Consumes one input in the main view as drawn. */
     public boolean consumeDrawnMain(long id) {
+        if (refuseShadowOnlyForMain(id)) {
+            return false;
+        }
         if (markConsumed(consumedMain, id)) {
             drawnMain++;
             return true;
@@ -281,6 +351,9 @@ public final class Lane2CaptureLedger {
 
     /** Consumes one input in the main view as skipped under a named reason. */
     public boolean consumeSkippedMain(long id, SkipReason reason) {
+        if (refuseShadowOnlyForMain(id)) {
+            return false;
+        }
         if (markConsumed(consumedMain, id)) {
             skippedMain.merge(reason, 1L, Long::sum);
             return true;
@@ -316,14 +389,23 @@ public final class Lane2CaptureLedger {
     public Counters counters() {
         EnumMap<InputKind, Long> byKind = new EnumMap<>(InputKind.class);
         Map<String, Long> byProgram = new java.util.LinkedHashMap<>();
+        long shadowOnlyCount = 0L;
+        long eligible = 0L;
         for (Input input : inputs) {
             byKind.merge(input.kind(), 1L, Long::sum);
             String program = input.programName();
             byProgram.merge(program == null ? "unclassified" : program, 1L, Long::sum);
+            if (input.shadowOnly()) {
+                shadowOnlyCount++;
+            }
+            if (input.shadowOnly() || input.castsShadow()) {
+                eligible++;
+            }
         }
         return new Counters(inputs.size(), Map.copyOf(byKind), Map.copyOf(byProgram),
                 drawnMain, drawnShadow,
                 Map.copyOf(skippedMain), Map.copyOf(skippedShadow),
-                duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal);
+                duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal,
+                inputs.size() - shadowOnlyCount, shadowOnlyCount, eligible);
     }
 }
