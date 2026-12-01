@@ -288,14 +288,79 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /**
+     * The extensions this converter advertises on the fabricated {@code GLCapabilities}: an
+     * explicit whitelist, derived from the converter's own evidence - an extension is claimed
+     * only when <b>every</b> entry point it defines passes {@link #isImplemented(String)} (a
+     * substantive table semantics or a direct route; a {@code SEM_NOOP} row and an unknown
+     * symbol do not count), the shader compiler accepts the stages the extension needs, and the
+     * sink executes the feature. Everything else advertises {@code false}, so a mod branching
+     * on extension presence falls back instead of walking a path whose calls would land on
+     * no-op trampolines and fail silently (Neon ruling via the GL45 advertising census:
+     * no global fake advertisement; the compat floor is carried by {@link GlContextTerms}).
+     * <p>
+     * The derivation, per entry (defining entry points in parentheses):
+     * <ul>
+     * <li>{@code GL_ARB_vertex_buffer_object} (glBindBuffer, glBufferData, glBufferSubData,
+     * glMapBuffer, glUnmapBuffer, gen/delete/is and the buffer queries - all substantive
+     * semantics);</li>
+     * <li>{@code GL_ARB_vertex_array_object} (glGenVertexArrays, glBindVertexArray,
+     * glDeleteVertexArrays, glIsVertexArray - all substantive);</li>
+     * <li>{@code GL_ARB_buffer_storage} (glBufferStorage, glNamedBufferStorage - both
+     * {@code SEM_BUFFER_DATA}; the mirror machinery is built on this storage);</li>
+     * <li>{@code GL_ARB_copy_image} (glCopyImageSubData - {@code SEM_COPY_IMAGE_SUB_DATA},
+     * served in full);</li>
+     * <li>{@code GL_ARB_draw_indirect} and {@code GL_ARB_multi_draw_indirect} (the four
+     * indirect draw entry points - all direct routes into the multi-draw executor);</li>
+     * <li>{@code GL_ARB_compute_shader} (glDispatchCompute, glDispatchComputeIndirect - direct
+     * routes; the compiler's compute lowering and the sink's dispatch execute them);</li>
+     * <li>{@code GL_ARB_clip_control} (glClipControl - direct route into the clip-control
+     * ledger the present path consumes).</li>
+     * </ul>
+     * Deliberate under-claims, recorded rather than argued around: families whose defining
+     * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the framebuffer
+     * attach family, the shader lifecycle family, instanced draws, {@code glWaitSync},
+     * {@code glFlushMappedBufferRange}) fail the predicate by its own design and stay
+     * unadvertised until those rows gain substantive semantics or direct routes; the DSA and
+     * transform-feedback families have load-bearing members that are plain no-ops or not
+     * registered at all; storage images are refused by the compiler, so
+     * {@code GL_ARB_shader_image_load_store} stays unadvertised even though its two entry
+     * points are implemented. Individually registered functions keep executing when called
+     * directly - capability flags and function addresses are independent surfaces.
+     */
+    private static final java.util.Set<String> SUPPORTED_EXTENSIONS = java.util.Set.of(
+            "GL_ARB_vertex_buffer_object",
+            "GL_ARB_vertex_array_object",
+            "GL_ARB_buffer_storage",
+            "GL_ARB_copy_image",
+            "GL_ARB_draw_indirect",
+            "GL_ARB_multi_draw_indirect",
+            "GL_ARB_compute_shader",
+            "GL_ARB_clip_control");
+
+    /**
+     * {@return the extension-name set {@link #installFirstCapabilities()} hands to the
+     * capabilities constructor: the {@link #SUPPORTED_EXTENSIONS} whitelist plus the version
+     * pseudo-extensions up to the version the context terms advertise (read from
+     * {@link GlContextTerms}, the one source - a literal list here used to stop at OpenGL30
+     * while the terms already reported 3.3, so the flags and the version string told two
+     * stories)}.
+     */
+    static java.util.Set<String> advertisedExtensionNames() {
+        java.util.Set<String> extensions = new java.util.HashSet<>(SUPPORTED_EXTENSIONS);
+        extensions.addAll(GlContextTerms.current().versionPseudoExtensions());
+        return extensions;
+    }
+
+    /**
      * Builds LWJGL3's {@code GLCapabilities} from this entry and installs it; must be called
-     * <b>before</b> anything else creates one. The extension set carries every {@code GL_*} name
-     * the capabilities class declares plus the version pseudo-extensions up to the version the
-     * context terms advertise (read from {@link GlContextTerms}, the one source - a literal list
-     * here used to stop at OpenGL30 while the terms already reported 3.3, so the flags and the
-     * version string told two stories) - an empty set leaves the generated classes' addresses at
-     * zero and aborts the JVM on first use (measured 2026-10-15 against the old stub, whose
-     * identity answers this entry preserves). Failure is logged and never fatal.
+     * <b>before</b> anything else creates one. The extension set is the
+     * {@link #advertisedExtensionNames()} whitelist - before the whitelist disposition this
+     * seat claimed every {@code GL_*} name the capabilities class declares, which sent mods
+     * branching on extension presence down paths the converter cannot execute. An empty set
+     * is still not an option: it leaves the generated classes' addresses at zero and aborts
+     * the JVM on first use (measured 2026-10-15 against the old stub, whose identity answers
+     * this entry preserves); the whitelist is non-empty and every name in it is a field the
+     * capabilities class declares. Failure is logged and never fatal.
      */
     public static synchronized void installFirstCapabilities() {
         if (installed == null || capabilitiesInstalled) {
@@ -303,15 +368,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         try {
             Class<?> capabilitiesClass = Class.forName("org.lwjgl.opengl.GLCapabilities");
-            java.util.Set<String> extensions = new java.util.HashSet<>();
-            java.util.Set<String> advertisedVersions = new java.util.HashSet<>(
-                    GlContextTerms.current().versionPseudoExtensions());
-            for (java.lang.reflect.Field field : capabilitiesClass.getFields()) {
-                String name = field.getName();
-                if (name.startsWith("GL_") || advertisedVersions.contains(name)) {
-                    extensions.add(name);
-                }
-            }
+            java.util.Set<String> extensions = advertisedExtensionNames();
             java.lang.reflect.Constructor<?> constructor = capabilitiesClass.getDeclaredConstructor(
                     FunctionProvider.class, java.util.Set.class, boolean.class,
                     java.util.function.IntFunction.class);
