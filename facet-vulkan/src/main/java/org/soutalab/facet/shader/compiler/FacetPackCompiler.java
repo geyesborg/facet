@@ -36,6 +36,7 @@ import org.soutalab.facet.shader.model.BufferBlendOverride;
 import org.soutalab.facet.shader.model.InputAvailability;
 import org.soutalab.facet.shader.model.InternalTextureFormat;
 import org.soutalab.facet.shader.shaderpack.ComputeSource;
+import org.soutalab.facet.shader.shaderpack.ConstDirectiveParser;
 import org.soutalab.facet.shader.shaderpack.PackDirectives;
 import org.soutalab.facet.shader.shaderpack.PackRenderTargetDirectives;
 import org.soutalab.facet.shader.shaderpack.PackShadowDirectives;
@@ -563,7 +564,81 @@ public final class FacetPackCompiler {
         }
         programSet.getCompositeFinal()
                 .ifPresent(src -> mipmapped.addAll(src.getDirectives().getMipmappedBuffers()));
+        // Compute programs declare the same consts, but they carry no
+        // ProgramDirectives of their own, so their declarations are read off
+        // the source directly. The setup group joins too: it is a program of
+        // the pack like any other, and a buffer it writes under a mipmap
+        // declaration needs the chain to exist - on current main it rides
+        // computeGroupsOf's SETUP group like every other compute group.
+        for (ComputeGroup computeGroup : computeGroupsOf(programSet)) {
+            ComputeSource[][] groups = computeGroup.sources();
+            if (groups == null) {
+                continue;
+            }
+            for (ComputeSource[] group : groups) {
+                if (group == null) {
+                    continue;
+                }
+                for (ComputeSource cs : group) {
+                    mipmapped.addAll(computeMipmappedBuffers(cs));
+                }
+            }
+        }
         return mipmapped;
+    }
+
+    /**
+     * One compute source's declared mipmapped colour buffers, resolved with
+     * the key rules the graphics directives holder applies: a
+     * {@code colortex<N>MipmapEnabled} or legacy target-name
+     * {@code <name>MipmapEnabled} const bool, a literal {@code true} adds the
+     * buffer and a literal {@code false} removes it, in source order.
+     */
+    private static Set<Integer> computeMipmappedBuffers(ComputeSource source) {
+        if (source == null || !source.isValid()) {
+            return Set.of();
+        }
+        String text = source.getSource().orElse(null);
+        if (text == null) {
+            return Set.of();
+        }
+        Set<Integer> buffers = new LinkedHashSet<>();
+        for (ConstDirectiveParser.ConstDirective directive : ConstDirectiveParser.findDirectives(text)) {
+            if (directive.getType() != ConstDirectiveParser.Type.BOOL) {
+                continue;
+            }
+            Integer index = mipmappedBufferIndex(directive.getKey());
+            if (index == null) {
+                continue;
+            }
+            if ("true".equals(directive.getValue())) {
+                buffers.add(index);
+            } else if ("false".equals(directive.getValue())) {
+                buffers.remove(index);
+            }
+        }
+        return buffers;
+    }
+
+    /** The colour buffer index a {@code *MipmapEnabled} directive key names, or null when it names none. */
+    private static Integer mipmappedBufferIndex(String key) {
+        String suffix = "MipmapEnabled";
+        if (!key.endsWith(suffix)) {
+            return null;
+        }
+        String name = key.substring(0, key.length() - suffix.length());
+        if (name.startsWith("colortex")) {
+            try {
+                int index = Integer.parseInt(name.substring("colortex".length()));
+                return PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(index)
+                        ? index : null;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        int legacy = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(name);
+        return legacy >= 0 && PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(legacy)
+                ? legacy : null;
     }
 
     private List<RenderTargetSpec> buildRenderTargets(
