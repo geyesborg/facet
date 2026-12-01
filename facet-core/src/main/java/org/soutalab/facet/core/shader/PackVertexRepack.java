@@ -34,8 +34,9 @@ import java.util.List;
  * strips every {@code OpName}, so a reflected attribute list arrives with empty names
  * (T0-3). Identity therefore falls back to the converter's fixed location contract -
  * the locations the transformers themselves inject: 0 position, 1 colour, 2 primary UV,
- * 3 lightmap UV, 4 normal, 5 {@code mc_midTexCoord}, 10 the {@code iris_Entity} info
- * vector, 13 tangent. The {@code Location} decoration is not stripped, so the fallback
+ * 3 lightmap UV, 4 normal, 5 {@code mc_midTexCoord}, 6 {@code mc_Entity}, 10 the
+ * {@code iris_Entity} info vector, 13 tangent. The {@code Location} decoration is not
+ * stripped, so the fallback
  * resolves exactly the seats the converter pinned; a location outside the contract
  * stays {@code UNKNOWN} and is counted, never guessed. Name resolution runs first, so
  * a caller that still carries names (tests, tooling) sees no behaviour change.
@@ -140,8 +141,8 @@ public final class PackVertexRepack {
      * attribute, resolved from its surviving {@code Location} decoration. The
      * seats are held by construction - the transformers inject 0-4 and 10 with
      * explicit locations, and the pack lowering pins the attributes packs
-     * declare themselves (5 mc_midTexCoord, 13 at_tangent) by name before any
-     * free assignment. Locations outside the contract stay UNKNOWN.
+     * declare themselves (5 mc_midTexCoord, 6 mc_Entity, 13 at_tangent) by name
+     * before any free assignment. Locations outside the contract stay UNKNOWN.
      */
     private static Semantic semanticOfLocation(int location) {
         return switch (location) {
@@ -151,6 +152,7 @@ public final class PackVertexRepack {
             case 3 -> Semantic.LIGHTMAP;
             case 4 -> Semantic.NORMAL;
             case 5 -> Semantic.MID_TEXCOORD;
+            case 6 -> Semantic.ENTITY_ID;
             case 10 -> Semantic.ENTITY_INFO;
             case 13 -> Semantic.TANGENT;
             default -> Semantic.UNKNOWN;

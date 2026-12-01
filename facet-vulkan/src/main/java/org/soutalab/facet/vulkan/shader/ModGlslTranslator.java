@@ -1061,7 +1061,10 @@ public final class ModGlslTranslator {
             // seat one of them on another's location. shaderc's optimising compile
             // strips every attribute name from the SPIR-V, so this location is the
             // only identity the Lane 2 repack (PackVertexRepack's location
-            // contract) can still read. A seat the source itself claimed for
+            // contract) can still read; the repack's contract carries all three
+            // seats (5 mc_midTexCoord, 6 mc_Entity, 13 at_tangent) and resolves
+            // each to the same semantic its name resolves to. A seat the source
+            // itself claimed for
             // something else wins: the attribute then takes a free location like
             // any other and the repack treats it as unrecognised, instead of the
             // compile refusing a pack whose author placed the seat deliberately.
