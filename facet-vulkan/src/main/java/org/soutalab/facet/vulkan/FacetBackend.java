@@ -479,6 +479,20 @@ public interface FacetBackend {
     default void setLightmapCoords(float x, float y) {
     }
 
+    /**
+     * Opens the entity-id bracket around one entity or block-entity render call (hunt L-E D-5): the
+     * id - already resolved from the active pack's id maps by the caller - that the Lane 2 capture
+     * stamps on every draw submitted until the matching {@link #popCurrentEntityId()}. Brackets nest
+     * (a TESR inside an entity pass, a layer inside its entity), so this is a stack, and the capture
+     * reads the innermost open bracket.
+     */
+    default void pushCurrentEntityId(int entityId) {
+    }
+
+    /** Closes the innermost entity-id bracket opened by {@link #pushCurrentEntityId(int)}. */
+    default void popCurrentEntityId() {
+    }
+
     // ------------------------------------------------------------------ fixed-function fog
 
     /**

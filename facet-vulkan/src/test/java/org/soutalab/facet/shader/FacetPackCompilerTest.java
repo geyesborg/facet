@@ -174,7 +174,11 @@ class FacetPackCompilerTest {
             assertEquals(List.of("composite", "composite1"),
                     composites.stream().map(OrderedPass.CompositePass::name).toList());
             assertEquals(List.of("colortex0"), composites.get(0).flipTargets());
-            assertEquals(List.of(), composites.get(1).flipTargets());
+            // flip.composite1.colortex0 = true is absolute (Iris semantics): the
+            // explicit flip survives on a target the draw buffers already flip.
+            // This assertion previously pinned the inverted shape (ledger R-200,
+            // hunt O-2), under which the explicit true silently dropped the flip.
+            assertEquals(List.of("colortex0"), composites.get(1).flipTargets());
             OrderedPass.FinalPass finalPass = passes.stream()
                     .filter(p -> p instanceof OrderedPass.FinalPass)
                     .map(p -> (OrderedPass.FinalPass) p)
@@ -1514,6 +1518,74 @@ class FacetPackCompilerTest {
             assertTrue(compiled.computeModules().keySet()
                             .containsAll(List.of("begin", "shadowcomp", "composite")),
                     "the executor's compute module table carries every compute pass");
+        }
+    }
+
+    /**
+     * The compute side of the mipmapped-buffer union (Complementary audit
+     * EXE-11): a {@code colortexNMipmapEnabled} const declared by a compute
+     * program counts exactly like a graphics program's declaration - compute
+     * sources carry no ProgramDirectives, so the compiler reads the consts
+     * off their source with the same key rules (the legacy target names name
+     * their buffer too, and a later literal false in the same source takes
+     * the declaration back). Before the fix the union scanned graphics
+     * sources only, so a buffer a compute pass samples with LOD never got
+     * its mip chain.
+     */
+    @Test
+    void computeProgramsContributeMipmappedBuffers(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"), "", StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("begin.csh"), """
+                #version 120
+                /*
+                const bool colortex2MipmapEnabled = true;
+                */
+                """ + COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("setup.csh"), """
+                #version 120
+                /*
+                const bool colortex5MipmapEnabled = true;
+                */
+                """ + COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.csh"), """
+                #version 120
+                /*
+                const bool gaux1MipmapEnabled = true;
+                const bool colortex3MipmapEnabled = true;
+                const bool colortex3MipmapEnabled = false;
+                */
+                """ + COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackExecutionPlan plan = compiled.executionPlan();
+            assertTrue(plan.targetNamed("colortex2").orElseThrow().mipmapEnabled(),
+                    "a begin compute declaration reaches the spec");
+            assertTrue(plan.targetNamed("colortex5").orElseThrow().mipmapEnabled(),
+                    "a setup compute declaration reaches the spec");
+            assertTrue(plan.targetNamed("colortex4").orElseThrow().mipmapEnabled(),
+                    "the legacy gaux1 name names colortex4");
+            assertFalse(plan.targetNamed("colortex3").orElseThrow().mipmapEnabled(),
+                    "a later false in the same source takes the declaration back");
+            assertFalse(plan.targetNamed("colortex0").orElseThrow().mipmapEnabled(),
+                    "an undeclared buffer keeps the default");
+            assertFalse(plan.targetNamed("colortex1").orElseThrow().mipmapEnabled(),
+                    "an undeclared buffer keeps the default");
         }
     }
 

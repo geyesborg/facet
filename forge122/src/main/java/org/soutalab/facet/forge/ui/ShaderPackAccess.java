@@ -367,7 +367,9 @@ public final class ShaderPackAccess {
             }
         }
         // Feed the pack's frame state from the live world, seat or no seat.
-        ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
+        float[] halfLives = packSmoothingHalfLives(rt.compiledPack());
+        ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks,
+                halfLives[0], halfLives[1], halfLives[2]);
     }
 
     /**
@@ -398,6 +400,27 @@ public final class ShaderPackAccess {
             state.shadowNearPlane = 0.05f;
             state.shadowFarPlane = 256.0f;
             state.shadowIntervalSize = 2.0f;
+        }
+    }
+
+    /**
+     * The active pack's smoothing halflives, {wetness, dryness, eyeBrightness}
+     * in seconds: the overworld program set's directives, the same source the
+     * runtime reads the shadow constants from. A pack whose directives cannot
+     * be read falls back to the directive defaults (the PackDirectives
+     * constructor's 600 / 200 / 10).
+     */
+    private static float[] packSmoothingHalfLives(
+            org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
+        try {
+            var directives = compiled.sourcePack().getProgramSet("overworld")
+                    .getPackDirectives();
+            return new float[] {
+                    directives.getWetnessHalfLife(),
+                    directives.getDrynessHalfLife(),
+                    directives.getEyeBrightnessHalfLife()};
+        } catch (RuntimeException e) {
+            return new float[] {600.0f, 200.0f, 10.0f};
         }
     }
 
