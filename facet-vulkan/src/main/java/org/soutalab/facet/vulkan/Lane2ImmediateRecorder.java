@@ -2083,6 +2083,24 @@ public final class Lane2ImmediateRecorder {
         return this.entityIds.current();
     }
 
+    /** The rendered-item bracket stack behind {@code currentRenderedItemId} (the entity stack's shape). */
+    private final EntityIdStack renderedItemIds = new EntityIdStack();
+
+    /** Opens a rendered-item bracket (the forge side, around one first-person item render call). */
+    void pushCurrentRenderedItemId(int itemId) {
+        this.renderedItemIds.push(itemId);
+    }
+
+    /** Closes the innermost rendered-item bracket. */
+    void popCurrentRenderedItemId() {
+        this.renderedItemIds.pop();
+    }
+
+    /** The innermost open rendered-item bracket's id, or -1 (none) when no bracket is open. */
+    int facet$currentRenderedItemId() {
+        return this.renderedItemIds.current();
+    }
+
     /** Light maps taken again on demand inside the reallocation window, and the last failure doing so. */
     int lightmapSuppliedOnDemand;
 
@@ -11499,7 +11517,8 @@ this.frame.frameBufferOpen = false;
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),
-                        textureView, textureSampler, facet$currentEntityId(), constants));
+                        textureView, textureSampler, facet$currentEntityId(), constants,
+                        facet$currentRenderedItemId()));
     }
 
     /**

@@ -323,6 +323,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // state rather than as a vertex attribute. A draw that captured no
         // colour keeps the frame value (the state's, white by default).
         writeInt(slice, "renderStage", renderStageOrdinal(input));
+        // The item this draw belongs to, captured inside the rendered-item
+        // bracket around the first-person item render call: the frame block
+        // carries the -1 "no item" value, and only the draw captured while
+        // the item was being rendered may name it - the same per-draw shape
+        // as renderStage above.
+        writeInt(slice, "currentRenderedItemId", payload.renderedItemId());
         float[] color = payload.constants() != null ? payload.constants().color() : null;
         if (color != null && color.length > 0) {
             writeVec4(slice, "iris_ColorModulator",

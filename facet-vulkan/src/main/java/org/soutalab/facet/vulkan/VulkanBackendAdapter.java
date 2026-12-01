@@ -1515,6 +1515,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.popCurrentEntityId();
     }
 
+    @Override
+    public void pushCurrentRenderedItemId(int itemId) {
+        this.funnel.pushCurrentRenderedItemId(itemId);
+    }
+
+    @Override
+    public void popCurrentRenderedItemId() {
+        this.funnel.popCurrentRenderedItemId();
+    }
+
     float[] lightmapCoords() {
         return this.copyReadSide.lightmapCoords();
     }
