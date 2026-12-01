@@ -7,6 +7,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkClearColorValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkFormatProperties;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkImageSubresourceRange;
@@ -22,6 +23,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.lwjgl.vulkan.VK10.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+import static org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceFormatProperties;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_SHADER_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_SHADER_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -68,11 +71,13 @@ import static org.lwjgl.vulkan.VK13.VK_IMAGE_ASPECT_COLOR_BIT;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_GENERAL;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_UNDEFINED;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_TILING_OPTIMAL;
+import static org.lwjgl.vulkan.VK13.VK_IMAGE_TYPE_1D;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_TYPE_2D;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_TYPE_3D;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_USAGE_SAMPLED_BIT;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_USAGE_STORAGE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+import static org.lwjgl.vulkan.VK13.VK_IMAGE_VIEW_TYPE_1D;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_VIEW_TYPE_2D;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_VIEW_TYPE_3D;
 import static org.lwjgl.vulkan.VK13.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -118,6 +123,21 @@ import static org.lwjgl.vulkan.VK13.vkGetImageMemoryRequirements;
  * acquisitions are resize-scoped, not frame-transient: each image holds its
  * range from creation until the next resize destroys it, so a live image's
  * range is never aliased by another image.
+ * <p>
+ * Addressing discipline: programs address images by sampler name, so the name
+ * map is the only registration. A spec whose sampler name is {@code null} (the
+ * directive grammar's {@code none} spelling) is created like any other but
+ * registered nowhere - no program can address it, and it must never occupy a
+ * map key. Two specs claiming one sampler name are a pack contradiction the
+ * executor refuses by name rather than silently overwriting (the overwritten
+ * image would leak and the name would resolve to the wrong resource). Every
+ * created image is tracked in the live list independently of the name map, so
+ * destruction never depends on registration.
+ * <p>
+ * Every image is created with storage usage, so the format must actually be a
+ * storage-capable format on this device: creation validates the format's
+ * optimal-tiling features and refuses by name when storage is unsupported,
+ * instead of minting an image whose every storage access is undefined.
  */
 final class PackCustomImages implements AutoCloseable {
 
@@ -138,7 +158,7 @@ final class PackCustomImages implements AutoCloseable {
     private final TransientAttachmentSlab slab;
     private final Map<String, Owned> bySamplerName = new LinkedHashMap<>();
     private final Map<String, Owned> byImageName = new LinkedHashMap<>();
-    /** Every live image, under however many names: the destruction list. */
+    /** Every live image, registered or not, under however many names: the destruction list. */
     private final List<Owned> liveImages = new ArrayList<>();
     private int viewWidth = -1;
     private int viewHeight = -1;
@@ -190,6 +210,11 @@ final class PackCustomImages implements AutoCloseable {
 
     private static void claim(Map<String, Integer> index, String key, int specIndex,
                               List<PackExecutionPlan.CustomImageSpec> specs) {
+        if (key == null) {
+            // An unaddressable spec (the grammar's {@code none} spelling)
+            // claims nothing and never collides.
+            return;
+        }
         Integer previous = index.putIfAbsent(key, specIndex);
         if (previous != null && previous != specIndex) {
             throw new IllegalStateException("custom images " + specs.get(previous).name()
@@ -239,6 +264,8 @@ final class PackCustomImages implements AutoCloseable {
         }
         // A name claimed by two images is refused before anything is created:
         // minting the set first would leave the loser created but unreachable.
+        // The index claims both spellings of every spec, so it subsumes the
+        // sampler-name-only refusal of requireSamplerNamesUnique.
         nameIndex(specs);
         destroyImages();
         viewWidth = newViewWidth;
@@ -266,8 +293,12 @@ final class PackCustomImages implements AutoCloseable {
                 owned.spec = spec;
                 bindImage(spec, owned);
                 liveImages.add(owned);
-                bySamplerName.put(spec.samplerName(), owned);
-                byImageName.put(spec.name(), owned);
+                if (spec.samplerName() != null) {
+                    bySamplerName.put(spec.samplerName(), owned);
+                }
+                if (spec.name() != null) {
+                    byImageName.put(spec.name(), owned);
+                }
                 transitionToGeneral(cmd, owned);
                 if (spec.clear()) {
                     clear(cmd, owned);
@@ -332,6 +363,51 @@ final class PackCustomImages implements AutoCloseable {
         }
     }
 
+    /**
+     * Refuses a spec set in which two images claim one sampler name: programs
+     * address images by that name, so a shared claim has no honest resolution -
+     * whichever image the map kept, the other would be unreachable and leaked.
+     * Unaddressable images (a {@code null} sampler name) claim nothing and
+     * never collide.
+     */
+    static void requireSamplerNamesUnique(List<PackExecutionPlan.CustomImageSpec> specs) {
+        Map<String, String> claimedBy = new LinkedHashMap<>();
+        for (PackExecutionPlan.CustomImageSpec spec : specs) {
+            String samplerName = spec.samplerName();
+            if (samplerName == null) {
+                continue;
+            }
+            String previous = claimedBy.putIfAbsent(samplerName, spec.name());
+            if (previous != null) {
+                throw new IllegalStateException("custom images " + previous + " and "
+                        + spec.name() + " both claim sampler name " + samplerName);
+            }
+        }
+    }
+
+    /** The Vulkan image type of one spec's declared dimensionality. */
+    static int imageTypeFor(PackExecutionPlan.CustomImageSpec.Dimensionality dimensionality) {
+        return switch (dimensionality) {
+            case ONE -> VK_IMAGE_TYPE_1D;
+            case TWO -> VK_IMAGE_TYPE_2D;
+            case THREE -> VK_IMAGE_TYPE_3D;
+        };
+    }
+
+    /** The Vulkan image view type of one spec's declared dimensionality. */
+    static int viewTypeFor(PackExecutionPlan.CustomImageSpec.Dimensionality dimensionality) {
+        return switch (dimensionality) {
+            case ONE -> VK_IMAGE_VIEW_TYPE_1D;
+            case TWO -> VK_IMAGE_VIEW_TYPE_2D;
+            case THREE -> VK_IMAGE_VIEW_TYPE_3D;
+        };
+    }
+
+    /** Whether a format's optimal-tiling features include storage-image support. */
+    static boolean storageCapable(int optimalTilingFeatures) {
+        return (optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+    }
+
     private Owned createImage(PackExecutionPlan.CustomImageSpec spec) {
         VkDevice device = context.device();
         Owned owned = new Owned();
@@ -342,11 +418,28 @@ final class PackCustomImages implements AutoCloseable {
                 ? Math.max(1, Math.round(viewHeight * spec.relativeHeight()))
                 : spec.height();
         owned.depth = spec.depth();
-        boolean threeDimensional = owned.depth > 1;
+        PackExecutionPlan.CustomImageSpec.Dimensionality dimensionality = spec.dimensionality();
+        if (dimensionality == PackExecutionPlan.CustomImageSpec.Dimensionality.ONE) {
+            // A 1D image's extent is its width alone (Vulkan requires the
+            // other two extents to be 1).
+            owned.height = 1;
+            owned.depth = 1;
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            // Every custom image carries storage usage, so a format this
+            // device cannot use as a storage image is refused by name here
+            // rather than minted into undefined storage accesses.
+            VkFormatProperties formatProperties = VkFormatProperties.calloc(stack);
+            vkGetPhysicalDeviceFormatProperties(context.physicalDevice(), spec.format(),
+                    formatProperties);
+            if (!storageCapable(formatProperties.optimalTilingFeatures())) {
+                throw new IllegalStateException("custom image " + spec.name()
+                        + " declares VkFormat " + spec.format()
+                        + ", which this device cannot use as a storage image");
+            }
             VkImageCreateInfo imageInfo = VkImageCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
-                    .imageType(threeDimensional ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D)
+                    .imageType(imageTypeFor(dimensionality))
                     .format(spec.format())
                     .mipLevels(1)
                     .arrayLayers(1)
@@ -372,7 +465,7 @@ final class PackCustomImages implements AutoCloseable {
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
                     .image(owned.image)
-                    .viewType(threeDimensional ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D)
+                    .viewType(viewTypeFor(dimensionality))
                     .format(spec.format());
             viewInfo.subresourceRange()
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)

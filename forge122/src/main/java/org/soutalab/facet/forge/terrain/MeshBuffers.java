@@ -13,11 +13,11 @@ import java.util.Arrays;
  * nothing per section once warm.
  * <p>
  * Axis quads are stored as their four packed words. When the mesh ran with an auxiliary column
- * (a pack asked for {@code mc_Entity}), a parallel {@code short} per axis quad is stored in the
- * matching {@code aux} arrays; otherwise they stay empty. General quads are stored raw (12
- * position floats + texture/light/normal/flags + 4 packed UV words + the baked shade word,
- * the 84 B contract) and materialise as {@link GeneralQuad} only on demand - the store writes
- * them into slab segments straight from these arrays.
+ * (a pack asked for {@code mc_Entity}), a parallel {@code short} per quad of both kinds is
+ * stored in the matching {@code aux} arrays; otherwise they stay empty. General quads are
+ * stored raw (12 position floats + texture/light/normal/flags + 4 packed UV words + the baked
+ * shade word, the 84 B contract) and materialise as {@link GeneralQuad} only on demand - the
+ * store writes them into slab segments straight from these arrays.
  * <p>
  * Every quad of both kinds also carries its per-corner smooth light (R-107): two {@code int}s
  * holding the four corners' packed fields (corner {@code c} at word {@code c >> 1}, bits
@@ -30,6 +30,12 @@ import java.util.Arrays;
  * centre of the original quad's UVs in atlas space, computed by the mesher from the face's
  * own UV data at production time (Q8 ruling, ledger D-137) - never derived later from the
  * packed quads' rectified coordinates.
+ * <p>
+ * When the mesh ran with a mid-block column (a pack asked for {@code at_midBlock}), every
+ * quad of both kinds also carries four {@code int}s in the {@code midBlock} arrays: one
+ * packed value per corner (the corner's block-centre offset in 1/64-block units as three
+ * signed bytes, and the block's light emission in the top byte), computed by the mesher
+ * from the corner's own block at production time.
  */
 public final class MeshBuffers {
     private final int[][] axisWords = new int[TerrainLayer.COUNT][];
@@ -37,13 +43,17 @@ public final class MeshBuffers {
     private final short[][] axisAux = new short[TerrainLayer.COUNT][];
     private final int[][] axisLight = new int[TerrainLayer.COUNT][];
     private final float[][] axisMid = new float[TerrainLayer.COUNT][];
+    private final int[][] axisMidBlock = new int[TerrainLayer.COUNT][];
     private final float[][] generalPositions = new float[TerrainLayer.COUNT][];
     private final int[][] generalMeta = new int[TerrainLayer.COUNT][];
+    private final short[][] generalAux = new short[TerrainLayer.COUNT][];
     private final int[][] generalLight = new int[TerrainLayer.COUNT][];
     private final float[][] generalMid = new float[TerrainLayer.COUNT][];
+    private final int[][] generalMidBlock = new int[TerrainLayer.COUNT][];
     private final int[] generalCounts = new int[TerrainLayer.COUNT];
     private boolean auxEnabled;
     private boolean midEnabled;
+    private boolean midBlockEnabled;
 
     // The distinct texture indices this build's quads sample, in first-use order. The
     // animation gate's residency ledger (AnimatedTextureActivity) is fed from this set:
@@ -62,22 +72,32 @@ public final class MeshBuffers {
             axisAux[layer] = new short[256];
             axisLight[layer] = new int[256 * 2];
             axisMid[layer] = new float[256 * 2];
+            axisMidBlock[layer] = new int[256 * 4];
             generalPositions[layer] = new float[256 * 12];
             generalMeta[layer] = new int[256 * 9];
+            generalAux[layer] = new short[256];
             generalLight[layer] = new int[256 * 2];
             generalMid[layer] = new float[256 * 2];
+            generalMidBlock[layer] = new int[256 * 4];
         }
+    }
+
+    /** Clears all counts for a new build, without a mid-block column. */
+    public void reset(boolean aux, boolean mid) {
+        reset(aux, mid, false);
     }
 
     /**
      * Clears all counts for a new build. {@code aux} decides whether aux values are
-     * recorded; {@code mid} whether mid-texcoord values are.
+     * recorded; {@code mid} whether mid-texcoord values are; {@code midBlock} whether
+     * mid-block values are.
      */
-    public void reset(boolean aux, boolean mid) {
+    public void reset(boolean aux, boolean mid, boolean midBlock) {
         Arrays.fill(axisCounts, 0);
         Arrays.fill(generalCounts, 0);
         this.auxEnabled = aux;
         this.midEnabled = mid;
+        this.midBlockEnabled = midBlock;
         distinctTextureCount = 0;
         if (++textureStampSerial == Integer.MAX_VALUE) {
             Arrays.fill(textureStamps, 0);
@@ -125,8 +145,22 @@ public final class MeshBuffers {
         return midEnabled;
     }
 
+    public boolean midBlockEnabled() {
+        return midBlockEnabled;
+    }
+
+    /** The neutral mid-block scratch for producers that carry no mid-block values. */
+    private static final int[] NO_MID_BLOCK = new int[4];
+
+    /** Adds an axis quad from a producer that carries no mid-block values. */
     public void addAxisQuad(int layer, PackedAxisQuad quad, short aux,
                             int cornerLight0, int cornerLight1, float midU, float midV) {
+        addAxisQuad(layer, quad, aux, cornerLight0, cornerLight1, midU, midV, NO_MID_BLOCK);
+    }
+
+    public void addAxisQuad(int layer, PackedAxisQuad quad, short aux,
+                            int cornerLight0, int cornerLight1, float midU, float midV,
+                            int[] midBlock) {
         int count = axisCounts[layer];
         int needed = (count + 1) * 4;
         if (needed > axisWords[layer].length) {
@@ -134,6 +168,7 @@ public final class MeshBuffers {
             axisAux[layer] = Arrays.copyOf(axisAux[layer], axisAux[layer].length * 2);
             axisLight[layer] = Arrays.copyOf(axisLight[layer], axisLight[layer].length * 2);
             axisMid[layer] = Arrays.copyOf(axisMid[layer], axisMid[layer].length * 2);
+            axisMidBlock[layer] = Arrays.copyOf(axisMidBlock[layer], axisMidBlock[layer].length * 2);
         }
         int base = count * 4;
         axisWords[layer][base] = quad.word0();
@@ -145,19 +180,71 @@ public final class MeshBuffers {
         axisLight[layer][count * 2 + 1] = cornerLight1;
         axisMid[layer][count * 2] = midU;
         axisMid[layer][count * 2 + 1] = midV;
+        if (midBlockEnabled) {
+            System.arraycopy(midBlock, 0, axisMidBlock[layer], count * 4, 4);
+        }
         axisCounts[layer] = count + 1;
         noteTextureIndex(quad.textureIndex());
     }
 
+    /**
+     * Adds a general quad from a producer that carries neither an entity id nor
+     * mid-block values: the quad reads the defined fallbacks (entity -1, the neutral
+     * mid-block) when a pack asks for those columns.
+     */
     public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
                                int normalPacked, int flags, int[] uvPacked, int shade,
                                int cornerLight0, int cornerLight1, float midU, float midV) {
+        addGeneralQuad(layer, positions, textureIndex, lightWord, normalPacked, flags,
+                uvPacked, shade, GeneralQuad.NO_ALPHA, cornerLight0, cornerLight1, midU, midV,
+                (short) 0, NO_MID_BLOCK);
+    }
+
+    /**
+     * Adds one general quad with an explicit baked vertex-colour alpha byte (0..255), packed
+     * into the shade meta word's second byte - the same packing {@link GeneralQuad} writes
+     * into its shade word. Callers building geometry without a baked quad (fluids, the crack
+     * overlay) use the plainer form and stay opaque, matching vanilla's own alpha for that
+     * geometry.
+     */
+    public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
+                               int normalPacked, int flags, int[] uvPacked, int shade, int alpha,
+                               int cornerLight0, int cornerLight1, float midU, float midV) {
+        addGeneralQuad(layer, positions, textureIndex, lightWord, normalPacked, flags,
+                uvPacked, shade, alpha, cornerLight0, cornerLight1, midU, midV,
+                (short) 0, NO_MID_BLOCK);
+    }
+
+    /**
+     * Adds a general quad whose producer carries an entity id and mid-block values but
+     * no baked alpha: the quad stays opaque (NO_ALPHA) while the aux and mid-block
+     * columns receive the producer's real values.
+     */
+    public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
+                               int normalPacked, int flags, int[] uvPacked, int shade,
+                               int cornerLight0, int cornerLight1, float midU, float midV,
+                               short aux, int[] midBlock) {
+        addGeneralQuad(layer, positions, textureIndex, lightWord, normalPacked, flags,
+                uvPacked, shade, GeneralQuad.NO_ALPHA, cornerLight0, cornerLight1, midU, midV,
+                aux, midBlock);
+    }
+
+    public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
+                               int normalPacked, int flags, int[] uvPacked, int shade, int alpha,
+                               int cornerLight0, int cornerLight1, float midU, float midV,
+                               short aux, int[] midBlock) {
+        if (shade < 0 || shade > 255 || alpha < 0 || alpha > 255) {
+            throw new IllegalArgumentException(
+                    "shade and alpha must be byte values 0..255: " + shade + ", " + alpha);
+        }
         int count = generalCounts[layer];
         if ((count + 1) * 12 > generalPositions[layer].length) {
             generalPositions[layer] = Arrays.copyOf(generalPositions[layer], generalPositions[layer].length * 2);
             generalMeta[layer] = Arrays.copyOf(generalMeta[layer], generalMeta[layer].length * 2);
+            generalAux[layer] = Arrays.copyOf(generalAux[layer], generalAux[layer].length * 2);
             generalLight[layer] = Arrays.copyOf(generalLight[layer], generalLight[layer].length * 2);
             generalMid[layer] = Arrays.copyOf(generalMid[layer], generalMid[layer].length * 2);
+            generalMidBlock[layer] = Arrays.copyOf(generalMidBlock[layer], generalMidBlock[layer].length * 2);
         }
         System.arraycopy(positions, 0, generalPositions[layer], count * 12, 12);
         int meta = count * 9;
@@ -166,11 +253,15 @@ public final class MeshBuffers {
         generalMeta[layer][meta + 2] = normalPacked;
         generalMeta[layer][meta + 3] = flags;
         System.arraycopy(uvPacked, 0, generalMeta[layer], meta + 4, 4);
-        generalMeta[layer][meta + 8] = shade;
+        generalMeta[layer][meta + 8] = shade | (alpha << 8);
+        generalAux[layer][count] = aux;
         generalLight[layer][count * 2] = cornerLight0;
         generalLight[layer][count * 2 + 1] = cornerLight1;
         generalMid[layer][count * 2] = midU;
         generalMid[layer][count * 2 + 1] = midV;
+        if (midBlockEnabled) {
+            System.arraycopy(midBlock, 0, generalMidBlock[layer], count * 4, 4);
+        }
         generalCounts[layer] = count + 1;
         noteTextureIndex(textureIndex);
     }
@@ -210,6 +301,21 @@ public final class MeshBuffers {
         return generalMid[layer];
     }
 
+    /** One layer's general auxiliary column values: {@code generalCount(layer)} valid entries. */
+    public short[] generalAuxArray(int layer) {
+        return generalAux[layer];
+    }
+
+    /** One layer's axis mid-block values: {@code axisCount(layer) * 4} valid entries. */
+    public int[] axisMidBlockArray(int layer) {
+        return axisMidBlock[layer];
+    }
+
+    /** One layer's general mid-block values: {@code generalCount(layer) * 4} valid entries. */
+    public int[] generalMidBlockArray(int layer) {
+        return generalMidBlock[layer];
+    }
+
     public int axisCount(int layer) {
         return axisCounts[layer];
     }
@@ -236,6 +342,20 @@ public final class MeshBuffers {
         return axisAux[layer][i];
     }
 
+    public short generalAux(int layer, int i) {
+        return generalAux[layer][i];
+    }
+
+    /** One quad's packed mid-block value for corner {@code c} (0..3). */
+    public int axisMidBlock(int layer, int i, int c) {
+        return axisMidBlock[layer][i * 4 + c];
+    }
+
+    /** One quad's packed mid-block value for corner {@code c} (0..3). */
+    public int generalMidBlock(int layer, int i, int c) {
+        return generalMidBlock[layer][i * 4 + c];
+    }
+
     /** One axis quad's packed per-corner light word ({@code which} is 0 or 1). */
     public int axisCornerLight(int layer, int i, int which) {
         return axisLight[layer][i * 2 + which];
@@ -253,8 +373,9 @@ public final class MeshBuffers {
         int[] m = generalMeta[layer];
         int[] uvPacked = new int[4];
         System.arraycopy(m, meta + 4, uvPacked, 0, 4);
+        int shadeWord = m[meta + 8];
         return new GeneralQuad(positions, m[meta], m[meta + 1], m[meta + 2], m[meta + 3], uvPacked,
-                m[meta + 8]);
+                shadeWord & 0xFF, (shadeWord >>> 8) & 0xFF);
     }
 
     /** One layer's axis quads as a list, in emission order - the store's input shape. */
@@ -276,19 +397,46 @@ public final class MeshBuffers {
     }
 
     /**
-     * The auxiliary column for the whole section: the per-quad {@code mc_Entity} ids concatenated
-     * in layer order (SOLID, CUTOUT, TRANSLUCENT), matching the store's axis range layout. Empty
-     * when the mesh ran without an auxiliary column.
+     * The auxiliary column for the whole section: the per-quad {@code mc_Entity} ids in the
+     * store's layout - every axis quad's id in layer order (SOLID, CUTOUT, TRANSLUCENT)
+     * first, then every general quad's - matching the corner-light column's numbering.
+     * Empty when the mesh ran without an auxiliary column.
      */
     public short[] auxColumn() {
         if (!auxEnabled) {
             return new short[0];
         }
-        short[] out = new short[axisTotal()];
+        short[] out = new short[axisTotal() + generalTotal()];
         int cursor = 0;
         for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
             System.arraycopy(axisAux[layer], 0, out, cursor, axisCounts[layer]);
             cursor += axisCounts[layer];
+        }
+        for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+            System.arraycopy(generalAux[layer], 0, out, cursor, generalCounts[layer]);
+            cursor += generalCounts[layer];
+        }
+        return out;
+    }
+
+    /**
+     * The mid-block column for the whole section, in the store's layout: every axis quad's
+     * four packed ints in layer order first, then every general quad's four - (axisTotal +
+     * generalTotal) * 4 ints. Empty when the mesh ran without a mid-block column.
+     */
+    public int[] midBlockColumn() {
+        if (!midBlockEnabled) {
+            return new int[0];
+        }
+        int[] out = new int[(axisTotal() + generalTotal()) * 4];
+        int cursor = 0;
+        for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+            System.arraycopy(axisMidBlock[layer], 0, out, cursor, axisCounts[layer] * 4);
+            cursor += axisCounts[layer] * 4;
+        }
+        for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+            System.arraycopy(generalMidBlock[layer], 0, out, cursor, generalCounts[layer] * 4);
+            cursor += generalCounts[layer] * 4;
         }
         return out;
     }

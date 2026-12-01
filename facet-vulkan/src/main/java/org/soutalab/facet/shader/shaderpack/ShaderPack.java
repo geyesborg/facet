@@ -101,9 +101,11 @@ public class ShaderPack {
 	@Getter private final Int2ObjectMap<ShaderStorageInfo> bufferObjects;
 	@Getter private final ShaderPackOptions shaderPackOptions;
 	private final ProfileSet profiles;
+	private final ProfileSet profiles2;
 	private OptionMenuContainer menuContainer;
 
 	private final ProfileSet.ProfileResult profile;
+	private final ProfileSet.ProfileResult profile2;
 	private final String profileInfo;
 
 	public ShaderPack(Path root, Iterable<StringPair> environmentDefines) throws IOException, IllegalStateException {
@@ -268,8 +270,17 @@ public class ShaderPack {
 		this.profiles = ProfileSet.fromTree(shaderProperties.getProfiles(), this.shaderPackOptions.getOptionSet());
 		this.profile = profiles.scan(this.shaderPackOptions.getOptionSet(), this.shaderPackOptions.getOptionValues());
 
+		// The second profile set (profile2.*) is an independent axis the
+		// options screen offers alongside the first; its current profile
+		// applies exactly like the first set's, including the programs it
+		// disables. Parsing it without scanning it left those exclusions
+		// on the floor: a program a profile2 profile turned off still ran.
+		this.profiles2 = ProfileSet.fromTree(shaderProperties.getProfiles2(), this.shaderPackOptions.getOptionSet());
+		this.profile2 = profiles2.scan(this.shaderPackOptions.getOptionSet(), this.shaderPackOptions.getOptionValues());
+
 		List<String> disabledPrograms = new ArrayList<>();
 		this.profile.current.ifPresent(profile -> disabledPrograms.addAll(profile.disabledPrograms));
+		this.profile2.current.ifPresent(profile -> disabledPrograms.addAll(profile.disabledPrograms));
 		shaderProperties.getConditionallyEnabledPrograms().forEach((program, shaderOption) -> {
 			// The value is an option expression, not a bare option name: the
 			// yardstick packs gate passes on compounds (FXAA && !RETRO_FILTER)
@@ -393,7 +404,7 @@ public class ShaderPack {
 
 	/**
 	 * The programs this pack disables for the current option values: profile
-	 * exclusions plus every {@code program.*.enabled} expression that evaluated
+	 * exclusions from both profile sets plus every {@code program.*.enabled} expression that evaluated
 	 * to false, keyed as {@code <folder>/<program>} (or the bare program name
 	 * for the base folder). The source provider already withholds their sources;
 	 * the plan compiler consults the same set so a disabled program cannot
@@ -819,7 +830,7 @@ public class ShaderPack {
 			if (!foldersWithShaderFiles.contains(folderName)) return true;
 		}
 		// A dimension that is named nowhere and has no world<id> folder of its own
-		return resolveDimensionFolder(dimensionMap, foldersWithShaderFiles, legacyDefaultFolder, "\0", Integer.MIN_VALUE) == null;
+		return resolveDimensionFolder(dimensionMap, foldersWithShaderFiles, legacyDefaultFolder, "\0", UNKNOWN_DIMENSION_ID) == null;
 	}
 
 	/**
@@ -927,19 +938,34 @@ public class ShaderPack {
 		return activeFeatures.contains(feature);
 	}
 
-    private static int inferDimensionId(String dimensionName) {
-        if (dimensionName == null) {
-            return 0;
-        }
-        String lower = dimensionName.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("nether")) {
-            return -1;
-        }
-        if (lower.contains("end")) {
-            return 1;
-        }
-        return 0;
-    }
+	/**
+	 * Numeric dimension ID for a name whose numeric ID is not known. The legacy folder built
+	 * from it ("world" + ID) can never name a real folder, so an unknown dimension falls
+	 * through to the legacy default / base shaders instead of claiming a vanilla folder.
+	 * {@link #canFallBackToBase} probes with the same value.
+	 */
+	private static final int UNKNOWN_DIMENSION_ID = Integer.MIN_VALUE;
+
+	/**
+	 * The numeric ID a dimension name carries into the legacy {@code world<id>} folder fallback.
+	 *
+	 * <p>The ID is a pure function of the name's canonical key: only a name that canonicalizes
+	 * to a vanilla dimension (whole-name exact match, see {@link DimensionId#fromName}) gets
+	 * that dimension's numeric ID, so the numeric channel can never disagree with the
+	 * dimension.properties lookup, which keys on the same canonical form. Any other name is a
+	 * custom dimension whose numeric ID cannot be derived from its name, so it gets
+	 * {@link #UNKNOWN_DIMENSION_ID}. (Substring matching here previously let names merely
+	 * containing "end" or "nether" — e.g. "legend" — resolve to the End's or the Nether's
+	 * legacy folder.)
+	 */
+	private static int inferDimensionId(String dimensionName) {
+		if (dimensionName == null || dimensionName.isBlank()) {
+			return 0;
+		}
+		return DimensionId.fromName(dimensionName)
+			.map(DimensionId::getNumericId)
+			.orElse(UNKNOWN_DIMENSION_ID);
+	}
 
     private static <T> List<T> invokeAllTasks(List<Supplier<T>> tasks) {
         List<CompletableFuture<T>> futures = new ArrayList<>(tasks.size());
