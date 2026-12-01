@@ -1105,6 +1105,11 @@ public final class FacetTerrainDriver {
      * so a changed fingerprint re-dirties the section. Swept in a rotating
      * window on tick boundaries so the whole resident set is re-checked every
      * second or so without a per-frame full pass.
+     * <p>
+     * This world-reading form serves the sweep. The build seat in {@link
+     * #scheduleBuilds} records {@link ForgeSectionScanner#lastFillFingerprint()}
+     * instead - the same chain over the same arrays, computed by the scanner over
+     * the neighbourhood its fill gathered for the snapshot the build consumes.
      */
     private int lightFingerprint(int sx, int sy, int sz) {
         if (!(world instanceof net.minecraft.world.World w)) {
@@ -1273,16 +1278,17 @@ public final class FacetTerrainDriver {
         return (int) (combined ^ (combined >>> 32));
     }
 
+    // One 64-bit little-endian load per word (earlyS7): the scalar form assembled the
+    // word from eight byte loads with shifts - the fingerprint walks six arrays per
+    // section, so the load shape is the sweep's inner loop. The view handle reads
+    // exactly the word the assembly built (byte 0 is the low byte), so every
+    // fingerprint value is unchanged.
+    private static final java.lang.invoke.VarHandle WORD_VIEW =
+            java.lang.invoke.MethodHandles.byteArrayViewVarHandle(long[].class,
+                    java.nio.ByteOrder.LITTLE_ENDIAN);
+
     private static long wordAt(byte[] data, int wordIndex) {
-        int base = wordIndex << 3;
-        return (long) (data[base] & 0xFF)
-                | ((long) (data[base + 1] & 0xFF) << 8)
-                | ((long) (data[base + 2] & 0xFF) << 16)
-                | ((long) (data[base + 3] & 0xFF) << 24)
-                | ((long) (data[base + 4] & 0xFF) << 32)
-                | ((long) (data[base + 5] & 0xFF) << 40)
-                | ((long) (data[base + 6] & 0xFF) << 48)
-                | ((long) (data[base + 7] & 0xFF) << 56);
+        return (long) WORD_VIEW.get(data, wordIndex << 3);
     }
 
     private static long mixWord(long hash, long word) {
@@ -1403,7 +1409,19 @@ public final class FacetTerrainDriver {
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.triggerSection(world, sx, sy, sz);
             }
-            lightFingerprints.put(k, lightFingerprint(sx, sy, sz));
+            org.soutalab.facet.vulkan.FramePassTimings.begin("stLightFingerprint");
+            try {
+                // The fingerprint of the data the build was actually issued from:
+                // the scanner computed it over the arrays its fill just gathered,
+                // instead of this seat re-walking the same six light arrays (plus
+                // the neighbour strips) out of the world a second time (earlyS7).
+                // The value is the same chain over the same bytes; the sweep below
+                // keeps re-reading the world through lightFingerprint, which has no
+                // fill to take the value from.
+                lightFingerprints.put(k, ForgeSectionScanner.lastFillFingerprint());
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("stLightFingerprint");
+            }
             if (!populatedChunks.contains(net.minecraft.util.math.ChunkPos.asLong(sx, sz))) {
                 // The chunk's light is not populated yet: this mesh will carry zero light.
                 // Queue a rebuild for when the light arrives (vanilla re-meshes on light

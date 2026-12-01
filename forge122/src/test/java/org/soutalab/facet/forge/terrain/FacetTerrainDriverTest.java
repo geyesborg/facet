@@ -459,6 +459,71 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void fingerprintWordsMatchesTheScalarWordAssembly() {
+        // earlyS7: wordAt reads each word through a little-endian view handle
+        // instead of eight shifted byte loads. The values must be bit-identical -
+        // the fingerprint is a recorded change detector, so a silent value change
+        // would re-dirty every resident section once and read as a light change.
+        // The reference below is the pre-change scalar form, kept as the oracle.
+        for (int length : new int[]{0, 1, 7, 8, 9, 2048, 2051}) {
+            assertEquals(referenceFingerprintWords(patterned(length)),
+                    FacetTerrainDriver.fingerprintWords(patterned(length)),
+                    "length " + length);
+        }
+    }
+
+    private static int referenceFingerprintWords(byte[] data) {
+        long h0 = 0x9E3779B97F4A7C15L;
+        long h1 = 0xC2B2AE3D27D4EB4FL;
+        long h2 = 0x165667B19E3779F9L;
+        long h3 = 0x85EBCA77C2B2AE63L;
+        int words = data.length >>> 3;
+        int w = 0;
+        for (; w + 4 <= words; w += 4) {
+            h0 = referenceMix(h0, referenceWordAt(data, w));
+            h1 = referenceMix(h1, referenceWordAt(data, w + 1));
+            h2 = referenceMix(h2, referenceWordAt(data, w + 2));
+            h3 = referenceMix(h3, referenceWordAt(data, w + 3));
+        }
+        for (; w < words; w++) {
+            h0 = referenceMix(h0, referenceWordAt(data, w));
+        }
+        int tail = data.length & 7;
+        if (tail != 0) {
+            long partial = 0L;
+            for (int i = 0; i < tail; i++) {
+                partial |= (long) (data[(words << 3) + i] & 0xFF) << (i * 8);
+            }
+            h1 = referenceMix(h1, partial ^ ((long) tail << 56));
+        }
+        long combined = referenceSplitMix(h0) ^ referenceSplitMix(h1)
+                ^ referenceSplitMix(h2) ^ referenceSplitMix(h3) ^ data.length;
+        return (int) (combined ^ (combined >>> 32));
+    }
+
+    private static long referenceWordAt(byte[] data, int wordIndex) {
+        int base = wordIndex << 3;
+        return (long) (data[base] & 0xFF)
+                | ((long) (data[base + 1] & 0xFF) << 8)
+                | ((long) (data[base + 2] & 0xFF) << 16)
+                | ((long) (data[base + 3] & 0xFF) << 24)
+                | ((long) (data[base + 4] & 0xFF) << 32)
+                | ((long) (data[base + 5] & 0xFF) << 40)
+                | ((long) (data[base + 6] & 0xFF) << 48)
+                | ((long) (data[base + 7] & 0xFF) << 56);
+    }
+
+    private static long referenceMix(long hash, long word) {
+        return Long.rotateLeft(hash ^ word, 27) * 5L + 0x52DCE729L;
+    }
+
+    private static long referenceSplitMix(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
+    }
+
+    @Test
     void fingerprintHandlesTheTailBytes() {
         // Lengths that are not whole words take the tail path; changes there count too.
         byte[] base = patterned(2051);
