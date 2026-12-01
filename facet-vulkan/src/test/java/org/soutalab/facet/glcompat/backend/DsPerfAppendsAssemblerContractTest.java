@@ -136,8 +136,12 @@ final class DsPerfAppendsAssemblerContractTest {
         assertEquals(IndexSpan.IndexType.UINT32, span.indexType());
         assertEquals(expected.length, span.indexCount());
         ByteBuffer streamed = sink.bufferBytes.get(span.bufferHandle());
+        // The span rides the stream ring (main's sink-swap contract), so the read
+        // starts at the span's own offset; the pin is that the span carries exactly
+        // this draw's indices - no stale scratch slots inside it.
         for (int i = 0; i < expected.length; i++) {
-            assertEquals(expected[i], streamed.getInt(i * 4), "streamed index " + i);
+            assertEquals(expected[i], streamed.getInt((int) span.offsetBytes() + i * 4),
+                    "streamed index " + i);
         }
     }
 }
