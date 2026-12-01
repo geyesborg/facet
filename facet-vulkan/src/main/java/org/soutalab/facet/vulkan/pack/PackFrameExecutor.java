@@ -61,6 +61,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         final Map<Integer, DescriptorBindingPlan.Kind> kindByBinding = new HashMap<>();
         /** Bindings declared {@code sampler*Shadow} in GLSL (diagnosis T0-5f). */
         final Map<Integer, Boolean> shadowByBinding = new HashMap<>();
+        /** The GLSL type spelling of each image/sampler binding, when its route surfaces one. */
+        final Map<Integer, String> imageTypeByBinding = new HashMap<>();
         /**
          * The texture stage this program's custom-texture declarations belong
          * to (hunt H3-05 evidence 3): image resolution consults the stage's
@@ -70,11 +72,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage =
                 org.soutalab.facet.shader.shaderpack.texture.TextureStage.GBUFFERS_AND_SHADOW;
 
-        void add(int binding, DescriptorBindingPlan.Kind kind, int stageMask, int count, String name) {
+        void add(int binding, DescriptorBindingPlan.Kind kind, int stageMask, int count,
+                 String name, String declaredType) {
             layoutBindings.add(new PackDescriptorManager.LayoutBinding(binding, kind, stageMask, count));
             kindByBinding.put(binding, kind);
             if (name != null) {
-                nameByBinding.put(binding, name);
+                // The one seat every name consumer reads: a target addressed
+                // by its storage-image spelling (colorimg<N>) is registered
+                // under the canonical target name, so resolution, input
+                // transitions and storage-write notes all see the target the
+                // frame actually owns (shadow hunt H2-04).
+                nameByBinding.put(binding,
+                        org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+            }
+            if (declaredType != null) {
+                imageTypeByBinding.put(binding, declaredType);
             }
         }
     }
@@ -205,11 +217,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             ProgramInfo info = new ProgramInfo();
             List<NamedDescriptorBinding> named = pack.namedBindingsFor(spec.programName());
             Map<Integer, String> names = namesByBinding(named);
+            Map<Integer, String> types = typesByBinding(named);
             info.shadowByBinding.putAll(shadowByBinding(named));
             for (DescriptorBindingPlan.Binding binding : spec.bindings().bindings()) {
                 info.add(binding.binding(), binding.kind(),
                         PackDescriptorManager.stageMask(binding.stages()),
-                        binding.descriptorCount(), names.get(binding.binding()));
+                        binding.descriptorCount(), names.get(binding.binding()),
+                        types.get(binding.binding()));
             }
             programs.put(spec.programName(), info);
             descriptors.registerProgram(spec.programName(), info.layoutBindings);
@@ -235,6 +249,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         : org.soutalab.facet.shader.shaderpack.texture.TextureStage.COMPOSITE_AND_FINAL;
                 List<NamedDescriptorBinding> named = pack.namedBindingsFor(pass.name());
                 Map<Integer, String> names = namesByBinding(named);
+                Map<Integer, String> types = typesByBinding(named);
                 info.shadowByBinding.putAll(shadowByBinding(named));
                 Set<Integer> seen = new java.util.HashSet<>();
                 pass.program().ifPresent(bundle -> {
@@ -245,7 +260,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                             if (seen.add(variable.binding())) {
                                 info.add(variable.binding(), kindOf(variable.kind()),
                                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                        1, names.getOrDefault(variable.binding(), variable.name()));
+                                        1, names.getOrDefault(variable.binding(), variable.name()),
+                                        types.get(variable.binding()));
                             }
                         }
                     }
@@ -262,6 +278,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         ((PackExecutionPlan.OrderedPass.ComputePass) pass).stage());
                 List<NamedDescriptorBinding> named = pack.namedBindingsFor(pass.name());
                 Map<Integer, String> names = namesByBinding(named);
+                Map<Integer, String> types = typesByBinding(named);
                 info.shadowByBinding.putAll(shadowByBinding(named));
                 int[] words = pack.computeModules().get(pass.name());
                 if (words != null) {
@@ -269,7 +286,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                             : SpirvReflection.reflect(words).descriptors()) {
                         info.add(variable.binding(), kindOf(variable.kind()),
                                 VK_SHADER_STAGE_COMPUTE_BIT, 1,
-                                names.getOrDefault(variable.binding(), variable.name()));
+                                names.getOrDefault(variable.binding(), variable.name()),
+                                types.get(variable.binding()));
                     }
                 }
                 programs.put(key, info);
@@ -305,6 +323,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         return names;
     }
 
+    /** The declared GLSL type spellings of one program's named bindings, by binding index. */
+    private static Map<Integer, String> typesByBinding(List<NamedDescriptorBinding> named) {
+        Map<Integer, String> types = new HashMap<>();
+        for (NamedDescriptorBinding binding : named) {
+            if (binding.declaredType() != null) {
+                types.put(binding.binding(), binding.declaredType());
+            }
+        }
+        return types;
+    }
+
     /** The shadow-declared subset of one program's named bindings, by binding index. */
     private static Map<Integer, Boolean> shadowByBinding(List<NamedDescriptorBinding> named) {
         Map<Integer, Boolean> shadow = new HashMap<>();
@@ -332,11 +361,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         ProgramInfo info = new ProgramInfo();
         List<NamedDescriptorBinding> named = pack.namedBindingsFor(key);
         Map<Integer, String> names = namesByBinding(named);
+        Map<Integer, String> types = typesByBinding(named);
         info.shadowByBinding.putAll(shadowByBinding(named));
         for (DescriptorBindingPlan.Binding binding : program.bindings().bindings()) {
             info.add(binding.binding(), binding.kind(),
                     PackDescriptorManager.stageMask(binding.stages()),
-                    binding.descriptorCount(), names.get(binding.binding()));
+                    binding.descriptorCount(), names.get(binding.binding()),
+                    types.get(binding.binding()));
         }
         programs.put(key, info);
         descriptors.registerProgram(key, info.layoutBindings);
@@ -438,6 +469,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         } else if (!sized) {
             return false; // no extent known yet: nothing can be recorded honestly
         }
+        // Custom images flagged clear=true start every frame at zero, not
+        // just the resize frame: their storage writes would otherwise
+        // accumulate across frames (shadow hunt H2-03).
+        customImages.clearFrameImages(cmd);
         attachments.beginFrame();
         // Reuse only the resources whose command-buffer slot the frame owner has waited.
         int slot = seatFrameSlot >= 0 ? java.util.Objects.checkIndex(seatFrameSlot, framesInFlight)
@@ -1416,7 +1451,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 case COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE ->
                         writes.add(imageWrite(binding, name,
                                 info.shadowByBinding.getOrDefault(binding.binding(), false),
-                                env, overrides, info.textureStage));
+                                env, overrides,
+                                info.imageTypeByBinding.get(binding.binding()), info.textureStage));
             }
         }
         return writes;
@@ -1460,7 +1496,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private PackDescriptorManager.Write imageWrite(
             PackDescriptorManager.LayoutBinding binding, String name, boolean shadowSampler,
-            PackFrameEnvironment env, WindowDrawOverrides overrides,
+            PackFrameEnvironment env, WindowDrawOverrides overrides, String declaredType,
             org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
         DescriptorBindingPlan.Kind kind = binding.kind();
         if (kind == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
@@ -1474,7 +1510,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             noteImageFallback(name, true);
             return PackDescriptorManager.Write.storageImage(binding.binding(),
-                    textures.storagePlaceholder().imageView());
+                    textures.storagePlaceholder(declaredType).imageView());
         }
         if (kind == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
             if (overrides != null && overrides.texture() != null && name != null
@@ -1536,8 +1572,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             noteImageFallback(name, false);
+            // The fallback carries the binding's declared shape: a float 2D
+            // view under an integer or 3D declaration is a dispatch-time
+            // VUID (shadow hunt C4-07).
             return PackDescriptorManager.Write.sampledImage(binding.binding(),
-                    textures.fallback().imageView());
+                    textures.fallback(declaredType).imageView());
         }
         // A window draw's own texture: the diffuse binding of a non-terrain program
         // samples the draw's captured texture, not the frame's resolution of the name.
@@ -1580,19 +1619,24 @@ public final class PackFrameExecutor implements AutoCloseable {
             // sampling across the screen and shadow-map edges. The filter follows
             // the plan: a target the pack declared nearest-filtered (the shadow
             // buffers' *Nearest directives, baked into the spec at compile time)
-            // samples without blur.
+            // samples without blur. An integer-format target takes NEAREST
+            // regardless of the plan: LINEAR filtering of an integer image is
+            // invalid (shadow hunt C4-07).
             boolean nearest = pack.executionPlan().targetNamed(name)
                     .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
                     .orElse(false);
             long sampler = textures.sampler(
-                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(!nearest, true),
+                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
+                            !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
+                            true),
                     shadowSampler);
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
                     attachments.readView(name), sampler);
         }
         if (name != null && customImages.has(name)) {
             long sampler = textures.sampler(
-                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true),
+                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
+                            !PackCustomImages.isIntegerFormat(customImages.formatOf(name)), true),
                     shadowSampler);
             return PackDescriptorManager.Write.combinedImageGeneral(binding.binding(),
                     customImages.view(name), sampler);
@@ -1618,7 +1662,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         noteImageFallback(name, false);
-        PackTextures.TextureImage fallback = textures.fallback();
+        PackTextures.TextureImage fallback = textures.fallback(declaredType);
         // A shadow-declared binding that still reaches the fallback keeps a
         // comparison sampler: the shader's sampling form requires one at the draw.
         long fallbackSampler = shadowSampler

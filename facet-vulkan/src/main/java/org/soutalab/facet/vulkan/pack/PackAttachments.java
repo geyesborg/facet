@@ -29,6 +29,7 @@ import static org.lwjgl.vulkan.VK13.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_SHADER_READ_BIT;
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_SHADER_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_TRANSFER_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_TRANSFER_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_FILTER_LINEAR;
@@ -588,10 +589,23 @@ final class PackAttachments implements AutoCloseable {
             case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ->
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
             case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL -> VK_ACCESS_SHADER_READ_BIT;
+            // Storage images live in GENERAL and are both read and written by
+            // shaders: a transition out of (or within) GENERAL with a zero
+            // source mask orders nothing, so a compute write could still be
+            // in flight when the next pass samples the target (shadow hunt
+            // O-8, corroborated by bug hunt BH6-A).
+            case VK_IMAGE_LAYOUT_GENERAL ->
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
             case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL -> VK_ACCESS_TRANSFER_READ_BIT;
             case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL -> VK_ACCESS_TRANSFER_WRITE_BIT;
             default -> 0;
         };
+    }
+
+    /** The VkFormat of one target, or 0 (VK_FORMAT_UNDEFINED) when the name is unknown. */
+    int formatOf(String name) {
+        Target target = targets.get(name);
+        return target == null ? 0 : target.spec.format();
     }
 
     /** Copies one target's read image into another target's write image (the depthtex copies). */
