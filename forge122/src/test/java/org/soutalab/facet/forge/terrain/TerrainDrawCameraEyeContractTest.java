@@ -138,14 +138,38 @@ class TerrainDrawCameraEyeContractTest {
     }
 
     @Test
-    void theDriverDerivesThePoseFromTheMatrixItReads() throws Exception {
+    void theDriverComposesFeetPlusModelViewOffset() throws Exception {
         String driver = Files.readString(findRepoFile(DRIVER, "../" + DRIVER));
         assertTrue(driver.contains("viewpointFromModelView(modelView)"),
-                "drawChunkLayer derives the backend pose from the model-view it already reads");
+                "drawChunkLayer derives the feet-relative offset from the model-view it already reads");
+        assertTrue(driver.contains("cameraX + viewpoint[0]")
+                        && driver.contains("cameraY + viewpoint[1]")
+                        && driver.contains("cameraZ + viewpoint[2]"),
+                "vanilla ActiveRenderInfo.MODELVIEW carries no world translation, so drawChunkLayer "
+                        + "must compose feet + offset rather than replacing feet with the near-origin offset");
         assertFalse(driver.contains("effectiveCameraOrigin"),
                 "the reconstruction helper is gone from the driver");
         assertFalse(driver.contains("interpolatedEyeY"),
                 "the eye-height helper is gone from the driver");
+    }
+
+    @Test
+    void vanillaLocalModelViewOffsetComposesWithNonzeroWorldFeet() {
+        // Real vanilla EntityRenderer.orientCamera stacks only local terms (no -posX/-posY/-posZ).
+        // For feet at (-36.5, 60.0, 152.5), yaw 30 / pitch -20, eye height 1.62, and 0.05 nudge,
+        // viewpointFromModelView returns the local offset and feet + offset is the world camera pose.
+        double feetX = -36.5;
+        double feetY = 60.0;
+        double feetZ = 152.5;
+        double yaw = 30.0;
+        double pitch = -20.0;
+        double[] look = lookVector(yaw, pitch);
+        double[] localOffset = {0.05 * look[0], 1.62 + 0.05 * look[1], 0.05 * look[2]};
+        double[] derived = FacetTerrainDriver.viewpointFromModelView(
+                modelViewEncoding(yaw, pitch, localOffset));
+        assertEquals(feetX + localOffset[0], feetX + derived[0], TOLERANCE);
+        assertEquals(feetY + localOffset[1], feetY + derived[1], TOLERANCE);
+        assertEquals(feetZ + localOffset[2], feetZ + derived[2], TOLERANCE);
     }
 
     @Test

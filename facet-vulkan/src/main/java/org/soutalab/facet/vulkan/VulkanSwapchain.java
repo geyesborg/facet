@@ -3651,7 +3651,8 @@ public final class VulkanSwapchain {
             // (lanechat #8830). It copies the arrays, so the fields above stay this class's own record; the
             // borrow handles it lends name these images and views without owning them.
             if (this.context.presentEngine() != null) {
-                this.context.presentEngine().adoptSwapchain(this.swapchain, this.images, this.views, this.format);
+                this.context.presentEngine().adoptSwapchain(this.swapchain, this.images, this.views, this.format,
+                        swapchainUsage);
             }
             return true;
         }
