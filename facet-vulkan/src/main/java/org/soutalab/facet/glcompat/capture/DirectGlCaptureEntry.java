@@ -3306,6 +3306,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         storage.position((int) offset);
         storage.put(source);
         storage.position(position);
+        // The write lands in the mirror only (this route never forwards to the resource
+        // store), so it is recorded on the mirror's generation: an adopted copy of this
+        // buffer reads as stale from here and is re-adopted at the next point of need.
+        GlsmBufferState.current().noteStorageWrite(name);
     }
 
     private long mapBuffer(GlFn fn, long[] c) {

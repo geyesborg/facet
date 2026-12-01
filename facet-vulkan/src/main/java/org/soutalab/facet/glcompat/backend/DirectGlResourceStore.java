@@ -923,6 +923,9 @@ final class DirectGlResourceStore {
         shadow.position(0);
         shadow.limit(shadow.capacity());
         rec.shadow = shadow;
+        // The store owns the bytes from here: a mirror generation must never trigger
+        // a re-adoption that would clobber them with the mirror's copy.
+        rec.mirrorGeneration = -1;
         if (rec.sinkCreated && this.shell.sink() != null) {
             // A bufferData replaces the buffer's content wholesale (GL orphaning). Draws
             // already recorded against the current sink buffer read it at frame execution
@@ -991,8 +994,45 @@ final class DirectGlResourceStore {
             rec = materializeNativeShadow(buffer, rec);
         } else if (rec.nativeSource != null && rec.nativeStale) {
             rec = materializeNativeShadow(buffer, rec);
+        } else if (rec.mirrorGeneration >= 0) {
+            rec = refreshMirrorShadow(buffer, rec);
         }
         return rec;
+    }
+
+    /**
+     * Re-adopts a mirror shadow the mirror has moved past. The adoption in
+     * {@link #materializeMirrorShadow} is a point-in-time copy, and the mirror route
+     * keeps receiving the buffer's writes afterwards - a streaming buffer that is
+     * respec'd larger and rewritten in place (fp2's bake storage is the measured
+     * shape: first point of need at its first 16,384-byte allocation, real extent
+     * ~808 KB within seconds) left the copy frozen at the adoption moment, so every
+     * draw past that extent failed the repack bounds check against a capacity the
+     * real buffer no longer had (fp2 rerun #12: 3,496,276 repack_failed drops, all
+     * cap=16384 against ranges starting at 44k+). The generation the adoption
+     * recorded is the freshness signal, the mirror-side counterpart of the native
+     * path's invalidation hook. A mirror that no longer holds the name keeps the
+     * adopted shadow: those bytes are the last the mirror had for it. A mirror that
+     * now records the buffer as empty drops the shadow instead, so the gate answers
+     * unready rather than serving bytes GL no longer holds.
+     */
+    private DirectGlRecords.Buffer refreshMirrorShadow(int buffer, DirectGlRecords.Buffer rec) {
+        org.soutalab.facet.vulkan.GlsmBufferState mirror =
+                org.soutalab.facet.vulkan.GlsmBufferState.current();
+        ByteBuffer mirrorBytes = mirror.storage(buffer);
+        if (mirrorBytes == null || rec.mirrorGeneration == mirror.generation(buffer)) {
+            return rec;
+        }
+        int size = org.soutalab.facet.vulkan.BufferStorageRecord.current()
+                .logicalSizeOf(buffer, mirrorBytes.capacity());
+        if (size <= 0) {
+            retireSinkCopy(rec);
+            rec.shadow = null;
+            rec.mirrorGeneration = mirror.generation(buffer);
+            return rec;
+        }
+        DirectGlRecords.Buffer refreshed = materializeMirrorShadow(buffer, rec);
+        return refreshed != null ? refreshed : rec;
     }
 
     /**
@@ -1029,7 +1069,14 @@ final class DirectGlResourceStore {
             rec = new DirectGlRecords.Buffer();
             this.buffers.put(buffer, rec);
         }
+        if (rec.shadow != null) {
+            // A re-adoption replaces the shadow under a live sink copy: retire the
+            // copy the way the native re-adoption does, so the next sync re-creates
+            // it from the new bytes instead of serving the adoption-moment extent.
+            retireSinkCopy(rec);
+        }
         rec.shadow = shadow;
+        rec.mirrorGeneration = org.soutalab.facet.vulkan.GlsmBufferState.current().generation(buffer);
         return rec;
     }
 
@@ -1081,6 +1128,7 @@ final class DirectGlResourceStore {
         nativeBuffer.onInvalidate(this, () -> markNativeAdoptionStale(buffer, nativeBuffer));
         rec.shadow = shadow;
         rec.nativeStale = false;
+        rec.mirrorGeneration = -1;
         // The sink copy, if one exists, holds the previous generation's bytes; retiring
         // it re-creates it on the next sync, the grow path's idiom.
         retireSinkCopy(rec);
@@ -1131,6 +1179,8 @@ final class DirectGlResourceStore {
         if (rec == null || data == null) {
             return;
         }
+        // A store-side write makes the bytes store-owned, as in bufferDataImpl.
+        rec.mirrorGeneration = -1;
         if (rec.shadow == null) {
             bufferDataImpl(rec, null, offset + data.remaining(), 0x88E4);
         }
@@ -1413,6 +1463,7 @@ final class DirectGlResourceStore {
     public void clearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) {
         DirectGlRecords.Buffer rec = boundBuffer(target);
         if (rec != null && rec.shadow != null) {
+            rec.mirrorGeneration = -1;
             ByteBuffer view = rec.shadow.duplicate();
             while (view.hasRemaining()) {
                 view.put((byte) 0);
@@ -1425,6 +1476,7 @@ final class DirectGlResourceStore {
                                    int type, ByteBuffer data) {
         DirectGlRecords.Buffer rec = boundBuffer(target);
         if (rec != null && rec.shadow != null) {
+            rec.mirrorGeneration = -1;
             ByteBuffer view = rec.shadow.duplicate();
             view.position((int) Math.min(offset, view.capacity()));
             view.limit((int) Math.min(view.capacity(), offset + size));
