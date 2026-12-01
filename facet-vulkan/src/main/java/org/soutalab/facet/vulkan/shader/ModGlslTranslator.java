@@ -126,8 +126,7 @@ public final class ModGlslTranslator {
 
     /**
      * The lowered program, or why it could not be lowered. {@code geometry} is
-     * the lowered geometry stage, or null when the program declares none (the
-     * only shape the guest routes ever produce: they take no geometry source).
+     * the lowered geometry stage, or null when the program declares none.
      */
     public record Result(String vertex, String fragment, List<Attribute> attributes, List<UniformMember> uniforms,
                          int uniformBlockSize, List<SamplerBinding> samplers, List<ImageBinding> images, List<String> varyings,
@@ -344,6 +343,20 @@ public final class ModGlslTranslator {
     /** Lane 3 always declares the std140 block at set 0, binding 0. */
     public static Result translateDirect(String vertexSource, String fragmentSource) {
         return translate(vertexSource, fragmentSource, null, true, false, null, false);
+    }
+
+    /**
+     * As {@link #translateDirect(String, String)}, with the program's geometry stage.
+     * The geometry lowering is route-independent - its inputs are the vertex stage's
+     * outputs and its outputs the fragment stage's inputs, checked against the same
+     * varying assignment the pair lowering already fixed - so the direct route lowers
+     * it against the same un-extracted interface the pair sees. Only the GLSM stage-1
+     * extraction route keeps refusing a geometry stage: the extraction rewrites the
+     * interface into extra descriptors and has no geometry form.
+     */
+    public static Result translateDirect(String vertexSource, String fragmentSource,
+                                         @Nullable String geometrySource) {
+        return translate(vertexSource, fragmentSource, geometrySource, true, false, null, false);
     }
 
     /**
@@ -622,12 +635,16 @@ public final class ModGlslTranslator {
         if (vertexSource == null) {
             vertexSource = FIXED_FUNCTION_VERTEX;
         }
-        if (geometrySource != null && (direct || extractShared)) {
-            // Geometry stages exist only on the pack route: the guest routes
-            // take no geometry source, and the GLSM stage-1 extraction has no
-            // geometry form. Refuse the combination instead of lowering a
-            // geometry stage against an interface the extraction rewrote.
-            throw new IllegalArgumentException("a geometry stage is only lowered on the pack route");
+        if (geometrySource != null && extractShared) {
+            // The GLSM stage-1 extraction has no geometry form: it rewrites
+            // the interface into extra descriptors the geometry checks would
+            // have to be made against, and no guest route that extracts ever
+            // produced a geometry stage. Refuse the combination instead of
+            // lowering a geometry stage against an interface the extraction
+            // rewrote. The pack route and the direct (converter) route lower
+            // geometry against the un-extracted interface below.
+            throw new IllegalArgumentException(
+                    "a geometry stage is not lowered on the stage-1 extraction route");
         }
         vertexSource = withoutNulTerminator(vertexSource, "vertex");
         fragmentSource = withoutNulTerminator(fragmentSource, "fragment");
