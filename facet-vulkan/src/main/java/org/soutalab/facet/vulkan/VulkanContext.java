@@ -62,6 +62,8 @@ import static org.lwjgl.vulkan.KHRSwapchain.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
 import static org.lwjgl.vulkan.KHRExternalSemaphoreFd.VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2;
+import static org.lwjgl.vulkan.KHRSurface.vkDestroySurfaceKHR;
+import static org.lwjgl.vulkan.KHRSurface.vkGetPhysicalDeviceSurfaceSupportKHR;
 
 /**
  * A persistent Vulkan device created for exactly the GPU the current OpenGL context runs on.
@@ -3795,8 +3797,13 @@ public final class VulkanContext {
     private void initialize(String applicationName, GlDeviceIdentity openGl) {
         this.interopPath = openGl != null;
         createInstance(applicationName);
-        matchPhysicalDevice(openGl);
-        createLogicalDevice();
+        openPresentProbe();
+        try {
+            matchPhysicalDevice(openGl);
+            createLogicalDevice();
+        } finally {
+            closePresentProbe();
+        }
         createQueueAndCommandPool();
         createPipelineCache();
         reportDeviceContractIfReady();
@@ -3985,6 +3992,113 @@ public final class VulkanContext {
     }
 
     /**
+     * BH-19: opens the present probe selection reads from - a surface for the window the frames will
+     * reach, created by the swapchain's own platform dispatch so the probe asks about the same surface
+     * the swapchain will be built on. Best-effort by design: no resolvable window (headless, harness and
+     * probe contexts) or a surface that cannot be created leaves selection unprobed, which is the
+     * historical behaviour exactly; the swapchain's own build-time check remains the guard there. The
+     * surface is selection-only and is destroyed before {@link #initialize} returns.
+     */
+    private void openPresentProbe() {
+        long window;
+        try {
+            window = VulkanSwapchain.currentWindowHandle();
+        } catch (RuntimeException | LinkageError ignored) {
+            return;
+        }
+        if (window == 0L) {
+            return;
+        }
+        List<String> reasons = new ArrayList<String>();
+        long surface;
+        try {
+            surface = VulkanSwapchain.createProbeSurface(this, window, reasons);
+        } catch (RuntimeException | LinkageError error) {
+            System.out.println("[Facet] BH-19 present probe unavailable (" + describe(error)
+                    + "); device selection proceeds unprobed");
+            return;
+        }
+        if (surface == VK_NULL_HANDLE) {
+            System.out.println("[Facet] BH-19 present probe unavailable (" + String.join("; ", reasons)
+                    + "); device selection proceeds unprobed");
+            return;
+        }
+        this.presentProbeSurface = surface;
+    }
+
+    private void closePresentProbe() {
+        if (this.presentProbeSurface != VK_NULL_HANDLE) {
+            vkDestroySurfaceKHR(this.instance, this.presentProbeSurface, null);
+            this.presentProbeSurface = VK_NULL_HANDLE;
+        }
+    }
+
+    /** One candidate's queue families as selection reads them, with the probe's answers when probed. */
+    private static final class QueueProbe {
+        int[] flags;
+        int[] counts;
+        /** Per-family present knowledge in {@link QueueFamilySelection}'s tri-state; null when unprobed. */
+        int[] present;
+    }
+
+    private QueueProbe probeQueues(VkPhysicalDevice candidate) {
+        QueueProbe probe = new QueueProbe();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer count = stack.ints(0);
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, count, null);
+            probe.flags = new int[count.get(0)];
+            probe.counts = new int[count.get(0)];
+            if (count.get(0) > 0) {
+                VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.calloc(count.get(0), stack);
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate, count, families);
+                for (int i = 0; i < count.get(0); i++) {
+                    probe.flags[i] = families.get(i).queueFlags();
+                    probe.counts[i] = families.get(i).queueCount();
+                }
+            }
+        }
+        if (this.presentProbeSurface != VK_NULL_HANDLE && probe.flags.length > 0) {
+            probe.present = probePresentSupport(candidate, probe.flags.length);
+        }
+        return probe;
+    }
+
+    /**
+     * Present support of every queue family of {@code candidate} against the probe surface. The
+     * synthetic BH-19 hook answers in the driver's place: with
+     * {@code -Dfacet.vulkan.assumeNoPresentSupport=true} every family reports unsupported, so the
+     * selection refusal path is exercised on machines whose families all present. A failed query is
+     * {@link QueueFamilySelection#PRESENT_UNKNOWN}, not a "no": it is not evidence against the family.
+     */
+    private int[] probePresentSupport(VkPhysicalDevice candidate, int familyCount) {
+        int[] present = new int[familyCount];
+        if (VulkanSwapchain.assumeNoPresentSupport()) {
+            java.util.Arrays.fill(present, QueueFamilySelection.PRESENT_UNSUPPORTED);
+            return present;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer supported = stack.mallocInt(1);
+            for (int i = 0; i < familyCount; i++) {
+                int result = vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, this.presentProbeSurface, supported);
+                present[i] = result != VK_SUCCESS
+                        ? QueueFamilySelection.PRESENT_UNKNOWN
+                        : supported.get(0) == VK_TRUE
+                                ? QueueFamilySelection.PRESENT_SUPPORTED
+                                : QueueFamilySelection.PRESENT_UNSUPPORTED;
+            }
+        }
+        return present;
+    }
+
+    /** Counts and names a BH-19 selection refusal: no enumerated candidate can present to the surface. */
+    private void notePresentSelectionRefusal(String detail) {
+        VulkanSwapchain.notePresentSupportRefusal();
+        System.out.println("[Facet] FACET_PRESENT_SELECTION_REFUSED " + detail
+                + (VulkanSwapchain.assumeNoPresentSupport()
+                        ? " (forced by -Dfacet.vulkan.assumeNoPresentSupport=true; not a device result)" : ""));
+    }
+
+    /**
      * Matches the physical device by GL device UUID. The rules are the ones {@link VulkanBootstrap} proves on the
      * target GPUs: a CPU device and a device without Vulkan 1.3 are rejected, the UUID must equal one of the GL
      * device UUIDs, and there is no fallback to a different GPU. The first match wins.
@@ -4055,6 +4169,25 @@ public final class VulkanContext {
                             + "(maxPushConstantsSize=" + candidatePushLimit + " < " + PUSH_CONSTANT_BYTES_MINIMUM + ")");
                     continue;
                 }
+                // BH-19: present support is part of the candidate contract when it was probed, checked
+                // here for the same reason the interop and push-constant checks live in this loop - a
+                // device that cannot present to the window's surface is a candidate passed over, not a
+                // failure discovered after selection. The exception is the interop path: its device is
+                // pinned by GL UUID and falling to another GPU would break the sharing contract, so the
+                // pinned device is still chosen and createLogicalDevice makes the present-aware family
+                // choice, refusing there when no family of the pinned device can present either.
+                QueueProbe queueProbe = probeQueues(candidate);
+                if (queueProbe.present != null
+                        && QueueFamilySelection.chooseQueueFamily(queueProbe.flags, queueProbe.counts,
+                                queueProbe.present) < 0
+                        && openGl == null) {
+                    if (this.skippedForPresentSupport == null) {
+                        this.skippedForPresentSupport = new ArrayList<String>();
+                    }
+                    this.skippedForPresentSupport.add(properties.properties().deviceNameString());
+                    continue;
+                }
+                this.chosenQueueProbe = queueProbe;
                 this.physicalDevice = candidate;
                 this.maxPushConstantsSize = candidatePushLimit;
                 // Register it with the depth-format contract here, where a device first exists: the terrain pipeline and
@@ -4073,6 +4206,13 @@ public final class VulkanContext {
                 break;
             }
             if (this.physicalDevice == null) {
+                if (this.skippedForPresentSupport != null && this.skippedForInteropExtensions == null
+                        && this.skippedForPushConstants == null) {
+                    // Present is the only reason every candidate was passed over: this refusal is
+                    // BH-19's, and it is counted as one.
+                    notePresentSelectionRefusal("no enumerated device can present to the window surface: "
+                            + String.join(", ", this.skippedForPresentSupport));
+                }
                 String skipped = (this.skippedForInteropExtensions == null ? ""
                         : " Candidates skipped for lacking the interop fd extensions: "
                                 + String.join(", ", this.skippedForInteropExtensions) + ".")
@@ -4080,7 +4220,11 @@ public final class VulkanContext {
                                 : " Candidates skipped for a push-constant budget below " + PUSH_CONSTANT_BYTES_MINIMUM
                                         + " bytes: " + String.join(", ", this.skippedForPushConstants)
                                         + " (even the narrow immediate form spends the 128 bytes Vulkan"
-                                        + " guarantees).");
+                                        + " guarantees).")
+                        + (this.skippedForPresentSupport == null ? ""
+                                : " Candidates skipped because no graphics+transfer queue family can present"
+                                        + " to the window surface (BH-19): "
+                                        + String.join(", ", this.skippedForPresentSupport) + ".");
                 throw new IllegalStateException(openGl == null
                         ? "No Vulkan physical device satisfies the requirements (no OpenGL identity to match against, which"
                                 + " is the no-bridge case)." + skipped
@@ -4125,6 +4269,12 @@ public final class VulkanContext {
     private List<String> skippedForInteropExtensions;
     /** Candidates passed over because their push-constant limit cannot carry what the renderer spends per draw. */
     private List<String> skippedForPushConstants;
+    /** Candidates passed over because no graphics+transfer queue family can present to the probe surface (BH-19). */
+    private List<String> skippedForPresentSupport;
+    /** The chosen device's queue families and probe answers, carried from selection to device creation (BH-19). */
+    private QueueProbe chosenQueueProbe;
+    /** The BH-19 probe surface: created for selection only, destroyed before initialize returns. */
+    private long presentProbeSurface = VK_NULL_HANDLE;
     /** The extensions the chosen device advertised, kept until the contract line can be printed with the queue. */
     private Set<String> advertisedDeviceExtensions;
     /** The device extensions this context actually enabled, named in the contract line rather than implied. */
@@ -4729,18 +4879,28 @@ public final class VulkanContext {
             }
             VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.calloc(count.get(0), stack);
             vkGetPhysicalDeviceQueueFamilyProperties(this.physicalDevice, count, families);
-            this.queueFamilyIndex = -1;
+            int[] queueFlags = new int[count.get(0)];
+            int[] queueCounts = new int[count.get(0)];
             for (int i = 0; i < count.get(0); i++) {
-                int flags = families.get(i).queueFlags();
-                // Both bits are required: this class submits transfers on the same queue it records graphics work
-                // for, exactly like the bootstrap contract check.
-                if ((flags & VK_QUEUE_GRAPHICS_BIT) != 0 && (flags & VK_QUEUE_TRANSFER_BIT) != 0
-                        && families.get(i).queueCount() > 0) {
-                    this.queueFamilyIndex = i;
-                    break;
-                }
+                queueFlags[i] = families.get(i).queueFlags();
+                queueCounts[i] = families.get(i).queueCount();
             }
+            // The choice is QueueFamilySelection's (BH-19): both bits are required - this class submits
+            // transfers on the same queue it records graphics work for, exactly like the bootstrap
+            // contract check - and when selection probed present support for this device, a family that
+            // cannot present to the window surface is passed over for one that can. Unprobed, the result
+            // is the historical first fit. The probe answers are the ones matchPhysicalDevice read for
+            // this device against the same surface, carried over rather than re-queried.
+            int[] presentSupport = this.chosenQueueProbe == null ? null : this.chosenQueueProbe.present;
+            this.queueFamilyIndex = QueueFamilySelection.chooseQueueFamily(queueFlags, queueCounts, presentSupport);
             if (this.queueFamilyIndex < 0) {
+                if (presentSupport != null) {
+                    notePresentSelectionRefusal("device " + this.deviceName
+                            + " has no graphics+transfer queue family that can present to the window surface");
+                    throw new IllegalStateException("The matched Vulkan device " + this.deviceName
+                            + " has no queue family that supports both graphics and transfer and can present"
+                            + " to the window surface (BH-19).");
+                }
                 throw new IllegalStateException("The matched Vulkan device " + this.deviceName
                         + " has no queue family that supports both graphics and transfer.");
             }
