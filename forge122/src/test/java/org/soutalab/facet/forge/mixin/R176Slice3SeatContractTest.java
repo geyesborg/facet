@@ -107,7 +107,8 @@ class R176Slice3SeatContractTest {
         String driver = source("org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
         assertTrue(driver.contains("Set<net.minecraft.entity.Entity> mainDrivenEntities"),
                 "the entity driven set is present");
-        int identitySets = driver.split("Collections.newSetFromMap\\(new IdentityHashMap<>\\)", -1).length - 1;
+        int identitySets = driver.split(java.util.regex.Pattern.quote(
+                "Collections.newSetFromMap(new IdentityHashMap<>"), -1).length - 1;
         assertTrue(identitySets >= 2,
                 "both driven sets are identity-based (ruling (d))");
         assertTrue(driver.contains("renderShadowSupplyEntities(")
