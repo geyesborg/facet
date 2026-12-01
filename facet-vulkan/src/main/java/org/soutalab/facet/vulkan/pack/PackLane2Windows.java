@@ -225,8 +225,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 // lost - the pack's own cloud work, if any, is its
                 // programs', not this captured geometry's.
                 if (tailInputDisabled(skyWeatherDirectives, input)
-                        || (cloudsOff
-                                && input.kind() == Lane2CaptureLedger.InputKind.CLOUD)) {
+                        || (cloudsOff && input.kind() == Lane2CaptureLedger.InputKind.CLOUD)) {
                     session.ledger().consumeSkippedMain(input.id(),
                             Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
                 } else {
