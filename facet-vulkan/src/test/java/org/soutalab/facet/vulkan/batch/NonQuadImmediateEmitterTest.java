@@ -246,11 +246,28 @@ class NonQuadImmediateEmitterTest {
     @Test
     void modesWithoutAnExpansionAreRefused() {
         NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(new DirectStagingRing(1, 1 << 16));
+        int unknownMode = 0x7FFF;
         assertThrows(IllegalArgumentException.class,
-                () -> emitter.stage(vertices(4), 4, STRIDE, GL11.GL_POINTS));
-        assertFalse(NonQuadImmediateEmitter.isNonQuadMode(GL11.GL_POINTS));
+                () -> emitter.stage(vertices(4), 4, STRIDE, unknownMode));
+        assertFalse(NonQuadImmediateEmitter.isNonQuadMode(unknownMode));
         assertFalse(NonQuadImmediateEmitter.isNonQuadMode(GL11.GL_QUADS));
         assertTrue(NonQuadImmediateEmitter.isNonQuadMode(GL11.GL_TRIANGLE_STRIP));
+    }
+
+    @Test
+    void pointsAreStagedNonIndexed() {
+        DirectStagingRing ring = new DirectStagingRing(1, 1 << 16);
+        NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(ring);
+        NonQuadImmediateEmitter.Emission emission = emitter.stage(vertices(3), 3, STRIDE, GL11.GL_POINTS);
+        assertFalse(emission.indexed());
+        assertEquals(-1L, emission.indexOffset);
+        assertEquals(0, emission.indexCount);
+        assertEquals(3, emission.vertexCount);
+        assertVertexBytesCopied(ring, emission.vertexOffset, 3);
+        // Nothing but the vertex bytes was reserved.
+        assertEquals(3L * STRIDE, ring.usedInCurrentSlot());
+        assertTrue(NonQuadImmediateEmitter.isNonQuadMode(GL11.GL_POINTS));
+        assertTrue(NonQuadImmediateEmitter.isNonIndexedMode(GL11.GL_POINTS));
     }
 
     @Test

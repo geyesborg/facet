@@ -222,7 +222,12 @@ public final class ShaderPackRuntime {
             return false;
         }
         try {
-            PackCompilerCapabilities caps = PackCompilerCapabilities.DEFAULT_VULKAN_13;
+            // The real device's capabilities, published at device creation
+            // (hunt H4-03): this seat has no device handle of its own, and the
+            // specification floor it used to pass unconditionally miscompiles
+            // for any device whose clip/cull limits or geometry support differ
+            // from the defaults. Before a device exists the floor still applies.
+            PackCompilerCapabilities caps = PackCompilerCapabilities.deviceOrDefault();
             CompiledShaderPack compiled = compiler.compile(shadersRoot,
                     Map.copyOf(pendingOptionValues),
                     FacetPackCompiler.defaultEnvironmentDefines(caps), dimension, caps);

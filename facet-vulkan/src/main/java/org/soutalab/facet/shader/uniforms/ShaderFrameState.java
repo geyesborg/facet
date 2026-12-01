@@ -13,7 +13,6 @@ import org.joml.Vector3f;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
 import org.joml.Vector4fc;
-import org.soutalab.facet.shader.model.FogMode;
 
 /**
  * Mutable per-frame state container populated by the host (Forge/Minecraft side in S5-b) or by
@@ -147,7 +146,15 @@ public final class ShaderFrameState {
     public float fogDensity = 0.0f;
     public float fogStart = 144.0f;
     public float fogEnd = 192.0f;
-    public FogMode fogMode = FogMode.PER_VERTEX;
+    /**
+     * The host's GL fog mode as the packs declare it ({@code uniform int fogMode}):
+     * the GL constant itself - GL_LINEAR 9729, GL_EXP 2048 or GL_EXP2 2049 - read
+     * by the feeder from the live GL state after the host's fog setup (hunt H1-09;
+     * until this field carried the value, the name fell to the harvest's zero
+     * writer). GL_EXP is GL's own initial fog mode, so it is the honest value
+     * until a feeder reads a frame.
+     */
+    public int fogMode = 2048;
     public int fogShape = 0;
     /**
      * The alpha of the frame's fog colour (the fourth component of the host's

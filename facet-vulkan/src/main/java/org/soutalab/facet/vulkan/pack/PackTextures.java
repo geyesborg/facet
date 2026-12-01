@@ -68,6 +68,22 @@ final class PackTextures implements AutoCloseable {
     private final List<OwnedImage> ownedImages = new ArrayList<>();
     private final Map<String, Long> samplers = new LinkedHashMap<>();
     private final Map<String, TextureImage> customTextures = new LinkedHashMap<>();
+    /**
+     * Stage-scoped custom textures (hunt H3-05 evidence 3): the executor used
+     * to flatten every stage's declarations into {@link #customTextures}, so
+     * two stages declaring the same sampler name collided last-wins, and a
+     * stage's override of a render target name ({@code texture.composite.
+     * colortex7} in BSL) could not be honoured per stage at all. Stage tables
+     * are consulted before the flat map and before the frame's attachments.
+     */
+    private final Map<org.soutalab.facet.shader.shaderpack.texture.TextureStage,
+            Map<String, TextureImage>> stageCustomTextures = new LinkedHashMap<>();
+    /**
+     * Names declared as the vanilla lightmap ({@code minecraft:dynamic/
+     * lightmap_1}): the data carries no pixels - the frame environment's
+     * lightmap answers these names at resolve time.
+     */
+    private final java.util.Set<String> lightmapMarkerNames = new java.util.HashSet<>();
     private TextureImage fallback;
     private TextureImage flatNormals;
     private TextureImage zeroSpecular;
@@ -271,22 +287,66 @@ final class PackTextures implements AutoCloseable {
         }
     }
 
-    /** Uploads every pack custom texture. Names resolve through {@link #custom(String)}. */
+    /** Uploads every stage-less pack custom texture. Names resolve through {@link #custom(String)}. */
     void loadCustomTextures(Map<String, CustomTextureData> textures) {
+        loadCustomTexturesInto(customTextures, textures);
+    }
+
+    /**
+     * Uploads one stage's custom textures into that stage's own table (hunt
+     * H3-05 evidence 3): a declaration under {@code texture.<stage>.<name>}
+     * overrides the same-named render target for that stage's programs only,
+     * and never collides with another stage's declaration of the same name.
+     */
+    void loadCustomTextures(org.soutalab.facet.shader.shaderpack.texture.TextureStage stage,
+                            Map<String, CustomTextureData> textures) {
+        loadCustomTexturesInto(
+                stageCustomTextures.computeIfAbsent(stage, key -> new LinkedHashMap<>()),
+                textures);
+    }
+
+    private void loadCustomTexturesInto(Map<String, TextureImage> target,
+                                        Map<String, CustomTextureData> textures) {
         for (Map.Entry<String, CustomTextureData> entry : textures.entrySet()) {
             CustomTextureData data = entry.getValue();
             if (data instanceof CustomTextureData.PngData png) {
-                customTextures.put(entry.getKey(), uploadPng(png));
+                target.put(entry.getKey(), uploadPng(png));
             } else if (data instanceof CustomTextureData.RawData raw) {
-                customTextures.put(entry.getKey(), uploadRaw(raw));
+                target.put(entry.getKey(), uploadRaw(raw));
+            } else if (data instanceof CustomTextureData.LightmapMarker) {
+                // No pixels to upload: the name is recorded so the executor can
+                // answer it with the frame environment's lightmap.
+                lightmapMarkerNames.add(entry.getKey());
             }
-            // LightmapMarker and ResourceData are host-resolved (lightmap / resource system);
-            // the frame environment answers those names, not the pack model.
+            // A ResourceData that reaches this seat was not resolvable through
+            // the host bridge at parse time; the name stays unregistered and
+            // the binding falls to the fallback, as it did before the bridge.
         }
     }
 
     TextureImage custom(String name) {
         return customTextures.get(name);
+    }
+
+    /**
+     * The custom texture answering {@code name} for one stage: the stage's own
+     * declaration first, then the stage-less declarations.
+     */
+    TextureImage customForStage(org.soutalab.facet.shader.shaderpack.texture.TextureStage stage,
+                                String name) {
+        Map<String, TextureImage> stageTable = stageCustomTextures.get(stage);
+        if (stageTable != null) {
+            TextureImage staged = stageTable.get(name);
+            if (staged != null) {
+                return staged;
+            }
+        }
+        return customTextures.get(name);
+    }
+
+    /** Whether {@code name} was declared as the vanilla lightmap marker. */
+    boolean isLightmapMarker(String name) {
+        return lightmapMarkerNames.contains(name);
     }
 
     /** The side length of the generated noise texture (the Iris convention). */
@@ -295,12 +355,19 @@ final class PackTextures implements AutoCloseable {
     /**
      * Registers the pack's noise texture under the Iris name {@code noisetex}
      * (diagnosis T0-5c): the pack's own {@code texture.noise} image when it declares
-     * one, a generated {@value #NOISE_SIZE}x{@value #NOISE_SIZE} procedural noise
-     * field otherwise. Iris always provides a noise texture, so an executor without
-     * this registration hands every {@code noisetex} sampler the 1x1 white fallback
-     * and clouds, water ripples, dither and PCF jitter all read a constant.
+     * one, a generated procedural noise field otherwise. Iris always provides a
+     * noise texture, so an executor without this registration hands every
+     * {@code noisetex} sampler the 1x1 white fallback and clouds, water ripples,
+     * dither and PCF jitter all read a constant.
+     * <p>
+     * The generated field's side is the pack's {@code noiseTextureResolution}
+     * directive (hunt H3-05 evidence 5) - it was generated at a fixed
+     * {@value #NOISE_SIZE} with NEAREST filtering whatever the pack declared;
+     * Iris generates at the declared resolution with LINEAR filtering. The
+     * side is clamped to [1, 4096]: the directive is pack-authored data and
+     * the field is allocated whole.
      */
-    void loadNoise(Optional<CustomTextureData> declared) {
+    void loadNoise(Optional<CustomTextureData> declared, int noiseTextureResolution) {
         declared.ifPresent(data -> loadCustomTextures(Map.of("noisetex", data)));
         if (customTextures.containsKey("noisetex")) {
             return;
@@ -308,8 +375,10 @@ final class PackTextures implements AutoCloseable {
         // The generated field is sampled as a smooth random field (the Iris
         // form for its own generated noise texture is LINEAR filtering), so
         // the procedural substitute is registered blurred, not nearest.
+        int size = noiseTextureResolution <= 0 ? NOISE_SIZE
+                : Math.min(noiseTextureResolution, 4096);
         customTextures.put("noisetex", uploadRgba(TextureType.TEXTURE_2D,
-                NOISE_SIZE, NOISE_SIZE, 1, proceduralNoiseRgba(NOISE_SIZE),
+                size, size, 1, proceduralNoiseRgba(size),
                 VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(true, false), null));
     }
 
@@ -350,7 +419,66 @@ final class PackTextures implements AutoCloseable {
         centerDepthUploadPending = true;
     }
 
-    private TextureImage storagePlaceholder;
+    private final Map<PlaceholderShape, TextureImage> storagePlaceholders =
+            new LinkedHashMap<>();
+    private final Map<PlaceholderShape, TextureImage> typedFallbacks =
+            new LinkedHashMap<>();
+
+    /**
+     * The shape a placeholder for one declared GLSL image/sampler type must
+     * take: the declaration's dimensionality and component class. A binding
+     * whose name resolves to nothing is bound a placeholder of its own
+     * declared shape - a {@code uimage3D} binding answered by a 2D UNORM
+     * image is a view-type and format VUID violation at the dispatch
+     * (VUID-vkCmdDispatch-viewType-07752 / -format-07753, shadow hunt C4-07),
+     * so the one 2D float placeholder the executor started with is now the
+     * (2D, float) member of a family. Spellings outside 1D/2D/3D (cube,
+     * rectangle, buffer, multisample, and the arrayed forms) keep the base
+     * dimensionality's shape: their view-type mismatch is recorded as a
+     * known remainder in the bundle record, not silently claimed fixed.
+     */
+    record PlaceholderShape(TextureType type, int vkFormat) {
+
+        int imageType() {
+            return switch (type) {
+                case TEXTURE_1D -> VK_IMAGE_TYPE_1D;
+                case TEXTURE_2D, TEXTURE_RECTANGLE -> VK_IMAGE_TYPE_2D;
+                case TEXTURE_3D -> VK_IMAGE_TYPE_3D;
+            };
+        }
+
+        int viewType() {
+            return switch (type) {
+                case TEXTURE_1D -> VK_IMAGE_VIEW_TYPE_1D;
+                case TEXTURE_2D, TEXTURE_RECTANGLE -> VK_IMAGE_VIEW_TYPE_2D;
+                case TEXTURE_3D -> VK_IMAGE_VIEW_TYPE_3D;
+            };
+        }
+    }
+
+    /** The placeholder shape of one GLSL type spelling (null: the 2D float default). */
+    static PlaceholderShape placeholderShape(String glslType) {
+        if (glslType == null) {
+            return new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_UNORM);
+        }
+        int vkFormat;
+        if (glslType.matches("u(sampler|texture|image).*")) {
+            vkFormat = VK_FORMAT_R8G8B8A8_UINT;
+        } else if (glslType.matches("i(sampler|texture|image).*")) {
+            vkFormat = VK_FORMAT_R8G8B8A8_SINT;
+        } else {
+            vkFormat = VK_FORMAT_R8G8B8A8_UNORM;
+        }
+        TextureType type;
+        if (glslType.contains("3D")) {
+            type = TextureType.TEXTURE_3D;
+        } else if (glslType.contains("1D")) {
+            type = TextureType.TEXTURE_1D;
+        } else {
+            type = TextureType.TEXTURE_2D;
+        }
+        return new PlaceholderShape(type, vkFormat);
+    }
 
     /**
      * A 1x1 image that lives in GENERAL with storage usage: the write target of
@@ -361,10 +489,42 @@ final class PackTextures implements AutoCloseable {
      * harmless.
      */
     TextureImage storagePlaceholder() {
-        if (storagePlaceholder == null) {
-            storagePlaceholder = createStoragePlaceholder();
+        return storagePlaceholder(null);
+    }
+
+    /** The storage placeholder of one declared type's shape (see {@link PlaceholderShape}). */
+    TextureImage storagePlaceholder(String glslType) {
+        PlaceholderShape shape = placeholderShape(glslType);
+        TextureImage existing = storagePlaceholders.get(shape);
+        if (existing != null) {
+            return existing;
         }
-        return storagePlaceholder;
+        TextureImage created = createStoragePlaceholder(shape);
+        storagePlaceholders.put(shape, created);
+        return created;
+    }
+
+    /**
+     * The sampled fallback of one declared type's shape: the (2D, float)
+     * member is {@link #fallback()} itself; the other shapes are 1x1 white
+     * uploads of their own dimensionality and component class, so an
+     * unresolved {@code usampler3D} no longer reads a float 2D view.
+     */
+    TextureImage fallback(String glslType) {
+        PlaceholderShape shape = placeholderShape(glslType);
+        if (shape.type() == TextureType.TEXTURE_2D
+                && shape.vkFormat() == VK_FORMAT_R8G8B8A8_UNORM) {
+            return fallback();
+        }
+        TextureImage existing = typedFallbacks.get(shape);
+        if (existing != null) {
+            return existing;
+        }
+        TextureImage created = uploadRgba(shape.type(), 1, 1, 1,
+                new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
+                shape.vkFormat(), new TextureFilteringData(false, true), null);
+        typedFallbacks.put(shape, created);
+        return created;
     }
 
     /**
@@ -380,14 +540,14 @@ final class PackTextures implements AutoCloseable {
         vkBindImageMemory(device, owned.image, slab.memoryHandle(), owned.allocation.offset());
     }
 
-    private TextureImage createStoragePlaceholder() {
+    private TextureImage createStoragePlaceholder(PlaceholderShape shape) {
         VkDevice device = context.device();
         OwnedImage owned = new OwnedImage();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageCreateInfo imageInfo = VkImageCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO)
-                    .imageType(VK_IMAGE_TYPE_2D)
-                    .format(VK_FORMAT_R8G8B8A8_UNORM)
+                    .imageType(shape.imageType())
+                    .format(shape.vkFormat())
                     .mipLevels(1)
                     .arrayLayers(1)
                     .samples(VK_SAMPLE_COUNT_1_BIT)
@@ -410,8 +570,8 @@ final class PackTextures implements AutoCloseable {
             VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
                     .image(owned.image)
-                    .viewType(VK_IMAGE_VIEW_TYPE_2D)
-                    .format(VK_FORMAT_R8G8B8A8_UNORM);
+                    .viewType(shape.viewType())
+                    .format(shape.vkFormat());
             viewInfo.subresourceRange()
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);

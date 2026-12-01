@@ -535,24 +535,24 @@ public final class Lane2ImmediateRecorder {
      * <p>
      * The default class (ordinal 0) is the identity - the key's value does not change, so every cache that
      * compares keys (the pipeline caches, {@code prepareCache}'s entry key) hits exactly as before (rule R6).
-     * A non-default class folds below {@link #LINE_KEY_BIT}: the bit is saved, the fold runs with it clear,
-     * and it is restored afterwards, so the fold can neither set the line flag on a triangle batch nor clear
-     * it on a line batch - the measured failure the bit exists to prevent.
+     * A non-default class folds below {@link #TOPOLOGY_KEY_BITS}: the bits are saved, the fold runs with them clear,
+     * and they are restored afterwards, so the fold can neither set a topology flag on a batch that lacks it nor
+     * clear one a batch carries - the measured failure the line bit exists to prevent.
      */
     static long facet$pipelineKey(long stateKey, int classOrdinal) {
         if (classOrdinal == 0) {
             return stateKey;
         }
-        long flag = stateKey & LINE_KEY_BIT;
-        long mixed = ((stateKey & ~LINE_KEY_BIT) * 31L + classOrdinal) & ~LINE_KEY_BIT;
+        long flag = stateKey & TOPOLOGY_KEY_BITS;
+        long mixed = ((stateKey & ~TOPOLOGY_KEY_BITS) * 31L + classOrdinal) & ~TOPOLOGY_KEY_BITS;
         return mixed | flag;
     }
 
 
     /**
      * {@return the pipeline cache key with the target's colour count folded in}: the count beside the
-     * class, in the same shape as {@link #facet$pipelineKey} - the line bit saved and restored, the
-     * fold below it. A count of one is the identity, so every batch offered for a one-colour target -
+     * class, in the same shape as {@link #facet$pipelineKey} - the topology bits saved and restored, the
+     * fold below them. A count of one is the identity, so every batch offered for a one-colour target -
      * the whole shipped population before multi-target windows - keeps the very key it always had.
      * The fold is what stops a pipeline built for one colour answering for a target attaching several:
      * the state key alone cannot tell them apart, so without it the family caches below hand the
@@ -563,8 +563,8 @@ public final class Lane2ImmediateRecorder {
         if (colorCount <= 1) {
             return pipelineKey;
         }
-        long flag = pipelineKey & LINE_KEY_BIT;
-        long mixed = ((pipelineKey & ~LINE_KEY_BIT) * 31L + colorCount) & ~LINE_KEY_BIT;
+        long flag = pipelineKey & TOPOLOGY_KEY_BITS;
+        long mixed = ((pipelineKey & ~TOPOLOGY_KEY_BITS) * 31L + colorCount) & ~TOPOLOGY_KEY_BITS;
         return mixed | flag;
     }
 
@@ -6125,6 +6125,11 @@ public final class Lane2ImmediateRecorder {
         if (aspect == 0.0f || near == far) {
             return;
         }
+        // BH3-4: every other matrix entry sets this; without it a projection installed here
+        // reaches facet$refreshMatricesIfDirty's readers in its previous form whenever no
+        // other matrix call intervenes before the next captured batch. The degenerate
+        // early return above changes no state and owes no dirty, like its siblings.
+        this.matricesDirty = true;
         double f = 1.0 / Math.tan(Math.toRadians(fovDegrees) / 2.0);
         float[] frustum = this.matrixScratch;
         // Unconditional, and the one builder this fix has been verified on: the main menu's panorama reaches its
@@ -6293,6 +6298,8 @@ public final class Lane2ImmediateRecorder {
         if (width == 0.0 || height == 0.0 || depth == 0.0) {
             return;
         }
+        // BH3-4: same missing dirty mark as perspective() - see there.
+        this.matricesDirty = true;
         float[] matrix = this.matrixScratch;
         if (scratchZeroWanted("frustum")) {
             java.util.Arrays.fill(matrix, 0.0F);
@@ -9944,6 +9951,22 @@ public final class Lane2ImmediateRecorder {
             }
             reason = null;
         }
+        if (VulkanImmediateDrawer.isPointMode(drawMode)) {
+            // Points are drawn, not refused: the point-list pipelines rasterize them at the one
+            // size this renderer implements - 1.0, the default the colour family's vertex shaders
+            // write as gl_PointSize. A batch that asked OpenGL for another size is accepted at
+            // 1.0 and the difference is *reported* instead of being silent, on the line width's
+            // terms above: under the GL-less window a refusal is drawn by nobody.
+            float askedSize = this.facet$requestedPointSize();
+            if (Math.abs(askedSize - 1.0F) > 0.01F) {
+                this.immediateStatistics.notePointBatchesNarrowed();
+                if (this.immediateStatistics.pointBatchesNarrowed() <= 4) {
+                    System.out.println("[Facet] FACET_POINT_NARROWED requested=" + askedSize
+                            + " drawn=1.0 mode=" + drawMode + " format=" + formatId
+                            + " - drawn rather than refused, because a refusal draws nothing under GL-less");
+                }
+            }
+        }
         if (reason != null) {
             facet$noteFlushSite(2);
             this.immediateLastRefusal = reason;
@@ -10302,6 +10325,11 @@ public final class Lane2ImmediateRecorder {
                 // A bit of its own, so the preflight can pick the line pipeline without being told the mode again.
                 // The hash itself never sets it: see facet$stateKey, which masks it for exactly this reason.
                 stateKey |= LINE_KEY_BIT;
+            }
+            if (VulkanImmediateDrawer.isPointMode(drawMode)) {
+                // The point bit, on the line bit's terms: the preflight picks the point-list
+                // pipeline from it, and the hash never sets it (facet$stateKey masks both).
+                stateKey |= POINT_KEY_BIT;
             }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
@@ -11516,6 +11544,16 @@ this.frame.frameBufferOpen = false;
                 }
             }
         }
+        if (!stashed.isEmpty()) {
+            // BH3-3: the stash is a queue membership change and owes the mutation stamp the
+            // same advance facet$queueImmediateGroup / facet$retainQueuedImmediateGroups pair
+            // with theirs. The nested flush below evaluates countGroupsForTarget against this
+            // stamp while the stashed groups are out of the queue; an unadvanced stamp would
+            // keep the count it caches there (0 for the main target) valid after the restore,
+            // and the restored groups would stay invisible to every later flush gate until an
+            // unrelated queue change - the frame boundary then drops them undrawn.
+            this.groupQueueMutation++;
+        }
         int held = Math.min(watermark, seen);
         int before = 0;
         for (ImmediateGroup group : this.immediateGroups) {
@@ -11534,6 +11572,11 @@ this.frame.frameBufferOpen = false;
             this.lane2ReplayMisses += held - (before - remaining);
         }
         this.immediateGroups.addAll(stashed);
+        if (!stashed.isEmpty()) {
+            // BH3-3: the restore is the second membership change; it advances the stamp for
+            // the same reason the stash did.
+            this.groupQueueMutation++;
+        }
     }
 
     /** The settle-success drop of the captured frame's queued main groups. */
@@ -12542,6 +12585,20 @@ this.frame.frameBufferOpen = false;
         }
     }
 
+    final java.nio.FloatBuffer pointSizeScratch = org.lwjgl.BufferUtils.createFloatBuffer(1);
+
+
+    /** {@return the point size OpenGL currently has set}, or 1.0 when it cannot be read. */
+    float facet$requestedPointSize() {
+        try {
+            this.pointSizeScratch.clear();
+            org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_POINT_SIZE, this.pointSizeScratch);
+            return this.pointSizeScratch.get(0);
+        } catch (RuntimeException | LinkageError ignored) {
+            return 1.0F;
+        }
+    }
+
     static String facet$round3(float value) {
         return String.valueOf(Math.round(value * 1000.0f) / 1000.0f);
     }
@@ -12979,10 +13036,30 @@ this.frame.frameBufferOpen = false;
 
 
     /**
+     * The bit of a group's state key that marks a point batch ({@code GL_POINTS}).
+     * <p>
+     * The line bit's twin: set by the accept path for a point draw and read by the prepare path
+     * to choose the point-list pipeline. It is likewise <em>not</em> part of
+     * {@link #facet$stateKey}'s hash: see that method.
+     */
+    static final long POINT_KEY_BIT = 1L << 60;
+
+
+    /**
+     * The key bits the accept path stamps and the prepare path reads - the topology flags, as
+     * one mask. Every fold of the key (the state hash itself, the pipeline key, the colour-count
+     * key, the branch key) clears these bits before it runs and restores them after, so a fold
+     * can neither set a topology flag on a batch that lacks it nor clear one a batch carries.
+     */
+    static final long TOPOLOGY_KEY_BITS = LINE_KEY_BIT | POINT_KEY_BIT;
+
+
+    /**
      * {@return the identity of one drawing state: a 64-bit hash of the format and the captured state array}.
      * <p>
-     * The hash never sets {@link #LINE_KEY_BIT}. That bit is a flag the accept path adds ({@code stateKey |=
-     * LINE_KEY_BIT}) and the prepare path reads to pick the line-list pipeline, so a hash that happened to set it turned
+     * The hash never sets {@link #TOPOLOGY_KEY_BITS}. Those bits are flags the accept path adds ({@code stateKey |=
+     * LINE_KEY_BIT} for a line batch, {@code POINT_KEY_BIT} for a point batch) and the prepare path reads to pick the
+     * line-list or point-list pipeline, so a hash that happened to set one turned
      * a triangle batch into three line segments - and half of all states do, because the bit is as likely as any other.
      * Measured on the creative inventory (leg r24d): the hovered slot's half-white highlight ({@code POSITION_COLOR},
      * colour {@code 0x80FFFFFF}, state key {@code 0x364d31f191fb43aa}, bit 61 set) was drawn with
@@ -12998,7 +13075,7 @@ this.frame.frameBufferOpen = false;
         for (int value : state) {
             key = (key * 31) + value;
         }
-        return key & ~LINE_KEY_BIT;
+        return key & ~TOPOLOGY_KEY_BITS;
     }
 
 
@@ -13198,10 +13275,10 @@ this.frame.frameBufferOpen = false;
      * (VUID-vkCmdDrawIndexed-renderPass-02684, a single event on each of the bundle final leg's
      * runs). The mod programs' caches key on the render pass for exactly this reason
      * ({@code ModPrograms.ModProgramKey}, {@code PassExecutor.PipelineKey}); here the handle is
-     * mixed into the fold by {@link #facet$immediatePassMix} and folded under the line bit in
-     * the shape of {@link #facet$pipelineKey} - the bit saved, the fold run with it clear, the
-     * bit restored - so the fold can neither set the line flag on a triangle batch nor clear it
-     * on a line batch, the measured failure that bit exists to prevent. The price is
+     * mixed into the fold by {@link #facet$immediatePassMix} and folded under the topology bits
+     * in the shape of {@link #facet$pipelineKey} - the bits saved, the fold run with them clear,
+     * the bits restored - so the fold can neither set a topology flag on a batch that lacks it
+     * nor clear one a batch carries, the measured failure the line bit exists to prevent. The price is
      * duplication: the same state builds once per pass it is drawn under. The live pass
      * population is the frame pass, the standalone UI pass, the chain-pair variants and the
      * format-class passes - a handful, bounded by the passes themselves.
@@ -13210,8 +13287,8 @@ this.frame.frameBufferOpen = false;
         long branch = format == VulkanImmediateFormats.PARTICLE
                 ? key * 31L + (((long) VK_BLEND_FACTOR_SRC_ALPHA) << 20) + VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
                 : key;
-        long flag = branch & LINE_KEY_BIT;
-        long mixed = ((branch & ~LINE_KEY_BIT) * 31L + facet$immediatePassMix(pass)) & ~LINE_KEY_BIT;
+        long flag = branch & TOPOLOGY_KEY_BITS;
+        long mixed = ((branch & ~TOPOLOGY_KEY_BITS) * 31L + facet$immediatePassMix(pass)) & ~TOPOLOGY_KEY_BITS;
         return mixed | flag;
     }
 
@@ -13351,7 +13428,7 @@ this.frame.frameBufferOpen = false;
     long facet$immediateStandardKey(int format, long key, int[] state) {
         boolean lit = format == VulkanImmediateFormats.ITEM && state.length > 8 && state[8] != 0;
         long standard = facet$stateKey(format, facet$immediateStandardState(1, true, false, false, lit));
-        return (key & LINE_KEY_BIT) != 0 ? standard | LINE_KEY_BIT : standard;
+        return standard | (key & TOPOLOGY_KEY_BITS);
     }
 
 

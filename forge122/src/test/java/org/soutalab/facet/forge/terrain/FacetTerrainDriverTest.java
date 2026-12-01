@@ -154,6 +154,75 @@ class FacetTerrainDriverTest {
         assertTrue(age >= 4_000L && age < 60_000L, "age was " + age);
     }
 
+    @Test
+    void aBuildFromAnOlderFaceDataGenerationIsDroppedNotUploaded() {
+        // BH3-2: reload() replaces the sprite index, and a build issued against the old
+        // generation that completes afterwards carries buffers baked from that index.
+        // The drain's gate (dropStaleBuild) must drop it - buffers back to the pool, the
+        // drop counted, a still-present section re-dirtied for a current-generation
+        // rebuild - instead of installing it as resident under the new atlas.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2);
+        try {
+            setFieldValue(driver, "scheduler", scheduler);
+            setFieldValue(driver, "faceDataGeneration", Integer.valueOf(2));
+            long k = key(1, 0, 1);
+            longSet(driver, "present").add(k);
+
+            assertTrue(driver.dropStaleBuild(k, new MeshBuffers(), 1),
+                    "a generation-1 build under generation 2 is stale");
+            assertTrue(longSet(driver, "dirty").contains(k),
+                    "the dropped section is re-dirtied for a current-generation rebuild");
+            assertTrue(driver.censusLine().contains("staleGenerationDrops=1"),
+                    driver.censusLine());
+
+            assertFalse(driver.dropStaleBuild(k, new MeshBuffers(), 2),
+                    "a current-generation build passes the gate");
+            assertTrue(driver.censusLine().contains("staleGenerationDrops=1"),
+                    "the passing build is not counted as a drop");
+        } finally {
+            scheduler.close();
+        }
+    }
+
+    @Test
+    void anUnstampedPendingBuildReadsAsStale() {
+        // BH3-2: the generation map's default is -1, a generation no issued build can
+        // carry, so a pending entry with no stamp reads as stale, never as current.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap generations =
+                (it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap)
+                        field(driver, "pendingBuildGenerations");
+        assertEquals(-1, generations.get(key(0, 0, 0)));
+    }
+
+    @Test
+    void theGenerationStampIsWiredThroughIssueDrainAndWorldReset() throws Exception {
+        // BH3-2's wiring pins, in the drainSurfacesTheExceptionItDrops form: the issue
+        // stamps, the drain consults the stamp before the upload, and the world reset
+        // clears the stamps with the pending builds it cancels.
+        String driver = readMainSource(
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        assertTrue(driver.contains("pendingBuildGenerations.put(k, faceDataGeneration)"),
+                "scheduleBuilds stamps each issued build with the current generation");
+        assertTrue(driver.contains("int buildGeneration = pendingBuildGenerations.remove(k);"),
+                "the drain takes the stamp out with the pending entry");
+        assertTrue(driver.contains("if (dropStaleBuild(k, buffers, buildGeneration))"),
+                "the drain gates the upload on the generation comparison");
+        assertTrue(driver.contains("pendingBuildGenerations.clear();"),
+                "setWorld clears the stamps with the pending builds");
+    }
+
+    private static void setFieldValue(Object target, String fieldName, Object value) {
+        try {
+            Field field = target.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            field.set(target, value);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private static void setLongField(Object target, String fieldName, long value) {
         try {
             Field field = target.getClass().getDeclaredField(fieldName);
