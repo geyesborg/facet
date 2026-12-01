@@ -431,4 +431,79 @@ class PackVertexRepackTest {
         assertFalse(PackMatrixMath.invert(new float[16], singularOut));
         assertEquals(1.0f, singularOut[0], 0.0f);
     }
+
+    @Test
+    void midTexCoordCacheServesEachQuadItsOwnCentroid() {
+        // Two quads with different UV extents (earlyS7 rank 7): the centroid is
+        // computed once per quad, and every expanded vertex of a quad reads that
+        // quad's value - the second quad must not inherit the first's cache entry.
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {2f, 0f, 0f}, {3f, 0f, 0f}, {3f, 1f, 0f}, {2f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f},
+                {0f, 0f}, {0.25f, 0f}, {0.25f, 0.5f}, {0f, 0.5f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127}};
+        var mid = new PackVertexRepack.Attribute("mc_midTexCoord", 2,
+                PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 8,
+                PackVertexRepack.GL_QUADS, List.of(mid), 0, NONE);
+        assertNotNull(result);
+        assertEquals(12, result.vertexCount());
+        ByteBuffer out = out(result);
+        for (int v = 0; v < 6; v++) {
+            assertEquals(0.5f, out.getFloat(v * 8), 0.0f, "quad 0 vertex " + v);
+            assertEquals(0.5f, out.getFloat(v * 8 + 4), 0.0f, "quad 0 vertex " + v);
+        }
+        for (int v = 6; v < 12; v++) {
+            assertEquals(0.125f, out.getFloat(v * 8), 0.0f, "quad 1 vertex " + v);
+            assertEquals(0.25f, out.getFloat(v * 8 + 4), 0.0f, "quad 1 vertex " + v);
+        }
+    }
+
+    @Test
+    void tangentStaysPerVertexUnderTheFrameCache() {
+        // One triangle, three different smooth normals (earlyS7 rank 7): the cached
+        // frame is shared, but the orthogonalisation runs per vertex, so the
+        // tangents differ where the normals differ and agree exactly where they
+        // agree. Raw frame: T = (1,0,0), B = (0,1,0); for N = (0,0,1) the tangent
+        // is (1,0,0,-1); for the tilted N it is (Nz, 0, -Nx, -1).
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {0f, 1f}};
+        byte[][] nrm = {{0, 0, 127}, {64, 0, 110}, {0, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 3,
+                PackVertexRepack.GL_TRIANGLES, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        assertTangent(result, 0, 1f, 0f, 0f, -1f);
+        float[] tilted = tangentAt(result, 1);
+        assertEquals(0.8644f, tilted[0], 1e-3f);
+        assertEquals(0.0f, tilted[1], 1e-6f);
+        assertEquals(-0.5029f, tilted[2], 1e-3f);
+        assertEquals(-1.0f, tilted[3], 0.0f);
+        float[] first = tangentAt(result, 0);
+        float[] third = tangentAt(result, 2);
+        for (int c = 0; c < 4; c++) {
+            assertEquals(first[c], third[c], 0.0f,
+                    "same normal, same cached frame: bit-identical tangent");
+        }
+    }
+
+    @Test
+    void tangentWithoutVertexNormalsSharesTheGeometricFrame() {
+        // POSITION_TEX (format 6) carries no normal field: every vertex of the
+        // triangle falls back to the frame's geometric normal (0,0,1), so all
+        // three tangents are the one frame value (1,0,0,-1).
+        ByteBuffer buffer = ByteBuffer.allocate(20 * 3).order(ByteOrder.LITTLE_ENDIAN);
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {0f, 1f}};
+        for (int i = 0; i < 3; i++) {
+            buffer.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]);
+            buffer.putFloat(uv[i][0]).putFloat(uv[i][1]);
+        }
+        var result = PackVertexRepack.repackExpanded(buffer.array(), 6, 3,
+                PackVertexRepack.GL_TRIANGLES, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        for (int v = 0; v < 3; v++) {
+            assertTangent(result, v, 1f, 0f, 0f, -1f);
+        }
+    }
 }
