@@ -7159,6 +7159,44 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
+     * {@return whether an attach-side registration must move the current target to the identity the new
+     * attachment implies}: only when the registration is not itself a bind, a previous registration of the
+     * same framebuffer name exists, the identity it computed differs from this one, and the previous identity
+     * is the one latched current — i.e. the framebuffer whose attachment just changed is the bound one.
+     * <p>
+     * GL semantics are the rule: {@code glFramebufferTexture2D} on the bound framebuffer re-points every
+     * subsequent draw at the new attachment, while draws already accepted stay with the attachment they were
+     * accepted under (the bind path's flush inside {@code bindFramebuffer} completes those first). An attach
+     * on an unbound framebuffer (the DSA form, or a construction-time attach) never moves the current target,
+     * and a bind-side registration latches by itself. Static and pure so the decision is pinned without a
+     * device; the measured case is Xaero's atlas framebuffer in issue #440, which binds, then calls
+     * {@code setFramebufferTexture} (the attach notification, {@code selectTarget = false}), then draws the
+     * icon into the atlas - with the identity keyed by the attachment (the texture identity, or a colour+depth
+     * pair), the unmoved latch sent every such draw to the previous attachment's image.
+     */
+    static boolean facet$attachRelatchApplies(boolean selectTarget, long previousIdentity, long newIdentity,
+            long currentIdentity) {
+        return !selectTarget
+                && previousIdentity != Long.MIN_VALUE
+                && newIdentity != previousIdentity
+                && currentIdentity == previousIdentity;
+    }
+
+
+    /** Counts one attach re-latch and prints its bounded line: the named surface of the #440 fix. */
+    private void noteRawAttachRelatch(int framebuffer, long previousIdentity, long newIdentity) {
+        this.rawAttachRelatches++;
+        if (this.rawAttachRelatchLogs < 8) {
+            this.rawAttachRelatchLogs++;
+            System.out.println("[Facet] FACET_RAW_ATTACH_RELATCH framebuffer=" + framebuffer
+                    + " from=0x" + Long.toHexString(previousIdentity)
+                    + " to=0x" + Long.toHexString(newIdentity)
+                    + " (colour attachment replaced while bound; current target follows the new attachment)");
+        }
+    }
+
+
+    /**
      * Registers a raw (non-vanilla-object) framebuffer with the renderer: identity + colour/depth records, and the
      * pair + shared-depth borrow that lets the window head and the native depth copy find it.
      * <p>
@@ -7175,7 +7213,11 @@ public final class Lane2ImmediateRecorder {
      * <p>
      * With {@code selectTarget = false} (attach and copy-time calls) the records and the pair are registered but the
      * current target is left alone — an attach is not a bind, and moving the current identity there would misroute
-     * the next window.
+     * the next window. The one exception is an attach on the framebuffer that is bound right now whose identity
+     * the new attachment changes: GL draws after {@code glFramebufferTexture2D} go to the new attachment, so the
+     * current target follows it (the re-latch, {@link #facet$attachRelatchApplies}). Without it the draws land in
+     * the previous attachment's pair while the new texture's samples resolve to its own - the seat of issue #440
+     * (Xaero's atlas framebuffer binds first, then swaps its colour texture, then draws).
      */
     public void facet$registerRawFramebuffer(int framebuffer, boolean selectTarget) {
         if (framebuffer < 0 || this.frame.gpuStalled || this.context.facet$isDeviceLost()) return;
@@ -7183,6 +7225,12 @@ public final class Lane2ImmediateRecorder {
             if (selectTarget) facet$bindFromRawRegister(0L, false);
             return;
         }
+        // The identity the previous registration of this name left, recomputed from the tuple it recorded:
+        // the re-latch compares the identity this registration computes against it.
+        long[] previousTuple = this.rawRegisteredTargets.get(framebuffer);
+        long previousIdentity = previousTuple == null || previousTuple.length < 2 ? Long.MIN_VALUE
+                : RenderTargetRegistry.rawTargetIdentity(framebuffer,
+                        (int) previousTuple[0], (int) previousTuple[1]);
         int color = FramebufferAttachmentTable.current().colorTexture(framebuffer);
         if (color != 0) {
             long game = facet$gameIdentityForRawColorTexture(color);
@@ -7190,6 +7238,11 @@ public final class Lane2ImmediateRecorder {
                 // A raw bind of the game framebuffer draws into the main target: report the game identity, not a
                 // raw one (the hint's report made the same call; this is its alias branch, relocated).
                 if (selectTarget) facet$bindFromRawRegister(game, true);
+                if (facet$attachRelatchApplies(selectTarget, previousIdentity, game,
+                        this.targetRegistry.currentIdentity())) {
+                    facet$bindFromRawRegister(game, true);
+                    noteRawAttachRelatch(framebuffer, previousIdentity, game);
+                }
                 if (this.rawBindGameLogs < 4) {
                     this.rawBindGameLogs++;
                     System.out.println("[Facet] FACET_RAW_BIND_GAME_FRAMEBUFFER framebuffer=" + framebuffer
@@ -7219,6 +7272,14 @@ public final class Lane2ImmediateRecorder {
                 System.out.println("[Facet] FACET_RAW_BIND_REGISTER framebuffer=" + framebuffer
                         + " identity=0x" + Long.toHexString(identity) + " via=bind (identity latched current)");
             }
+        }
+        if (facet$attachRelatchApplies(selectTarget, previousIdentity, identity,
+                this.targetRegistry.currentIdentity())) {
+            // The bound framebuffer's colour attachment was just replaced (issue #440): the bind path's own
+            // flush runs first inside bindFramebuffer, so groups accepted under the previous attachment are
+            // completed into its pair before the target moves - only draws after the attach follow it.
+            facet$bindFromRawRegister(identity, false);
+            noteRawAttachRelatch(framebuffer, previousIdentity, identity);
         }
         int[] colorExtent = color != 0 ? textureSize(color) : null;
         int[] depthExtent = depth != 0 ? textureSize(depth) : null;
@@ -7458,6 +7519,10 @@ public final class Lane2ImmediateRecorder {
 
     /** Bounded FACET_RAW_BIND_REGISTER lines: proof a raw bind latched its identity as the current target. */
     int rawBindRegisterLogs;
+
+    /** Attach re-latches (issue #440): aggregate count, plus its bounded FACET_RAW_ATTACH_RELATCH lines. */
+    int rawAttachRelatches;
+    int rawAttachRelatchLogs;
 
     public void facet$rawFramebufferDeleted(int framebuffer, int colorTexture) {
         if (framebuffer == 0 || this.frame.gpuStalled || this.context.facet$isDeviceLost()) return;
