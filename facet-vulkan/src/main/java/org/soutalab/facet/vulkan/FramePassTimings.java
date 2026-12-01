@@ -264,7 +264,18 @@ public final class FramePassTimings {
             // member of any budget split. It brackets the dispatcher's per-TE
             // render and its batch flush, which nest inside entBlockEntities
             // (the driver's whole phase) and inside entities on the vanilla path.
-            "blockEntities"};
+            "blockEntities",
+            // Render-stage subdivision (EXE-08): the sky section's sub-sections,
+            // bracketed inside RenderGlobal.renderSky at the vanilla sub-draw
+            // seats by RenderGlobalAnchorMixin - the sunset glow fan, the sun
+            // quad, the moon quad, the star field and the below-horizon void.
+            // Their depths are maintained by the same name dispatch as the world
+            // sections (the capture seat's sub-stage signal, read through
+            // skySubStage()); as timed names they are inclusive and report-only
+            // like their sibling sections - reported, never subtracted, and not
+            // members of any budget split. They nest inside sky and never inside
+            // each other on the vanilla path.
+            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid"};
 
     private static final int CAPACITY = 512;
 
@@ -722,12 +733,13 @@ public final class FramePassTimings {
     // -- world-section depths (Lane2Windows capture classification) ----------------
     // The Lane 2 capture seat classifies each submitted batch by the world section it
     // was submitted inside - sky, entities, particles, clouds, hand, weather,
-    // blockEntities - and the
+    // blockEntities, and the three world-pass tails the item-648 seams bracket
+    // (destroy progress, world border, Forge's RenderWorldLast dispatch) - and the
     // classification has to be answerable with the timings off, on the same rule as
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[7];
+    private static final int[] WORLD_SECTION_DEPTH = new int[10];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
@@ -735,6 +747,9 @@ public final class FramePassTimings {
     private static final int SECTION_HAND = 4;
     private static final int SECTION_WEATHER = 5;
     private static final int SECTION_BLOCK_ENTITIES = 6;
+    private static final int SECTION_DESTROY_PROGRESS = 7;
+    private static final int SECTION_WORLD_BORDER = 8;
+    private static final int SECTION_RENDER_LAST = 9;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -778,6 +793,81 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0;
     }
 
+    /**
+     * Whether the {@code wpDestroyProgress} bracket is open right now: the
+     * destroy-progress tail ({@code RenderGlobal.drawBlockDamageTexture}) is
+     * being drawn. The bracket is the item-648 timing seam; the Lane 2 capture
+     * seat classifies the draws inside it as DESTROY instead of dropping them
+     * as unclassified (BH10-2).
+     */
+    public static boolean destroyProgressSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0;
+    }
+
+    /**
+     * Whether the {@code wpWorldBorder} bracket is open right now: the world
+     * border ({@code RenderGlobal.renderWorldBorder}) is being drawn, and the
+     * capture seat classifies its draws as WORLD_BORDER (BH10-2).
+     */
+    public static boolean worldBorderSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0;
+    }
+
+    /**
+     * Whether the {@code wpRenderLast} bracket is open right now: Forge's
+     * RenderWorldLast dispatch is running mod handlers inside the world pass,
+     * and the capture seat classifies their draws instead of dropping them as
+     * unclassified (BH10-2).
+     */
+    public static boolean renderLastSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0;
+    }
+
+    // -- sky sub-section depths (render-stage subdivision, EXE-08) ----------------
+    // Inside the sky section, vanilla's renderSky draws its parts in sequence -
+    // the sunset glow fan, the sun quad, the moon quad, the star field, and below
+    // the horizon the void - and pack sky programs branch on that distinction
+    // through the renderStage uniform. The sub-sections are bracketed at the
+    // sub-draw seats by RenderGlobalAnchorMixin and maintained here beside the
+    // world sections, on the same rule: unconditional depths, answerable with
+    // the timings off. The dome and the horizon plane sit in no sub-section and
+    // read as the plain sky stage.
+
+    private static final int[] SKY_SUB_DEPTH = new int[5];
+    private static final int SKY_SUB_SUNSET = 0;
+    private static final int SKY_SUB_SUN = 1;
+    private static final int SKY_SUB_MOON = 2;
+    private static final int SKY_SUB_STARS = 3;
+    private static final int SKY_SUB_VOID = 4;
+
+    /**
+     * The sky sub-stage open right now, for the Lane 2 capture seat: the
+     * sub-section a batch submitted at this moment belongs to, or
+     * {@link org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage#NONE}
+     * outside every sub-section. Vanilla never nests the sub-sections, so the
+     * check order only has to be total; it follows the draw order's reverse, so
+     * the latest-opened part would win if a foreign renderSky replacement ever
+     * did nest them.
+     */
+    public static org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage skySubStage() {
+        if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.VOID;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.STARS;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.MOON;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.SUN;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.SUNSET;
+        }
+        return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE;
+    }
+
     private static void noteWorldSectionBegin(String pass) {
         if (pass == "sky") {
             WORLD_SECTION_DEPTH[SECTION_SKY]++;
@@ -793,6 +883,22 @@ public final class FramePassTimings {
             WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
         } else if (pass == "blockEntities") {
             WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
+        } else if (pass == "wpDestroyProgress") {
+            WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
+        } else if (pass == "wpWorldBorder") {
+            WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
+        } else if (pass == "wpRenderLast") {
+            WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
+        } else if (pass == "skySunset") {
+            SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
+        } else if (pass == "skySun") {
+            SKY_SUB_DEPTH[SKY_SUB_SUN]++;
+        } else if (pass == "skyMoon") {
+            SKY_SUB_DEPTH[SKY_SUB_MOON]++;
+        } else if (pass == "skyStars") {
+            SKY_SUB_DEPTH[SKY_SUB_STARS]++;
+        } else if (pass == "skyVoid") {
+            SKY_SUB_DEPTH[SKY_SUB_VOID]++;
         }
     }
 
@@ -811,6 +917,22 @@ public final class FramePassTimings {
             if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--;
         } else if (pass == "blockEntities") {
             if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--;
+        } else if (pass == "wpDestroyProgress") {
+            if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--;
+        } else if (pass == "wpWorldBorder") {
+            if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--;
+        } else if (pass == "wpRenderLast") {
+            if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--;
+        } else if (pass == "skySunset") {
+            if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--;
+        } else if (pass == "skySun") {
+            if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--;
+        } else if (pass == "skyMoon") {
+            if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--;
+        } else if (pass == "skyStars") {
+            if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--;
+        } else if (pass == "skyVoid") {
+            if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--;
         }
     }
 

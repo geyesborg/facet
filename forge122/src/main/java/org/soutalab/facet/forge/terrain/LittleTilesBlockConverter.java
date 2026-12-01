@@ -164,6 +164,11 @@ public final class LittleTilesBlockConverter {
             int normalPacked = geometricNormal(positions);
             // mc_midTexCoord (Q8): the centroid of the quad's own atlas UVs, already the
             // average of its four corners - computed from the original quad, as ruled.
+            // mc_Entity / at_midBlock: this converter works from baked tile bytes and
+            // holds neither the block state nor the block origin, so the quad takes the
+            // defined fallbacks (entity -1, the neutral mid-block) through the
+            // no-column add form - the same values a section without those columns
+            // reads, never garbage.
             out.addGeneralQuad(facetLayer, positions, textureIndex, lightWord, normalPacked,
                     flags, uvPacked, GeneralQuad.NO_SHADE,
                     cornerFields[0] | (cornerFields[1] << 16),

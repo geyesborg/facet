@@ -18,7 +18,8 @@ import java.util.List;
  * to the grid centre when over-subscribed.
  * <p>
  * UBO light record (32 B): position xyz + radius, colour rgb + intensity. Pure CPU code over
- * caller-owned segments; unit-testable without a device.
+ * caller-owned segments; unit-testable without a device. The ranking workspace is a
+ * per-thread scratch, so concurrent builds on different threads never share it.
  */
 public final class LightGridBuilder {
 
@@ -65,23 +66,46 @@ public final class LightGridBuilder {
         int originZ = sectionFloor(centerZ) - (CLUSTER_Z / 2) * CELL_BLOCKS;
 
         // Rank by intensity at the grid centre, strongest first, so truncation drops the lights
-        // that matter least; then keep only lights reaching at least one cluster.
-        List<PointLight> ranked = lights.stream()
-                .sorted((a, b) -> Float.compare(score(b, centerX, centerY, centerZ),
-                        score(a, centerX, centerY, centerZ)))
-                .toList();
+        // that matter least; then keep only lights reaching at least one cluster. The ranking
+        // runs over the per-thread scratch with the scores computed once per light: the old
+        // form paid a Stream pipeline, a fresh list and a score (with its square root) per
+        // comparison on every frame's build.
+        Scratch scratch = SCRATCH.get();
+        int count = lights.size();
+        scratch.ensureCapacity(count);
+        PointLight[] ranked = scratch.ranked;
+        float[] scores = scratch.scores;
+        for (int i = 0; i < count; i++) {
+            PointLight light = lights.get(i);
+            ranked[i] = light;
+            scores[i] = score(light, centerX, centerY, centerZ);
+        }
+        sortByScoreDescending(ranked, scores, count, scratch);
         int placed = 0;
-        for (PointLight light : ranked) {
+        for (int i = 0; i < count; i++) {
             if (placed >= MAX_LIGHTS) {
                 break;
             }
+            PointLight light = ranked[i];
             // A light occupies exactly one bit; cluster membership is recorded per cluster below by
             // setting this light's bit in every cluster it reaches. The bit index is the slot.
             int slot = placed;
+            // Only clusters the sphere's reach overlaps can intersect it, so the scan clamps
+            // to that window instead of walking all 2,048 clusters per light. The window is
+            // widened by one cell on each side, which keeps the boundary cells whose face
+            // the sphere touches exactly; sphereIntersectsCell below remains the only
+            // membership test, so the masks written are identical to the full scan's.
+            double radius = light.radius();
+            int cx0 = cellLow(light.x() - radius, originX, CLUSTER_X);
+            int cx1 = cellHigh(light.x() + radius, originX, CLUSTER_X);
+            int cy0 = cellLow(light.y() - radius, originY, CLUSTER_Y);
+            int cy1 = cellHigh(light.y() + radius, originY, CLUSTER_Y);
+            int cz0 = cellLow(light.z() - radius, originZ, CLUSTER_Z);
+            int cz1 = cellHigh(light.z() + radius, originZ, CLUSTER_Z);
             boolean reaches = false;
-            for (int cy = 0; cy < CLUSTER_Y; cy++) {
-                for (int cz = 0; cz < CLUSTER_Z; cz++) {
-                    for (int cx = 0; cx < CLUSTER_X; cx++) {
+            for (int cy = cy0; cy <= cy1; cy++) {
+                for (int cz = cz0; cz <= cz1; cz++) {
+                    for (int cx = cx0; cx <= cx1; cx++) {
                         double cellMinX = originX + cx * CELL_BLOCKS;
                         double cellMinY = originY + cy * CELL_BLOCKS;
                         double cellMinZ = originZ + cz * CELL_BLOCKS;
@@ -111,6 +135,97 @@ public final class LightGridBuilder {
             placed++;
         }
         return new Result(placed, originX, originY, originZ);
+    }
+
+    /** Ranking workspace, one per thread, grown to the largest build seen and kept. */
+    private static final class Scratch {
+        PointLight[] ranked = new PointLight[64];
+        PointLight[] auxRanked = new PointLight[64];
+        float[] scores = new float[64];
+        float[] auxScores = new float[64];
+
+        void ensureCapacity(int count) {
+            if (ranked.length < count) {
+                int capacity = Math.max(count, ranked.length * 2);
+                ranked = new PointLight[capacity];
+                auxRanked = new PointLight[capacity];
+                scores = new float[capacity];
+                auxScores = new float[capacity];
+            }
+        }
+    }
+
+    private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
+
+    /**
+     * Stable merge sort of {@code ranked[0, count)} by descending score, in place over the
+     * scratch's aux arrays. Stability and the {@link Float#compare} ordering match the
+     * {@code List.sort} the old form used, so equal-scored lights keep their input order
+     * and truncation picks the same lights.
+     */
+    private static void sortByScoreDescending(PointLight[] ranked, float[] scores, int count,
+                                              Scratch scratch) {
+        if (count < 2) {
+            return;
+        }
+        mergeSort(ranked, scores, scratch.auxRanked, scratch.auxScores, 0, count);
+    }
+
+    private static void mergeSort(PointLight[] ranked, float[] scores,
+                                  PointLight[] auxRanked, float[] auxScores, int lo, int hi) {
+        if (hi - lo < 2) {
+            return;
+        }
+        int mid = (lo + hi) >>> 1;
+        mergeSort(ranked, scores, auxRanked, auxScores, lo, mid);
+        mergeSort(ranked, scores, auxRanked, auxScores, mid, hi);
+        int i = lo;
+        int j = mid;
+        int k = lo;
+        while (i < mid && j < hi) {
+            if (Float.compare(scores[i], scores[j]) >= 0) {
+                auxRanked[k] = ranked[i];
+                auxScores[k] = scores[i];
+                i++;
+            } else {
+                auxRanked[k] = ranked[j];
+                auxScores[k] = scores[j];
+                j++;
+            }
+            k++;
+        }
+        while (i < mid) {
+            auxRanked[k] = ranked[i];
+            auxScores[k] = scores[i];
+            i++;
+            k++;
+        }
+        while (j < hi) {
+            auxRanked[k] = ranked[j];
+            auxScores[k] = scores[j];
+            j++;
+            k++;
+        }
+        System.arraycopy(auxRanked, lo, ranked, lo, hi - lo);
+        System.arraycopy(auxScores, lo, scores, lo, hi - lo);
+    }
+
+    /**
+     * The lowest cluster index on one axis whose cell the sphere can still touch, given the
+     * sphere's low edge on that axis: the cell holding the edge, widened by one so the cell
+     * whose high face coincides with the edge stays in. Cells below this have their high
+     * face strictly below the edge, so the sphere's nearest point on this axis alone is
+     * already out of reach.
+     */
+    private static int cellLow(double lowEdge, int origin, int cells) {
+        int idx = (int) Math.floor((lowEdge - origin) / CELL_BLOCKS) - 1;
+        return Math.max(0, Math.min(cells - 1, idx));
+    }
+
+    /** The highest cluster index on one axis whose cell the sphere can still touch. */
+    private static int cellHigh(double highEdge, int origin, int cells) {
+        int idx = (int) Math.floor((highEdge - origin) / CELL_BLOCKS) + 1;
+        return Math.max(0, Math.min(cells - 1, idx));
     }
 
     private static float score(PointLight light, double cx, double cy, double cz) {

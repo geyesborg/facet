@@ -22,12 +22,16 @@ class FacetTerrainTransformerTest {
 
         TerrainVertexRequirements full = FacetTerrainTransformer.detectVertexRequirements(
                 "#version 120\nattribute vec2 mc_Entity;\nattribute vec4 at_tangent;\nattribute vec2 mc_midTexCoord;\n"
+                        + "attribute vec4 at_midBlock;\n"
                         + "void main() { vec3 n = gl_Normal; gl_Position = ftransform(); }");
         assertTrue(full.mcEntity());
         assertTrue(full.normal());
         assertTrue(full.tangent());
         assertTrue(full.midTexCoord());
+        assertTrue(full.midBlock());
         assertEquals(2, full.auxiliaryBytesPerQuad());
+        assertEquals(16, full.midBlockBytesPerQuad());
+        assertTrue(full.needsMidBlockColumn());
     }
 
     @Test
@@ -213,6 +217,133 @@ class FacetTerrainTransformerTest {
                 "the vec4 tangent function returns the fetch derivation unswizzled: " + patched);
     }
 
+    private static final String MID_BLOCK_FSH = """
+            #version 120
+            uniform sampler2D texture;
+            varying vec3 center;
+            void main() {
+                gl_FragData[0] = texture2D(texture, vec2(0.5)) + vec4(center, 0.0);
+            }
+            """;
+
+    /**
+     * The at_midBlock supply (C4-04, hunt bundle L-I): a terrain vertex shader
+     * declaring at_midBlock must come out of the terrain patch with the declaration
+     * gone and every use lowered to iris_MidBlock(), which pulls the mesher-baked
+     * value from the mid-block column through the fetch header - the vec3 spelling
+     * the yardstick packs use (shadow voxelization) and the vec4 spelling (the
+     * emission in w) alike, on both quad streams.
+     */
+    @Test
+    void midBlockDeclarationsLowerToTheFetchColumn() {
+        String[] declarations = {
+                "attribute vec3 at_midBlock;",
+                "in vec3 at_midBlock;",
+                "attribute vec4 at_midBlock;",
+        };
+        String[] uses = {
+                "center = gl_Vertex.xyz + at_midBlock.xyz / 64.0;",
+                "center = gl_Vertex.xyz + at_midBlock.xyz / 64.0;",
+                "center = gl_Vertex.xyz + at_midBlock.xyz / 64.0 + vec3(at_midBlock.w);",
+        };
+        for (int form = 0; form < declarations.length; form++) {
+            String vsh = "#version 120\n" + declarations[form] + "\n"
+                    + "varying vec3 center;\n"
+                    + "void main() {\n"
+                    + "    " + uses[form] + "\n"
+                    + "    gl_Position = ftransform();\n"
+                    + "}\n";
+            for (var stream : new org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream[]{
+                    org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.AXIS,
+                    org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.GENERAL}) {
+                String patched = TransformPatcher.patchFacetTerrain(vsh, null, MID_BLOCK_FSH, null, stream)
+                        .get(PatchShaderType.VERTEX);
+                assertFalse(patched.contains("at_midBlock"),
+                        "no at_midBlock declaration or use may survive (" + declarations[form]
+                                + ", " + stream + "): " + patched);
+                assertTrue(patched.contains("iris_MidBlock()"),
+                        "uses lower to the lazy mid-block function (" + declarations[form]
+                                + ", " + stream + ")");
+                assertTrue(patched.contains("facet_fetchMidBlock()"),
+                        "the mid-block function reads the fetch column (" + declarations[form]
+                                + ", " + stream + ")");
+            }
+        }
+        // The vec3 spelling injects the xyz projection of the fetched vec4.
+        String vsh = "#version 120\n" + declarations[0] + "\n"
+                + "varying vec3 center;\n"
+                + "void main() {\n"
+                + "    " + uses[0] + "\n"
+                + "    gl_Position = ftransform();\n"
+                + "}\n";
+        String patched = TransformPatcher.patchFacetTerrain(vsh, null, MID_BLOCK_FSH)
+                .get(PatchShaderType.VERTEX);
+        assertTrue(patched.contains("vec3 iris_MidBlock()"),
+                "the vec3 form injects the xyz projection: " + patched);
+        assertTrue(patched.contains("return facet_fetchMidBlock().xyz;"),
+                "the vec3 mid-block function projects the fetched value: " + patched);
+    }
+
+    /** A terrain shader that never declares at_midBlock gets no mid-block injection. */
+    @Test
+    void midBlockIsNotInjectedWhenUndeclared() {
+        String vsh = """
+                #version 120
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    gl_Position = ftransform();
+                }
+                """;
+        String patched = TransformPatcher.patchFacetTerrain(vsh, null, MID_BLOCK_FSH)
+                .get(PatchShaderType.VERTEX);
+        assertFalse(patched.contains("iris_MidBlock"),
+                "no iris_MidBlock may be injected into a shader that never declared at_midBlock");
+    }
+
+    /**
+     * D-3 + H3-02 (hunt bundle L-I) at the header level: the general stream's entity
+     * fetch reads the shared mc_Entity column at the axis-then-general index (it was
+     * a constant-0 stub while the column was axis-sized); the axis stream's atlas UV
+     * divides per component, so a non-square atlas maps V by its own cell count; and
+     * the separate-AO header form carries the AO factor in facet_Color's alpha.
+     */
+    @Test
+    void fetchHeaderSuppliesGeneralEntityPerComponentUvAndSeparateAo() {
+        String general = org.soutalab.facet.shader.transform.FacetTerrainFetch.headerGlsl(true);
+        assertTrue(general.contains("uint(d.axisCount)"),
+                "the general entity fetch indexes past the axis part of the column");
+        assertTrue(general.contains("uint(d.mcEntityBase) + localQuad"),
+                "the general entity fetch reads the mc_Entity column");
+        assertFalse(general.contains("no entity channel"),
+                "the constant-0 stub text is gone");
+
+        String axis = org.soutalab.facet.shader.transform.FacetTerrainFetch.headerGlsl(false);
+        assertTrue(axis.contains("vec2 cells = vec2(float(max(atlasSize.x / 16, 1)),"),
+                "the axis UV divides U by the atlas width in cells");
+        assertTrue(axis.contains("float(max(atlasSize.y / 16, 1)))"),
+                "the axis UV divides V by the atlas height in cells");
+        assertFalse(axis.contains("cellsAcross"),
+                "the single-divisor form is gone");
+        assertTrue(axis.contains("facet_Color = vec4(tint * shade * aoFactor, alpha);"),
+                "the default form bakes AO into the colour product and carries the baked alpha");
+        assertTrue(general.contains("facet_Color = vec4(tint * aoFactor * shade, alpha);"),
+                "the default general form bakes AO into the colour product and carries the baked alpha");
+
+        String axisSeparate = org.soutalab.facet.shader.transform.FacetTerrainFetch
+                .headerGlsl(false, true);
+        assertTrue(axisSeparate.contains("facet_Color = vec4(tint * shade, aoFactor);"),
+                "separate AO carries the factor in the alpha channel (axis)");
+        assertFalse(axisSeparate.contains("aoFactor, alpha"),
+                "the baked form is replaced, not duplicated (axis)");
+        String generalSeparate = org.soutalab.facet.shader.transform.FacetTerrainFetch
+                .headerGlsl(true, true);
+        assertTrue(generalSeparate.contains("facet_Color = vec4(tint * shade, aoFactor);"),
+                "separate AO carries the factor in the alpha channel (general)");
+        assertFalse(generalSeparate.contains("aoFactor * shade, alpha"),
+                "the baked form is replaced, not duplicated (general)");
+    }
+
     /** A terrain shader that never declares at_tangent gets no tangent injection. */
     @Test
     void tangentIsNotInjectedWhenUndeclared() {
@@ -258,5 +389,51 @@ class FacetTerrainTransformerTest {
         assertNotNull(attr);
         assertNotNull(attr.get(PatchShaderType.VERTEX));
         assertNotNull(attr.get(PatchShaderType.FRAGMENT));
+    }
+
+    /**
+     * BH5-1: mc_midTexCoord is replaced by the fetch-backed iris_MidTex() only in the
+     * vertex stage - the fetch header declaring facet_fetchMidRaw exists only there.
+     * A fragment stage declaring and using its own mc_midTexCoord varying keeps it:
+     * the old unguarded rewrite stripped the declaration and left calls to an
+     * undeclared function, refusing the whole terrain program.
+     */
+    @Test
+    void midTexCoordIsRewrittenOnlyInTheVertexStage() {
+        String vsh = """
+                #version 120
+                attribute vec2 mc_midTexCoord;
+                varying vec2 midcoord;
+                void main() {
+                    midcoord = mc_midTexCoord;
+                    gl_Position = ftransform();
+                }
+                """;
+        String fsh = """
+                #version 120
+                varying vec2 mc_midTexCoord;
+                varying vec2 midcoord;
+                void main() {
+                    gl_FragData[0] = vec4(mc_midTexCoord + midcoord, 0.0, 1.0);
+                }
+                """;
+
+        Map<PatchShaderType, String> result = TransformPatcher.patchFacetTerrain(vsh, null, fsh);
+        assertNotNull(result);
+        String patchedVsh = result.get(PatchShaderType.VERTEX);
+        String patchedFsh = result.get(PatchShaderType.FRAGMENT);
+        assertNotNull(patchedVsh);
+        assertNotNull(patchedFsh);
+
+        assertTrue(patchedVsh.contains("iris_MidTex()"),
+                "vertex uses of mc_midTexCoord lower to the fetch-backed function");
+        assertTrue(patchedVsh.contains("facet_fetchMidRaw"),
+                "the vertex stage carries the fetch the replacement calls");
+        assertFalse(patchedFsh.contains("iris_MidTex"),
+                "the fragment stage must not gain a call to the vertex-only fetch");
+        assertFalse(patchedFsh.contains("facet_fetchMidRaw"),
+                "the fragment stage has no fetch header to declare facet_fetchMidRaw");
+        assertTrue(patchedFsh.contains("mc_midTexCoord"),
+                "the fragment stage keeps its own mc_midTexCoord varying");
     }
 }

@@ -27,7 +27,8 @@ import static org.lwjgl.vulkan.VK10.*;
  * (site {@code "hostBuffer"}), and the Phase 1 census leg (r3, 2026-11-25) measured that site at
  * 16,641 of 16,711 live allocations (99.6%). The host-visible pools are capped at 8 ordinary slabs per
  * memory type, so the live allocation count for all host buffers combined is bounded by that cap (plus one
- * dedicated slab per live oversized &gt;64 MiB request, which the allocator frees once it empties), however
+ * dedicated slab per live oversized &gt;64 MiB request and per live request the pool refused out of
+ * fragmentation, which the allocator frees once they empty), however
  * many host buffers exist. Deletion hands the sub-allocation back to its pool as a deferred release
  * instead of calling {@code vkFreeMemory}.
  * <p>
