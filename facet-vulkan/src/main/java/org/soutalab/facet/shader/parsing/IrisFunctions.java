@@ -143,9 +143,9 @@ public class IrisFunctions {
 			IrisFunctions.<II2BFunction>addBooleanVectorizable("notEquals", (a, b) -> a != b);
 			IrisFunctions.<FF2BFunction>add("notEquals", (a, b) -> a != b);
 
-			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC2, true, Vector2f::equals);
-			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC3, true, Vector3f::equals);
-			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC4, true, Vector4f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC2, true, Vector2f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC3, true, Vector3f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC4, true, Vector4f::equals);
 
 			IrisFunctions.<II2BFunction>add("lessThanOrEquals", (a, b) -> a <= b);
 			IrisFunctions.<FF2BFunction>add("lessThanOrEquals", (a, b) -> a <= b);
