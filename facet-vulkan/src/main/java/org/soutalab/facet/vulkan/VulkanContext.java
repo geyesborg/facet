@@ -4903,6 +4903,14 @@ public final class VulkanContext {
                     deviceProperties.limits().maxPerStageDescriptorSampledImages(),
                     deviceProperties.limits().maxPerStageDescriptorStorageImages(),
                     deviceProperties.limits().maxPerStageDescriptorStorageBuffers());
+            // The anisotropy cap GL queries give (GlAnisotropyCap): the same limits read,
+            // published once for the same routers. The feature bit is the ENABLED one - the
+            // device as created, not as reported - so the answer states what this device
+            // will actually serve: where nothing above enables samplerAnisotropy the cap
+            // stays 1, and an enablement added to the block above (BH-32) composes here
+            // without this call changing.
+            GlAnisotropyCap.publish(enabledFeatures.samplerAnisotropy(),
+                    deviceProperties.limits().maxSamplerAnisotropy());
 
             // What a shared-descriptor design (architecture section 11.6) can build here: the array sizes the device
             // promises and whether it can index them non-uniformly. Logged once per device because the answer decides
