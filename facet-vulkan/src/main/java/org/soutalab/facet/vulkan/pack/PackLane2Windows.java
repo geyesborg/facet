@@ -6,6 +6,7 @@ package org.soutalab.facet.vulkan.pack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.PackMatrixMath;
+import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.PackVertexRepack;
 
@@ -43,6 +44,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     /** The bound frame's shadow content policy (the pack's own directives). */
     private boolean shadowRenderEntities = true;
     private boolean shadowRenderBlockEntities = true;
+    /** The bound frame's sky and weather display policy (the pack's own directives). */
+    private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
 
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
@@ -55,12 +58,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
 
     /** Binds the executor recording this frame (called by the executor itself). */
     void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
-              boolean shadowRenderEntities, boolean shadowRenderBlockEntities) {
+              boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
+              PackSkyWeatherDirectives skyWeatherDirectives) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
         this.shadowRenderEntities = shadowRenderEntities;
         this.shadowRenderBlockEntities = shadowRenderBlockEntities;
+        this.skyWeatherDirectives = skyWeatherDirectives == null
+                ? PackSkyWeatherDirectives.DEFAULTS : skyWeatherDirectives;
     }
 
     /** Releases the frame binding at the end of the recording. */

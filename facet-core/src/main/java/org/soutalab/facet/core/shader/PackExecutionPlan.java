@@ -20,13 +20,24 @@ public record PackExecutionPlan(
         List<RenderTargetSpec> renderTargets,
         PackUniformLayout uniformLayout,
         List<OrderedPass> passes,
-        List<CustomImageSpec> customImages) {
+        List<CustomImageSpec> customImages,
+        PackSkyWeatherDirectives skyWeatherDirectives) {
 
     public PackExecutionPlan {
         renderTargets = List.copyOf(Objects.requireNonNull(renderTargets, "renderTargets"));
         Objects.requireNonNull(uniformLayout, "uniformLayout");
         passes = List.copyOf(Objects.requireNonNull(passes, "passes"));
         customImages = List.copyOf(Objects.requireNonNull(customImages, "customImages"));
+        Objects.requireNonNull(skyWeatherDirectives, "skyWeatherDirectives");
+    }
+
+    public PackExecutionPlan(
+            List<RenderTargetSpec> renderTargets,
+            PackUniformLayout uniformLayout,
+            List<OrderedPass> passes,
+            List<CustomImageSpec> customImages) {
+        this(renderTargets, uniformLayout, passes, customImages,
+                PackSkyWeatherDirectives.DEFAULTS);
     }
 
     public PackExecutionPlan(

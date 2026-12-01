@@ -14,6 +14,7 @@ import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.AttachmentFormatKey;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
+import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout.UniformType;
@@ -471,7 +472,13 @@ public final class FacetPackCompiler {
                 terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames, uniformPacker.layout(),
                 enablement, translucentCatalogNames);
         PackExecutionPlan executionPlan = new PackExecutionPlan(
-                renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack));
+                renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack),
+                new PackSkyWeatherDirectives(
+                        directives.shouldRenderSun(),
+                        directives.shouldRenderMoon(),
+                        directives.shouldRenderStars(),
+                        directives.shouldRenderSkyDisc(),
+                        directives.shouldRenderWeather()));
 
         ShaderLogger.LOGGER.info(
                 "Compiled shader pack: targets={}, uniforms={} ({} B), terrainPasses={}, nonTerrain={}, orderedPasses={}",
