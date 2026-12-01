@@ -1038,7 +1038,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(program.vertexModule).pName(stack.UTF8("main"));
             if (hasGeometry) {
-                stages.get(1).sType$Default().stage(VK_SHADER_STAGE_GEOMETRY_BIT)
+                stages.get(1).sType$Default().stage(VK10.VK_SHADER_STAGE_GEOMETRY_BIT)
                         .module(program.geometryModule).pName(stack.UTF8("main"));
             }
             stages.get(hasGeometry ? 2 : 1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT)
@@ -1205,7 +1205,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             VkDescriptorSetLayoutBinding.Buffer binding = VkDescriptorSetLayoutBinding.calloc(1, stack);
             binding.get(0).binding(UNIFORM_BINDING).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
                     .descriptorCount(1)
-                    .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                    .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK10.VK_SHADER_STAGE_COMPUTE_BIT
+                            | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
             VkDescriptorSetLayoutCreateInfo layoutInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack)
                     .sType$Default().pBindings(binding);
             LongBuffer layout = stack.longs(0);
@@ -1217,7 +1218,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 for (int i = 0; i < MAX_SAMPLERS; i++) {
                     samplerBindings.get(i).binding(i).descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                             .descriptorCount(1).stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                                    | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                                    | VK10.VK_SHADER_STAGE_COMPUTE_BIT | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
                 }
                 layoutInfo.pBindings(samplerBindings);
                 check(VK10.vkCreateDescriptorSetLayout(this.device, layoutInfo, null, layout),
@@ -1467,7 +1468,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             bindings.get(0).binding(UNIFORM_BINDING).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
                     .descriptorCount(1)
                     .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                            | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                            | VK10.VK_SHADER_STAGE_COMPUTE_BIT | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
             for (int i = 0; i < planBindings.size(); i++) {
                 DirectGlBlockPlan.Binding binding = planBindings.get(i);
                 bindings.get(i + 1).binding(binding.binding())
@@ -1475,7 +1476,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                 ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                         .descriptorCount(1)
                         .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                                | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                                | VK10.VK_SHADER_STAGE_COMPUTE_BIT | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
             }
             var layoutInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default().pBindings(bindings);
             LongBuffer handle = stack.longs(0);
