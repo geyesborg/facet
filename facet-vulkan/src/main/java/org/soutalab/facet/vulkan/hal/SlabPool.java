@@ -2,7 +2,6 @@ package org.soutalab.facet.vulkan.hal;
 
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -333,14 +332,23 @@ public final class SlabPool {
      */
     public int collectCompleted(long completedTimelineValue) {
         int released = 0;
-        Iterator<DeferredRelease> iterator = this.deferredReleases.iterator();
-        while (iterator.hasNext()) {
-            DeferredRelease pending = iterator.next();
+        // Completed entries are removed by swapping the tail into their slot instead
+        // of an iterator remove (an ArrayList remove shifts the tail per removal).
+        // The pending list's order carries no meaning: each release returns its own
+        // range and insertFreeRun coalesces by offset, so the resulting free runs
+        // are the same whatever order the releases are applied in.
+        int index = 0;
+        while (index < this.deferredReleases.size()) {
+            DeferredRelease pending = this.deferredReleases.get(index);
             if (pending.timelineValue <= completedTimelineValue) {
-                iterator.remove();
+                int last = this.deferredReleases.size() - 1;
+                this.deferredReleases.set(index, this.deferredReleases.get(last));
+                this.deferredReleases.remove(last);
                 this.deferredPending.remove(pending.allocation);
                 releaseRange(pending.allocation);
                 released++;
+            } else {
+                index++;
             }
         }
         return released;
@@ -417,9 +425,15 @@ public final class SlabPool {
                 continue;
             }
             TreeMap<Long, Long> runs = this.freeRunsBySlab.get(slab);
-            // Snapshot the entries: the winning run is split in place below, and a TreeMap cannot be
-            // structurally modified while its entry set is being iterated.
-            for (Map.Entry<Long, Long> run : new ArrayList<Map.Entry<Long, Long>>(runs.entrySet())) {
+            // Two phases over the slab's runs (earlyS7 rank 4): the scan only reads -
+            // a TreeMap's entry set cannot be structurally modified while it is being
+            // iterated, which is why this used to copy the entries into a list per
+            // scan. The winning run is settled first and split only after the scan
+            // has stopped, so the copy is gone and the fit is the same first fit.
+            long fitStart = -1L;
+            long fitEnd = 0L;
+            long fitOffset = 0L;
+            for (Map.Entry<Long, Long> run : runs.entrySet()) {
                 long runStart = run.getKey().longValue();
                 long runEnd = runStart + run.getValue().longValue();
                 long offset = chunkSlab
@@ -428,16 +442,22 @@ public final class SlabPool {
                 if (offset < runStart || offset + pagedSize > runEnd) {
                     continue;
                 }
-                runs.remove(run.getKey());
-                if (offset > runStart) {
+                fitStart = runStart;
+                fitEnd = runEnd;
+                fitOffset = offset;
+                break;
+            }
+            if (fitStart >= 0L) {
+                runs.remove(Long.valueOf(fitStart));
+                if (fitOffset > fitStart) {
                     // The alignment padding stays free; a later, smaller request may still fit in it.
-                    runs.put(Long.valueOf(runStart), Long.valueOf(offset - runStart));
+                    runs.put(Long.valueOf(fitStart), Long.valueOf(fitOffset - fitStart));
                 }
-                long end = offset + pagedSize;
-                if (end < runEnd) {
-                    runs.put(Long.valueOf(end), Long.valueOf(runEnd - end));
+                long end = fitOffset + pagedSize;
+                if (end < fitEnd) {
+                    runs.put(Long.valueOf(end), Long.valueOf(fitEnd - end));
                 }
-                Allocation allocation = new Allocation(slab, offset, pagedSize, requestedSize);
+                Allocation allocation = new Allocation(slab, fitOffset, pagedSize, requestedSize);
                 this.live.add(allocation);
                 this.usedBytes += pagedSize;
                 this.bandServes[slabBand]++;
