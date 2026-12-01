@@ -1,5 +1,6 @@
 package org.soutalab.facet.core.shader;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -282,6 +283,104 @@ class PackVertexRepackTest {
         ByteBuffer out = out(result);
         assertEquals(0.5f, out.getFloat(0), 0.0f);
         assertEquals(0.5f, out.getFloat(4), 0.0f);
+    }
+
+    @Test
+    void quadStreamDropsTheIncompleteFinalQuadAndCountsTheTail() {
+        // GL draws the complete quads of a QUADS stream and drops the incomplete
+        // final one; the pre-fix code refused the whole draw (-1) whenever the
+        // count was not a multiple of four (issue #435).
+        assertEquals(6, PackVertexRepack.topologyVertexCount(7, 4));
+        assertEquals(6, PackVertexRepack.topologyVertexCount(7, 6));
+        assertEquals(12, PackVertexRepack.topologyVertexCount(7, 9));
+        assertEquals(-1, PackVertexRepack.topologyVertexCount(7, 3));
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {99f, 99f, 99f}, {98f, 98f, 98f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}, {9f, 9f}, {9f, 9f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 6,
+                PackVertexRepack.GL_QUADS, List.of(VERTEX4, COLOR4, UV0), 0, NONE);
+        assertNotNull(result);
+        // One complete quad expands to six vertices; the two tail vertices are
+        // counted as dropped, not drawn and not a refusal.
+        assertEquals(6, result.vertexCount());
+        assertEquals(2, result.droppedTailVertices());
+        // The emitted stream is byte-identical to the four-vertex draw of the
+        // same quad: the tail leaves no trace in the output.
+        float[][] quadPos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f}};
+        float[][] quadUv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
+        byte[][] quadNrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127}};
+        var quadOnly = PackVertexRepack.repackExpanded(
+                itemVertices(quadPos, quadUv, quadNrm), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(VERTEX4, COLOR4, UV0), 0, NONE);
+        assertNotNull(quadOnly);
+        assertEquals(0, quadOnly.droppedTailVertices());
+        assertArrayEquals(quadOnly.vertices(), result.vertices());
+    }
+
+    @Test
+    void midTexCoordCentroidCoversTheCompleteQuadsOfATailedStream() {
+        // The centroid condition follows the truncated range: a tailed quad
+        // stream still reports the complete quad's centroid, unpolluted by the
+        // dropped tail's coordinates (issue #435 acceptance).
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {99f, 99f, 99f}, {98f, 98f, 98f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}, {9f, 9f}, {9f, 9f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}};
+        var mid = new PackVertexRepack.Attribute("mc_midTexCoord", 2,
+                PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 6,
+                PackVertexRepack.GL_QUADS, List.of(mid), 0, NONE);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        for (int v = 0; v < result.vertexCount(); v++) {
+            assertEquals(0.5f, out.getFloat(v * result.strideBytes()), 0.0f);
+            assertEquals(0.5f, out.getFloat(v * result.strideBytes() + 4), 0.0f);
+        }
+    }
+
+    @Test
+    void shortColourConstantsTakeTheGlDefaultFill() {
+        // POSITION (format 7) carries no colour field, so the draw's constant is
+        // the colour source. A constant with fewer than four components takes
+        // GL's default fill (0, 0, 1) for the missing ones: the pre-fix copy left
+        // alpha at the zero initialisation, so a three-component (RGB) constant
+        // rendered fully transparent (issue #435).
+        ByteBuffer buffer = ByteBuffer.allocate(12 * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 4; i++) {
+            buffer.putFloat(i).putFloat(0f).putFloat(0f);
+        }
+        var rgb = new PackVertexRepack.DrawConstants(
+                new float[]{0.25f, 0.5f, 0.75f}, null, null);
+        var result = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rgb);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        for (int v = 0; v < result.vertexCount(); v++) {
+            int at = v * result.strideBytes() + 16;
+            assertEquals(0.25f, out.getFloat(at), 0.0f);
+            assertEquals(0.5f, out.getFloat(at + 4), 0.0f);
+            assertEquals(0.75f, out.getFloat(at + 8), 0.0f);
+            assertEquals(1.0f, out.getFloat(at + 12), 0.0f);
+        }
+        // The fill is (0, 0, 1), not all-ones: a two-component constant's blue
+        // stays 0 while its alpha is 1.
+        var rg = new PackVertexRepack.DrawConstants(new float[]{0.25f, 0.5f}, null, null);
+        var twoComponent = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rg);
+        assertNotNull(twoComponent);
+        ByteBuffer twoOut = out(twoComponent);
+        assertEquals(0.0f, twoOut.getFloat(16 + 8), 0.0f);
+        assertEquals(1.0f, twoOut.getFloat(16 + 12), 0.0f);
+        // A full four-component constant is copied verbatim, alpha included.
+        var rgba = new PackVertexRepack.DrawConstants(
+                new float[]{0.25f, 0.5f, 0.75f, 0.125f}, null, null);
+        var full = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rgba);
+        assertNotNull(full);
+        assertEquals(0.125f, out(full).getFloat(16 + 12), 0.0f);
     }
 
     @Test

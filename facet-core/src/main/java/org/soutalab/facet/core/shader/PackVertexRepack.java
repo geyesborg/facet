@@ -94,10 +94,13 @@ public final class PackVertexRepack {
      * The repacked stream: tightly packed vertices (four bytes per scalar component),
      * the expanded vertex count, the per-vertex stride, a bit mask over the input
      * attribute list marking which attributes a real source filled (versus a default),
-     * and how many attributes no name here could fill.
+     * how many attributes no name here could fill, and how many source vertices the
+     * topology expansion dropped as an incomplete final primitive (the GL tail rule:
+     * a quad stream's trailing one to three vertices form no quad and are not drawn -
+     * counted here, never a reason to refuse the complete primitives).
      */
     public record Result(byte[] vertices, int vertexCount, int strideBytes,
-                         long filledMask, int unknownAttributes) {
+                         long filledMask, int unknownAttributes, int droppedTailVertices) {
     }
 
     /** GL draw modes, as the recorder's submit seat receives them. */
@@ -174,11 +177,29 @@ public final class PackVertexRepack {
         }
         return switch (drawMode) {
             case GL_TRIANGLES -> vertexCount - (vertexCount % 3);
-            case GL_QUADS -> vertexCount % 4 == 0 ? (vertexCount / 4) * 6 : -1;
+            // GL draws the complete quads and drops the incomplete final one,
+            // exactly as GL_TRIANGLES drops its tail; fewer than four vertices
+            // form no quad at all and stay refused.
+            case GL_QUADS -> vertexCount >= 4 ? (vertexCount / 4) * 6 : -1;
             case GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN, GL_POLYGON ->
                     vertexCount >= 3 ? (vertexCount - 2) * 3 : -1;
             case GL_QUAD_STRIP -> vertexCount >= 4 ? ((vertexCount - 2) / 2) * 6 : -1;
             default -> -1;
+        };
+    }
+
+    /**
+     * How many source vertices the topology expansion leaves undrawn: the tail of
+     * an incomplete final primitive, the vertices GL itself would not draw. Strip,
+     * fan and polygon modes consume every vertex; the floored modes drop their
+     * remainder.
+     */
+    private static int droppedTailVertices(int drawMode, int vertexCount) {
+        return switch (drawMode) {
+            case GL_TRIANGLES -> vertexCount % 3;
+            case GL_QUADS -> vertexCount % 4;
+            case GL_QUAD_STRIP -> vertexCount >= 4 ? (vertexCount - 2) % 2 : 0;
+            default -> 0;
         };
     }
 
@@ -323,7 +344,8 @@ public final class PackVertexRepack {
                 }
             }
         }
-        return new Result(out.array(), expanded, stride, filledMask, unknown);
+        return new Result(out.array(), expanded, stride, filledMask, unknown,
+                droppedTailVertices(drawMode, vertexCount));
     }
 
     private static boolean sourceAvailable(Semantic semantic, GlVertexLayout.Layout layout,
@@ -370,8 +392,16 @@ public final class PackVertexRepack {
                         out[c] = (in.get(sourceBase + spec.offsetBytes() + c) & 0xFF) / 255.0f;
                     }
                 } else if (constants.color() != null) {
-                    System.arraycopy(constants.color(), 0, out, 0,
-                            Math.min(4, constants.color().length));
+                    float[] color = constants.color();
+                    System.arraycopy(color, 0, out, 0, Math.min(4, color.length));
+                    if (color.length < 4) {
+                        // GL fills the components a constant does not carry with
+                        // (0, 0, 1): the unwritten components keep the zero
+                        // initialisation above, and alpha is 1 - a colour constant
+                        // of three components must not fall to the fully
+                        // transparent alpha 0 the zero fill alone would leave.
+                        out[3] = 1.0f;
+                    }
                 } else {
                     out[0] = 1.0f;
                     out[1] = 1.0f;
@@ -418,8 +448,12 @@ public final class PackVertexRepack {
                 // The quad's own centroid where the draw is a quad stream (the value the
                 // attribute names); the vertex's own coordinate everywhere else. The
                 // centroid is computed once per quad and cached in the call's work:
-                // all six expanded vertices of a quad read the same two floats.
-                if (drawMode == GL_QUADS && vertexCount % 4 == 0) {
+                // all six expanded vertices of a quad read the same two floats. The
+                // gate is vertexCount >= 4 (audit435's form): expansion only emits
+                // vertices of complete quads, so the centroid is well-defined for
+                // every emitted vertex even when the stream's tail vertices form
+                // no quad and are dropped.
+                if (drawMode == GL_QUADS && vertexCount >= 4) {
                     int quad = sourceVertex / 4;
                     if (work.midCentroids != null && !work.midFilled[quad]) {
                         int quadBase = quad * 4;
