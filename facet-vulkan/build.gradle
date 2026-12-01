@@ -1,5 +1,13 @@
 plugins {
     id 'java-library'
+    // Test fixtures (src/testFixtures): the host-backed SlabSpace fixture the terrain store
+    // tests drive lives here since the legacy-zero slice 6 retired it from production sources.
+    // This module compiles at release 25, where the FFM surface the fixture names is final;
+    // :forge122 compiles at release 21 (its Mixin/ASM safety boundary), where that surface is
+    // still preview, so its tests consume the fixture through the testFixturesEmbed
+    // configuration below instead of holding a source copy. The fixtures artifact is
+    // separate from the jar the mod consumes - nothing of it ships.
+    id 'java-test-fixtures'
 }
 
 group = 'org.soutalab.facet'
@@ -182,9 +190,25 @@ configurations {
             attribute(Attribute.of('rfgDeobfuscatorTransformed', Boolean), true)
         }
     }
+    // The test-fixtures jar (HostSlabSpace) for :forge122's tests, consumable the same way
+    // modEmbed is: the plugin's standard test-fixtures variant carries this module's JVM 25
+    // attribute, which :forge122 - requesting 21 - cannot resolve, so the fixtures travel
+    // through a named configuration like every other cross-project artifact in this build
+    // (modEmbed here, mainJar/harnessJar in :facet-core). Test classpath only; the extra
+    // attribute disambiguates the two consumables of this project, as in :facet-core.
+    testFixturesEmbed {
+        canBeConsumed = true
+        canBeResolved = false
+        attributes {
+            attribute(Attribute.of('com.gtnewhorizons.retrofuturagradle.obfuscation', String), 'mcp')
+            attribute(Attribute.of('rfgDeobfuscatorTransformed', Boolean), true)
+            attribute(Attribute.of('org.soutalab.facet.vulkanArtifact', String), 'testFixtures')
+        }
+    }
 }
 artifacts {
     modEmbed(tasks.named('jar'))
+    testFixturesEmbed(tasks.named('testFixturesJar'))
 }
 tasks.named('test') {
     useJUnitPlatform()

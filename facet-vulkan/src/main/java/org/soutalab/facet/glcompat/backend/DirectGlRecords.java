@@ -30,6 +30,11 @@ final class DirectGlRecords {
         int depth = 1;
         long sinkId;
         boolean sinkCreated;
+        /** The shape the live sink texture was created with; a re-specification that moves
+         *  the recorded dimensions away from these leaves the sink texture stale (BH4-1). */
+        int sinkWidth;
+        int sinkHeight;
+        int sinkFormat;
         final Map<Integer, Integer> intParams = new HashMap<>();
         final Map<Integer, Float> floatParams = new HashMap<>();
     }
@@ -40,6 +45,13 @@ final class DirectGlRecords {
         boolean sinkCreated;
         boolean immutable;
         int usage;
+        /**
+         * The guest deleted this buffer while a vertex array still references it: GL
+         * flags it for deletion and keeps it alive until the last array releases it
+         * (BH4-3). The name is dead (queries and name-based operations refuse it);
+         * the record and its sink copy retire at the last release.
+         */
+        boolean deletePending;
         /**
          * The native buffer this record's shadow was adopted from (see
          * {@code DirectGlResourceStore.materializeNativeShadow}), or null when the store
@@ -57,6 +69,23 @@ final class DirectGlRecords {
          * copy stale, the mirror-side counterpart of {@link #nativeStale}.
          */
         int mirrorGeneration = -1;
+        /**
+         * The capture-mirror respec generation this record's shadow was adopted at,
+         * beside {@link #mirrorGeneration}: a content generation that advanced while
+         * this stood still is a same-size rewrite, repairable by copying the dirty
+         * range; a mismatch here means the mirror redefined the buffer and the
+         * adoption is owed in full (shadow-diff-sync ruling, 2026-12-01).
+         */
+        int mirrorRespecGeneration = -1;
+        /** The mirror's logical size at adoption; the differential repair requires it unchanged. */
+        int mirrorSize;
+        /**
+         * The capacity of this record's most recent sink allocation, kept across a
+         * retire: the growth path sizes its replacement geometrically from it
+         * ({@code DirectGlResourceStore.sinkAllocationSize}), so the figure must
+         * survive the old buffer's destruction rather than reset with it.
+         */
+        long sinkCapacity;
     }
 
     static final class Sampler {
@@ -90,6 +119,12 @@ final class DirectGlRecords {
         String source = "";
         boolean compiled;
         String infoLog = "";
+        /**
+         * The guest deleted this shader while it is attached to a program: GL flags
+         * it for deletion and keeps it linkable until it is detached from every
+         * program (BH4-4).
+         */
+        boolean deletePending;
     }
 
     static final class Program {
@@ -138,5 +173,7 @@ final class DirectGlRecords {
         final Map<Integer, Attrib> attribs = new HashMap<>();
         final Map<Integer, Binding> bindings = new HashMap<>();
         int elementBuffer;
+        /** Bumped by the assembler on every attribute/binding mutation; keys its resolved-layout cache. */
+        long attribsVersion;
     }
 }

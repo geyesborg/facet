@@ -987,11 +987,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         ? state.viewportWidth() : targets.width())
                 .height(state.viewportHeight() > 0
                         ? state.viewportHeight() : targets.height())
-                .minDepth(0.0f).maxDepth(1.0f);
+                // The guest's glDepthRange, carried in the extended state: this seat
+                // used to hardcode the full range, so a narrowed range never reached
+                // the viewport (state census A-1).
+                .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
         VK10.vkCmdSetViewport(cmd, 0, viewport);
         VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
         writeDrawScissor(scissor.get(0), state, targets.width(), targets.height());
         VK10.vkCmdSetScissor(cmd, 0, scissor);
+        // The tracked blend constants ride the dynamic state (VK_DYNAMIC_STATE_BLEND_CONSTANTS
+        // is in the pipeline's dynamic list): without this call a guest's glBlendColor
+        // was recorded in the extended state and never reached a draw (state census A-2).
+        VK10.vkCmdSetBlendConstants(cmd, stack.floats(
+                state.blendConstantR(), state.blendConstantG(),
+                state.blendConstantB(), state.blendConstantA()));
     }
 
     static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
@@ -1112,10 +1121,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .reference(ext.stencilRef());
             VkStencilOpState stencilBack = VkStencilOpState
                     .calloc(stack)
-                    .failOp(ext.stencilFail()).passOp(ext.stencilPass())
-                    .depthFailOp(ext.stencilDepthFail()).compareOp(ext.stencilFunc())
-                    .compareMask(ext.stencilFuncMask()).writeMask(ext.stencilWriteMask())
-                    .reference(ext.stencilRef());
+                    .failOp(ext.backStencilFail()).passOp(ext.backStencilPass())
+                    .depthFailOp(ext.backStencilDepthFail()).compareOp(ext.backStencilFunc())
+                    .compareMask(ext.backStencilFuncMask()).writeMask(ext.backStencilWriteMask())
+                    .reference(ext.backStencilRef());
             VkPipelineDepthStencilStateCreateInfo depthStencil = VkPipelineDepthStencilStateCreateInfo
                     .calloc(stack).sType$Default()
                     .depthTestEnable(key.depthTestEnabled())
@@ -1127,7 +1136,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             VkPipelineColorBlendAttachmentState.Buffer attachment = null;
             VkPipelineColorBlendStateCreateInfo blending = VkPipelineColorBlendStateCreateInfo
                     .calloc(stack).sType$Default()
-                    .logicOpEnable(key.logicOpEnabled()).logicOp(ext.logicOp());
+                    // logicOpEnable is only valid where the device was created with the
+                    // logicOp feature; setting it unconditionally was
+                    // VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607 on
+                    // any device that does not report the feature (state census B-4).
+                    .logicOpEnable(key.logicOpEnabled() && this.context.logicOpEnabled())
+                    .logicOp(ext.logicOp());
             if (!colorFormats.isEmpty()) {
                 // One blend state per colour location, each a copy of the draw's single
                 // fixed state: GL's blend enable, factors and write mask govern every
@@ -1150,7 +1164,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType$Default().pDynamicStates(stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                            VK10.VK_DYNAMIC_STATE_SCISSOR));
+                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
                     .colorAttachmentCount(colorFormats.size())
@@ -1206,7 +1220,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         };
     }
 
-    private static int polygonOf(int mode) {
+    private int polygonOf(int mode) {
+        // LINE and POINT modes require the fillModeNonSolid feature; where the device
+        // was not created with it, the mode degrades to FILL rather than naming a mode
+        // the device cannot execute (state census B-5).
+        if (!this.context.fillModeNonSolidEnabled()) {
+            return VK10.VK_POLYGON_MODE_FILL;
+        }
         return switch (mode) {
             case RenderStateKey.POLYGON_LINE -> VK10.VK_POLYGON_MODE_LINE;
             case RenderStateKey.POLYGON_POINT -> VK10.VK_POLYGON_MODE_POINT;
@@ -1280,6 +1300,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * so crossing a pool boundary can never leave a program holding a destroyed pool's set
      * (audit #16 F-1: the old code destroyed the pool at 65 programs and dangled every existing
      * snapshot sets).
+     * <p>
+     * The pools carry the free-set bit so a replaced or destroyed program's uniform sets can be
+     * handed back ({@link #retireUniformSet}); without it {@code vkFreeDescriptorSets} is invalid
+     * against them and every replacement leaked its set for the pool's whole life (DS audit L-2).
      *
      * @param setsHint how many programs exist, used only to size a newly appended pool
      */
@@ -1292,7 +1316,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(1, stack);
             sizes.get(0).type(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).descriptorCount(capacity);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                    .sType$Default().maxSets(capacity).pPoolSizes(sizes);
+                    .sType$Default().flags(VK10.VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
+                    .maxSets(capacity).pPoolSizes(sizes);
             LongBuffer handle = stack.longs(0);
             check(VK10.vkCreateDescriptorPool(this.device, poolInfo, null, handle),
                     "vkCreateDescriptorPool(converter)");
@@ -1395,7 +1420,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private record UniformDraw(long set, int offset) {}
-    private record UniformSet(long handle, int bytes) {}
+    /** One slot's uniform set, the block size it was written for, and the pool it was allocated from. */
+    private record UniformSet(long handle, int bytes, long pool) {}
 
     /** One frame's snapshot of a program's packed uniforms in the frame ring. */
     private record UniformSnapshot(long ringBuffer, int offset, int bytes) {}
@@ -1441,13 +1467,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         int bytes = snapshot.bytes();
         UniformSet set = program.uniformSets[slot];
         if (set == null || set.bytes() != bytes) {
+            UniformSet replaced = set;
             ensureDescriptorPool(this.programs.size());
+            long pool = currentDescriptorPool();
             var alloc = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
-                    .descriptorPool(currentDescriptorPool()).pSetLayouts(stack.longs(this.uniformSetLayout));
+                    .descriptorPool(pool).pSetLayouts(stack.longs(this.uniformSetLayout));
             LongBuffer handle = stack.mallocLong(1);
             check(VK10.vkAllocateDescriptorSets(this.device, alloc, handle), "vkAllocateDescriptorSets(converter)");
             this.descriptorPoolUsed++;
-            set = new UniformSet(handle.get(0), bytes);
+            set = new UniformSet(handle.get(0), bytes, pool);
             var info = VkDescriptorBufferInfo.calloc(1, stack);
             info.get(0).buffer(snapshot.ringBuffer()).offset(0).range(bytes);
             var write = VkWriteDescriptorSet.calloc(1, stack);
@@ -1455,8 +1483,33 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC).pBufferInfo(info);
             VK10.vkUpdateDescriptorSets(this.device, write, null);
             program.uniformSets[slot] = set;
+            if (replaced != null) {
+                retireUniformSet(replaced);
+            }
         }
         return new UniformDraw(set.handle(), snapshot.offset());
+    }
+
+    /**
+     * Hands a uniform set back to its pool through the retire cleanup: a recorded frame may still
+     * name it, so the free runs only once that recording's submission is confirmed complete - the
+     * same discipline the sampler and program sets in this sink follow. A set whose pool is already
+     * gone (the teardown destroyed the pool list) is not freed: destroying the pool reclaimed it.
+     * Freeing a set of the current pool also returns its slot to the pool accounting, so a program
+     * whose block keeps changing size cannot walk the accounting into appending pools forever
+     * (DS audit L-2: replaced sets were overwritten unfreed and grew the pools monotonically).
+     */
+    private void retireUniformSet(UniformSet set) {
+        this.context.facet$retireCleanup("Lane 3 uniform set", () -> {
+            if (!this.descriptorPools.contains(set.pool())) {
+                return;
+            }
+            VK10.vkFreeDescriptorSets(this.device, set.pool(), set.handle());
+            if (!this.descriptorPools.isEmpty()
+                    && set.pool() == currentDescriptorPool() && this.descriptorPoolUsed > 0) {
+                this.descriptorPoolUsed--;
+            }
+        });
     }
 
     static long writeUniformSnapshot(FrameLinearRingAccess ring, int slot, long alignment, MemorySegment values) {
@@ -2450,6 +2503,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             ProgramRec rec = VulkanDirectGlSink.this.programs.remove(programHandle);
             if (rec == null) {
                 return;
+            }
+            for (UniformSet set : rec.uniformSets) {
+                if (set != null) {
+                    VulkanDirectGlSink.this.retireUniformSet(set);
+                }
             }
             // Nothing here is destroyed on the spot (R4-15): a submission recorded earlier in
             // this frame can still name the modules and pipelines, and destroying them under it

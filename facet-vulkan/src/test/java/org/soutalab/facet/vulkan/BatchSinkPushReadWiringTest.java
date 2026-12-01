@@ -65,16 +65,17 @@ class BatchSinkPushReadWiringTest {
     /**
      * The store's dynamic offset belongs to descriptor binds (its set names the store's own
      * buffer, so the offset is at home there) and to nothing else: every remaining use in
-     * the backend is a {@code vkCmdBindDescriptorSets} dynamic offset. A fifth use - the
+     * the backend is a {@code vkCmdBindDescriptorSets} dynamic offset. A fourth use - the
      * sink's old host-side address computation in the frame ring - is the defect coming
-     * back.
+     * back. (The count was four until the legacy-zero refactor removed the unreachable
+     * isolation-quad draw, which held one of the bind uses.)
      */
     @Test
     void dynamicOffsetIsOnlyABindOffset() throws IOException {
         String backend = read(BACKEND);
-        assertEquals(4, occurrences(backend, "drawRecords.descriptorDynamicOffset()"),
+        assertEquals(3, occurrences(backend, "drawRecords.descriptorDynamicOffset()"),
                 "the dynamic offset is read only for descriptor binds");
-        assertEquals(4, occurrences(backend, "descriptorDynamicOffset()"),
+        assertEquals(3, occurrences(backend, "descriptorDynamicOffset()"),
                 "no other receiver reads a dynamic offset in the backend");
     }
 }
