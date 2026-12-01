@@ -379,14 +379,9 @@ public final class FacetPackCompiler {
                     withFetchNames(compiledGeneral.namedBindings(), true));
 
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-<<<<<<< HEAD
                     effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
-            float alphaThreshold = resolveAlphaThreshold(src.getDirectives(), kind);
-=======
-                    effectiveDrawBuffers(src.getDirectives()), kind).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
                     .getReference();
->>>>>>> lt/main-now
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
             boolean faceCull = !isShadowKind;
 
@@ -451,18 +446,11 @@ public final class FacetPackCompiler {
             // declared defaults are the only seat it can land in. A pack
             // declaration always wins over the built-in.
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-<<<<<<< HEAD
                     effectiveDrawBuffers(src.getDirectives()), null,
                     id.getBlendModeOverride()).scattered(remap, union.size());
-            float alphaThreshold = src.getDirectives().getAlphaTestOverride()
-                    .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride()))
-                    .map(AlphaTestOverride::getReference)
-                    .orElse(0.0f);
-=======
-                    effectiveDrawBuffers(src.getDirectives()), null).scattered(remap, union.size());
-            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride())
+            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride()
+                    .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())))
                     .getReference();
->>>>>>> lt/main-now
             // The raster state the terrain programs already carry (diagnosis
             // T1-1 (1c)): depth write follows the program's stage - the
             // translucent-stage programs resolve to the pack's stained-glass
@@ -2392,6 +2380,12 @@ public final class FacetPackCompiler {
      * draw are inapplicable and skipped. The caller scatters the result over the
      * stage union before it reaches a pipeline.
      */
+    /** The pre-EST-02 call form: no built-in default override. */
+    private static BlendStateSpec buildBlendSpec(
+            ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind) {
+        return buildBlendSpec(directives, drawBuffers, kind, null);
+    }
+
     private static BlendStateSpec buildBlendSpec(
             ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind,
             @Nullable BlendModeOverride builtInDefault) {
