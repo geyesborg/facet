@@ -4453,7 +4453,6 @@ public final class VulkanContext {
     public float maxSamplerAnisotropy() {
         return this.maxSamplerAnisotropy;
     }
-    }
 
     /** {@return whether the device was created with {@code timelineSemaphore} enabled (Stage 2)}. */
     public boolean timelineSemaphoreSupported() {
