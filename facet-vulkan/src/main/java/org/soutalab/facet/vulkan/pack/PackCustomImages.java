@@ -273,7 +273,7 @@ final class PackCustomImages implements AutoCloseable {
         List<Owned> created = new ArrayList<>();
         try {
             for (PackExecutionPlan.CustomImageSpec spec : specs) {
-                created.add(createImage(spec));
+                createImage(spec, created);
             }
             // The slab grows only while nothing is live, so the whole set's footprint
             // is claimed and released once up front (the PackAttachments shape): that
@@ -408,7 +408,13 @@ final class PackCustomImages implements AutoCloseable {
         return (optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
     }
 
-    private Owned createImage(PackExecutionPlan.CustomImageSpec spec) {
+    /**
+     * Creates one image and registers it in {@code created} the moment the
+     * {@code VkImage} exists (BH6-1): the caller's failure path reaps exactly
+     * that list, so a failure in a later step (the view creation) must not
+     * leave the image as an unregistered local whose only handle is lost.
+     */
+    private Owned createImage(PackExecutionPlan.CustomImageSpec spec, List<Owned> created) {
         VkDevice device = context.device();
         Owned owned = new Owned();
         owned.width = spec.relativeWidth() > 0.0f
@@ -456,6 +462,7 @@ final class PackCustomImages implements AutoCloseable {
                         + spec.name() + " failed");
             }
             owned.image = handle.get(0);
+            created.add(owned);
 
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetImageMemoryRequirements(device, owned.image, requirements);

@@ -163,38 +163,90 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.framesInFlight = Math.max(1, framesInFlight);
 
         PackExecutionPlan plan = pack.executionPlan();
-        this.uniforms = new PackUniformBuffer(context.physicalDevice(), context.device(),
-                plan, this.framesInFlight);
+        // Construction rolls back on failure (BH6-2): a constructor that throws
+        // leaves the caller with no executor to retire - ShaderPackRuntime's
+        // retireExecutor() is a no-op while its executor field is unassigned -
+        // so whatever was already built would stay resident per failed attempt.
+        // The components are therefore built into locals first and closed in
+        // reverse order on any failure before the fields are assigned.
+        PackUniformBuffer builtUniforms = null;
+        PackAttachments builtAttachments = null;
+        PackDescriptorManager builtDescriptors = null;
+        PackPipelineFactory builtPipelines = null;
+        PackSsboArena builtSsboArena = null;
+        PackTextures builtTextures = null;
+        PackCustomImages builtCustomImages = null;
+        PackCenterDepthSampler builtCenterDepthSampler = null;
+        try {
+            builtUniforms = new PackUniformBuffer(context.physicalDevice(), context.device(),
+                    plan, this.framesInFlight);
 
-        Set<String> storageTargets = new java.util.HashSet<>();
-        for (List<NamedDescriptorBinding> bindings : pack.namedBindings().values()) {
-            for (NamedDescriptorBinding binding : bindings) {
-                if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
-                    storageTargets.add(binding.name());
+            Set<String> storageTargets = new java.util.HashSet<>();
+            for (List<NamedDescriptorBinding> bindings : pack.namedBindings().values()) {
+                for (NamedDescriptorBinding binding : bindings) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                        storageTargets.add(binding.name());
+                    }
+                }
+            }
+            builtAttachments = new PackAttachments(context, plan, shadowExtent, storageTargets);
+            builtDescriptors = new PackDescriptorManager(context, this.framesInFlight);
+            builtPipelines = new PackPipelineFactory(context);
+            builtSsboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
+            builtTextures = new PackTextures(context, submitter, this.framesInFlight);
+            builtCustomImages = new PackCustomImages(context, plan.customImages());
+            builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
+            // Stage-scoped custom textures load into their stage's own table (hunt
+            // H3-05 evidence 3): flattening them into one map made same-named
+            // declarations collide across stages and left a stage's override of a
+            // render target name unresolvable per stage.
+            pack.sourcePack().getCustomTextureDataMap().forEach(builtTextures::loadCustomTextures);
+            builtTextures.loadCustomTextures(pack.sourcePack().getIrisCustomTextureDataMap());
+            // The noise texture (diagnosis T0-5c): the pack's texture.noise image, or
+            // the generated field at the pack's declared resolution - "noisetex"
+            // must never reach the 1x1 fallback.
+            builtTextures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
+                    pack.noiseTextureResolution());
+        } catch (RuntimeException | Error failure) {
+            closePartlyBuilt(failure, builtCenterDepthSampler, builtCustomImages, builtTextures,
+                    builtSsboArena, builtPipelines, builtDescriptors, builtAttachments,
+                    builtUniforms);
+            throw failure;
+        }
+        this.uniforms = builtUniforms;
+        this.attachments = builtAttachments;
+        this.descriptors = builtDescriptors;
+        this.pipelines = builtPipelines;
+        this.ssboArena = builtSsboArena;
+        this.textures = builtTextures;
+        this.customImages = builtCustomImages;
+        this.centerDepthSampler = builtCenterDepthSampler;
+        try {
+            registerPrograms();
+            createTimestampPool();
+        } catch (RuntimeException | Error failure) {
+            // Every component field is assigned here, so the ordinary close is
+            // the rollback; the half-built executor never escapes.
+            try {
+                close();
+            } catch (RuntimeException | Error closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /** Closes the non-null parts in the given (reverse-construction) order, suppressing close failures onto the original. */
+    private static void closePartlyBuilt(Throwable failure, AutoCloseable... parts) {
+        for (AutoCloseable part : parts) {
+            if (part != null) {
+                try {
+                    part.close();
+                } catch (Exception closeFailure) {
+                    failure.addSuppressed(closeFailure);
                 }
             }
         }
-        this.attachments = new PackAttachments(context, plan, shadowExtent, storageTargets);
-        this.descriptors = new PackDescriptorManager(context, this.framesInFlight);
-        this.pipelines = new PackPipelineFactory(context);
-        this.ssboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
-        this.textures = new PackTextures(context, submitter, this.framesInFlight);
-        this.customImages = new PackCustomImages(context, plan.customImages());
-        this.centerDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
-        // Stage-scoped custom textures load into their stage's own table (hunt
-        // H3-05 evidence 3): flattening them into one map made same-named
-        // declarations collide across stages and left a stage's override of a
-        // render target name unresolvable per stage.
-        pack.sourcePack().getCustomTextureDataMap().forEach(textures::loadCustomTextures);
-        textures.loadCustomTextures(pack.sourcePack().getIrisCustomTextureDataMap());
-        // The noise texture (diagnosis T0-5c): the pack's texture.noise image, or
-        // the generated field at the pack's declared resolution - "noisetex"
-        // must never reach the 1x1 fallback.
-        textures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
-                pack.noiseTextureResolution());
-
-        registerPrograms();
-        createTimestampPool();
     }
 
     // ------------------------------------------------------------------ registration
