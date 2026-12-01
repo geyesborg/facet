@@ -4173,6 +4173,17 @@ public final class VulkanContext {
     private boolean independentBlendSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
+    /**
+     * Whether samplerAnisotropy was reported by the device and therefore enabled at creation (BH-32).
+     * Anisotropy is the one sampler feature the engine never asked for: every sampler was built with
+     * it disabled whatever the game recorded in {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, so the value a
+     * texture asked for could not reach any sampler. It is enabled here under the same rule as the
+     * features above - only when the device reports it, because enabling an unsupported one fails
+     * vkCreateDevice outright.
+     */
+    private boolean samplerAnisotropySupported;
+    /** VkPhysicalDeviceLimits.maxSamplerAnisotropy, a limit rather than a feature (0 when unreported). */
+    private float maxSamplerAnisotropy;
     private boolean storageImageReadWithoutFormatSupported;
     private boolean storageImageWriteWithoutFormatSupported;
     /** Whether drawIndirectFirstInstance was reported by the device and therefore enabled at creation. */
@@ -4250,6 +4261,16 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code independentBlend} enabled}. */
     public boolean independentBlendEnabled() {
         return this.independentBlendSupported;
+    }
+
+    /** {@return whether the device was created with {@code samplerAnisotropy} enabled (BH-32)}. */
+    public boolean samplerAnisotropyEnabled() {
+        return this.samplerAnisotropySupported;
+    }
+
+    /** {@return the device's {@code maxSamplerAnisotropy}}; 0 means the limit was never read (BH-32). */
+    public float maxSamplerAnisotropy() {
+        return this.maxSamplerAnisotropy;
     }
 
     /** {@return whether the device was created with {@code timelineSemaphore} enabled (Stage 2)}. */
@@ -4861,6 +4882,11 @@ public final class VulkanContext {
             this.storageImageReadWithoutFormatSupported = supportedFeatures.shaderStorageImageReadWithoutFormat();
             this.storageImageWriteWithoutFormatSupported = supportedFeatures.shaderStorageImageWriteWithoutFormat();
             this.pipelineStatisticsQuerySupported = supportedFeatures.pipelineStatisticsQuery();
+            // BH-32: anisotropic filtering is a sampler feature like the ones above - a sampler
+            // built with anisotropyEnable(true) on a device created without it is a validation
+            // error, so the recorded GL_TEXTURE_MAX_ANISOTROPY_EXT values the mirrors read had
+            // nowhere legal to go until the feature was enabled here.
+            this.samplerAnisotropySupported = supportedFeatures.samplerAnisotropy();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -4871,6 +4897,7 @@ public final class VulkanContext {
             enabledFeatures.shaderStorageImageReadWithoutFormat(this.storageImageReadWithoutFormatSupported);
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
             enabledFeatures.pipelineStatisticsQuery(this.pipelineStatisticsQuerySupported);
+            enabledFeatures.samplerAnisotropy(this.samplerAnisotropySupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
@@ -4878,6 +4905,7 @@ public final class VulkanContext {
             this.maxClipDistances = deviceProperties.limits().maxClipDistances();
             this.maxCullDistances = deviceProperties.limits().maxCullDistances();
             this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
+            this.maxSamplerAnisotropy = deviceProperties.limits().maxSamplerAnisotropy();
             // The pack compiler's copy of these device facts, published once for
             // the compile seats that hold no device handle (hunt H4-03, the
             // GlComputeLimits pattern below): the runtime's activation used to
