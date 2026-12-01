@@ -5878,6 +5878,8 @@ public final class Lane2ImmediateRecorder {
                     + " prepareDescriptorFailures=" + this.prepareDescriptorFailures
                     + " noPassRefusals=" + this.prepareNoPassRefusals
                     + " noPassFrames=" + this.prepareNoPassFirstFrame + ".." + this.prepareNoPassLastFrame
+                    + " slotPublishRefusals=" + this.slotPublishRefusals
+                    + " publishFrameTextureRefusals=" + this.publishFrameTextureRefusals
                     + " lastPrepareFailure=[" + this.lastPrepareFailure + "]");
             System.out.println("[Facet] FACET_ANIM directMirrorRefreshes=" + this.directMirrorRefreshes
                     + " readbacksSkipped=" + this.readbackSkippedAfterAnnouncement
