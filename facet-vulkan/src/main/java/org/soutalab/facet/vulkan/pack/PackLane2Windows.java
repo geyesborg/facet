@@ -44,6 +44,31 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private boolean shadowRenderEntities = true;
     private boolean shadowRenderBlockEntities = true;
 
+    // The uniform patch's matrix workspaces (#445): one set per window
+    // instance, reused by every draw of every frame this instance serves, so
+    // the per-draw patch allocates nothing. The patch runs inside the
+    // bind/unbind bracket on the frame's recording thread, and no workspace
+    // is retained past the patch that filled it - writeMatrix copies the
+    // values into the draw's own slice before the next draw runs - so the
+    // reuse cannot leak one draw's values into another's.
+    private final float[] scratchModelView = new float[16];
+    private final float[] scratchInverse = new float[16];
+    private final float[] scratchProjection = new float[16];
+    private final float[] scratchProjectionInverse = new float[16];
+    private final float[] scratchNormal = new float[9];
+    private final float[] scratchShadowView = new float[16];
+    private final float[] scratchFrameView = new float[16];
+    private final float[] scratchFrameInverse = new float[16];
+    private final float[] scratchInvertWorkspace = new float[16];
+    /** The bound frame's composed shadow rebase (see {@link #shadowRebase}). */
+    private final float[] shadowRebaseMatrix = new float[16];
+    private int shadowRebaseState = SHADOW_REBASE_PENDING;
+    private int shadowRebaseComputations;
+
+    private static final int SHADOW_REBASE_PENDING = 0;
+    private static final int SHADOW_REBASE_AVAILABLE = 1;
+    private static final int SHADOW_REBASE_UNAVAILABLE = 2;
+
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
     }
@@ -61,12 +86,16 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.env = env;
         this.shadowRenderEntities = shadowRenderEntities;
         this.shadowRenderBlockEntities = shadowRenderBlockEntities;
+        // One binding is one frame: the shadow rebase is recomposed from the
+        // new frame's views on its first shadow draw.
+        this.shadowRebaseState = SHADOW_REBASE_PENDING;
     }
 
     /** Releases the frame binding at the end of the recording. */
     void unbind() {
         this.executor = null;
         this.env = null;
+        this.shadowRebaseState = SHADOW_REBASE_PENDING;
     }
 
     // ------------------------------------------------------------------ shadow
@@ -301,7 +330,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * {@code shadowView * inverse(frameView) * captured}, both factors read
      * back from the slice the frame supply filled - so a caster captured in
      * the world pass lands where the shadow camera sees it, without re-running
-     * its renderer. The composed values fill the {@code iris_*} transform seats
+     * its renderer. The {@code shadowView * inverse(frameView)} factor is the
+     * frame's, not the draw's, so it is composed once per frame and reused by
+     * every shadow draw (see {@link #shadowRebase}); only the final multiply
+     * by the draw's captured model view is per draw. The composed values fill the {@code iris_*} transform seats
      * (diagnosis T1-1 (1b)): a converted program's vertex stage reads its
      * per-draw transform through them ({@code iris_ftransform} is
      * {@code iris_ProjectionMatrix * iris_ModelViewMatrix * iris_Vertex}), and
@@ -331,34 +363,82 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                     color.length > 2 ? color[2] : 1.0f,
                     color.length > 3 ? color[3] : 1.0f);
         }
-        float[] modelView = new float[16];
-        float[] inverse = new float[16];
+        float[] modelView = scratchModelView;
         System.arraycopy(payload.modelView(), 0, modelView, 0, 16);
         if (shadow) {
-            float[] shadowView = readMatrix(slice, "shadowModelView");
-            float[] frameView = readMatrix(slice, "gbufferModelView");
-            float[] frameInverse = new float[16];
-            if (shadowView != null && frameView != null
-                    && PackMatrixMath.invert(frameView, frameInverse)) {
-                float[] composed = new float[16];
-                PackMatrixMath.multiply(shadowView, frameInverse, composed);
-                PackMatrixMath.multiply(composed, payload.modelView(), modelView);
+            float[] rebase = shadowRebase(slice);
+            if (rebase != null) {
+                PackMatrixMath.multiply(rebase, payload.modelView(), modelView);
             }
         }
         writeMatrix(slice, "iris_ModelViewMatrix", modelView);
-        if (PackMatrixMath.invert(modelView, inverse)) {
-            writeMatrix(slice, "iris_ModelViewMatrixInverse", inverse);
-            writeNormalMatrix(slice, "iris_NormalMatrix", inverse);
+        if (PackMatrixMath.invert(modelView, scratchInverse, scratchInvertWorkspace)) {
+            writeMatrix(slice, "iris_ModelViewMatrixInverse", scratchInverse);
+            writeNormalMatrix(slice, "iris_NormalMatrix", scratchInverse);
         }
-        float[] projection = shadow ? readMatrix(slice, "shadowProjection")
-                : payload.projection();
+        float[] projection = payload.projection();
+        if (shadow) {
+            projection = readMatrix(slice, "shadowProjection", scratchProjection)
+                    ? scratchProjection : null;
+        }
         if (projection != null) {
             writeMatrix(slice, "iris_ProjectionMatrix", projection);
-            float[] projectionInverse = new float[16];
-            if (PackMatrixMath.invert(projection, projectionInverse)) {
-                writeMatrix(slice, "iris_ProjectionMatrixInverse", projectionInverse);
+            if (PackMatrixMath.invert(projection, scratchProjectionInverse,
+                    scratchInvertWorkspace)) {
+                writeMatrix(slice, "iris_ProjectionMatrixInverse", scratchProjectionInverse);
             }
         }
+    }
+
+    /**
+     * The bound frame's shadow rebase - {@code shadowView * inverse(frameView)},
+     * both factors read from this draw's slice - or null when the composition
+     * is unavailable for this frame (a named view undeclared in the block, or
+     * the frame view singular). The two factors are frame-supply values that
+     * keep the same meaning in every slice of the frame (the
+     * {@link PackStageSlice} contract), so the composition - two slice reads,
+     * an inversion and a multiply - runs on the frame's first shadow draw and
+     * its result is reused by the rest: before #445 every shadow draw re-ran
+     * all of it for a result that cannot differ within the frame. The outcome,
+     * available or not, is the frame's; the cache resets at {@link #bind}.
+     */
+    private float[] shadowRebase(MemorySegment slice) {
+        if (shadowRebaseState == SHADOW_REBASE_PENDING) {
+            boolean read = readMatrix(slice, "shadowModelView", scratchShadowView)
+                    && readMatrix(slice, "gbufferModelView", scratchFrameView);
+            composeShadowRebase(read ? scratchShadowView : null,
+                    read ? scratchFrameView : null);
+        }
+        return shadowRebaseState == SHADOW_REBASE_AVAILABLE ? shadowRebaseMatrix : null;
+    }
+
+    /**
+     * Composes the shadow rebase from the frame's two views into the cached
+     * matrix, or marks it unavailable for this frame; a frame whose rebase is
+     * already settled returns the settled outcome without recomputing.
+     * Package-private so the contract test can drive the composition and its
+     * once-per-frame caching without a device; production reaches it only
+     * through {@link #shadowRebase}.
+     */
+    float[] composeShadowRebase(float[] shadowView, float[] frameView) {
+        if (shadowRebaseState != SHADOW_REBASE_PENDING) {
+            return shadowRebaseState == SHADOW_REBASE_AVAILABLE ? shadowRebaseMatrix : null;
+        }
+        shadowRebaseComputations++;
+        if (shadowView != null && frameView != null
+                && PackMatrixMath.invert(frameView, scratchFrameInverse,
+                        scratchInvertWorkspace)) {
+            PackMatrixMath.multiply(shadowView, scratchFrameInverse, shadowRebaseMatrix);
+            shadowRebaseState = SHADOW_REBASE_AVAILABLE;
+            return shadowRebaseMatrix;
+        }
+        shadowRebaseState = SHADOW_REBASE_UNAVAILABLE;
+        return null;
+    }
+
+    /** How many times the rebase composition actually ran (the contract test's seam). */
+    int shadowRebaseComputations() {
+        return shadowRebaseComputations;
     }
 
     /**
@@ -373,27 +453,26 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (offset < 0) {
             return;
         }
-        float[] normal = new float[9];
-        PackMatrixMath.normalMatrix(inverseModelView, normal);
+        PackMatrixMath.normalMatrix(inverseModelView, scratchNormal);
         for (int col = 0; col < 3; col++) {
             for (int row = 0; row < 3; row++) {
                 slice.set(ValueLayout.JAVA_FLOAT,
                         offset + (long) col * 16 + (long) row * Float.BYTES,
-                        normal[col * 3 + row]);
+                        scratchNormal[col * 3 + row]);
             }
         }
     }
 
-    private float[] readMatrix(MemorySegment slice, String fieldName) {
+    /** Reads one mat4 field of the slice into {@code out}; false when undeclared. */
+    private boolean readMatrix(MemorySegment slice, String fieldName, float[] out) {
         int offset = executor.windowUniformFieldOffset(fieldName);
         if (offset < 0) {
-            return null;
+            return false;
         }
-        float[] matrix = new float[16];
         for (int i = 0; i < 16; i++) {
-            matrix[i] = slice.get(ValueLayout.JAVA_FLOAT, offset + (long) i * Float.BYTES);
+            out[i] = slice.get(ValueLayout.JAVA_FLOAT, offset + (long) i * Float.BYTES);
         }
-        return matrix;
+        return true;
     }
 
     private void writeMatrix(MemorySegment slice, String fieldName, float[] matrix) {
