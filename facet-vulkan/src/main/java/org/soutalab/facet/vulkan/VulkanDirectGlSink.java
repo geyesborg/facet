@@ -231,10 +231,32 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         boolean mainTarget = state.renderTargetId() == 0;
         ActiveRenderTargets main = DirectGlFrameBridge.mainTargets();
         FboRec fbo = mainTarget ? null : this.framebuffers.get((long) state.renderTargetId());
-        ActiveRenderTargets targets = mainTarget ? main : fbo == null ? null : fbo.targets;
-        if (targets == null || targets.colorAttachments().size() > 1 || program.fragmentOutputs > 1) {
-            refuseDraw(TARGET_INCOMPATIBLE, "color target or fragment output tuple unsupported");
-            return;
+        ActiveRenderTargets targets;
+        if (mainTarget) {
+            // The frame's main target stays the single published attachment it has always
+            // been: a program with several fragment outputs is refused exactly as before,
+            // because the Lane 2 overlay contract is built on the one main target.
+            if (main == null || program.fragmentOutputs > 1) {
+                refuseDraw(TARGET_INCOMPATIBLE, "color target or fragment output tuple unsupported");
+                return;
+            }
+            targets = main;
+        } else {
+            if (fbo == null) {
+                refuseDraw(TARGET_INCOMPATIBLE, "color target or fragment output tuple unsupported");
+                return;
+            }
+            // A guest framebuffer renders through its draw-buffer routing: fragment
+            // output location i lands on the attachment point the routing names, and an
+            // output the routing discards (or never reaches) never lands. The one tuple
+            // mismatch left is a routing entry naming a point the framebuffer does not
+            // supply - counted here, never silently served from point 0.
+            targets = effectiveTargets(fbo);
+            if (targets == null) {
+                refuseDraw(TARGET_INCOMPATIBLE,
+                        "draw buffer names an attachment the framebuffer does not supply");
+                return;
+            }
         }
         if (!program.blockPlan.supported()) {
             refuseDraw(TARGET_INCOMPATIBLE, program.blockPlan.unsupportedReason());
@@ -356,7 +378,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     FrameCoordinator.noteLane3SideFboDuringCaptureAny();
                 }
                 closeOpenMainRendering(cmd);
-                beginSideRendering(cmd, stack, fbo);
+                beginSideRendering(cmd, stack, fbo, targets);
             } else {
                 // The pack window's Lane 3 overlay (Q-B ruling): a direct-GL mod's draw
                 // on the main target passes during the window - ordinary mods keep
@@ -502,8 +524,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 return null;
             }
             long image = texture.image();
-            if ((fbo != null && (fbo.color != null && fbo.color.handle() == image
-                    || fbo.depth != null && fbo.depth.handle() == image))
+            if ((fbo != null && fbo.namesImage(image))
                     || (fbo == null && main != null && (main.colorImage() == image || main.depthImage() == image))) {
                 refuseDraw(FEEDBACK, "sampler " + i + " aliases the draw attachment");
                 return null;
@@ -868,16 +889,22 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final long SIDE_DEPTH_ATTACHMENT_ACCESS = VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
             | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
-    private static void beginSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo) {
+    private static void beginSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo,
+                                           ActiveRenderTargets targets) {
         int depthLayout = restingLayout(cmd, fbo.depth);
-        transition(cmd, stack, fbo.color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS,
-                SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS);
+        // Every colour point the framebuffer carries transitions, not only point 0: a
+        // point the current routing does not name keeps its contents, and leaving it in
+        // the attachment layout would be as wrong as leaving a routed one in the
+        // sampling layout for its next reader.
+        for (FramebufferImage color : fbo.colorImages) {
+            transition(cmd, stack, color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS,
+                    SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS);
+        }
         transition(cmd, stack, fbo.depth, depthLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                 SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS,
                 SIDE_DEPTH_ATTACHMENT_STAGE, SIDE_DEPTH_ATTACHMENT_ACCESS);
-        ActiveRenderTargets targets = fbo.targets;
         if (fbo.depth != null && depthLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
             ActiveRenderTargets.RenderTargetView depth = targets.depthAttachment();
             targets = new ActiveRenderTargets(targets.colorAttachments(),
@@ -891,10 +918,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     private void finishSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo) {
         VulkanDynamicRendering.endRendering(cmd);
-        transition(cmd, stack, fbo.color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS,
-                SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS);
+        for (FramebufferImage color : fbo.colorImages) {
+            transition(cmd, stack, color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS,
+                    SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS);
+        }
         transition(cmd, stack, fbo.depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 SIDE_DEPTH_ATTACHMENT_STAGE, SIDE_DEPTH_ATTACHMENT_ACCESS,
@@ -992,15 +1021,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     // -- pipeline cache --------------------------------------------------------
 
     private record PipelineKey(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
-                               int colorFormat, int depthFormat, boolean stencilAttached, long pipelineLayout) {
+                               List<Integer> colorFormats, int depthFormat, boolean stencilAttached,
+                               long pipelineLayout) {
     }
 
     private long pipelineFor(DirectGlDrawState state, ExtendedFixedState ext,
                              ProgramRec program, ActiveRenderTargets targets,
                              VertexBindingSpan vertices) {
-        int colorFormat = targets.colorAttachments().isEmpty()
-                ? VK10.VK_FORMAT_UNDEFINED
-                : targets.colorAttachments().get(0).format();
+        // The pipeline's colour tuple is the targets' whole format list, in location
+        // order (VK_FORMAT_UNDEFINED where a routed location has no attachment): two
+        // draws whose outputs land on different points are different pipelines, and a
+        // single-attachment draw keeps the one-element tuple it has always keyed on.
+        List<Integer> colorFormats = targets.colorAttachments().stream()
+                .map(ActiveRenderTargets.RenderTargetView::format).toList();
         int depthFormat = targets.depthAttachment() == null
                 ? VK10.VK_FORMAT_UNDEFINED : targets.depthAttachment().format();
         // The pipeline's vertex input follows the layout the span carries - the layout the
@@ -1014,13 +1047,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         DirectGlFrameBridge.MainImages main = DirectGlFrameBridge.mainImages();
         boolean stencil = fbo == null ? main != null && main.stencilAttached() : hasStencil(fbo.depth);
         long pipelineLayout = programLayoutFor(program);
-        PipelineKey key = new PipelineKey(state, ext.hash(), layoutHash, colorFormat, depthFormat,
+        PipelineKey key = new PipelineKey(state, ext.hash(), layoutHash, colorFormats, depthFormat,
                 stencil, pipelineLayout);
         Long cached = this.pipelineCache.get(key);
         if (cached != null) {
             return cached;
         }
-        long created = createPipeline(state, ext, program, targets, vertices, colorFormat, depthFormat, stencil,
+        long created = createPipeline(state, ext, program, targets, vertices, colorFormats, depthFormat, stencil,
                 pipelineLayout);
         if (created != VK_NULL_HANDLE) {
             this.pipelineCache.put(key, created);
@@ -1030,8 +1063,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     private long createPipeline(DirectGlDrawState state, ExtendedFixedState ext,
                                 ProgramRec program, ActiveRenderTargets targets,
-                                VertexBindingSpan vertices, int colorFormat, int depthFormat, boolean stencilAttached,
-                                long pipelineLayout) {
+                                VertexBindingSpan vertices, List<Integer> colorFormats, int depthFormat,
+                                boolean stencilAttached, long pipelineLayout) {
         RenderStateKey key = state.renderState();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
@@ -1109,15 +1142,24 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     // any device that does not report the feature (state census B-4).
                     .logicOpEnable(key.logicOpEnabled() && this.context.logicOpEnabled())
                     .logicOp(ext.logicOp());
-            if (colorFormat != VK10.VK_FORMAT_UNDEFINED) {
-                attachment = VkPipelineColorBlendAttachmentState.calloc(1, stack);
-                attachment.get(0)
-                        .blendEnable(key.blendEnabled())
-                        .srcColorBlendFactor(ext.srcRgb()).dstColorBlendFactor(ext.dstRgb())
-                        .colorBlendOp(ext.blendEquationRgb())
-                        .srcAlphaBlendFactor(ext.srcAlpha()).dstAlphaBlendFactor(ext.dstAlpha())
-                        .alphaBlendOp(ext.blendEquationAlpha())
-                        .colorWriteMask(key.colorWriteMask());
+            if (!colorFormats.isEmpty()) {
+                // One blend state per colour location, each a copy of the draw's single
+                // fixed state: GL's blend enable, factors and write mask govern every
+                // draw buffer alike (the per-buffer indexed forms are not tracked), and
+                // identical entries keep the pipeline legal whether or not the device
+                // exposes independent blending. A location with no attachment
+                // (VK_FORMAT_UNDEFINED in the tuple) still takes its entry - the blend
+                // array runs parallel to the rendering tuple - and never blends.
+                attachment = VkPipelineColorBlendAttachmentState.calloc(colorFormats.size(), stack);
+                for (int i = 0; i < colorFormats.size(); i++) {
+                    attachment.get(i)
+                            .blendEnable(key.blendEnabled())
+                            .srcColorBlendFactor(ext.srcRgb()).dstColorBlendFactor(ext.dstRgb())
+                            .colorBlendOp(ext.blendEquationRgb())
+                            .srcAlphaBlendFactor(ext.srcAlpha()).dstAlphaBlendFactor(ext.dstAlpha())
+                            .alphaBlendOp(ext.blendEquationAlpha())
+                            .colorWriteMask(key.colorWriteMask());
+                }
                 blending.pAttachments(attachment);
             }
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
@@ -1125,11 +1167,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
-                    .colorAttachmentCount(colorFormat == VK10.VK_FORMAT_UNDEFINED ? 0 : 1)
+                    .colorAttachmentCount(colorFormats.size())
                     .depthAttachmentFormat(depthFormat)
                     .stencilAttachmentFormat(stencilAttached ? depthFormat : VK10.VK_FORMAT_UNDEFINED);
-            if (colorFormat != VK10.VK_FORMAT_UNDEFINED) {
-                rendering.pColorAttachmentFormats(stack.ints(colorFormat));
+            if (!colorFormats.isEmpty()) {
+                int[] formats = new int[colorFormats.size()];
+                for (int i = 0; i < formats.length; i++) {
+                    formats[i] = colorFormats.get(i);
+                }
+                rendering.pColorAttachmentFormats(stack.ints(formats));
             }
             VkGraphicsPipelineCreateInfo.Buffer createInfo = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             createInfo.get(0).sType$Default()
@@ -1815,28 +1861,58 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public long createFramebuffer(long[] colorTextureIds, long depthTextureId, int width, int height) {
             BackendCallCounters.noteLane3SinkCall();
-            long colorTextureId = colorTextureIds == null || colorTextureIds.length == 0 ? 0 : colorTextureIds[0];
-            TextureRec colorRec = textureRecs.get(colorTextureId);
-            TextureRec depthRec = textureRecs.get(depthTextureId);
-            VulkanGlTexture colorTexture = colorRec == null ? null : textures.existing((int) colorTextureId);
-            if (colorTextureId != 0 && (colorTexture == null || colorRec.depth != null
-                    || colorRec.width < width || colorRec.height < height)) {
+            long[] colorIds = colorTextureIds == null ? new long[0] : colorTextureIds;
+            if (colorIds.length > MAX_COLOR_POINTS) {
                 return 0;
             }
+            TextureRec depthRec = textureRecs.get(depthTextureId);
             if (depthTextureId != 0 && (depthRec == null || depthRec.depth == null
                     || depthRec.width < width || depthRec.height < height)) {
                 return 0;
             }
+            // Every named point is validated before any view exists: a point whose
+            // texture is missing, is a depth texture, or does not cover the framebuffer
+            // fails the whole creation, and the executor answers that unrealized
+            // framebuffer with its counted refusal at draw time. A 0 entry is a point
+            // with no image - legal to create, refused only if a routing names it.
+            for (long colorTextureId : colorIds) {
+                if (colorTextureId == 0) {
+                    continue;
+                }
+                TextureRec colorRec = textureRecs.get(colorTextureId);
+                VulkanGlTexture colorTexture = colorRec == null ? null : textures.existing((int) colorTextureId);
+                if (colorTexture == null || colorRec.depth != null
+                        || colorRec.width < width || colorRec.height < height) {
+                    return 0;
+                }
+            }
 
             FboRec rec = new FboRec();
-            ActiveRenderTargets.RenderTargetView colorView = null;
-            if (colorTexture != null) {
-                try (MemoryStack stack = MemoryStack.stackPush()) {
-                    rec.colorView = attachmentView(stack, colorTexture.image(), colorRec.format, VK10.VK_IMAGE_ASPECT_COLOR_BIT);
+            rec.colorImages = new FramebufferImage[colorIds.length];
+            rec.colorViews = new long[colorIds.length];
+            List<ActiveRenderTargets.RenderTargetView> colorViews = new ArrayList<>(colorIds.length);
+            boolean anyColor = false;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                for (int point = 0; point < colorIds.length; point++) {
+                    long colorTextureId = colorIds[point];
+                    if (colorTextureId == 0) {
+                        colorViews.add(NO_ATTACHMENT);
+                        continue;
+                    }
+                    TextureRec colorRec = textureRecs.get(colorTextureId);
+                    VulkanGlTexture colorTexture = textures.existing((int) colorTextureId);
+                    long view = attachmentView(stack, colorTexture.image(), colorRec.format,
+                            VK10.VK_IMAGE_ASPECT_COLOR_BIT);
+                    rec.colorImages[point] = new FramebufferImage(colorTexture.image(), colorRec.format,
+                            VK10.VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    rec.colorViews[point] = view;
+                    colorViews.add(targetView(view, colorRec.format));
+                    anyColor = true;
                 }
-                rec.color = new FramebufferImage(colorTexture.image(), colorRec.format, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-                colorView = targetView(rec.colorView, colorRec.format);
+            }
+            if (colorIds.length > 0) {
+                rec.color = rec.colorImages[0];
+                rec.colorView = rec.colorViews[0];
             }
             ActiveRenderTargets.RenderTargetView depthView = null;
             if (depthRec != null) {
@@ -1844,22 +1920,37 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         VK_IMAGE_LAYOUT_UNDEFINED);
                 depthView = targetView(depthRec.depth.view(), depthRec.format);
             }
-            if (colorView == null && depthView == null) {
+            if (!anyColor && depthView == null) {
                 return 0;
             }
-            rec.targets = new ActiveRenderTargets(colorView == null ? List.of() : List.of(colorView),
-                    depthView, width, height);
+            rec.targets = new ActiveRenderTargets(colorViews, depthView, width, height);
             long id = nextFramebufferId++;
             framebuffers.put(id, rec);
             return id;
         }
 
         @Override
+        public void setDrawBuffers(long framebufferId, int[] attachmentPoints) {
+            BackendCallCounters.noteLane3SinkCall();
+            FboRec rec = framebuffers.get(framebufferId);
+            if (rec == null || attachmentPoints == null || attachmentPoints.length == 0) {
+                return;
+            }
+            rec.drawRouting = attachmentPoints.clone();
+        }
+
+        @Override
         public void destroyFramebuffer(long framebufferId) {
             BackendCallCounters.noteLane3SinkCall();
             FboRec rec = framebuffers.remove(framebufferId);
-            if (rec != null && rec.colorView != VK_NULL_HANDLE) {
-                VulkanRetireQueue.retire(device.address(), () -> VK10.vkDestroyImageView(device, rec.colorView, null));
+            if (rec != null) {
+                for (long view : rec.colorViews) {
+                    if (view != VK_NULL_HANDLE) {
+                        final long handle = view;
+                        VulkanRetireQueue.retire(device.address(),
+                                () -> VK10.vkDestroyImageView(device, handle, null));
+                    }
+                }
             }
         }
 
@@ -1896,7 +1987,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         ActiveRenderTargets main = DirectGlFrameBridge.mainTargets();
         FboRec fbo = this.framebuffers.get(framebufferId);
-        ActiveRenderTargets targets = framebufferId == 0 ? main : fbo == null ? null : fbo.targets;
+        // A guest framebuffer clears through the same draw-buffer routing its draws
+        // take - GL clears the draw buffers, not every attachment point - so the
+        // routed targets are the clear's targets too, and an unsuppliable routing
+        // clears nothing (the draw-side refusal census names that state at draw time).
+        ActiveRenderTargets targets = framebufferId == 0 ? main
+                : fbo == null ? null : effectiveTargets(fbo);
         if (cmd == null || targets == null) {
             return;
         }
@@ -1941,7 +2037,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
             if (fbo != null) {
                 closeOpenMainRendering(cmd);
-                beginSideRendering(cmd, stack, fbo);
+                beginSideRendering(cmd, stack, fbo, targets);
             } else {
                 // A main-target clear names the same target as the coalesced bracket:
                 // it joins the held instance when one is open for this recording.
@@ -2148,6 +2244,66 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static ActiveRenderTargets.RenderTargetView targetView(long view, int format) {
         return new ActiveRenderTargets.RenderTargetView(view, format, ActiveRenderTargets.LoadOp.LOAD,
                 ActiveRenderTargets.StoreOp.STORE);
+    }
+
+    /** The most colour points a guest framebuffer can carry here (the translator's output cap). */
+    private static final int MAX_COLOR_POINTS = 8;
+
+    /**
+     * The view a discarded output location renders into: no image and no format, which is
+     * how dynamic rendering names a location with no attachment - the fragment output is
+     * dropped by construction, never rerouted to another point.
+     */
+    private static final ActiveRenderTargets.RenderTargetView NO_ATTACHMENT =
+            new ActiveRenderTargets.RenderTargetView(VK_NULL_HANDLE, VK10.VK_FORMAT_UNDEFINED,
+                    ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE);
+
+    /**
+     * Whether every entry of {@code routing} lands somewhere real: an entry is either a
+     * discard (-1) or the index of a point of {@code points} that carries an image. A
+     * routing longer than the point cap is unsatisfied as a whole.
+     */
+    static boolean routingSatisfied(ActiveRenderTargets points, int[] routing) {
+        if (routing.length > MAX_COLOR_POINTS) {
+            return false;
+        }
+        for (int point : routing) {
+            if (point < -1 || point >= points.colorAttachments().size()) {
+                return false;
+            }
+            if (point >= 0 && points.colorAttachments().get(point).imageViewHandle() == VK_NULL_HANDLE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The targets one draw (or clear) on a guest framebuffer renders into: one entry per
+     * routing slot, in output-location order - the named point's view, or
+     * {@link #NO_ATTACHMENT} where the routing discards the output. The caller has
+     * already established {@link #routingSatisfied} for the routing.
+     */
+    static ActiveRenderTargets routedTargets(ActiveRenderTargets points, int[] routing) {
+        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(routing.length);
+        for (int point : routing) {
+            colors.add(point < 0 ? NO_ATTACHMENT : points.colorAttachments().get(point));
+        }
+        return new ActiveRenderTargets(colors, points.depthAttachment(), points.width(), points.height());
+    }
+
+    /**
+     * The targets a guest framebuffer's draws and clears render into, or null when its
+     * draw-buffer routing names a point it does not supply. A framebuffer with no colour
+     * points at all keeps its recorded targets untouched: every colour output is
+     * discarded there whatever the routing says, which is the depth-only seat.
+     */
+    private static ActiveRenderTargets effectiveTargets(FboRec fbo) {
+        if (fbo.targets.colorAttachments().isEmpty()) {
+            return fbo.targets;
+        }
+        return routingSatisfied(fbo.targets, fbo.drawRouting)
+                ? routedTargets(fbo.targets, fbo.drawRouting) : null;
     }
 
     private int attachmentFormat(int glFormat) {
@@ -2527,10 +2683,34 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private static final class FboRec {
+        /** Every attachment point's view, in point order; a point with no image is a null-view entry. */
         ActiveRenderTargets targets;
+        /** Point 0's image: the blit seat keeps naming the one image it copies. */
         FramebufferImage color;
         FramebufferImage depth;
+        /** Point 0's view (also {@code colorViews[0]}); kept for the single-attachment seats. */
         long colorView;
+        /** Every point's image, in point order; null where the point has no image. */
+        FramebufferImage[] colorImages = new FramebufferImage[0];
+        /** Every point's view, in point order; VK_NULL_HANDLE where the point has no image. */
+        long[] colorViews = new long[0];
+        /**
+         * The current draw-buffer routing (see {@code FramebufferOps.setDrawBuffers}):
+         * output location -> attachment point, -1 where the output is discarded. GL's
+         * default for a fresh framebuffer - the single entry for point 0 - until the
+         * executor pushes the guest's own.
+         */
+        int[] drawRouting = {0};
+
+        /** Whether {@code image} is one of this framebuffer's own attachments, colour or depth. */
+        boolean namesImage(long image) {
+            for (FramebufferImage color : this.colorImages) {
+                if (color != null && color.handle() == image) {
+                    return true;
+                }
+            }
+            return this.depth != null && this.depth.handle() == image;
+        }
     }
 
     private static final class ProgramRec {

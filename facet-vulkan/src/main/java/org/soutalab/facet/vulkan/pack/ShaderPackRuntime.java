@@ -476,6 +476,8 @@ public final class ShaderPackRuntime {
                 + " overwritten=" + seatsOverwritten.get() + "]"
                 + " seatsConsumed=" + seatsConsumed.get()
                 + " seatsConsumedStale=" + seatsConsumedStale.get()
+                + " oneShotWaitTimeouts=" + oneShotWaitTimeouts.get()
+                + " oneShotWaitFailures=" + oneShotWaitFailures.get()
                 // The Wave 4 exposure slice (smoke pack section 4): the forge
                 // seat's swallowed world-pass-end failures, read from the core
                 // registry they are counted into, and the centre-depth supply
@@ -564,6 +566,12 @@ public final class ShaderPackRuntime {
      *  the pack side's counterpart of the recorder's recordingEpoch (R-111). */
     private static final AtomicLong seatEpoch = new AtomicLong();
     private static final AtomicLong packClosedAttempts = new AtomicLong();
+    /** One-shot submissions whose bounded wait timed out, and whose wait failed outright
+     *  (audit #430): the two outcomes under which the fence and pool must not be destroyed
+     *  on the spot. Observation only - the disposition itself lives in
+     *  {@link #facet$oneShotWaitDisposition(int)}. */
+    private static final AtomicLong oneShotWaitTimeouts = new AtomicLong();
+    private static final AtomicLong oneShotWaitFailures = new AtomicLong();
     private static volatile long packClosedLastFrame;
     private static volatile int packClosedLastSlot;
     private static volatile String packClosedLastSite;
@@ -573,6 +581,16 @@ public final class ShaderPackRuntime {
     /** Seated recordings the executor was handed a non-recording buffer for (VERIFY). */
     public static long packClosedAttempts() {
         return packClosedAttempts.get();
+    }
+
+    /** One-shot submissions whose bounded wait timed out (VERIFY, audit #430). */
+    public static long oneShotWaitTimeouts() {
+        return oneShotWaitTimeouts.get();
+    }
+
+    /** One-shot submissions whose bounded wait failed outright (VERIFY, audit #430). */
+    public static long oneShotWaitFailures() {
+        return oneShotWaitFailures.get();
     }
 
     /** The last closed attempt's tuple (frame:slot:site:epoch), or "none" (VERIFY). */
@@ -923,6 +941,40 @@ public final class ShaderPackRuntime {
         }
     }
 
+    /** What may happen to a one-shot submission's fence and command pool after its bounded wait. */
+    enum OneShotWaitDisposition {
+        /** The wait confirmed completion: destroy both on the spot, as the submitter always did. */
+        DESTROY,
+        /**
+         * The wait timed out: the submission may still be in flight, so destroying now would
+         * break VUID-vkDestroyFence-fence-01120 / VUID-vkDestroyCommandPool-commandPool-00041.
+         * The destruction is retired to the context's deferred list instead; it runs once a
+         * later submission sequence confirms, and same-queue ordering means the one-shot has
+         * completed by then.
+         */
+        RETIRE,
+        /**
+         * The wait reported an error (device lost, or another failure): the device side is
+         * gone or its state is unknown, so nothing is destroyed and nothing is queued - the
+         * handles die with the device, the safe abandonment the device-lost paths already use.
+         */
+        ABANDON
+    }
+
+    /**
+     * The one-shot wait rule (audit #430): only a confirmed completion earns an immediate
+     * destroy. A timeout retires the destruction; any error abandons the handles.
+     */
+    static OneShotWaitDisposition facet$oneShotWaitDisposition(int waitResult) {
+        if (waitResult == VK_SUCCESS) {
+            return OneShotWaitDisposition.DESTROY;
+        }
+        if (waitResult == org.lwjgl.vulkan.VK10.VK_TIMEOUT) {
+            return OneShotWaitDisposition.RETIRE;
+        }
+        return OneShotWaitDisposition.ABANDON;
+    }
+
     /** A one-shot submitter over the context's queue, for activation-time uploads. */
     public static PackSubmitter oneShotSubmitter(VulkanContext context) {
         return (label, recorder) -> {
@@ -954,9 +1006,13 @@ public final class ShaderPackRuntime {
                 VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
                         .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
-                vkBeginCommandBuffer(cmd, beginInfo);
+                if (vkBeginCommandBuffer(cmd, beginInfo) != VK_SUCCESS) {
+                    throw new IllegalStateException("vkBeginCommandBuffer failed for " + label);
+                }
                 recorder.accept(cmd);
-                vkEndCommandBuffer(cmd);
+                if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+                    throw new IllegalStateException("vkEndCommandBuffer failed for " + label);
+                }
 
                 VkFenceCreateInfo fenceInfo = VkFenceCreateInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
@@ -971,7 +1027,41 @@ public final class ShaderPackRuntime {
                 if (vkQueueSubmit(context.queue(), submitInfo, fence) != VK_SUCCESS) {
                     throw new IllegalStateException("vkQueueSubmit failed for " + label);
                 }
-                vkWaitForFences(device, handle, true, 30_000_000_000L);
+                // The wait's result decides what the finally may destroy (audit #430): the
+                // old shape ignored it and destroyed the fence and pool on a timeout, while
+                // the submission was still in flight. A timeout retires the destruction to
+                // the context's deferred list; an error abandons the handles to the device
+                // teardown. Both outcomes are counted, never silent.
+                int waitResult = vkWaitForFences(device, handle, true, 30_000_000_000L);
+                switch (facet$oneShotWaitDisposition(waitResult)) {
+                    case DESTROY -> {
+                        // Confirmed complete: the finally destroys, as before.
+                    }
+                    case RETIRE -> {
+                        oneShotWaitTimeouts.incrementAndGet();
+                        ShaderLogger.LOGGER.warn(
+                                "One-shot submission '{}' timed out after 30s; retiring its fence"
+                                        + " and command pool instead of destroying them in flight",
+                                label);
+                        final long retiredFence = fence;
+                        final long retiredPool = pool;
+                        context.facet$retireCleanup("pack.oneshot.timeout", () -> {
+                            vkDestroyFence(device, retiredFence, null);
+                            vkDestroyCommandPool(device, retiredPool, null);
+                        });
+                        fence = 0L;
+                        pool = 0L;
+                    }
+                    case ABANDON -> {
+                        oneShotWaitFailures.incrementAndGet();
+                        ShaderLogger.LOGGER.warn(
+                                "One-shot submission '{}': vkWaitForFences returned {}; abandoning"
+                                        + " its fence and command pool to the device teardown",
+                                label, waitResult);
+                        fence = 0L;
+                        pool = 0L;
+                    }
+                }
             } finally {
                 if (fence != 0L) {
                     vkDestroyFence(device, fence, null);
