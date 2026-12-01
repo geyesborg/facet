@@ -425,13 +425,34 @@ class ModGlslTranslatorTest {
     }
 
     @Test
-    void namesUnsupportedImageShapesAndStages() {
-        assertTrue(ModGlslTranslator.translate("uniform image2D vertexImage; void main(){gl_Position=vec4(0.0);}",
-                "void main(){gl_FragColor=vec4(1.0);}").failure().contains("vertexImage"));
-        assertTrue(ModGlslTranslator.translate(QUAD_VERTEX,
-                "uniform image3D volume; void main(){gl_FragColor=vec4(1.0);}").failure().contains("volume"));
+    void lowersImagesOfEveryStageAndDimensionButRefusesArraysAndRectangles() {
+        // An image in the vertex stage lowers like any other (INT-04: the
+        // vertex-stage refusal broke guest programs reading a volume in the
+        // vertex stage, ACL's uimage3D among them).
+        ModGlslTranslator.Result vertexImage = ModGlslTranslator.translate(
+                "uniform image2D vertexImage; void main(){gl_Position=vec4(0.0);}",
+                "void main(){gl_FragColor=vec4(1.0);}");
+        assertTrue(vertexImage.ok(), vertexImage.failure());
+        assertEquals(List.of(new ModGlslTranslator.ImageBinding("vertexImage", "image2D", 0)),
+                vertexImage.images());
+
+        // The whole image type family lowers, not only the 2D trio.
+        ModGlslTranslator.Result volume = ModGlslTranslator.translate(QUAD_VERTEX,
+                "uniform uimage3D volume; void main(){gl_FragColor=vec4(1.0);}");
+        assertTrue(volume.ok(), volume.failure());
+        assertEquals(List.of(new ModGlslTranslator.ImageBinding("volume", "uimage3D", 0)), volume.images());
+
+        // Arrays keep the refusal: a binding count is not derivable from one declaration.
         assertTrue(ModGlslTranslator.translate(QUAD_VERTEX,
                 "uniform image2D images[2]; void main(){gl_FragColor=vec4(1.0);}").failure().contains("images"));
+
+        // Rectangle images keep a refusal too, with their own reason: Vulkan
+        // has no rectangle image for the descriptor to name.
+        ModGlslTranslator.Result rect = ModGlslTranslator.translate(QUAD_VERTEX,
+                "uniform image2DRect rect; void main(){gl_FragColor=vec4(1.0);}");
+        assertFalse(rect.ok());
+        assertTrue(rect.failure().contains("rect") && rect.failure().contains("no Vulkan counterpart"),
+                rect.failure());
     }
 
     /** U+0000, the terminator Iris's {@code GlShader} appends ({@code glShaderSource(handle, src + '\0')}). */
@@ -2217,6 +2238,94 @@ class ModGlslTranslatorTest {
                 "the second buffer block follows in appearance order:\n" + result.fragment());
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * The other side of the namespace split: on the pack route a spelled pair is a
+     * descriptor claim, not GL state. The terrain fetch header spells bindings 48-51
+     * and the pack compiler's plan declares exactly those numbers, so the lowering
+     * must keep them - renumbering them to the first free seats (the guest rule)
+     * leaves the SPIR-V reading descriptors the pipeline layout never declares
+     * (the VUID-07988 regression of the GLSTATE landing, tip c3d218f9f on UHD).
+     */
+    @Test
+    void packRouteKeepsSpelledBlockBindingsAsDescriptorClaims() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translatePack("""
+                #version 120
+                layout(std430, set = 0, binding = 48) readonly buffer FacetTerrainDescs { uint facet_descs[4]; };
+                layout(std430, set = 0, binding = 49) readonly buffer FacetTerrainQuads { uvec4 facet_quads[4]; };
+                layout(std430, set = 0, binding = 50) readonly buffer FacetTerrainAux { uint facet_aux[4]; };
+                void main() {
+                    gl_Position = vec4(float(facet_descs[0] + facet_quads[0].x + facet_aux[0]));
+                }
+                """, """
+                #version 120
+                uniform sampler2D gtexture;
+                void main() { gl_FragColor = texture2D(gtexture, vec2(0.0)); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(
+                new ModGlslTranslator.BlockBinding("FacetTerrainDescs", "buffer", 0, 48, 48),
+                new ModGlslTranslator.BlockBinding("FacetTerrainQuads", "buffer", 0, 49, 49),
+                new ModGlslTranslator.BlockBinding("FacetTerrainAux", "buffer", 0, 50, 50)),
+                result.blocks());
+        assertTrue(result.vertex().contains(
+                        "layout(set = 0, binding = 48, std430) readonly buffer FacetTerrainDescs"),
+                "the spelled claim survives as the descriptor seat:\n" + result.vertex());
+        assertTrue(result.vertex().contains(
+                        "layout(set = 0, binding = 50, std430) readonly buffer FacetTerrainAux"),
+                "every spelled claim survives:\n" + result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * A pack-route block that spells nothing still takes the lowering's own
+     * assignment - the first free seat, with the kept claims already seated so an
+     * assigned block can never land on one.
+     */
+    @Test
+    void packRouteAssignsUnspelledBlocksAroundKeptClaims() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translatePack("""
+                #version 120
+                layout(std430, set = 0, binding = 48) readonly buffer FacetTerrainDescs { uint facet_descs[4]; };
+                layout(std430) readonly buffer ExtraData { uint extra[4]; };
+                void main() {
+                    gl_Position = vec4(float(facet_descs[0] + extra[0]));
+                }
+                """, """
+                #version 120
+                uniform sampler2D gtexture;
+                void main() { gl_FragColor = texture2D(gtexture, vec2(0.0)); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(
+                new ModGlslTranslator.BlockBinding("FacetTerrainDescs", "buffer", 0, 48, 48),
+                new ModGlslTranslator.BlockBinding("ExtraData", "buffer", 0, 1, -1)),
+                result.blocks());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * A pack-route claim on a seat the lowering itself owns (here the sampler's
+     * binding 0) refuses the translation: silently renumbering the block - or the
+     * sampler - would re-point one side at the other's descriptor, the exact
+     * failure the plan side refuses in FacetPackCompiler.withFetchBindings.
+     */
+    @Test
+    void packRouteRefusesASpelledBindingOwnedByTheLowering() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translatePack("""
+                #version 120
+                void main() { gl_Position = vec4(0.0); }
+                """, """
+                #version 120
+                uniform sampler2D gtexture;
+                layout(std140, binding = 0) uniform Other { vec4 tint; };
+                void main() { gl_FragColor = texture2D(gtexture, vec2(0.0)) + tint; }
+                """);
+        assertNotNull(result.failure(), "a claim on the sampler's seat must refuse");
+        assertTrue(result.failure().contains("Other"), result.failure());
     }
 
     @Test

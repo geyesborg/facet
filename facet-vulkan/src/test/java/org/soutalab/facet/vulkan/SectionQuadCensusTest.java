@@ -161,9 +161,9 @@ class SectionQuadCensusTest {
 
     @Test
     void aggKeyPacksTextureAndCell() {
-        long key = SectionQuadCensus.aggKey(56, 7, 3);
-        assertEquals(56, (int) (key >> 16));
-        assertEquals(7 | (3 << 8), (int) (key & 0xFFFF));
+        long key = SectionQuadCensus.aggKey(56, 263, 771);
+        assertEquals(56, (int) (key >> 32));
+        assertEquals(263 | (771 << 16), (int) key);
     }
 
     @Test

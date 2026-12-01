@@ -81,6 +81,7 @@ final class DirectGlRuntime {
     static final int GL_BLEND = 0x0BE2;
     static final int GL_DEPTH_TEST = 0x0B71;
     static final int GL_CULL_FACE = 0x0B44;
+    static final int GL_POLYGON_OFFSET_FILL = 0x8037;
     static final int GL_SCISSOR_TEST = 0x0C11;
     static final int GL_STENCIL_TEST = 0x0B90;
     static final int GL_COLOR_LOGIC_OP = 0x0BF2;
@@ -92,6 +93,8 @@ final class DirectGlRuntime {
     static final int GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
     static final int GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT = 0x8CD7;
     static final int GL_LINK_STATUS = 0x8B82;
+    static final int GL_VALIDATE_STATUS = 0x8B83;
+    static final int GL_ATTACHED_SHADERS = 0x8B85;
     static final int GL_COMPILE_STATUS = 0x8B81;
     static final int GL_ACTIVE_UNIFORMS = 0x8B86;
     static final int GL_ACTIVE_ATTRIBUTES = 0x8B89;
@@ -154,6 +157,7 @@ final class DirectGlRuntime {
             // Forget them at the swap; the outgoing sink's buffers are its own
             // to reap.
             this.drawAssembler.forgetStreamBuffers();
+            this.stateTracker.invalidatePushedExtendedState();
         }
         this.sink = sink;
     }

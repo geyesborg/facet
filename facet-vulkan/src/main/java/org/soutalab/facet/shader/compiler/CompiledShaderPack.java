@@ -26,7 +26,8 @@ public record CompiledShaderPack(
         ShaderPack sourcePack,
         java.util.Map<String, java.util.List<NamedDescriptorBinding>> namedBindings,
         java.util.Map<String, int[]> computeModules,
-        java.util.Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers)
+        java.util.Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
+        String dimensionName)
         implements AutoCloseable {
 
     public CompiledShaderPack {
@@ -36,6 +37,10 @@ public record CompiledShaderPack(
         Objects.requireNonNull(blockSettings, "blockSettings");
         Objects.requireNonNull(frameState, "frameState");
         Objects.requireNonNull(sourcePack, "sourcePack");
+        // The dimension this pack was compiled for; the runtime's per-dimension
+        // readers (shadow extent, shadow constants) resolve the source pack's
+        // program set through it instead of assuming the overworld (R-203).
+        dimensionName = dimensionName == null ? "overworld" : dimensionName;
         namedBindings = namedBindings == null ? java.util.Map.of() : java.util.Map.copyOf(namedBindings);
         computeModules = computeModules == null ? java.util.Map.of() : java.util.Map.copyOf(computeModules);
         computeIndirectPointers = computeIndirectPointers == null

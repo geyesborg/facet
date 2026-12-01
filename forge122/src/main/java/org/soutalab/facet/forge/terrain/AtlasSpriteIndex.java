@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
 
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -46,7 +47,7 @@ public final class AtlasSpriteIndex {
     }
 
     /**
-     * A snapshot of the index-to-cell table, packed {@code cellU | (cellV << 8)} per index, for the
+     * A snapshot of the index-to-cell table, packed {@link PackedAxisQuad#packCell} per index, for the
      * backend's texture-cell buffer. Entry 0 (the unknown sprite) is cell 0.
      */
     public synchronized int[] cellTable() {
@@ -87,7 +88,7 @@ public final class AtlasSpriteIndex {
         return table;
     }
 
-    /** The sprite's atlas cell, packed {@code cellU | (cellV << 8)}; 0 when unknown. */
+    /** The sprite's atlas cell, packed {@link PackedAxisQuad#packCell}; 0 when unknown. */
     public synchronized int cellFor(TextureAtlasSprite sprite) {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {
             return 0;
@@ -98,7 +99,7 @@ public final class AtlasSpriteIndex {
         }
         int cellU = Math.round(sprite.getMinU() * atlasWidthPx / 16.0f);
         int cellV = Math.round(sprite.getMinV() * atlasHeightPx / 16.0f);
-        int packed = (cellU & 0xFF) | ((cellV & 0xFF) << 8);
+        int packed = PackedAxisQuad.packCell(cellU, cellV);
         cells.put(sprite, packed);
         return packed;
     }
@@ -130,7 +131,7 @@ public final class AtlasSpriteIndex {
 
     /**
      * The first registered sprite whose atlas cell is {@code packedCell}
-     * ({@code cellU | cellV << 8}), or null when none resolves there. Cell (0, 0) is also
+     * ({@link PackedAxisQuad#packCell}), or null when none resolves there. Cell (0, 0) is also
      * the fallback every unset entry reads as, so this names the sprite a fallback quad
      * would actually sample.
      */

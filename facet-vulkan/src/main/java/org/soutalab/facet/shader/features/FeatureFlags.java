@@ -9,16 +9,30 @@ import java.util.Locale;
 import java.util.function.Predicate;
 
 public enum FeatureFlags {
-    SEPARATE_HARDWARE_SAMPLERS(true, caps -> true),
+    // Not engine-supported (Complementary audit INT-06): no comparison-sampler
+    // supply exists for shadowtex0HW / shadowtex1HW, so publishing this flag
+    // sends packs down a branch whose samplers resolve to the 1x1 fallback.
+    // Re-enable only together with that supply.
+    SEPARATE_HARDWARE_SAMPLERS(false, caps -> true),
     PER_BUFFER_BLENDING(true, PackCompilerCapabilities::supportsBufferBlending),
     COMPUTE_SHADERS(true, PackCompilerCapabilities::supportsCompute),
     ENTITY_TRANSLUCENT(true, caps -> true),
+    // Engine-supported: at_midBlock is supplied to terrain programs from the
+    // mid-block column (per-corner block-centre offsets + block light emission,
+    // hunt bundle L-I / C4-04). vaEmission belongs to the entity path, not this
+    // flag's terrain contract.
     BLOCK_EMISSION_ATTRIBUTE(true, caps -> true),
     CUSTOM_IMAGES(true, PackCompilerCapabilities::supportsImageLoadStore),
     SSBO(true, PackCompilerCapabilities::supportsSSBO),
     HIGHER_SHADOWCOLOR(true, caps -> true),
-    TESSELLATION_SHADERS(true, PackCompilerCapabilities::supportsTesselation),
-    REVERSED_CULLING(true, caps -> true),
+    // Not engine-supported (INT-06): tessellation sources are held by
+    // ProgramSource but no compile path consumes them, whatever the hardware
+    // reports. Re-enable only with the tessellation pipeline.
+    TESSELLATION_SHADERS(false, PackCompilerCapabilities::supportsTesselation),
+    // Not engine-supported (INT-06): ShadowCullState.SAFE_ZONE exists only as
+    // a directive value; there is no reversed-culling execution form.
+    // Re-enable only with that execution form.
+    REVERSED_CULLING(false, caps -> true),
     CAN_DISABLE_WEATHER(true, caps -> true),
     UNKNOWN(false, caps -> false);
 
