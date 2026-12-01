@@ -49,6 +49,14 @@ import java.util.Map;
  * 4-byte words), retained source values and materialize/release path. The three
  * requirements-driven columns transition independently of each other.
  * <p>
+ * The translucent layer's per-quad centroids are also retained (in host memory, not in a
+ * slab): at upload the store reads the just-written translucent ranges back from the slab
+ * segments and reduces each quad to its section-local centre - for an axis quad the centre
+ * of the face rectangle in the vertex shader's own parametrization, for a general quad the
+ * mean of its four corners. {@link TerrainDrawStage} orders a section's translucent quads
+ * back-to-front from these centres (BH-02); nothing on the GPU ever reads them, and a
+ * requirements change does not affect them (the geometry ranges never move).
+ * <p>
  * All frees are timeline-deferred through the regions; the caller drives {@link
  * #collectCompleted(long)} with the scheduler's completed-submission watermark. That
  * watermark is the frees' own currency: the timeline values stamped here are submission
@@ -108,6 +116,10 @@ public final class TerrainSectionStore {
         short[] mcEntityIds; // retained so a later requirements change can materialize the column (G-5)
         float[] midTexCoords; // retained so a later requirements change can materialize the column (Q8)
         int[] midBlock; // retained so a later requirements change can materialize the column
+        // Section-local centroids of the translucent quads (3 floats per quad, axis quads
+        // first in slab order, then general quads), computed at upload from the written
+        // slab words; the draw stage's in-section translucent ordering reads them (BH-02).
+        float[] translucentCentroids;
         long axisBytes;
         long generalBytes;
         long auxBytes;
@@ -509,6 +521,12 @@ public final class TerrainSectionStore {
         } finally {
             FramePassTimings.end("stSlabWrite");
         }
+        // BH-02: reduce the just-written translucent ranges to per-quad centroids while
+        // the segments are at hand. Reading the stored words - not the upload's inputs -
+        // keeps the two upload forms (object and raw) on one derivation, the same reason
+        // the watched census below reads the slab back.
+        resident.translucentCentroids = translucentCentroids(axisSegment, generalSegment,
+                resident.layers[LAYER_TRANSLUCENT]);
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 instrument 2: read the just-written axis slab back and aggregate it by
             // (cellU, cellV, texture). Reading the stored words - not the upload's inputs -
@@ -815,6 +833,79 @@ public final class TerrainSectionStore {
     public synchronized LayerRange[] layerRangesRef(int sectionX, int sectionY, int sectionZ) {
         Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));
         return resident == null ? null : resident.layers;
+    }
+
+    /**
+     * The retained section-local centroids of a resident section's translucent quads:
+     * three floats per quad, the axis quads first (in slab order), then the general quads
+     * (in slab order) - the same sequence the translucent {@link LayerRange} pair walks.
+     * The array is the resident's own; callers must not mutate it. Null when the section
+     * is not resident; an empty array when it carries no translucent quads.
+     */
+    public synchronized float[] translucentCentroidsRef(int sectionX, int sectionY, int sectionZ) {
+        Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));
+        return resident == null ? null : resident.translucentCentroids;
+    }
+
+    /**
+     * Reduces one section's written translucent ranges to per-quad section-local centroids
+     * (axis quads first, then general quads, each in slab order). The axis form follows the
+     * vertex shader's parametrization exactly: the quad lies in the plane at its min corner
+     * along its axis, and spans {@code extentU} / {@code extentV} along the other two axes
+     * (axis 0: U is Z and V is Y; axis 1: U is X and V is Z; axis 2: U is X and V is Y), so
+     * the centre is the min corner plus half-extents off the plane. The general form is the
+     * mean of the four corner positions.
+     */
+    private static float[] translucentCentroids(MemorySegment axisSegment,
+                                                MemorySegment generalSegment,
+                                                LayerRange range) {
+        int axisCount = range.axisQuadCount();
+        int generalCount = range.generalQuadCount();
+        if (axisCount + generalCount == 0) {
+            return new float[0];
+        }
+        float[] centroids = new float[(axisCount + generalCount) * 3];
+        for (int i = 0; i < axisCount; i++) {
+            PackedAxisQuad quad = PackedAxisQuad.readFrom(axisSegment,
+                    (long) (range.axisQuadOffset() + i) * PackedAxisQuad.BYTE_SIZE);
+            int base = i * 3;
+            double halfU = quad.extentU() / 2.0;
+            double halfV = quad.extentV() / 2.0;
+            switch (quad.axis()) {
+                case 0 -> {
+                    centroids[base] = quad.minX();
+                    centroids[base + 1] = (float) (quad.minY() + halfV);
+                    centroids[base + 2] = (float) (quad.minZ() + halfU);
+                }
+                case 1 -> {
+                    centroids[base] = (float) (quad.minX() + halfU);
+                    centroids[base + 1] = quad.minY();
+                    centroids[base + 2] = (float) (quad.minZ() + halfV);
+                }
+                default -> {
+                    centroids[base] = (float) (quad.minX() + halfU);
+                    centroids[base + 1] = (float) (quad.minY() + halfV);
+                    centroids[base + 2] = quad.minZ();
+                }
+            }
+        }
+        for (int i = 0; i < generalCount; i++) {
+            // Float index of this quad's first corner component: 21 floats per record.
+            long firstFloat = (long) (range.generalQuadOffset() + i) * 21L;
+            double cx = 0.0;
+            double cy = 0.0;
+            double cz = 0.0;
+            for (int corner = 0; corner < 4; corner++) {
+                cx += generalSegment.getAtIndex(ValueLayout.JAVA_FLOAT, firstFloat + corner * 3L);
+                cy += generalSegment.getAtIndex(ValueLayout.JAVA_FLOAT, firstFloat + corner * 3L + 1L);
+                cz += generalSegment.getAtIndex(ValueLayout.JAVA_FLOAT, firstFloat + corner * 3L + 2L);
+            }
+            int base = (axisCount + i) * 3;
+            centroids[base] = (float) (cx / 4.0);
+            centroids[base + 1] = (float) (cy / 4.0);
+            centroids[base + 2] = (float) (cz / 4.0);
+        }
+        return centroids;
     }
 
     /**
