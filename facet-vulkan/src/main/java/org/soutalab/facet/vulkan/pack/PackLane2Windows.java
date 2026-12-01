@@ -17,11 +17,13 @@ import java.util.List;
  * (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29, candidate A variant). The world
  * pass ran once in the game's own order; its main-target draw inputs were captured
  * at their submit seats into a {@link Lane2CaptureSession} instead of drawn. The
- * pack frame's windows - shadow, sky, entities, the translucent tail - consume the
- * capture here, each input exactly once, each outcome recorded against its input
- * id in the session's ledger, so capture and drawing are counted as separate units
- * and an input that reaches no window stays visible as unconsumed instead of
- * vanishing.
+ * pack frame's windows - shadow, sky, entities, the translucent tail, the hand -
+ * consume the capture here, each input exactly once, each outcome recorded against
+ * its input id in the session's ledger, so capture and drawing are counted as
+ * separate units and an input that reaches no window stays visible as unconsumed
+ * instead of vanishing. The hand is its own window, seated after the
+ * {@code depthtex2} snapshot: the rest of the tail is part of the snapshotted
+ * scene, the hand is not (EXE-04).
  *
  * <p>Every window draw is per draw end to end (the ruling's prerequisite): the
  * captured vertices are repacked against the program's reflected vertex ABI, staged
@@ -37,6 +39,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private PackFrameExecutor executor;
     private int slot;
     private PackFrameEnvironment env;
+    /** The bound frame's shadow content policy (the pack's own directives). */
+    private boolean shadowRenderEntities = true;
+    private boolean shadowRenderBlockEntities = true;
 
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
@@ -48,10 +53,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /** Binds the executor recording this frame (called by the executor itself). */
-    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env) {
+    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
+              boolean shadowRenderEntities, boolean shadowRenderBlockEntities) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
+        this.shadowRenderEntities = shadowRenderEntities;
+        this.shadowRenderBlockEntities = shadowRenderBlockEntities;
     }
 
     /** Releases the frame binding at the end of the recording. */
@@ -82,7 +90,21 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.castsShadow()) {
-                emit(input, input.shadowProgramName(), true, cmd, target);
+                // The pack's content directives gate the caster kinds: a kind
+                // the pack turned off is consumed as skipped under its own
+                // reason, never drawn and never lost. Water casters carry no
+                // directive and always cast.
+                boolean disabled = switch (input.kind()) {
+                    case ENTITY, MODEL -> !shadowRenderEntities;
+                    case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
+                    default -> false;
+                };
+                if (disabled) {
+                    session.ledger().consumeSkippedShadow(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.shadowProgramName(), true, cmd, target);
+                }
             }
         }
     }
@@ -126,12 +148,45 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            boolean tail = input.window() == Lane2CaptureLedger.Window.TRANSLUCENT_TAIL
-                    || (input.window() == Lane2CaptureLedger.Window.ENTITIES && input.translucent());
-            if (tail) {
+            if (isTailInput(input)) {
                 emit(input, input.programName(), false, cmd, target);
             }
         }
+    }
+
+    // ------------------------------------------------------------------ hand
+
+    @Override
+    public void drawMainHand(VkCommandBuffer cmd,
+                             org.soutalab.facet.core.shader.NonTerrainPackTarget target) {
+        if (executor == null) {
+            return;
+        }
+        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
+            if (isHandInput(input)) {
+                emit(input, input.programName(), false, cmd, target);
+            }
+        }
+    }
+
+    /**
+     * Whether an input belongs to the translucent tail window: the tail-window kinds
+     * and the translucent entity-window inputs, minus the hand. The tail is the part
+     * of the post-translucent scene the {@code depthtex2} snapshot includes; the
+     * hand is excluded and consumed by {@link #drawMainHand} after the snapshot
+     * (EXE-04), so the two predicates partition the tail family with no overlap and
+     * no gap.
+     */
+    static boolean isTailInput(Lane2CaptureLedger.Input input) {
+        return !isHandInput(input)
+                && (input.window() == Lane2CaptureLedger.Window.TRANSLUCENT_TAIL
+                        || (input.window() == Lane2CaptureLedger.Window.ENTITIES
+                                && input.translucent()));
+    }
+
+    /** Whether an input is a hand draw, consumed by the hand window after the snapshot. */
+    static boolean isHandInput(Lane2CaptureLedger.Input input) {
+        return input.kind() == Lane2CaptureLedger.InputKind.HAND;
     }
 
     // ------------------------------------------------------------------ emit
