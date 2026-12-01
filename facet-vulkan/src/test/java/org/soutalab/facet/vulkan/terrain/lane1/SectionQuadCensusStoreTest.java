@@ -14,7 +14,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * census that aggregates the stored axis words by (cellU, cellV, texture), and removing
  * the section clears the reading. The quads are built with distinct cells and textures so
  * a census that read the upload's inputs instead of the slab - or aggregated on the wrong
- * fields - cannot pass.
+ * fields - cannot pass. The production default watch list is empty (opt-in), so the
+ * watched-section tests arm the exhibit section explicitly through
+ * {@code SectionQuadCensus.setWatchedForTest} and restore the default in a finally block.
  */
 class SectionQuadCensusStoreTest {
 
@@ -30,6 +32,7 @@ class SectionQuadCensusStoreTest {
 
     @Test
     void uploadToWatchedSectionLeavesSlabCensusAndRemoveClearsIt() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         TerrainSectionStore store = newStore();
         try {
             // Two quads on the concrete cell, one on the missing cell, one elsewhere.
@@ -48,6 +51,7 @@ class SectionQuadCensusStoreTest {
             assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent]"), cleared);
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 
@@ -60,6 +64,7 @@ class SectionQuadCensusStoreTest {
      */
     @Test
     void presentedReReadSeesSlabWritesTheUploadNeverMade() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         HostSlabSpace axis = new HostSlabSpace(1 << 20);
         TerrainSectionStore store = new TerrainSectionStore(axis,
                 new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
@@ -91,6 +96,7 @@ class SectionQuadCensusStoreTest {
             assertFalse(store.capturePresentedSlab(1, 1, 1));
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 

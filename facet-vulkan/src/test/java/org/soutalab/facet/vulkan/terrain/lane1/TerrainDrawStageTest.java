@@ -188,6 +188,7 @@ class TerrainDrawStageTest {
      */
     @Test
     void watchedSectionCommandsAreCapturedAtEmission() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
                 new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
         List<PackedAxisQuad> quads = List.of(
@@ -210,6 +211,7 @@ class TerrainDrawStageTest {
             assertTrue(summary.contains("cmds=[path=cpu l0/axis fq=0 n=2 slot=0]"), summary);
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 
