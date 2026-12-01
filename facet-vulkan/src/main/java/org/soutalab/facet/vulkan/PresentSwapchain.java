@@ -1786,6 +1786,14 @@ final class PresentSwapchain {
                                     : seatOwner.facet$registry().publishExternalDepthImage(name, live, liveView,
                                             liveExtent[0], liveExtent[1], liveLayout);
                 } else {
+                    // The name went stale because its pair was recreated, and a recreated pair's
+                    // image is born UNDEFINED: the wrapper below is marked as a pair image, whose
+                    // descriptor declares GENERAL, so the pair's one-time bootstrap completes
+                    // before the name is re-pointed at the fresh image - the first-publication
+                    // discipline, owed at republish too (VUID-vkCmdDraw-None-09600). A name whose
+                    // image merely moved seats republishes a transitioned image and pays nothing.
+                    offTarget.initializeChainPairColorForSampling(owner,
+                            this.publishedFrameImageSlots.get(name));
                     republished = seatOwner.facet$registry().publishExternalImage(name, live,
                             offTarget.chainPairColorViewAt(owner, this.publishedFrameImageSlots.get(name)),
                             funnel.targetWidth, funnel.targetHeight);
@@ -1884,6 +1892,11 @@ final class PresentSwapchain {
                     continue;
                 }
                 if (slotImage != 0L && slotView != 0L) {
+                    // The prune's republish discipline, owed here too: following a recreation
+                    // means pointing the name at an image born UNDEFINED, and the wrapper below
+                    // declares GENERAL for it - the bootstrap completes first, and is a no-op
+                    // when the slot's image was already transitioned.
+                    liveTarget.initializeChainPairColorForSampling(identity, nameSlot);
                     VulkanGlTexture republished = seatOwner.facet$registry().publishExternalImage(name,
                             slotImage, slotView, funnel.targetWidth, funnel.targetHeight);
                 if (republished != null) {
