@@ -277,6 +277,26 @@ public final class PackVertexRepack {
                 filledMask |= (1L << i);
             }
         }
+        // Per-call caches for the two semantics whose value repeats across expanded
+        // vertices (earlyS7 rank 7): a quad's MID_TEXCOORD centroid is one value for
+        // all six expanded vertices of the quad, and a TANGENT's triangle frame (raw
+        // T/B and geometric normal) is one value for the whole triangle - only the
+        // orthogonalisation against each vertex's own smooth normal stays per vertex.
+        RepackWork work = new RepackWork();
+        boolean hasMid = false;
+        boolean hasTangent = false;
+        for (Semantic semantic : semantics) {
+            hasMid |= semantic == Semantic.MID_TEXCOORD;
+            hasTangent |= semantic == Semantic.TANGENT;
+        }
+        if (hasMid && drawMode == GL_QUADS && vertexCount % 4 == 0 && vertexCount > 0) {
+            work.midCentroids = new float[(vertexCount / 4) * 2];
+            work.midFilled = new boolean[vertexCount / 4];
+        }
+        if (hasTangent && vertexCount > 0 && vertexCount < (1 << 21)) {
+            // The frame key packs three source indices at 21 bits each.
+            work.tangentFrames = new java.util.HashMap<>();
+        }
         float[] scratch = new float[4];
         for (int v = 0; v < expanded; v++) {
             int sourceVertex = expandedIndex(drawMode, vertexCount, v);
@@ -285,7 +305,7 @@ public final class PackVertexRepack {
                 Attribute attribute = attributes.get(i);
                 int components = Math.max(1, Math.min(attribute.components(), 4));
                 readSemantic(semantics[i], in, layout, sourceBase, sourceVertex, v,
-                        drawMode, vertexCount, entityId, constants, scratch);
+                        drawMode, vertexCount, entityId, constants, scratch, work);
                 for (int c = 0; c < components; c++) {
                     float value = scratch[c];
                     switch (attribute.scalar()) {
@@ -330,7 +350,8 @@ public final class PackVertexRepack {
                                      GlVertexLayout.Layout layout, int sourceBase,
                                      int sourceVertex, int expandedVertex, int drawMode,
                                      int vertexCount,
-                                     int entityId, DrawConstants constants, float[] out) {
+                                     int entityId, DrawConstants constants, float[] out,
+                                     RepackWork work) {
         out[0] = 0.0f;
         out[1] = 0.0f;
         out[2] = 0.0f;
@@ -395,20 +416,44 @@ public final class PackVertexRepack {
             }
             case MID_TEXCOORD -> {
                 // The quad's own centroid where the draw is a quad stream (the value the
-                // attribute names); the vertex's own coordinate everywhere else.
+                // attribute names); the vertex's own coordinate everywhere else. The
+                // centroid is computed once per quad and cached in the call's work:
+                // all six expanded vertices of a quad read the same two floats.
                 if (drawMode == GL_QUADS && vertexCount % 4 == 0) {
-                    int quadBase = (sourceVertex / 4) * 4;
-                    float[] uv = new float[4];
-                    float acc0 = 0.0f;
-                    float acc1 = 0.0f;
-                    for (int k = 0; k < 4; k++) {
-                        readTexCoord(in, layout, (quadBase + k) * layout.strideBytes(),
-                                constants, uv);
-                        acc0 += uv[0];
-                        acc1 += uv[1];
+                    int quad = sourceVertex / 4;
+                    if (work.midCentroids != null && !work.midFilled[quad]) {
+                        int quadBase = quad * 4;
+                        float acc0 = 0.0f;
+                        float acc1 = 0.0f;
+                        for (int k = 0; k < 4; k++) {
+                            readTexCoord(in, layout, (quadBase + k) * layout.strideBytes(),
+                                    constants, work.uvScratch);
+                            acc0 += work.uvScratch[0];
+                            acc1 += work.uvScratch[1];
+                        }
+                        work.midCentroids[quad * 2] = acc0 / 4.0f;
+                        work.midCentroids[quad * 2 + 1] = acc1 / 4.0f;
+                        work.midFilled[quad] = true;
                     }
-                    out[0] = acc0 / 4.0f;
-                    out[1] = acc1 / 4.0f;
+                    if (work.midCentroids != null) {
+                        out[0] = work.midCentroids[quad * 2];
+                        out[1] = work.midCentroids[quad * 2 + 1];
+                    } else {
+                        // Unreachable from repackExpanded (it provisions the cache
+                        // whenever this form can occur); kept so the branch stays
+                        // correct if a future caller reaches it unprovisioned.
+                        int quadBase = quad * 4;
+                        float acc0 = 0.0f;
+                        float acc1 = 0.0f;
+                        for (int k = 0; k < 4; k++) {
+                            readTexCoord(in, layout, (quadBase + k) * layout.strideBytes(),
+                                    constants, work.uvScratch);
+                            acc0 += work.uvScratch[0];
+                            acc1 += work.uvScratch[1];
+                        }
+                        out[0] = acc0 / 4.0f;
+                        out[1] = acc1 / 4.0f;
+                    }
                 } else {
                     readTexCoord(in, layout, sourceBase, constants, out);
                 }
@@ -432,7 +477,7 @@ public final class PackVertexRepack {
                 // A per-triangle tangent from positions and UVs where both exist;
                 // a named normal-orthogonal fallback otherwise (see computeTangent).
                 float[] tangent = computeTangent(in, layout, expandedVertex, sourceVertex,
-                        drawMode, vertexCount);
+                        drawMode, vertexCount, work);
                 System.arraycopy(tangent, 0, out, 0, 4);
             }
             case UNKNOWN -> {
@@ -477,12 +522,12 @@ public final class PackVertexRepack {
      */
     private static float[] computeTangent(ByteBuffer in, GlVertexLayout.Layout layout,
                                           int expandedVertex, int sourceVertex,
-                                          int drawMode, int vertexCount) {
+                                          int drawMode, int vertexCount, RepackWork work) {
         float[] normal = vertexNormal(in, layout, sourceVertex);
         float[] tangent = null;
         if (layout.field(GlVertexLayout.Field.TEXCOORD) != null) {
             int tri = expandedVertex / 3;
-            tangent = tangentFromTriangle(in, layout,
+            tangent = tangentFromTriangle(work, in, layout,
                     expandedIndex(drawMode, vertexCount, tri * 3),
                     expandedIndex(drawMode, vertexCount, tri * 3 + 1),
                     expandedIndex(drawMode, vertexCount, tri * 3 + 2),
@@ -492,9 +537,9 @@ public final class PackVertexRepack {
                 // collapsed UVs); the quad's other triangle spans the same face.
                 int quadBase = (tri / 2) * 4;
                 tangent = (tri & 1) == 0
-                        ? tangentFromTriangle(in, layout, quadBase, quadBase + 2, quadBase + 3,
+                        ? tangentFromTriangle(work, in, layout, quadBase, quadBase + 2, quadBase + 3,
                                 normal)
-                        : tangentFromTriangle(in, layout, quadBase, quadBase + 1, quadBase + 2,
+                        : tangentFromTriangle(work, in, layout, quadBase, quadBase + 1, quadBase + 2,
                                 normal);
             }
         }
@@ -505,16 +550,76 @@ public final class PackVertexRepack {
     }
 
     /**
-     * The tangent of one expanded triangle (source indices {@code i0, i1, i2}), or
-     * null when the triangle cannot carry one: a degenerate UV Jacobian, a
-     * degenerate geometric normal with no vertex normal to take its place, or a raw
-     * tangent that vanishes under orthogonalisation. {@code vertexNormal} is the
-     * current vertex's smooth normal when the layout carries one; the triangle's
-     * geometric normal replaces it otherwise, so smooth-normal draws keep
-     * {@code dot(T, N) == 0} against the normal the pack actually reads.
+     * The tangent of one expanded triangle (source indices {@code i0, i1, i2}) for
+     * one vertex, or null when the triangle cannot carry one for that vertex: a
+     * degenerate UV Jacobian, a degenerate geometric normal with no vertex normal
+     * to take its place, or a raw tangent that vanishes under orthogonalisation.
+     * {@code vertexNormal} is the current vertex's smooth normal when the layout
+     * carries one; the triangle's geometric normal replaces it otherwise, so
+     * smooth-normal draws keep {@code dot(T, N) == 0} against the normal the pack
+     * actually reads.
+     * <p>
+     * The triangle's frame is computed once per triangle and cached in the call's
+     * work (earlyS7 rank 7); only the orthogonalisation against the vertex's own
+     * normal runs per vertex, with the same arithmetic in the same order as the
+     * uncached form, so the values are bit-identical.
      */
-    private static float[] tangentFromTriangle(ByteBuffer in, GlVertexLayout.Layout layout,
+    private static float[] tangentFromTriangle(RepackWork work, ByteBuffer in,
+                                               GlVertexLayout.Layout layout,
                                                int i0, int i1, int i2, float[] vertexNormal) {
+        TriangleFrame frame;
+        if (work.tangentFrames != null) {
+            long key = ((long) i0 << 42) | ((long) i1 << 21) | (long) i2;
+            frame = work.tangentFrames.get(key);
+            if (frame == null) {
+                frame = triangleFrame(in, layout, i0, i1, i2);
+                if (frame == null) {
+                    frame = TriangleFrame.DEGENERATE;
+                }
+                work.tangentFrames.put(key, frame);
+            }
+            if (frame == TriangleFrame.DEGENERATE) {
+                return null;
+            }
+        } else {
+            frame = triangleFrame(in, layout, i0, i1, i2);
+            if (frame == null) {
+                return null;
+            }
+        }
+        float[] n = vertexNormal != null ? vertexNormal : frame.geometricNormal;
+        if (n == null) {
+            return null;
+        }
+        float tx = frame.rawTangent[0];
+        float ty = frame.rawTangent[1];
+        float tz = frame.rawTangent[2];
+        float dotNT = n[0] * tx + n[1] * ty + n[2] * tz;
+        float ox = tx - n[0] * dotNT;
+        float oy = ty - n[1] * dotNT;
+        float oz = tz - n[2] * dotNT;
+        float orthoLengthSq = ox * ox + oy * oy + oz * oz;
+        if (orthoLengthSq < 1.0e-12f) {
+            return null;
+        }
+        float inv = 1.0f / (float) Math.sqrt(orthoLengthSq);
+        float[] t = {ox * inv, oy * inv, oz * inv};
+        float cx = t[1] * n[2] - t[2] * n[1];
+        float cy = t[2] * n[0] - t[0] * n[2];
+        float cz = t[0] * n[1] - t[1] * n[0];
+        float w = cx * frame.rawBitangent[0] + cy * frame.rawBitangent[1]
+                + cz * frame.rawBitangent[2] < 0.0f ? -1.0f : 1.0f;
+        return new float[]{t[0], t[1], t[2], w};
+    }
+
+    /**
+     * One triangle's vertex-independent tangent frame: the raw (unnormalised,
+     * un-orthogonalised) T and B of its position/UV Jacobian and its geometric
+     * normal. Null when the UV Jacobian is degenerate - the triangle then carries
+     * no tangent for any vertex.
+     */
+    private static TriangleFrame triangleFrame(ByteBuffer in, GlVertexLayout.Layout layout,
+                                               int i0, int i1, int i2) {
         int stride = layout.strideBytes();
         GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
         float[] p0 = position(in, i0 * stride);
@@ -535,32 +640,41 @@ public final class PackVertexRepack {
             return null;
         }
         float r = 1.0f / det;
-        float tx = (e1x * d2y - e2x * d1y) * r;
-        float ty = (e1y * d2y - e2y * d1y) * r;
-        float tz = (e1z * d2y - e2z * d1y) * r;
-        float bx = (-e1x * d2x + e2x * d1x) * r;
-        float by = (-e1y * d2x + e2y * d1x) * r;
-        float bz = (-e1z * d2x + e2z * d1x) * r;
-        float[] n = vertexNormal != null ? vertexNormal
-                : geometricNormal(e1x, e1y, e1z, e2x, e2y, e2z);
-        if (n == null) {
-            return null;
+        float[] t = {(e1x * d2y - e2x * d1y) * r,
+                (e1y * d2y - e2y * d1y) * r,
+                (e1z * d2y - e2z * d1y) * r};
+        float[] b = {(-e1x * d2x + e2x * d1x) * r,
+                (-e1y * d2x + e2y * d1x) * r,
+                (-e1z * d2x + e2z * d1x) * r};
+        return new TriangleFrame(t, b, geometricNormal(e1x, e1y, e1z, e2x, e2y, e2z));
+    }
+
+    /** One triangle's cached tangent frame (see {@link #triangleFrame}). */
+    private static final class TriangleFrame {
+        /** The cache marker for a triangle whose UV Jacobian is degenerate. */
+        static final TriangleFrame DEGENERATE = new TriangleFrame(null, null, null);
+
+        final float[] rawTangent;
+        final float[] rawBitangent;
+        /** The normalised geometric normal, or null when the triangle has no area. */
+        final float[] geometricNormal;
+
+        TriangleFrame(float[] rawTangent, float[] rawBitangent, float[] geometricNormal) {
+            this.rawTangent = rawTangent;
+            this.rawBitangent = rawBitangent;
+            this.geometricNormal = geometricNormal;
         }
-        float dotNT = n[0] * tx + n[1] * ty + n[2] * tz;
-        float ox = tx - n[0] * dotNT;
-        float oy = ty - n[1] * dotNT;
-        float oz = tz - n[2] * dotNT;
-        float orthoLengthSq = ox * ox + oy * oy + oz * oz;
-        if (orthoLengthSq < 1.0e-12f) {
-            return null;
-        }
-        float inv = 1.0f / (float) Math.sqrt(orthoLengthSq);
-        float[] t = {ox * inv, oy * inv, oz * inv};
-        float cx = t[1] * n[2] - t[2] * n[1];
-        float cy = t[2] * n[0] - t[0] * n[2];
-        float cz = t[0] * n[1] - t[1] * n[0];
-        float w = cx * bx + cy * by + cz * bz < 0.0f ? -1.0f : 1.0f;
-        return new float[]{t[0], t[1], t[2], w};
+    }
+
+    /** The per-call caches of {@link #repackExpanded} (see the provisioning there). */
+    private static final class RepackWork {
+        /** Quad centroids for MID_TEXCOORD, two floats per source quad; null when not provisioned. */
+        float[] midCentroids;
+        boolean[] midFilled;
+        /** Scratch for one texcoord read inside a centroid computation. */
+        final float[] uvScratch = new float[4];
+        /** Raw triangle frames for TANGENT by packed source-index triple; null when caching is off. */
+        java.util.Map<Long, TriangleFrame> tangentFrames;
     }
 
     /**

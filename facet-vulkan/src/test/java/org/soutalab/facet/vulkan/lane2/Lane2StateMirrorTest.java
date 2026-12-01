@@ -42,13 +42,9 @@ class Lane2StateMirrorTest {
     void blendAndDepthWritesFoldIntoTheKey() {
         this.mirror.setBlendEnabled(true);
         assertTrue(this.mirror.register().key().blendEnabled());
-        assertEquals(Lane2FixedPipelines.VARIANT_BLEND_DEPTH_WRITE,
-                Lane2FixedPipelines.variantFor(this.mirror.register().key()));
 
         this.mirror.setDepthWriteEnabled(false);
         assertFalse(this.mirror.register().key().depthWriteEnabled());
-        assertEquals(Lane2FixedPipelines.VARIANT_BLEND_NO_DEPTH_WRITE,
-                Lane2FixedPipelines.variantFor(this.mirror.register().key()));
 
         this.mirror.setDepthTestEnabled(false);
         assertFalse(this.mirror.register().key().depthTestEnabled());

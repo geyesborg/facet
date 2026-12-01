@@ -15,10 +15,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * truth table and the ledger figures it reads are pinned by {@code SlabFragmentationFallbackTest}; what
  * remains is the wiring: the fallback is consulted only after the collect-on-allocate retry has run, it
  * serves through the allocator's existing dedicated-slab path, and the exhaustion refusal behind it is
- * unchanged. The second half pins that the sink sync itself was not reshaped to fit the fix: the store
- * still creates one sink buffer of the shadow's full capacity and writes the whole shadow into it in a
- * single write, so the bytes a draw reads are identical to the pre-fix sync - the fix changes where the
- * backing comes from, never what is written.
+ * unchanged. The second half pins the sink sync's write shape: the store still writes the whole shadow
+ * into the sink buffer in a single write at offset zero, so the bytes a draw reads are the shadow's
+ * bytes exactly - the sync's allocation size is the only thing that moved (geometric growth sizing,
+ * shadow-diff-sync amendment 2026-12-01), never what is written. The third pin is the large-request
+ * pre-route the same ruling added at allocate's entrance.
  */
 class SlabFragmentationFallbackContractTest {
 
@@ -56,7 +57,7 @@ class SlabFragmentationFallbackContractTest {
                         + "with no size threshold or second condition");
     }
 
-    /** The sink sync keeps its pre-fix shape: one buffer, the whole shadow, one write at offset zero. */
+    /** The sink sync's write shape: one buffer, the whole shadow, one write at offset zero. */
     @Test
     void theSinkSyncStillWritesTheWholeShadowInOneWrite() throws IOException {
         String source = readSource(findRepoFile(
@@ -66,10 +67,42 @@ class SlabFragmentationFallbackContractTest {
         int syncEnd = source.indexOf("private void retireSinkCopy(", syncStart);
         assertTrue(syncEnd > syncStart, "the sink sync's end is found");
         String sync = source.substring(syncStart, syncEnd);
-        assertTrue(sync.contains("createBuffer(rec.shadow.capacity(), 0)"),
-                "the sink buffer is still created at the shadow's full capacity");
+        assertTrue(sync.contains("createBuffer(allocationSize, 0)"),
+                "the sink buffer is created at the geometric allocation size");
+        assertTrue(sync.contains("sinkAllocationSize(rec, rec.shadow.capacity())"),
+                "the allocation size is the geometric growth of the shadow's size");
+        assertTrue(sync.contains("rec.sinkCapacity = allocationSize;"),
+                "the allocation's capacity is recorded for the next growth step");
         assertTrue(sync.contains("writeBuffer(rec.sinkId, 0L, MemorySegment.ofBuffer(view))"),
                 "the whole shadow is still written in one write at offset zero - no chunked sync");
+    }
+
+    /**
+     * The pre-route sits at allocate's entrance: after the over-slab branch, ahead of the
+     * ordinary ledger attempt and of the fragmentation fallback, which remains the
+     * safety net for sub-threshold requests.
+     */
+    @Test
+    void thePreRouteSitsAtTheEntranceAheadOfTheLedgerAndTheFallback() throws IOException {
+        String source = readSource(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/hal/SlabAllocator.java"));
+        int allocateStart = source.indexOf("public SlabAllocation allocate(long sizeBytes, long alignment)");
+        assertTrue(allocateStart >= 0, "the allocate entry exists");
+        int allocateEnd = source.indexOf("public void bindBuffer(", allocateStart);
+        assertTrue(allocateEnd > allocateStart, "the allocate entry's end is found");
+        String allocate = source.substring(allocateStart, allocateEnd);
+        int oversized = allocate.indexOf("if (pagedSize > this.slabSizeBytes)");
+        assertTrue(oversized >= 0, "the over-slab branch stands at the entrance");
+        int preRoute = allocate.indexOf("routesDirectlyToDedicatedSlab(pagedSize, this.slabSizeBytes)");
+        assertTrue(preRoute > oversized, "the pre-route follows the over-slab branch");
+        int preRouteServe = allocate.indexOf("return allocateOversized(pagedSize);", preRoute);
+        assertTrue(preRouteServe > preRoute, "the pre-route serves through the dedicated-slab path");
+        int ledger = allocate.indexOf("this.pool.allocate(sizeBytes, alignment)");
+        assertTrue(ledger > preRouteServe,
+                "the ordinary ledger is consulted only after the pre-route declined");
+        int gate = allocate.indexOf("servesViaDedicatedSlab(this.pool.freeBytes(), "
+                + "this.pool.largestFreeRun(),");
+        assertTrue(gate > ledger, "the fragmentation fallback still stands behind the ledger attempt");
     }
 
     /** Source reads are line-ending normalised, so the contracts hold on a CRLF checkout as well. */
