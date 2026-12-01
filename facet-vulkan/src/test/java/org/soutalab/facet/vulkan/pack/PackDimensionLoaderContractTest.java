@@ -23,6 +23,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -32,7 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       archive (it used to fail activation outright);</li>
  *   <li>R-203 - the runtime follows dimension changes, recompiling only when
  *       the dimension resolves to a different shader folder, and the compiled
- *       pack records the dimension it was compiled for;</li>
+ *       pack records the dimension it was compiled for; a dimension whose
+ *       folder fails to compile settles as COMPILE_FAILED with no pack
+ *       active, the state the forge seat's failure bookkeeping keys on;</li>
  *   <li>R-216 - ProgramSet loads the dedicated solid/cutout shadow and terrain
  *       programs instead of silently falling back, and reads the shadow water
  *       program under its canonical {@code shadowwater} name;</li>
@@ -182,6 +185,30 @@ class PackDimensionLoaderContractTest {
         assertFalse(runtime.noteDimension("mod:also-unmapped"),
                 "a dimension resolving to the same folder must not recompile");
         assertEquals("mod:also-unmapped", runtime.activeDimensionName());
+        runtime.deactivate();
+    }
+
+    @Test
+    void dimensionSwitchToABrokenFolderDeactivatesInsteadOfKeepingTheOldDimension(
+            @TempDir Path packsRoot) throws IOException {
+        writeFolderPack(packsRoot, "broken-nether", Map.of(
+                "world-1/gbuffers_terrain.vsh", TERRAIN_VSH,
+                "world-1/gbuffers_terrain.fsh", "this is not glsl at all {{{"));
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        assertTrue(runtime.activate("broken-nether"));
+        assertEquals("overworld", runtime.activeDimensionName());
+
+        // The nether's folder does not compile: the switch settles as a
+        // compile failure with NO pack active - never as the old dimension's
+        // pack still in force (R-203). The forge seat's terrain-contract
+        // clearing on a failed dimension switch keys on exactly this state.
+        assertFalse(runtime.noteDimension("minecraft:the_nether"),
+                "a dimension whose folder fails to compile must not report a switch");
+        assertFalse(runtime.packActive(),
+                "a failed dimension switch leaves no pack active");
+        assertNull(runtime.compiledPack());
+        assertEquals(PackActivationMachine.State.COMPILE_FAILED,
+                runtime.activationMachine().state());
         runtime.deactivate();
     }
 
