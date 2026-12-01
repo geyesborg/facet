@@ -1443,6 +1443,9 @@ public final class Lane2ImmediateRecorder {
     /** Cached highest line width the device can draw, or -1 before it has been asked. */
     float maxLineWidth = -1.0F;
 
+    /** Cached lowest line width the device can draw, or -1 before it has been asked. */
+    float minLineWidth = -1.0F;
+
     /** Line batches drawn by the line pipeline, and how many were refused for their width. */
     int lineBatchesNative;
 
@@ -2960,6 +2963,14 @@ public final class Lane2ImmediateRecorder {
      */
     int currentGroupDrawMode;
 
+    /**
+     * The open group's effective line width (see {@link ImmediateGroup#lineWidth}): computed once per
+     * line batch on the accept path, compared by both merge predicates, stamped onto the group at
+     * close. 1.0 for a group of any other mode, which is what makes the comparison a plain group-state
+     * term like the draw mode's.
+     */
+    float currentGroupLineWidth = 1.0F;
+
     int[] currentGroupState = new int[7];
 
     /**
@@ -3204,19 +3215,32 @@ public final class Lane2ImmediateRecorder {
         final boolean array;
         /** The bindless texture array's descriptor set, bound at set 0 when {@link #array}. */
         final long arraySet;
+        /**
+         * Whether this twin is the colour family's line variant (R-155): its pipeline declares the
+         * line width dynamic, so the sink re-issues the current state's width when it binds - a bind
+         * can disturb dynamic state the newly bound pipeline does not declare, and the entry that
+         * follows may carry an already-bound state key whose bindState will not run again.
+         */
+        final boolean lines;
 
         BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes) {
-            this(pipeline, layout, recordsSet, pushBytes, false, 0L);
+            this(pipeline, layout, recordsSet, pushBytes, false, 0L, false);
         }
 
         BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes,
                 boolean array, long arraySet) {
+            this(pipeline, layout, recordsSet, pushBytes, array, arraySet, false);
+        }
+
+        BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes,
+                boolean array, long arraySet, boolean lines) {
             this.pipeline = pipeline;
             this.layout = layout;
             this.recordsSet = recordsSet;
             this.pushBytes = pushBytes;
             this.array = array;
             this.arraySet = arraySet;
+            this.lines = lines;
         }
     }
 
@@ -9924,25 +9948,35 @@ public final class Lane2ImmediateRecorder {
             System.out.println(line);
         }
         facet$offerStage(1);
+        // The width this batch's group will draw at, for a line batch: the ask as the device honours it
+        // (facet$effectiveLineWidth), computed here where the ask is read, compared by both merge
+        // predicates below and stamped onto the group at its open. 1.0 for every other mode.
+        float drawnLineWidth = 1.0F;
         String reason = VulkanImmediateDrawer.unsupportedReason(drawMode);
         if (reason != null && VulkanImmediateDrawer.isLineMode(drawMode)) {
             // Lines are drawn, not refused. The refusal that used to be here was right about one thing - the
             // pipelines are built with .lineWidth(1.0f), so a 2 px request would be drawn one pixel wide - and wrong
             // about the consequence: under the GL-less window the refusal is not "drawn by OpenGL", it is drawn by
             // nobody, which is why the block selection outline (glLineWidth(2.0), POSITION_COLOR) and the fishing
-            // rod's line are missing from the frame. The batch is now accepted at the width this renderer implements
-            // and the difference is *reported* instead of being silent: lineBatchesNarrowed counts the batches whose
-            // requested width was clamped, and the first few name the requested and drawn widths.
+            // rod's line are missing from the frame. The batch is now accepted and drawn at the width the
+            // device honours (R-155: the line pipeline declares the width dynamic and the draw seats set
+            // the group's captured width), and a difference from the ask is *reported* instead of being
+            // silent: lineBatchesNarrowed counts the batches whose drawn width is not the width they
+            // asked for, and the first few name the requested and drawn widths.
             //
             // The format restriction (it used to require formatId == 1) is gone with it: the fishing rod's line is a
             // line batch of another format, and the line pipeline's own layout is what decides whether a batch fits.
             float askedWidth = this.facet$requestedLineWidth();
-            if (askedWidth > 1.0F + 0.01F) {
+            drawnLineWidth = facet$effectiveLineWidth(askedWidth, this.context.wideLinesEnabled(),
+                    this.facet$minLineWidth(), this.facet$maxLineWidth());
+            if (Math.abs(askedWidth - drawnLineWidth) > 0.01F) {
                 this.immediateStatistics.noteLineBatchesNarrowed();
                 if (this.immediateStatistics.lineBatchesNarrowed() <= 4) {
                     System.out.println("[Facet] FACET_LINE_NARROWED requested=" + askedWidth
-                            + " drawn=1.0 (device maximum " + this.facet$maxLineWidth()
-                            + " with wideLines) mode=" + drawMode + " format=" + formatId
+                            + " drawn=" + drawnLineWidth + " (device range [" + this.facet$minLineWidth()
+                            + ", " + this.facet$maxLineWidth() + "], wideLines "
+                            + (this.context.wideLinesEnabled() ? "enabled" : "not enabled")
+                            + ") mode=" + drawMode + " format=" + formatId
                             + " - drawn rather than refused, because a refusal draws nothing under GL-less");
                 }
             }
@@ -10408,6 +10442,10 @@ public final class Lane2ImmediateRecorder {
                     // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
                     // batch fast-merged past this term would be re-expanded in the open group's mode, not its own.
                     && this.currentGroupDrawMode == drawMode
+                    // The width term, on the draw mode's terms: two line batches asking different
+                    // widths carry the same state key (the key's line bit says nothing finer), so
+                    // without it the second would be drawn at the open group's width, not its own.
+                    && this.currentGroupLineWidth == drawnLineWidth
                     && this.currentGroupTexture == boundTexture
                     && this.currentGroupStateKey == stateKey
                     && this.currentGroupTextureImage != null
@@ -10618,6 +10656,7 @@ public final class Lane2ImmediateRecorder {
             if (NO_MERGE || retained != null || this.currentImmediateMesh == null
                     || this.currentGroupFormatId != formatId
                     || this.currentGroupDrawMode != drawMode
+                    || this.currentGroupLineWidth != drawnLineWidth
                     || this.currentGroupTexture != boundTexture
                     || this.currentGroupStateKey != stateKey || !samePass
                     || scissorMoved
@@ -10699,6 +10738,7 @@ public final class Lane2ImmediateRecorder {
                 this.currentGroupPolygonOffsetUnits = 0.0F;
                 this.currentGroupBatches = 0;
                 this.currentGroupDrawMode = drawMode;
+                this.currentGroupLineWidth = drawnLineWidth;
                 // Flight A1: the group's accounting stamp is decided here, where the retained offer is in
                 // hand - a retained offer always opens its own group (the split predicate above), so this is
                 // the one place the accept addition below and the close-side stamp take the same fact from.
@@ -12599,6 +12639,43 @@ this.frame.frameBufferOpen = false;
             this.maxLineWidth = 1.0F;
         }
         return this.maxLineWidth;
+    }
+
+    /** The lowest line width the device can draw, on {@link #facet$maxLineWidth()}'s terms. */
+    float facet$minLineWidth() {
+        if (this.minLineWidth >= 0.0F) {
+            return this.minLineWidth;
+        }
+        try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkPhysicalDeviceProperties properties =
+                    org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
+            org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceProperties(this.context.physicalDevice(), properties);
+            this.minLineWidth = properties.limits().lineWidthRange(0);
+        } catch (RuntimeException | LinkageError error) {
+            this.minLineWidth = 1.0F;
+        }
+        return this.minLineWidth;
+    }
+
+    /**
+     * {@return the width a line batch asking for {@code asked} is drawn at} (R-155): the ask clamped to
+     * the device's line-width range when the device was created with {@code wideLines} enabled, and 1.0
+     * when it was not - a device created without the feature rasterizes lines one pixel wide whatever
+     * it is told, and 1.0 is also the only width {@code vkCmdSetLineWidth} may be given there, so the
+     * fallback is the honest value on both sides of the API. An ask that is not a positive number
+     * draws at 1.0 (the read that produces the ask already falls back to 1.0 on failure; this is the
+     * belt behind it, and it keeps a NaN out of the rasterizer).
+     * <p>
+     * Pure and static so the rule is pinnable without a device: it is the whole width policy - the
+     * accept path computes a batch's drawn width with it, the merge predicates compare the result,
+     * and the narrowing tally counts exactly the batches where it differs from the ask.
+     */
+    static float facet$effectiveLineWidth(float asked, boolean wideLinesEnabled,
+            float rangeMin, float rangeMax) {
+        if (!wideLinesEnabled || !(asked > 0.0F)) {
+            return 1.0F;
+        }
+        return Math.max(rangeMin, Math.min(rangeMax, asked));
     }
 
     final java.nio.FloatBuffer lineWidthScratch = org.lwjgl.BufferUtils.createFloatBuffer(1);
@@ -16977,6 +17054,7 @@ this.frame.frameBufferOpen = false;
             group.closedInUiBracket = FramePassTimings.uiSectionActive();
             group.fromFontRun = this.fontRunSubmitting;
             group.drawMode = this.currentGroupDrawMode;
+            group.lineWidth = this.currentGroupLineWidth;
             group.color = this.currentGroupColor;
             group.blendSrc = this.currentGroupBlendSrc;
             group.blendDst = this.currentGroupBlendDst;
@@ -20760,7 +20838,10 @@ this.frame.frameBufferOpen = false;
                     textureInRecord
                             ? new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
                                     true, arraySet)
-                            : new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes));
+                            : new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
+                                    false, 0L,
+                                    captureTwin instanceof VulkanImmediateColourRecordsPipeline colourTwin
+                                            && colourTwin.facet$lines()));
         } else {
             pipelineKey = keyBoxed.intValue();
         }
@@ -20850,7 +20931,12 @@ this.frame.frameBufferOpen = false;
                 && java.util.Arrays.equals(a.viewportValues, b.viewportValues)
                 && a.polygonOffsetEnabled == b.polygonOffsetEnabled
                 && a.polygonOffsetFactor == b.polygonOffsetFactor
-                && a.polygonOffsetUnits == b.polygonOffsetUnits;
+                && a.polygonOffsetUnits == b.polygonOffsetUnits
+                // R-155: the line width is command state the key names (bindState issues it), so two
+                // groups the executor would draw at different widths must not share a state key - a
+                // shared key is only re-issued at its change points, and the second group's width
+                // would never be set.
+                && a.lineWidth == b.lineWidth;
     }
 
 
@@ -21177,6 +21263,26 @@ this.frame.frameBufferOpen = false;
 
 
     /**
+     * Issues this group's line width, when the group draws through the line pipeline (R-155): the
+     * line variant declares the width dynamic, so the draw reads the last value set in this command
+     * buffer, and the group's own captured width is the only truthful one - the accept-vs-flush rule
+     * the depth bias above follows (the game brackets its {@code glLineWidth} calls around the draws
+     * that ask for them, so the live width at flush time is a later batch's). Issued for every line
+     * group rather than deduped against a tracker: a bind of a pipeline that does not declare the
+     * state can leave the value disturbed (the depth bias's VUID-07834 lesson), and line groups are
+     * rare enough that the call is not a cost. A group of any other family or topology issues
+     * nothing: no other pipeline declares the state, so nothing can read a stale width.
+     */
+    void facet$issueGroupLineWidth(ImmediateGroup group, PreparedImmediate prepared) {
+        if (prepared != null
+                && prepared.pipeline instanceof VulkanImmediateColourRecordsPipeline colour
+                && colour.facet$lines()) {
+            org.lwjgl.vulkan.VK10.vkCmdSetLineWidth(this.frame.commandBuffer, group.lineWidth);
+        }
+    }
+
+
+    /**
      * The production {@link org.soutalab.facet.vulkan.batch.BatchPlanExecutor.DrawSink} for one segment
      * execution: binds the record-reading twins the plan's pipeline keys name and the records set with them,
      * the per-texture sets at the executor's texture change points, and re-issues each state key's command
@@ -21186,6 +21292,10 @@ this.frame.frameBufferOpen = false;
     private final class BatchDrawSink implements org.soutalab.facet.vulkan.batch.BatchPlanExecutor.DrawSink {
         private final MemoryStack stack;
         private BatchTwinBinding twin;
+        /** The state key bindState last ran for in this execution, or -1 before the first. */
+        private int boundStateKey = -1;
+        /** The line width last issued in this execution; NaN before the first issue. */
+        private float issuedLineWidth = Float.NaN;
         private int textureSlot = Integer.MIN_VALUE;
         private boolean textureDropped;
         /** Whether set 0 currently holds the bindless texture array (bound with an array twin). */
@@ -21228,6 +21338,16 @@ this.frame.frameBufferOpen = false;
                 // executor's per-entry rule re-asks for this entry's texture right after this bind,
                 // because the array entry invalidated its tracked binding.
                 bindTextureSet(this.textureSlot);
+            }
+            // R-155: a bind can disturb dynamic state the newly bound pipeline does not declare
+            // (the depth bias's VUID-07834 lesson, applied to the width): the entry that follows a
+            // line-twin bind may carry the state key already bound, in which case bindState does
+            // not run again and the intervening binds may have left the width disturbed - so the
+            // current state's width is re-issued here, with the line pipeline actually bound.
+            if (this.twin.lines && this.boundStateKey >= 0) {
+                ImmediateGroup donor = batchStateDonors.get(this.boundStateKey);
+                vkCmdSetLineWidth(Lane2ImmediateRecorder.this.frame.commandBuffer, donor.lineWidth);
+                this.issuedLineWidth = donor.lineWidth;
             }
         }
 
@@ -21278,6 +21398,7 @@ this.frame.frameBufferOpen = false;
 
         @Override
         public void bindState(int stateKey) {
+            this.boundStateKey = stateKey;
             ImmediateGroup donor = batchStateDonors.get(stateKey);
             facet$setGroupViewport(this.stack, donor, passAreaWidth, passAreaHeight);
             boolean offsetEnabled = donor.polygonOffsetEnabled;
@@ -21287,6 +21408,14 @@ this.frame.frameBufferOpen = false;
                 vkCmdSetDepthBias(Lane2ImmediateRecorder.this.frame.commandBuffer, constantFactor, 0.0F, slopeFactor);
                 passBiasC = constantFactor;
                 passBiasS = slopeFactor;
+            }
+            // R-155: the state's line width, on the bias's terms - the width is part of the state
+            // tuple the key names (facet$sameBatchState compares it), so a state change is where a
+            // new width takes effect. A non-line donor carries 1.0, which keeps the command state
+            // truthful for a line pipeline bound later in the same execution.
+            if (donor.lineWidth != this.issuedLineWidth) {
+                vkCmdSetLineWidth(Lane2ImmediateRecorder.this.frame.commandBuffer, donor.lineWidth);
+                this.issuedLineWidth = donor.lineWidth;
             }
         }
 
@@ -21902,6 +22031,9 @@ this.frame.frameBufferOpen = false;
                     // disabled state and draw the overlay with no bias at all (measured: 62 glPolygonOffset calls, the
                     // overlay in the frame, and immediateDepthBiasedGroups=0).
                     facet$issueGroupDepthBias(group);
+                    // R-155: the group's line width, beside the bias - the line pipeline declares it
+                    // dynamic, and the direct draws below run under the state issued here.
+                    facet$issueGroupLineWidth(group, prepared);
                     // Merging a run of consecutive groups into one draw was the last structural idea for this loop and it
                     // is not available: every group pushes its own matrices, so two groups only share a draw when their
                     // push-constant blocks are byte-identical, which in the world window means groups that share a
@@ -21929,6 +22061,7 @@ this.frame.frameBufferOpen = false;
                             // below, are issued again so the draw reads its own state, not the segment's.
                             facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
                             facet$issueGroupDepthBias(group);
+                            facet$issueGroupLineWidth(group, prepared);
                         }
                         if (prepared.pipeline instanceof VulkanImmediateParticleRecordsPipeline) {
                             // The family's per-group form is gone (Stage 5 S5-3): an uncaptured particle
