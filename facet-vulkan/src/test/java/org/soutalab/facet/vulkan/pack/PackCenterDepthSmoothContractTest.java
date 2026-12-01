@@ -168,7 +168,8 @@ class PackCenterDepthSmoothContractTest {
     void sampleIsRecordedAtTheCompositePhaseAndOwnedByTheExecutor() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertTrue(executor.contains(
-                        "this.centerDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);"),
+                        "builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);")
+                        && executor.contains("this.centerDepthSampler = builtCenterDepthSampler;"),
                 "the executor creates the sampler with its frames-in-flight count");
         assertTrue(occurrences(executor, "centerDepthSampler.recordSample(cmd, attachments, slot);") >= 2,
                 "the record hook covers the composite/final branches and the loop-end fallback");

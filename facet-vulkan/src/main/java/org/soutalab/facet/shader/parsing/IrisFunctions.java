@@ -23,6 +23,8 @@ import org.soutalab.facet.shader.stareval.function.TypedFunction;
 import org.soutalab.facet.shader.stareval.function.TypedFunction.Parameter;
 import org.soutalab.facet.shader.stareval.function.V2FFunction;
 import org.soutalab.facet.shader.stareval.function.V2IFunction;
+import org.joml.Matrix2f;
+import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector2f;
 import org.joml.Vector2i;
@@ -761,6 +763,127 @@ public class IrisFunctions {
 
 					// TODO: this can't be cached atm. If we swap this to a function provider we could
 					functionReturn.objectReturn = new Vector4f(x, y, z, w);
+				}
+			});
+
+			// Integer vector constructors producing the JOML forms (hunt H4-04):
+			// the generic VectorConstructor above returns the array form, whose
+			// type never matches a declared ivec* variable's JOML type in the
+			// resolver's type-keyed map, so an ivec* custom uniform written the
+			// natural way (ivec3(1, 2, 3)) could not resolve at all. These sit
+			// beside it under the same names, keyed by their JOML return types.
+			add("ivec2", new AbstractTypedFunction(
+				VectorType.I_VEC2,
+				new Type[]{Type.Int, Type.Int}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int x = functionReturn.intReturn;
+
+					params[1].evaluateTo(context, functionReturn);
+					int y = functionReturn.intReturn;
+
+					functionReturn.objectReturn = new Vector2i(x, y);
+				}
+			});
+
+			add("ivec3", new AbstractTypedFunction(
+				VectorType.I_VEC3,
+				new Type[]{Type.Int, Type.Int, Type.Int}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int x = functionReturn.intReturn;
+
+					params[1].evaluateTo(context, functionReturn);
+					int y = functionReturn.intReturn;
+
+					params[2].evaluateTo(context, functionReturn);
+					int z = functionReturn.intReturn;
+
+					functionReturn.objectReturn = new Vector3i(x, y, z);
+				}
+			});
+
+			add("ivec4", new AbstractTypedFunction(
+				VectorType.I_VEC4,
+				new Type[]{Type.Int, Type.Int, Type.Int, Type.Int}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int x = functionReturn.intReturn;
+
+					params[1].evaluateTo(context, functionReturn);
+					int y = functionReturn.intReturn;
+
+					params[2].evaluateTo(context, functionReturn);
+					int z = functionReturn.intReturn;
+
+					params[3].evaluateTo(context, functionReturn);
+					int w = functionReturn.intReturn;
+
+					functionReturn.objectReturn = new Vector4i(x, y, z, w);
+				}
+			});
+
+			// Matrix constructors (hunt H4-04): the diagonal form of each size
+			// and the mat4 -> mat3 truncation, the shapes a pack can use to
+			// give a mat* custom uniform a value. Same-type copies resolve
+			// through the variable path and need no constructor.
+			add("mat2", new AbstractTypedFunction(
+				MatrixType.MAT2,
+				new Type[]{Type.Float}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float d = functionReturn.floatReturn;
+					Matrix2f m = new Matrix2f();
+					m.m00 = d;
+					m.m11 = d;
+					functionReturn.objectReturn = m;
+				}
+			});
+
+			add("mat3", new AbstractTypedFunction(
+				MatrixType.MAT3,
+				new Type[]{Type.Float}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float d = functionReturn.floatReturn;
+					Matrix3f m = new Matrix3f();
+					m.m00 = d;
+					m.m11 = d;
+					m.m22 = d;
+					functionReturn.objectReturn = m;
+				}
+			});
+
+			add("mat3", new AbstractTypedFunction(
+				MatrixType.MAT3,
+				new Type[]{MatrixType.MAT4}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					functionReturn.objectReturn = new Matrix3f((Matrix4f) functionReturn.objectReturn);
+				}
+			});
+
+			add("mat4", new AbstractTypedFunction(
+				MatrixType.MAT4,
+				new Type[]{Type.Float}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float d = functionReturn.floatReturn;
+					functionReturn.objectReturn = new Matrix4f().scale(d);
 				}
 			});
 		}

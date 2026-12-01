@@ -41,7 +41,11 @@ class GlAdvertisingContractTest {
         assertFalse(DirectGlCaptureEntry.isImplemented("glDrawTransformFeedback"));
         assertFalse(DirectGlCaptureEntry.isImplemented("glNoSuchFunction"));
         // Registered as a plain no-op with no route: a counted arrival, not an implementation.
-        assertFalse(DirectGlCaptureEntry.isImplemented("glTextureBarrier"));
+        assertFalse(DirectGlCaptureEntry.isImplemented("glDrawPixels"));
+        // The name this assertion used to name, glTextureBarrier, gained its route to the
+        // barrier door under the texture-fetch bit (surface routing, 2026-12-01), so it
+        // passes now - the ledger records the implementation, not the habit.
+        assertTrue(DirectGlCaptureEntry.isImplemented("glTextureBarrier"));
     }
 
     @Test

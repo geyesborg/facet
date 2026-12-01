@@ -97,6 +97,15 @@ public final class ModShaderCompiler {
     }
 
     /**
+     * Compiles a geometry stage. Like compute it stays out of the disk cache's
+     * vertex/fragment key space and always runs shaderc, under the same
+     * deadline/concurrency discipline.
+     */
+    public static byte[] compileGeometry(String source) {
+        return compileWithShaderc(source, org.lwjgl.util.shaderc.Shaderc.shaderc_geometry_shader);
+    }
+
+    /**
      * {@return the SPIR-V words of one stage}; throws with shaderc's message when the stage does not compile, and
      * throws when the stage does not compile <em>in time</em> - the caller (the converter's program machine) already
      * turns any {@code RuntimeException} from here into a refused program, so a stuck compile now fails the one

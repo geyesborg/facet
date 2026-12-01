@@ -34,9 +34,9 @@ class PresentedGeneralSlabStoreTest {
     private static float[] rectTable() {
         float[] rects = new float[16 * 4];
         rects[5 * 4] = 11.0f / 64.0f;
-        rects[5 * 4 + 1] = 6.0f / 64.0f;
+        rects[5 * 4 + 1] = 6.0f / 32.0f;
         rects[9 * 4] = 26.0f / 64.0f;
-        rects[9 * 4 + 1] = 25.0f / 64.0f;
+        rects[9 * 4 + 1] = 25.0f / 32.0f;
         return rects;
     }
 
@@ -50,7 +50,7 @@ class PresentedGeneralSlabStoreTest {
                     List.of(), List.of(), new short[0]);
             store.upload(14, 3, 12, geometry, 1L);
 
-            assertTrue(store.capturePresentedGeneralSlab(14, 3, 12, rectTable(), 64.0f));
+            assertTrue(store.capturePresentedGeneralSlab(14, 3, 12, rectTable(), 64.0f, 32.0f));
             String summary = SectionQuadCensus.summary();
             assertTrue(summary.contains("presentedGeneral=[quads=3 distinct=2"), summary);
             assertTrue(summary.contains("tex=5/cell=(11,6):2"), summary);
@@ -66,7 +66,7 @@ class PresentedGeneralSlabStoreTest {
                     withStore);
 
             // A section that is not resident has nothing to re-read.
-            assertFalse(store.capturePresentedGeneralSlab(1, 1, 1, rectTable(), 64.0f));
+            assertFalse(store.capturePresentedGeneralSlab(1, 1, 1, rectTable(), 64.0f, 32.0f));
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
         }
@@ -82,7 +82,7 @@ class PresentedGeneralSlabStoreTest {
                     List.of(), List.of(), List.of(),
                     List.of(general(40)), List.of(), List.of(), new short[0]);
             store.upload(13, 2, 13, geometry, 1L);
-            assertTrue(store.capturePresentedGeneralSlab(13, 2, 13, rectTable(), 64.0f));
+            assertTrue(store.capturePresentedGeneralSlab(13, 2, 13, rectTable(), 64.0f, 32.0f));
             String summary = SectionQuadCensus.summary();
             assertTrue(summary.contains("presentedGeneral=[quads=1 distinct=1"), summary);
             assertTrue(summary.contains("tex=40/cell=(0,0):1"), summary);

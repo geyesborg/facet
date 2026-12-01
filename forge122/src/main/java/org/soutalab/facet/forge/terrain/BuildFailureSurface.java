@@ -7,7 +7,9 @@ import java.util.Map;
 import java.util.concurrent.CompletionException;
 
 /**
- * The drain-side surface for exception-completed section builds (R-124 path 3).
+ * The surface for failed section builds (R-124 path 3): exception-completed builds
+ * recorded by the drain, and snapshot fills that throw at issue recorded by
+ * scheduleBuilds (BH7-1 - the same invisibility family, one step earlier).
  * <p>
  * The drain used to count an exception-completed build ({@code buildFailuresExceptional})
  * and drop it with the exception itself unread: the failure stayed inside the future, so
@@ -52,8 +54,9 @@ final class BuildFailureSurface {
     }
 
     /**
-     * Records one exception-completed build for section {@code (sectionX, sectionY,
-     * sectionZ)}. {@code error} is the future's completion error; {@link CompletionException}
+     * Records one failed build for section {@code (sectionX, sectionY, sectionZ)}.
+     * {@code error} is the failure itself - a future's completion error from the drain,
+     * or the exception a snapshot fill threw at issue; {@link CompletionException}
      * wrappers (the form a {@code supplyAsync} failure surfaces in) are unwrapped to the
      * throwing exception itself, so counts group by the real type.
      */

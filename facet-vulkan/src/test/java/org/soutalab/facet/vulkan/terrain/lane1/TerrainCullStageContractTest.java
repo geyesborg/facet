@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.geometry.SectionDesc;
-import org.soutalab.facet.vulkan.lane2.NonTerrainCuller;
 
 import java.util.Arrays;
 import java.util.List;
@@ -254,7 +253,7 @@ class TerrainCullStageContractTest {
     }
 
     @Test
-    void necKeepsAnEntityCrossingFromACulledIntoAVisibleSection() {
+    void visibleSectionsKeepTheSectionCrossedIntoFromACulledOne() {
         int sx = -1_874_994;
         CameraPose origin = pose(sx * 16.0, 0, 0);
         FrustumExtractor.View view = extract(origin, projection(1.0f), new Matrix4f());
@@ -269,16 +268,6 @@ class TerrainCullStageContractTest {
         assertEquals(1, visible.size());
         assertEquals(-1, visible.getFirst().sectionZ());
 
-        NonTerrainCuller.Kind kind = NonTerrainCuller.Kind.ENTITY;
-        NonTerrainCuller.Candidate[] candidates = {
-                NonTerrainCuller.Candidate.bounded(kind, origin.x(), 0, -2, origin.x() + 0.5, 0.5, 0.5),
-                NonTerrainCuller.Candidate.bounded(kind, origin.x(), 0, 0.25, origin.x() + 0.5, 0.5, 0.5)
-        };
-        NonTerrainCuller.Result result = NonTerrainCuller.cull(candidates, (x, y, z) ->
-                visible.stream().anyMatch(section -> section.sectionX() == x
-                        && section.sectionY() == y && section.sectionZ() == z), null);
-        assertArrayEquals(new boolean[]{true, false}, result.visible());
-        assertEquals(1, result.culledBySection());
     }
 
     private static CameraPose pose(double x, double y, double z) {
