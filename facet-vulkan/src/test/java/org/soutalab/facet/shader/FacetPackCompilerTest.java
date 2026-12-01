@@ -1270,6 +1270,155 @@ class FacetPackCompilerTest {
         }
     }
 
+    /** A pack final that is observably its own program: it scales the sample by a declared uniform. */
+    private static final String BOOST_FINAL_FSH = """
+            #version 120
+            uniform sampler2D colortex0;
+            uniform float finalBoost;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(colortex0, texcoord) * finalBoost;
+            }
+            """;
+
+    private static Path writePresentPack(Path tempDir, boolean withFinal) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        if (withFinal) {
+            Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("final.fsh"), BOOST_FINAL_FSH, StandardCharsets.UTF_8);
+        }
+        return shaders;
+    }
+
+    private static OrderedPass.FinalPass onlyFinalPass(CompiledShaderPack compiled) {
+        List<OrderedPass.FinalPass> finals = compiled.executionPlan().passes().stream()
+                .filter(p -> p instanceof OrderedPass.FinalPass)
+                .map(p -> (OrderedPass.FinalPass) p)
+                .toList();
+        assertEquals(1, finals.size(), "the plan carries exactly one final pass");
+        return finals.get(0);
+    }
+
+    /**
+     * The present fallback (BH19-1): in the Iris/OptiFine model the final
+     * program is optional - a pack without one presents the composite output
+     * directly. Before this fix such a pack's plan carried no FinalPass, so
+     * the executor reported every frame's final as skipped, the runtime
+     * settled each attempt as a frame failure, and the activation machine
+     * terminally FAILED the pack after three strikes. The compiler now
+     * synthesizes the missing final from its built-in passthrough program:
+     * the plan always carries a drawable final, so a final-less pack's
+     * frames present and never accrue a frame failure for that reason.
+     */
+    @Test
+    void packWithoutFinalGetsTheSynthesizedPresent(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePresentPack(tempDir, false);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.FinalPass finalPass = onlyFinalPass(compiled);
+            assertEquals("final", finalPass.name());
+            assertEquals(List.of(OrderedPass.FinalPass.SWAPCHAIN), finalPass.outputTargets());
+            assertTrue(finalPass.program().isPresent(),
+                    "the synthesized final carries a real program the executor can draw");
+            assertEquals(SpirvModuleBundle.SPIRV_MAGIC, finalPass.program().get().vertexWords()[0]);
+            assertEquals(SpirvModuleBundle.SPIRV_MAGIC, finalPass.program().get().fragmentWords()[0]);
+            assertTrue(finalPass.inputTargets().contains("colortex0"),
+                    "the present reads the composite chain's output");
+            assertTrue(compiled.namedBindingsFor("final").stream()
+                            .anyMatch(b -> "colortex0".equals(b.name())),
+                    "the executor's binding table names colortex0 for the synthesized final");
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            int composite = indexOfFirst(passes, p -> p instanceof OrderedPass.CompositePass);
+            int last = indexOfFirst(passes, p -> p instanceof OrderedPass.FinalPass);
+            assertTrue(composite >= 0 && last > composite,
+                    "the synthesized final still closes the frame, after the composite passes");
+        }
+    }
+
+    /**
+     * The second BH19-1 shape: the pack HAS a final, but the user (or the
+     * pack's profile) disabled it with {@code program.final.enabled=false}.
+     * The disabled program stays out of the plan - its declared uniform
+     * never reaches the layout - and the synthesized present takes its
+     * place, so the pack still presents instead of dying by frame failures.
+     */
+    @Test
+    void disabledFinalGetsTheSynthesizedPresent(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Path world0 = shaders.resolve("world0");
+        Files.createDirectories(world0);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                program.world0/final.enabled = false
+                """, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("final.fsh"), BOOST_FINAL_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(Set.copyOf(compiled.sourcePack().getDisabledPrograms())
+                            .contains("world0/final"),
+                    "the gate resolves the pack's final as disabled");
+            assertTrue(compiled.executionPlan().uniformLayout().fieldNamed("finalBoost").isEmpty(),
+                    "the disabled final's own uniform never reaches the layout: its program is out");
+            OrderedPass.FinalPass finalPass = onlyFinalPass(compiled);
+            assertTrue(finalPass.program().isPresent(),
+                    "the synthesized present replaces the disabled final");
+            assertEquals(SpirvModuleBundle.SPIRV_MAGIC, finalPass.program().get().fragmentWords()[0]);
+            assertTrue(finalPass.inputTargets().contains("colortex0"));
+        }
+    }
+
+    /**
+     * The unchanged shape (BH19-1): a pack whose final compiles keeps ITS
+     * final - the synthesis is a fallback for a missing plan entry, never a
+     * replacement. The pack final's declared uniform reaches the layout
+     * through the harvest, and its compiled fragment differs from the
+     * built-in passthrough the final-less pack receives.
+     */
+    @Test
+    void packWithFinalKeepsItsOwnFinal(@TempDir Path tempDir) throws IOException {
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        Path noFinalDir = tempDir.resolve("nofinal");
+        Files.createDirectories(noFinalDir);
+        int[] synthesizedFragment;
+        try (CompiledShaderPack compiled = compiler.compile(
+                writePresentPack(noFinalDir, false), Map.of(),
+                PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            synthesizedFragment = onlyFinalPass(compiled).program().get().fragmentWords();
+        }
+        Path withFinalDir = tempDir.resolve("withfinal");
+        Files.createDirectories(withFinalDir);
+        try (CompiledShaderPack compiled = compiler.compile(
+                writePresentPack(withFinalDir, true), Map.of(),
+                PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.FinalPass finalPass = onlyFinalPass(compiled);
+            assertTrue(finalPass.program().isPresent());
+            assertTrue(compiled.executionPlan().uniformLayout().fieldNamed("finalBoost").isPresent(),
+                    "the pack final's declared uniform is harvested into the layout");
+            assertFalse(java.util.Arrays.equals(
+                            synthesizedFragment, finalPass.program().get().fragmentWords()),
+                    "the planned final is the pack's own program, not the synthesized passthrough");
+        }
+    }
+
     /**
      * The render-target directive contract (NEON-PACK-DIAGNOSIS T1-3): the
      * plan's target specs carry the pack's own per-target directives -

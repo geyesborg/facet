@@ -26,6 +26,19 @@ import java.util.Locale;
  * three shapes that can overflow the check (a raw-address offset, an oversized stride,
  * a tiny shadow) are indistinguishable without those numbers, and the failing
  * attribute's identity alone cannot split them. Non-repack drops record -1 there.
+ *
+ * <p>One extent overflow is not a drop in the breach sense: an <i>indirect</i> command
+ * whose range runs past the shadow's current extent ({@code indirect_extent_pending}).
+ * An indirect command list names the bake arena's final extent from the start, and the
+ * slots past the not-yet-baked frontier are dead in real GL - the guest's GPU culling
+ * pass zeroes their instanceCount, a write the shadow decode cannot observe - so the
+ * command draws nothing there either way (fp2 reruns #12/#13; derivation
+ * FP2-MIRROR-LAG-DERIVATION-2026-12-01 §5.1). Those refusals are counted here under
+ * their own reason and in the dedicated {@code indirectExtentSkips} readout, and their
+ * context still lands in the ring - but they charge no profile Breach: the guest's
+ * traffic is contract-legal, and charging it made the breach census report a defect
+ * the guest does not have. A direct (non-indirect) draw's extent overflow stays
+ * {@code repack_failed} with its Breach: there the overflow can be a real defect.
  */
 public final class DirectGlDropCensus {
     public enum Reason {
@@ -34,7 +47,7 @@ public final class DirectGlDropCensus {
         INDICES_UNREADABLE, EMPTY_RANGE, REPACK_FAILED, ELEMENT_BUFFER_UNREADY,
         INDEX_SPAN_FAILED, QUAD_INDICES_FAILED, INDIRECT_BUFFER_UNREADY,
         MULTIDRAW_UNREADABLE, FRAMEBUFFER_FEEDBACK, FRAMEBUFFER_UNREALIZED,
-        INSTANCED_DRAW_REFUSED, INDIRECT_COUNT_REFUSED;
+        INSTANCED_DRAW_REFUSED, INDIRECT_COUNT_REFUSED, INDIRECT_EXTENT_PENDING;
 
         public String key() {
             return name().toLowerCase(Locale.ROOT);
@@ -110,6 +123,41 @@ public final class DirectGlDropCensus {
                             long repackOffset, int repackStride, int repackShadowCapacity,
                             int repackRangeStart, int repackRangeCount) {
         org.soutalab.facet.glcompat.capture.ModProfileCensus.noteBreach("drop " + reason.key());
+        record(reason, vertexArray, currentProgram, attribIndex, attribBuffer,
+                repackOffset, repackStride, repackShadowCapacity,
+                repackRangeStart, repackRangeCount);
+    }
+
+    /**
+     * Counts one indirect extent skip and records its context exactly as a
+     * {@code repack_failed} note does - same ring, same extent fields - but charges
+     * NO profile Breach (see the class comment): the refused command is a GPU-gated
+     * slot of a sparse indirect array, not a guest defect. The count lands under
+     * {@link Reason#INDIRECT_EXTENT_PENDING} and is the value the verify summary
+     * prints as {@code indirectExtentSkips}.
+     */
+    public static void noteIndirectExtentSkip(int vertexArray, int currentProgram,
+                                              int attribIndex, int attribBuffer,
+                                              long repackOffset, int repackStride,
+                                              int repackShadowCapacity,
+                                              int repackRangeStart, int repackRangeCount) {
+        record(Reason.INDIRECT_EXTENT_PENDING, vertexArray, currentProgram,
+                attribIndex, attribBuffer, repackOffset, repackStride,
+                repackShadowCapacity, repackRangeStart, repackRangeCount);
+    }
+
+    /** How many indirect extent skips have been counted since boot. */
+    public static long indirectExtentSkips() {
+        synchronized (COUNTS) {
+            return COUNTS[Reason.INDIRECT_EXTENT_PENDING.ordinal()];
+        }
+    }
+
+    /** The counting and ring recording every note shares; the Breach charge is the caller's. */
+    private static void record(Reason reason, int vertexArray, int currentProgram,
+                               int attribIndex, int attribBuffer,
+                               long repackOffset, int repackStride, int repackShadowCapacity,
+                               int repackRangeStart, int repackRangeCount) {
         synchronized (COUNTS) {
             COUNTS[reason.ordinal()]++;
             int slot = ringWrite;
@@ -180,6 +228,7 @@ public final class DirectGlDropCensus {
                 reasons.append(reason.key()).append('=').append(count);
             }
             return "directGlDroppedDraws=" + total + " directGlDroppedByReason[" + reasons + ']'
+                    + " indirectExtentSkips=" + COUNTS[Reason.INDIRECT_EXTENT_PENDING.ordinal()]
                     + " " + contextSummaryLocked();
         }
     }
