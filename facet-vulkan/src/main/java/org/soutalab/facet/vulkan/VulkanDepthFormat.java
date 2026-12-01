@@ -16,10 +16,17 @@ import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
  * <p>
  * A single fixed format cannot be the contract, and the two GPUs this project verifies on prove it: AMD's RADV
  * exposes no 24-bit depth format at all ({@code X8_D24_UNORM_PACK32} and {@code D24_UNORM_S8_UINT} both fail for a
- * sampled depth attachment) while Intel's UHD 630 exposes no {@code D16_UNORM_S8_UINT}. Minecraft itself asks for
- * 24-bit depth ({@code Framebuffer.func_147605_a} requests {@code GL_DEPTH_COMPONENT24}, and no file under
- * {@code net/minecraft/} calls a stencil entry point), so the order below prefers the format that meets that
- * requirement on the devices that have it and falls back to the closest thing that exists where it does not.
+ * sampled depth attachment) while Intel's UHD 630 exposes no {@code D16_UNORM_S8_UINT}. The main target must
+ * carry a stencil plane - Forge 1.12.2 exposes {@code Framebuffer.enableStencil()} and
+ * {@code MinecraftForgeClient.reserveStencilBit()} as the standard contract mods build on, and a main depth
+ * without stencil leaves that contract dead (ledger R-239 B-3/D-4) - so the order below prefers the
+ * stencil-bearing formats, most capable first. {@code D32_SFLOAT_S8_UINT} leads because it is the one stencil
+ * format both fixture GPUs can attach and sample (measured by vulkaninfo on the verification machine, Mesa
+ * 26.2.8: RADV has no usable D24_S8 at all, the UHD 630 has no D16_S8), because it keeps the 32-bit float
+ * depth the renderer's readback decodes verbatim, and because both GPUs then settle on the same format
+ * instead of splitting by device. The stencil-less formats remain as fallbacks for a device with no usable
+ * stencil format at all; {@link #hasStencil} is how a consumer asks which side of that line the choice fell
+ * on (Neon ruling, NEON-R239-REMAINDERS-RULING-2026-12-01).
  * <p>
  * Every candidate is admitted only if it can be a single-sample 2D optimal-tiling image that is both a depth-stencil
  * attachment and sampled - not merely "the device lists the format" - because the renderer attaches it and reads it
@@ -34,22 +41,22 @@ import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
  */
 public final class VulkanDepthFormat {
 
-    /** The requirement Minecraft states, first; then the closest equivalents, most similar first. */
+    /** The stencil-bearing formats first (the main target's contract), then the closest equivalents. */
     private static final int[] CANDIDATES = {
-            VK_FORMAT_D32_SFLOAT,
-            VK_FORMAT_D24_UNORM_S8_UINT,
             VK_FORMAT_D32_SFLOAT_S8_UINT,
-            VK_FORMAT_X8_D24_UNORM_PACK32,
+            VK_FORMAT_D24_UNORM_S8_UINT,
             VK_FORMAT_D16_UNORM_S8_UINT,
+            VK_FORMAT_D32_SFLOAT,
+            VK_FORMAT_X8_D24_UNORM_PACK32,
             VK_FORMAT_D16_UNORM,
     };
 
     private static final String[] NAMES = {
-            "D32_SFLOAT",
-            "D24_UNORM_S8_UINT",
             "D32_SFLOAT_S8_UINT",
-            "X8_D24_UNORM_PACK32",
+            "D24_UNORM_S8_UINT",
             "D16_UNORM_S8_UINT",
+            "D32_SFLOAT",
+            "X8_D24_UNORM_PACK32",
             "D16_UNORM",
     };
 
@@ -69,6 +76,19 @@ public final class VulkanDepthFormat {
     /** {@return the candidate name at {@code index}, aligned with {@link #candidateAt(int)}} (item 431 pin). */
     static String candidateNameAt(int index) {
         return NAMES[index];
+    }
+
+    /**
+     * {@return whether {@code format} carries a stencil plane alongside its depth}. The three S8 formats do;
+     * {@code X8_D24_UNORM_PACK32} does not - its fourth byte is padding, not a stencil aspect. Every consumer
+     * that transitions, clears, copies or attaches a depth image of the chosen format asks here rather than
+     * naming formats of its own, so the aspect discipline follows the choice (and the
+     * {@code facet.vulkan.depthFormat} override) instead of a second, divergent list.
+     */
+    public static boolean hasStencil(int format) {
+        return format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                || format == VK_FORMAT_D24_UNORM_S8_UINT
+                || format == VK_FORMAT_D16_UNORM_S8_UINT;
     }
 
     /**

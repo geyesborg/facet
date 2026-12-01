@@ -46,13 +46,13 @@ class PackSlabHousingContractTest {
         String bind = methodSlice(source, "private void bindToSlab", 700);
         assertTrue(bind.contains("slab.acquire(requirements.size(), requirements.alignment())"),
                 "the image's own requirements size the sub-allocation");
-        assertTrue(bind.contains("slab.memoryHandle(), owned.allocation.offset()"),
-                "the bind targets the slab's single memory object at the claimed offset");
+        assertTrue(bind.contains("owned.allocation.memory(), owned.allocation.offset()"),
+                "the bind targets the memory of the slab segment the allocation was claimed from, at the claimed offset");
         String close = methodSlice(source, "public void close()", 1200);
         assertTrue(close.contains("slab.release(owned.allocation)"),
                 "close hands every range back to the slab");
         assertTrue(close.contains("slab.close()"),
-                "close closes the slab itself, freeing its one backing allocation");
+                "close closes the slab itself, freeing its backing segments");
     }
 
     @Test
@@ -79,11 +79,11 @@ class PackSlabHousingContractTest {
         String bind = methodSlice(source, "private void bindImage", 700);
         assertTrue(bind.contains("slab.acquire(owned.requirementSize, owned.requirementAlignment)"),
                 "each image's own requirements size its sub-allocation");
-        assertTrue(bind.contains("slab.memoryHandle(),"),
-                "the bind targets the slab's single memory object");
+        assertTrue(bind.contains("owned.allocation.memory(),"),
+                "the bind targets the memory of the slab segment the allocation was claimed from");
         String close = methodSlice(source, "public void close()", 300);
         assertTrue(close.contains("slab.close()"),
-                "close closes the slab itself, freeing its one backing allocation");
+                "close closes the slab itself, freeing its backing segments");
     }
 
     private static String packTexturesSource() throws IOException {

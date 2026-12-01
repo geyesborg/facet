@@ -503,6 +503,33 @@ class PackVertexRepackTest {
     }
 
     @Test
+    void locationSixIsTheMcEntitySeat() {
+        // The T0-2 freeze's third pin (mc_Entity -> 6 in the legacy numbering):
+        // a name-stripped attribute known only by location 6 resolves to the
+        // entity-id semantic and is filled from the same per-draw entityId the
+        // name path uses - as a float for a float attribute, and bit-exact for
+        // an integer one (an id above 2^24 would lose bits through the float).
+        var asFloat = new PackVertexRepack.Attribute("", 4,
+                PackVertexRepack.Scalar.FLOAT, 6);
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(asFloat), 100, NONE);
+        assertNotNull(result);
+        assertEquals(0, result.unknownAttributes());
+        assertEquals(1L, result.filledMask());
+        ByteBuffer out = out(result);
+        assertEquals(100.0f, out.getFloat(0), 0.0f);
+        assertEquals(0.0f, out.getFloat(4), 0.0f);
+        int bigId = 0x1234567;
+        var asInt = new PackVertexRepack.Attribute("", 1,
+                PackVertexRepack.Scalar.SINT, 6);
+        var intResult = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(asInt), bigId, NONE);
+        assertNotNull(intResult);
+        assertEquals(0, intResult.unknownAttributes());
+        assertEquals(bigId, out(intResult).getInt(0));
+    }
+
+    @Test
     void matrixMultiplyAndInverseRoundTrip() {
         float[] translate = new float[16];
         PackMatrixMath.identity(translate);

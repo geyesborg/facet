@@ -74,6 +74,12 @@ public final class SpirvShaders {
     /** Record-reading fragment for the position-plus-texture variant. */
     public static final String IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT = "immediate_position_tex_records.frag";
 
+    /** Vertex module for the masked clear form: a fullscreen triangle from gl_VertexIndex alone. */
+    public static final String CLEAR_MASK_VERTEX = "clear_mask.vert";
+
+    /** Fragment module for the masked clear form: the push-constant clear colour on every output. */
+    public static final String CLEAR_MASK_FRAGMENT = "clear_mask.frag";
+
     /** Vertex module for the dynamic (non-terrain) geometry of roadmap stages S4/S6. */
     public static final String UI_VERTEX = "ui_quad.vert";
 

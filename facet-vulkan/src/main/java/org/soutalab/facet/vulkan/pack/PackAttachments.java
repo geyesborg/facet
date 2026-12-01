@@ -176,10 +176,10 @@ final class PackAttachments implements AutoCloseable {
                 createImage(target, image);
             }
         }
-        // The slab grows only while nothing is live, so the whole set's footprint is
-        // claimed and released once up front: that single claim grows the slab to fit
-        // every image this resize will bind, and the per-image claims below then fit
-        // without further growth.
+        // The slab's backing is replaced only while nothing is live, so the whole set's
+        // footprint is claimed and released once up front: that single claim regrows the
+        // slab to fit every image this resize will bind in one segment, and the per-image
+        // claims below then fit without further growth.
         long footprint = 0L;
         for (Target target : targets.values()) {
             for (TargetImage image : target.images) {
@@ -241,7 +241,7 @@ final class PackAttachments implements AutoCloseable {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             LongBuffer handle = stack.mallocLong(1);
             out.allocation = slab.acquire(out.requirementSize, out.requirementAlignment);
-            int result = vkBindImageMemory(device, out.image, slab.memoryHandle(), out.allocation.offset());
+            int result = vkBindImageMemory(device, out.image, out.allocation.memory(), out.allocation.offset());
             if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkBindImageMemory for pack target "
                         + target.spec.name() + " failed: " + result);
@@ -343,6 +343,17 @@ final class PackAttachments implements AutoCloseable {
     /** The image view sampled by later passes (the read side of a ping-pong pair). */
     long readView(String name) {
         return targets.get(name).read().sampledView;
+    }
+
+    /**
+     * Whether the named target's sampled view spans a generated mip chain -
+     * the ground truth the sampler LOD pin reads (issue #429 section 8-4):
+     * only a target the plan declared mipmap-enabled carries levels past 0,
+     * and only those levels are ever written (by the mip generation blits).
+     */
+    boolean hasMipChain(String name) {
+        Target target = targets.get(name);
+        return target != null && target.mipLevels > 1;
     }
 
     boolean pingPong(String name) {

@@ -61,12 +61,14 @@ import org.lwjgl.vulkan.VkPipelineDepthStencilStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineInputAssemblyStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo;
+import org.lwjgl.vulkan.VkPushConstantRange;
 import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
+import org.lwjgl.vulkan.VkPushConstantRange;
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo;
 import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkRect2D;
@@ -280,6 +282,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             refuseDraw(PIPELINE_FAILED, "graphics pipeline creation failed");
             return;
         }
+        if (GuiDrawCensus.ENABLED) {
+            // The R-118 census's Lane 3 seat: one note per accepted draw, taken here - after the
+            // pipeline exists, before the direct/held split - so a held draw counts exactly once.
+            GuiDrawCensus.noteLane3Draw(state, vertices, draw);
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             UniformDraw uniforms;
             ProgramSetDraw programSet = null;
@@ -294,7 +301,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
                 samplerSet = samplers == null ? VK_NULL_HANDLE : allocateSamplerSet(stack, samplers);
             } catch (RuntimeException | LinkageError failure) {
-                refuseDraw(DESCRIPTOR_EXHAUSTED, failure.toString());
+                refuseDraw(descriptorStageReason(failure), failure.toString());
                 return;
             }
             if (mainTarget && FrameCoordinator.captureActiveAny()) {
@@ -392,7 +399,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                applyDynamicState(cmd, stack, targets, drawState);
+                pushPointSize(cmd, stack, drawLayout, drawState);
+                applyDynamicState(cmd, stack, targets, drawState, drawLayout, mainTarget);
                 if (programSet != null) {
                     VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
                             UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
@@ -471,7 +479,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ensureMainRendering(cmd, stack, main);
             VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            applyDynamicState(cmd, stack, main, drawState);
+            pushPointSize(cmd, stack, layout, drawState);
+            applyDynamicState(cmd, stack, main, drawState, layout, true);
             if (programSet != null) {
                 VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                         UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
@@ -639,7 +648,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
                 samplerSet = samplers == null ? VK_NULL_HANDLE : allocateSamplerSet(stack, samplers);
             } catch (RuntimeException | LinkageError failure) {
-                DirectGlRefusalCensus.note(DESCRIPTOR_EXHAUSTED, failure.toString());
+                DirectGlRefusalCensus.note(descriptorStageReason(failure), failure.toString());
                 return;
             }
             VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, rec.computePipeline);
@@ -978,22 +987,37 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         BackendCallCounters.noteBarrier();
     }
 
+    /** The P21 flip push range every sink pipeline layout declares: facet_fragCoordY, 8 bytes of fragment stage at offset 0. */
+    private static VkPushConstantRange.Buffer flipPushRange(MemoryStack stack) {
+        VkPushConstantRange.Buffer range = VkPushConstantRange.calloc(1, stack);
+        range.get(0).stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
+        return range;
+    }
+
     private static void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
-                                          ExtendedFixedState state) {
+                                          ExtendedFixedState state, long pipelineLayout, boolean mainTarget) {
+        // P21: a main-target draw over the borrowed present image takes the flipped form -
+        // the guest's GL-order viewport and scissor convert to the image's display order.
+        // An offscreen draw (renderTargetId != 0) keeps the positive form and (+1, 0) even
+        // during a borrowed frame: its FBO image is owned and stays in GL order.
+        boolean flip = mainTarget && FrameCoordinator.mainTargetBorrowedAny();
+        int frameHeight = targets.height();
+        int vpWidth = state.viewportWidth() > 0 ? state.viewportWidth() : targets.width();
+        int vpHeight = state.viewportHeight() > 0 ? state.viewportHeight() : targets.height();
         VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
         viewport.get(0)
-                .x(state.viewportX()).y(state.viewportY())
-                .width(state.viewportWidth() > 0
-                        ? state.viewportWidth() : targets.width())
-                .height(state.viewportHeight() > 0
-                        ? state.viewportHeight() : targets.height())
+                .x(state.viewportX())
+                .y(flip ? PresentFlip.flipY(frameHeight, state.viewportY(), vpHeight)
+                        : state.viewportY())
+                .width(vpWidth)
+                .height(flip ? -vpHeight : vpHeight)
                 // The guest's glDepthRange, carried in the extended state: this seat
                 // used to hardcode the full range, so a narrowed range never reached
                 // the viewport (state census A-1).
                 .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
         VK10.vkCmdSetViewport(cmd, 0, viewport);
         VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
-        writeDrawScissor(scissor.get(0), state, targets.width(), targets.height());
+        writeDrawScissor(scissor.get(0), state, targets.width(), targets.height(), flip);
         VK10.vkCmdSetScissor(cmd, 0, scissor);
         // The tracked blend constants ride the dynamic state (VK_DYNAMIC_STATE_BLEND_CONSTANTS
         // is in the pipeline's dynamic list): without this call a guest's glBlendColor
@@ -1001,9 +1025,30 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         VK10.vkCmdSetBlendConstants(cmd, stack.floats(
                 state.blendConstantR(), state.blendConstantG(),
                 state.blendConstantB(), state.blendConstantA()));
+        // The tracked line width rides the dynamic state too (VK_DYNAMIC_STATE_LINE_WIDTH
+        // is in the pipeline's dynamic list): the snapshot carries GL's unclamped width,
+        // and the clamp into the device's effective range happens only here, at the issue
+        // seat, so the stored width glGetFloatv answers is never rewritten by the range
+        // (and a device without wideLines always receives exactly 1.0, VUID-00788).
+        VK10.vkCmdSetLineWidth(cmd, GlDeviceLimits.clampLineWidth(state.lineWidth()));
+        // The pipelines declare VK_DYNAMIC_STATE_FRONT_FACE, so the face is issued at every
+        // draw: the state's baked base, inverted on the borrowed target (whose negative
+        // viewport mirrors the winding). The facet_fragCoordY push is likewise always
+        // written, so a fragment that took the translator's flip injection never reads an
+        // unwritten push constant.
+        VK13.vkCmdSetFrontFace(cmd, PresentFlip.frontFace(frontFaceOf(state.frontFaceCcw()), flip));
+        VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                stack.floats(PresentFlip.fragCoordScale(flip),
+                        PresentFlip.fragCoordBias(flip, frameHeight)));
+
     }
 
     static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
+        writeDrawScissor(rect, state, width, height, false);
+    }
+
+    static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height,
+                                 boolean flip) {
         if (!state.scissorTestEnabled() || state.scissorWidth() < 0 || state.scissorHeight() < 0) {
             rect.offset().set(0, 0);
             rect.extent().set(width, height);
@@ -1014,7 +1059,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         int y = Math.clamp(state.scissorY(), 0, height);
         int right = Math.clamp((long) state.scissorX() + state.scissorWidth(), x, width);
         int bottom = Math.clamp((long) state.scissorY() + state.scissorHeight(), y, height);
-        rect.offset().set(x, y);
+        // The clamped box is GL order; on the borrowed target its rows convert to display order.
+        rect.offset().set(x, flip ? PresentFlip.flipY(height, y, bottom - y) : y);
         rect.extent().set(right - x, bottom - y);
     }
 
@@ -1067,10 +1113,23 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                 boolean stencilAttached, long pipelineLayout) {
         RenderStateKey key = state.renderState();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+            // A program with a geometry stage carries it as the middle stage of
+            // the same pipeline - Vulkan's own shape for the stage, matching the
+            // interface the translator linked the three modules against. The
+            // input assembly topology is the draw's own: the geometry stage's
+            // declared input primitive must match the primitive the draw feeds,
+            // the same correspondence GL itself enforces between a geometry
+            // shader's input layout and the draw mode.
+            boolean hasGeometry = program.geometryModule != VK_NULL_HANDLE;
+            VkPipelineShaderStageCreateInfo.Buffer stages =
+                    VkPipelineShaderStageCreateInfo.calloc(hasGeometry ? 3 : 2, stack);
             stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(program.vertexModule).pName(stack.UTF8("main"));
-            stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT)
+            if (hasGeometry) {
+                stages.get(1).sType$Default().stage(VK10.VK_SHADER_STAGE_GEOMETRY_BIT)
+                        .module(program.geometryModule).pName(stack.UTF8("main"));
+            }
+            stages.get(hasGeometry ? 2 : 1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT)
                     .module(program.fragmentModule).pName(stack.UTF8("main"));
 
             VkVertexInputBindingDescription.Buffer bindings = null;
@@ -1106,8 +1165,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .polygonMode(polygonOf(key.polygonMode()))
                     .cullMode(cullOf(key.cullMode()))
                     .frontFace(frontFaceOf(ext.frontFaceCcw()))
-                    // The device leaves wideLines disabled (VUID-00788).
-                    .lineWidth(1.0f)
                     .depthBiasEnable(useFillDepthBias(ext, key, state.topology()))
                     .depthBiasConstantFactor(ext.polygonOffsetUnits())
                     .depthBiasSlopeFactor(ext.polygonOffsetFactor());
@@ -1164,7 +1221,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType$Default().pDynamicStates(stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS));
+                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                            VK10.VK_DYNAMIC_STATE_LINE_WIDTH,
+                            VK13.VK_DYNAMIC_STATE_FRONT_FACE));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
                     .colorAttachmentCount(colorFormats.size())
@@ -1204,7 +1263,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     static boolean useFillDepthBias(ExtendedFixedState state, RenderStateKey key, PrimitiveTopology topology) {
         return state.polygonOffsetFillEnabled() && key.polygonMode() == RenderStateKey.POLYGON_FILL
                 && switch (topology) {
-                    case TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN -> true;
+                    case TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN,
+                            TRIANGLES_ADJACENCY, TRIANGLE_STRIP_ADJACENCY -> true;
                     default -> false;
                 };
     }
@@ -1217,6 +1277,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             case TRIANGLES -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
             case TRIANGLE_STRIP -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
             case TRIANGLE_FAN -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+            case LINES_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY;
+            case LINE_STRIP_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY;
+            case TRIANGLES_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY;
+            case TRIANGLE_STRIP_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY;
         };
     }
 
@@ -1243,6 +1307,43 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         };
     }
 
+    /**
+     * The push-constant ranges every direct layout declares: the P21 flip pair (fragment,
+     * offset 0, 8 bytes) and the 4-byte vertex point size (the R-239 A-6 supply). The stages
+     * differ, so the two offset-0 ranges coexist legally. Both layout seats declare them
+     * identically, so a program's draws may push against either layout, and a program whose
+     * shader never declares a block is unaffected - pushed values a stage does not declare
+     * are simply never read.
+     */
+    private static VkPushConstantRange.Buffer pointSizePushRange(MemoryStack stack) {
+        VkPushConstantRange.Buffer ranges = VkPushConstantRange.calloc(2, stack);
+        ranges.get(0).stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
+        ranges.get(1).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT).offset(0).size(4);
+        return ranges;
+    }
+
+    /**
+     * The point size a draw pushes: the tracked value clamped to the device's effective range.
+     * The tracker keeps the raw GL value (the GL_POINT_SIZE query must answer it unclamped), so
+     * the sanitation lives here, at the one seat that consumes the value for rasterization: a
+     * non-positive, NaN or infinite tracked value falls back to 1.0 before the clamp.
+     */
+    static float clampPointSize(float value, float min, float max) {
+        if (!(value > 0.0f) || Float.isInfinite(value)) {
+            value = 1.0f;
+        }
+        return Math.min(Math.max(value, min), max);
+    }
+
+    /** Pushes the draw state's point size into the vertex push constant the translator declares. */
+    private void pushPointSize(VkCommandBuffer cmd, MemoryStack stack, long layout, ExtendedFixedState state) {
+        float size = clampPointSize(state.pointSize(),
+                this.context.pointSizeRangeMin(), this.context.pointSizeRangeMax());
+        java.nio.ByteBuffer push = stack.malloc(4);
+        push.putFloat(0, size);
+        VK10.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, push);
+    }
+
     private void ensurePipelineLayout() {
         if (this.pipelineLayout != VK_NULL_HANDLE) {
             return;
@@ -1258,7 +1359,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             VkDescriptorSetLayoutBinding.Buffer binding = VkDescriptorSetLayoutBinding.calloc(1, stack);
             binding.get(0).binding(UNIFORM_BINDING).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
                     .descriptorCount(1)
-                    .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                    .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK10.VK_SHADER_STAGE_COMPUTE_BIT
+                            | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
             VkDescriptorSetLayoutCreateInfo layoutInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack)
                     .sType$Default().pBindings(binding);
             LongBuffer layout = stack.longs(0);
@@ -1270,14 +1372,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 for (int i = 0; i < MAX_SAMPLERS; i++) {
                     samplerBindings.get(i).binding(i).descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                             .descriptorCount(1).stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                                    | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                                    | VK10.VK_SHADER_STAGE_COMPUTE_BIT | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
                 }
                 layoutInfo.pBindings(samplerBindings);
                 check(VK10.vkCreateDescriptorSetLayout(this.device, layoutInfo, null, layout),
                         "vkCreateDescriptorSetLayout(converter samplers)");
                 this.samplerSetLayout = layout.get(0);
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-                        .pSetLayouts(stack.longs(this.uniformSetLayout, this.samplerSetLayout));
+                        .pSetLayouts(stack.longs(this.uniformSetLayout, this.samplerSetLayout))
+                        .pPushConstantRanges(pointSizePushRange(stack));
                 LongBuffer handle = stack.longs(0);
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter)");
@@ -1450,14 +1553,43 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return bytes > maxUniformRange;
     }
 
+    /** The program's packed uniform block is larger than the device's maxUniformBufferRange. */
+    static final class UniformRangeExceededException extends IllegalStateException {
+        UniformRangeExceededException() {
+            super("uniform block exceeds maxUniformBufferRange");
+        }
+    }
+
+    /** The frame's uniform snapshot ring could not fit this draw's snapshot. */
+    static final class FrameRingExhaustedException extends IllegalStateException {
+        FrameRingExhaustedException() {
+            super("frame uniform ring exhausted");
+        }
+    }
+
+    /**
+     * The refusal reason for a failure out of the per-draw descriptor stage (the snapshot
+     * plus the descriptor allocations serving one draw or dispatch). The stage's snapshot
+     * failures are not descriptor failures and keep their own names: a full frame ring is
+     * FRAME_RING_EXHAUSTED (R-279: fp2 rerun #12 counted 3 ring failures as
+     * descriptor_exhausted) and an oversized uniform block is TARGET_INCOMPATIBLE, the
+     * program-vs-device bucket. Only a failure of the Vulkan descriptor allocations
+     * themselves (pool creation, set allocation) is DESCRIPTOR_EXHAUSTED.
+     */
+    static DirectGlRefusalCensus.Reason descriptorStageReason(Throwable failure) {
+        if (failure instanceof FrameRingExhaustedException) return FRAME_RING_EXHAUSTED;
+        if (failure instanceof UniformRangeExceededException) return TARGET_INCOMPATIBLE;
+        return DESCRIPTOR_EXHAUSTED;
+    }
+
     /** Writes this frame's snapshot of the program's packed uniforms into the frame ring. */
     private UniformSnapshot snapshotUniformBytes(ProgramRec program, int slot) {
         if (program.uniforms == null) return null;
         int bytes = program.uniforms.length;
-        if (uniformBlockExceedsRange(bytes, this.maxUniformRange)) throw new IllegalStateException("uniform block exceeds maxUniformBufferRange");
+        if (uniformBlockExceedsRange(bytes, this.maxUniformRange)) throw new UniformRangeExceededException();
         FrameLinearRing ring = this.context.facet$frameLinearRing();
         long offset = writeUniformSnapshot(ring, slot, this.uniformAlignment, MemorySegment.ofArray(program.uniforms));
-        if (offset < 0) throw new IllegalStateException("frame uniform ring exhausted");
+        if (offset < 0) throw new FrameRingExhaustedException();
         return new UniformSnapshot(ring.buffer(slot), Math.toIntExact(offset), bytes);
     }
 
@@ -1553,7 +1685,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             bindings.get(0).binding(UNIFORM_BINDING).descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
                     .descriptorCount(1)
                     .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                            | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                            | VK10.VK_SHADER_STAGE_COMPUTE_BIT | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
             for (int i = 0; i < planBindings.size(); i++) {
                 DirectGlBlockPlan.Binding binding = planBindings.get(i);
                 bindings.get(i + 1).binding(binding.binding())
@@ -1561,7 +1693,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                 ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                         .descriptorCount(1)
                         .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                                | VK10.VK_SHADER_STAGE_COMPUTE_BIT);
+                                | VK10.VK_SHADER_STAGE_COMPUTE_BIT | VK10.VK_SHADER_STAGE_GEOMETRY_BIT);
             }
             var layoutInfo = VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default().pBindings(bindings);
             LongBuffer handle = stack.longs(0);
@@ -1570,7 +1702,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             long setLayout = handle.get(0);
             try {
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-                        .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout));
+                        .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout))
+                        .pPushConstantRanges(pointSizePushRange(stack));
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter program blocks)");
                 return new BlockLayout(setLayout, handle.get(0));
@@ -2017,6 +2150,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (x0 >= x1 || y0 >= y1) {
             return;
         }
+        if (framebufferId == 0 && FrameCoordinator.mainTargetBorrowedAny()) {
+            // P21: the borrowed image is display order and the clear rectangle (the guest's
+            // GL scissor box) is GL order: convert its Y to display rows. The full-frame
+            // rectangle is its own conversion and passes through unchanged in effect.
+            int displayY = PresentFlip.flipY(targets.height(), y0, y1 - y0);
+            y1 = displayY + (y1 - y0);
+            y0 = displayY;
+        }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkClearAttachment.Buffer attachments = VkClearAttachment.calloc(count, stack);
@@ -2082,10 +2223,23 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (region == null) {
             return;
         }
+        // P21: exactly one side borrowed (FBO 0 over a live borrow) means the two images
+        // disagree about row order: the borrowed side's GL-order Y endpoints convert to
+        // display order, and the transfer must run as a blit - a plain copy cannot flip.
+        // Both sides borrowed is the same image (refused below as a self-blit); neither
+        // borrowed is the GL-order pair the straight conversion already serves.
+        boolean srcBorrowed = srcId == 0 && FrameCoordinator.mainTargetBorrowedAny();
+        boolean dstBorrowed = dstId == 0 && FrameCoordinator.mainTargetBorrowedAny();
+        boolean forceBlit = srcBorrowed != dstBorrowed;
+        if (forceBlit) {
+            region = facet$flipBlitRegionY(region, srcBorrowed, dstBorrowed,
+                    src.targets.height(), dst.targets.height());
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            BlitTransfer color = blitTransfer(cmd, stack, src.color, dst.color, region, VK10.VK_IMAGE_ASPECT_COLOR_BIT);
+            BlitTransfer color = blitTransfer(cmd, stack, src.color, dst.color, region, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
+                    forceBlit);
             BlitTransfer depthStencil = blitTransfer(cmd, stack, src.depth, dst.depth, region,
-                    VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT);
+                    VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT, forceBlit);
             if (color == null && depthStencil == null) {
                 return;
             }
@@ -2162,8 +2316,34 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                 int sourceLayout, int destinationLayout, boolean copy, int filter) {
     }
 
+    /**
+     * The P21 blit conversion: the borrowed side's GL-order Y endpoints become
+     * display-order endpoints (the other side's rows already agree with its image).
+     */
+    static BlitRegion facet$flipBlitRegionY(BlitRegion region, boolean srcBorrowed, boolean dstBorrowed,
+                                            int srcHeight, int dstHeight) {
+        int srcY0 = region.srcY0();
+        int srcY1 = region.srcY1();
+        int dstY0 = region.dstY0();
+        int dstY1 = region.dstY1();
+        if (srcBorrowed) {
+            int[] flipped = PresentFlip.flipBlitAxis(srcHeight, srcY0, srcY1);
+            srcY0 = flipped[0];
+            srcY1 = flipped[1];
+        }
+        if (dstBorrowed) {
+            int[] flipped = PresentFlip.flipBlitAxis(dstHeight, dstY0, dstY1);
+            dstY0 = flipped[0];
+            dstY1 = flipped[1];
+        }
+        return new BlitRegion(region.srcX0(), srcY0, region.srcX1(), srcY1,
+                region.dstX0(), dstY0, region.dstX1(), dstY1,
+                region.aspectMask(), region.linearFilter());
+    }
+
     private BlitTransfer blitTransfer(VkCommandBuffer cmd, MemoryStack stack, FramebufferImage source,
-                                      FramebufferImage destination, BlitRegion region, int requestedAspects) {
+                                      FramebufferImage destination, BlitRegion region, int requestedAspects,
+                                      boolean forceBlit) {
         if (source == null || destination == null || source.handle() == destination.handle()) {
             return null;
         }
@@ -2183,7 +2363,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 || (dstFeatures & VK11.VK_FORMAT_FEATURE_TRANSFER_DST_BIT) == 0) {
             return null;
         }
-        boolean copy = sameFormat && region.srcX1() - region.srcX0() == region.dstX1() - region.dstX0()
+        boolean copy = !forceBlit && sameFormat && region.srcX1() - region.srcX0() == region.dstX1() - region.dstX0()
                 && region.srcY1() - region.srcY0() == region.dstY1() - region.dstY0();
         boolean linear = color && region.linearFilter();
         if (!copy && ((srcFeatures & VK10.VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0
@@ -2395,7 +2575,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
                 VK10.vkGetImageMemoryRequirements(this.device, image, requirements);
                 allocation = this.attachmentSlab.acquire(requirements.size(), requirements.alignment());
-                check(VK10.vkBindImageMemory(this.device, image, this.attachmentSlab.memoryHandle(), allocation.offset()),
+                check(VK10.vkBindImageMemory(this.device, image, allocation.memory(), allocation.offset()),
                         "vkBindImageMemory(converter fbo)");
                 view = attachmentView(stack, image, format, aspects);
                 long sampleView = (aspects & VK10.VK_IMAGE_ASPECT_STENCIL_BIT) != 0
@@ -2466,12 +2646,29 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public long createProgram(SpirvModuleBundle bundle) {
             BackendCallCounters.noteLane3SinkCall();
+            if (bundle.hasGeometry()
+                    && !VulkanDirectGlSink.this.context.geometryShaderSupported()) {
+                // The ground-truth gate, on this device's own reported fact:
+                // the compiler refuses geometry programs against the published
+                // capabilities, and this check keeps a geometry stage from ever
+                // reaching pipeline creation on a device that did not enable
+                // the feature, whatever path the bundle arrived by. The throw
+                // is the store's counted PIPELINE_FAILED refusal at link time.
+                throw new IllegalStateException(
+                        "geometry shader stage unsupported: this device reports no geometryShader feature");
+            }
             ProgramRec rec = new ProgramRec();
             rec.vertexModule = createShaderModule(bundle.vertexWords());
             try {
                 rec.fragmentModule = createShaderModule(bundle.fragmentWords());
+                if (bundle.hasGeometry()) {
+                    rec.geometryModule = createShaderModule(bundle.geometryWords());
+                }
             } catch (RuntimeException | LinkageError failure) {
                 VK10.vkDestroyShaderModule(VulkanDirectGlSink.this.device, rec.vertexModule, null);
+                if (rec.fragmentModule != VK_NULL_HANDLE) {
+                    VK10.vkDestroyShaderModule(VulkanDirectGlSink.this.device, rec.fragmentModule, null);
+                }
                 throw failure;
             }
             long handle = VulkanDirectGlSink.this.nextProgramHandle++;
@@ -2510,22 +2707,22 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
             }
             // Nothing here is destroyed on the spot (R4-15): a submission recorded earlier in
-            // this frame can still name the modules and pipelines, and destroying them under it
-            // is VUID-vkDestroyPipeline-pipeline-00765. The retire cleanup runs the destroys
-            // only once the submission sequence that could name them has completed - the same
-            // contract the descriptor-set frees already use.
+            // this frame can still name the modules and pipelines (VUID-vkDestroyPipeline-
+            // pipeline-00765), so the destroys run in the retire cleanup, once the submission
+            // sequence that could name them has completed - the descriptor-set frees' contract.
             long vertexModule = rec.vertexModule;
             long fragmentModule = rec.fragmentModule;
+            long geometryModule = rec.geometryModule;
             long computePipeline = rec.computePipeline;
             VulkanDirectGlSink.this.context.facet$retireCleanup("Lane 3 program destroy", () -> {
                 VkDevice device = VulkanDirectGlSink.this.device;
                 if (vertexModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, vertexModule, null);
                 if (fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, fragmentModule, null);
+                if (geometryModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, geometryModule, null);
                 if (computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(device, computePipeline, null);
             });
             // The graphics pipelines this program baked stay in the cache keyed by its handle
-            // (PipelineKey.state.programHandle): evict them here and retire them with the same
-            // deferral, or they leak until the whole sink is torn down.
+            // (PipelineKey.state.programHandle): evict and retire them here, or they leak.
             var cacheIt = VulkanDirectGlSink.this.pipelineCache.entrySet().iterator();
             while (cacheIt.hasNext()) {
                 var entry = cacheIt.next();
@@ -2552,6 +2749,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             if (program.computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(this.device, program.computePipeline, null);
             if (program.vertexModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.vertexModule, null);
             if (program.fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.fragmentModule, null);
+            if (program.geometryModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.geometryModule, null);
         }
         this.programs.clear();
         for (long pool : this.samplerPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
@@ -2716,6 +2914,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final class ProgramRec {
         long vertexModule;
         long fragmentModule;
+        /** The geometry stage's module, or 0 when the program declares none. */
+        long geometryModule;
         long computePipeline;
         /** Latched when the lazy compute pipeline build failed; the dispatch refuses. */
         boolean computePipelineFailed;

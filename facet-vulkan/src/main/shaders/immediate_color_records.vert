@@ -21,7 +21,7 @@ struct DrawRecord {
     vec4 u_FogRow0;            // 160
     vec4 u_FogRow1;            // 176
     vec4 u_FogRow2;            // 192
-    vec4 u_RecordPad;          // 208: pad to the store's 256-byte stride
+    vec4 u_RecordPad;          // 208: x the point size this group's point batches were offered under (clamped to the device's effective range where the record was written); yzw pad to the store's 256-byte stride
     vec4 u_RecordPad2;         // 224
     vec4 u_RecordPad3;         // 240
 };
@@ -57,9 +57,10 @@ void main() {
     v_Color = a_Color;
     gl_Position = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
     // The point-list variant of this family's pipeline rasterizes points at this size; every
-    // other topology ignores the value. 1.0 is the size this renderer implements - a batch
-    // that asked OpenGL for another size is counted at the accept path (pointBatchesNarrowed).
-    gl_PointSize = 1.0;
+    // other topology ignores the value. The size is the one the batch asked OpenGL for, supplied
+    // per record in the pad's x and clamped to the device's effective range where the record was
+    // written - a batch the clamp still moves is counted at the accept path (pointBatchesNarrowed).
+    gl_PointSize = record.u_RecordPad.x;
     // Mode 0 means "no fog for this batch", and the rows above are then whatever the previous group left in the shared
     // push block, so the coordinate is not computed at all in that case.
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);

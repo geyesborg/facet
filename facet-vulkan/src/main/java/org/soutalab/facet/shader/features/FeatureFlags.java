@@ -9,10 +9,14 @@ import java.util.Locale;
 import java.util.function.Predicate;
 
 public enum FeatureFlags {
-    // Not engine-supported (Complementary audit INT-06): no comparison-sampler
-    // supply exists for shadowtex0HW / shadowtex1HW, so publishing this flag
-    // sends packs down a branch whose samplers resolve to the 1x1 fallback.
-    // Re-enable only together with that supply.
+    // Not engine-supported (Complementary audit INT-06): publishing this flag
+    // sends every pack down its hardware-sampler branch. The spellings
+    // themselves (shadowtex0HW / shadowtex1HW) do resolve - the binding-name
+    // seats map them onto the shadow depth targets (ledger R-208), so a pack
+    // that uses them anyway no longer loses its shadows to the 1x1 fallback.
+    // Publication is still a separate step: re-enable only with a leg that
+    // verifies the packs' HW branch end to end, since the original defect
+    // was advertising ahead of the supply.
     SEPARATE_HARDWARE_SAMPLERS(false, caps -> true),
     PER_BUFFER_BLENDING(true, PackCompilerCapabilities::supportsBufferBlending),
     COMPUTE_SHADERS(true, PackCompilerCapabilities::supportsCompute),

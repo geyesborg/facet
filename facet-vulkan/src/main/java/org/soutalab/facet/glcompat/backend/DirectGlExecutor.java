@@ -929,7 +929,7 @@ public final class DirectGlExecutor {
     }
 
     public boolean isQuery(int query) {
-        return false;
+        return this.runtime.stateTracker.isQuery(query);
     }
 
     public ByteBuffer mapBufferRange(int target, long offset, long length, int access) {
@@ -1242,7 +1242,9 @@ public final class DirectGlExecutor {
         this.runtime.resourceStore.abandonTextureStaging(staging);
     }
 
-    public void beginQuery(int target, int id) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void beginQuery(int target, int id) {
+        this.runtime.stateTracker.beginQuery(target, id);
+    }
 
     public TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) {
         return this.runtime.resourceStore.beginTextureStaging(level, x, y, width, height);
@@ -1278,7 +1280,9 @@ public final class DirectGlExecutor {
 
     public void debugMessageInsert(int source, int type, int id, int severity, CharSequence message) {}
 
-    public void deleteQueries(int id) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void deleteQueries(int id) {
+        this.runtime.stateTracker.deleteQuery(id);
+    }
 
     public int disableDebugOutput() { return 0; }
 
@@ -1298,25 +1302,34 @@ public final class DirectGlExecutor {
             drawElementsBaseVertex(mode, count, type, indices, baseVertex);
         }
 
-    public void endQuery(int target) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void endQuery(int target) {
+        this.runtime.stateTracker.endQuery(target);
+    }
 
     public boolean framebufferCompletenessIsMeaningful() { return true; }
 
     public void framebufferTexture1D(int target, int attachment, int textarget, int texture, int level) {
-            throw new UnsupportedOperationException(getName() + ": 1D framebuffer attachments unsupported");
+            // Served by the framebuffer controller, which lowers every texture
+            // attachment to its (texture, level) record - the same lowering
+            // framebufferTexture2D takes. This seat used to throw (#439).
+            this.runtime.framebufferController.framebufferTexture1D(target, attachment, textarget, texture, level);
         }
 
     public void framebufferTexture3D(int target, int attachment, int textarget, int texture, int level, int zoffset) {
-            throw new UnsupportedOperationException(getName() + ": 3D framebuffer attachments unsupported");
+            this.runtime.framebufferController.framebufferTexture3D(target, attachment, textarget, texture, level, zoffset);
         }
 
     public void framebufferTextureLayer(int target, int attachment, int texture, int level, int layer) {
-            throw new UnsupportedOperationException(getName() + ": layered framebuffer attachments unsupported");
+            this.runtime.framebufferController.framebufferTextureLayer(target, attachment, texture, level, layer);
         }
 
-    public void genQueries(IntBuffer ids) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void genQueries(IntBuffer ids) {
+        this.runtime.stateTracker.genQueries(ids);
+    }
 
-    public int genQueries() { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public int genQueries() {
+        return this.runtime.stateTracker.genQuery();
+    }
 
     public void getAttachedShaders(int program, IntBuffer count, IntBuffer shaders) {
             if (count != null) count.put(0, 0);
@@ -1340,17 +1353,33 @@ public final class DirectGlExecutor {
         this.runtime.programStore.getProgramBinary(program, length, binaryFormat, binary);
     }
 
-    public int getQueryObjecti(int id, int pname) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public int getQueryObjecti(int id, int pname) {
+        return (int) this.runtime.stateTracker.queryObjectValue(id, pname);
+    }
 
-    public void getQueryObjecti(int id, int pname, IntBuffer params) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void getQueryObjecti(int id, int pname, IntBuffer params) {
+        if (params != null && params.remaining() > 0) {
+            params.put(params.position(), getQueryObjecti(id, pname));
+        }
+    }
 
-    public void getQueryObjectui(int id, int pname, IntBuffer params) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void getQueryObjectui(int id, int pname, IntBuffer params) {
+        if (params != null && params.remaining() > 0) {
+            params.put(params.position(), getQueryObjectui(id, pname));
+        }
+    }
 
-    public int getQueryObjectui(int id, int pname) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public int getQueryObjectui(int id, int pname) {
+        return (int) this.runtime.stateTracker.queryObjectValue(id, pname);
+    }
 
-    public long getQueryObjectui64(int id, int pname) { throw new UnsupportedOperationException("timer queries unsupported"); }
+    public long getQueryObjectui64(int id, int pname) {
+        return this.runtime.stateTracker.queryObjectValue(id, pname);
+    }
 
-    public int getSynci(long sync, int pname, IntBuffer length) { throw new UnsupportedOperationException("sync objects unsupported"); }
+    public int getSynci(long sync, int pname, IntBuffer length) {
+        return this.runtime.stateTracker.getSynci(sync, pname, length);
+    }
 
     public void getUniformfv(int program, int location, FloatBuffer params) {
         this.runtime.programStore.getUniformfv(program, location, params);
@@ -1387,7 +1416,10 @@ public final class DirectGlExecutor {
     }
 
     public boolean isVertexArray(int array) {
-            throw new UnsupportedOperationException("isVertexArray is only supported by the LWJGL3 backend");
+            // The draw assembler owns the vertex-array records (genVertexArrays /
+            // deleteVertexArrays above delegate to it); it answers this directly.
+            // This seat used to throw (#439).
+            return this.runtime.drawAssembler.isVertexArray(array);
         }
 
     public long mapBufferRangeAddress(int target, long offset, long length, int access) {
@@ -1409,7 +1441,12 @@ public final class DirectGlExecutor {
 
     public void objectLabel(int identifier, int name, CharSequence label) {}
 
-    public void polygonOffsetClamp(float factor, float units, float clamp) { throw new UnsupportedOperationException(getName() + ": polygon offset clamp unsupported"); }
+    public void polygonOffsetClamp(float factor, float units, float clamp) {
+        // EXT_polygon_offset_clamp: the clamp is accepted and ignored (the tracked
+        // polygon offset itself is unaffected), counted instead of thrown (#439).
+        DirectGlRefusalCensus.note(DirectGlRefusalCensus.Reason.UNSUPPORTED_FEATURE,
+                "polygonOffsetClamp ignored (offset clamp is not served)");
+    }
 
     public void popDebugGroup() {}
 
@@ -1425,7 +1462,9 @@ public final class DirectGlExecutor {
 
     public void pushDebugGroup(int source, int id, CharSequence message) {}
 
-    public void queryCounter(int id, int target) { throw new UnsupportedOperationException("timer queries unsupported"); }
+    public void queryCounter(int id, int target) {
+        this.runtime.stateTracker.queryCounter(id, target);
+    }
 
     public void sampleCoverage(float value, boolean invert) {}
 
@@ -1521,6 +1560,8 @@ public final class DirectGlExecutor {
        public void drawBuffers(int[] bufs) { drawBuffers(IntBuffer.wrap(bufs)); }
 
        public void readPixels(int x, int y, int width, int height, int format, int type, long pixelBufferOffset) {
+            // Delegates to the framebuffer controller like the client-pointer forms;
+            // this seat used to throw (#439).
             this.runtime.framebufferController.readPixels(x, y, width, height, format, type, pixelBufferOffset);
         }
 
