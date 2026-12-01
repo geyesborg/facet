@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 
 /**
@@ -115,17 +114,24 @@ public final class VulkanRetireQueue {
         if (PENDING.isEmpty()) {
             return 0;
         }
+        // One compaction pass (R4-25): the old Iterator.remove() loop shifted the tail on
+        // every removal, so dropping one device's burst cost O(N^2) array copies exactly when
+        // the queue is longest (resource-pack reload, world switch). Survivors are packed to
+        // the front in order and the tail is truncated once.
+        int write = 0;
         int count = 0;
-        Iterator<Entry> iterator = PENDING.iterator();
-        while (iterator.hasNext()) {
-            if (iterator.next().device == device) {
-                iterator.remove();
+        for (int read = 0; read < PENDING.size(); read++) {
+            Entry entry = PENDING.get(read);
+            if (entry.device == device) {
                 count++;
+            } else {
+                if (write != read) {
+                    PENDING.set(write, entry);
+                }
+                write++;
             }
         }
-        if (PENDING.isEmpty()) {
-            hasPending = false;
-        }
+        truncateTo(write);
         dropped += count;
         return count;
     }
@@ -133,18 +139,32 @@ public final class VulkanRetireQueue {
     /** Takes {@code device}'s entries out of the queue; entries handed over while the batch runs stay queued. */
     private static List<Runnable> drainMatching(long device) {
         List<Runnable> batch = new ArrayList<Runnable>();
-        Iterator<Entry> iterator = PENDING.iterator();
-        while (iterator.hasNext()) {
-            Entry entry = iterator.next();
+        // Same single compaction pass as dropFor: matching entries are collected in queue
+        // order, the rest are packed to the front in order and the tail is truncated once.
+        int write = 0;
+        for (int read = 0; read < PENDING.size(); read++) {
+            Entry entry = PENDING.get(read);
             if (entry.device == device) {
                 batch.add(entry.destroyer);
-                iterator.remove();
+            } else {
+                if (write != read) {
+                    PENDING.set(write, entry);
+                }
+                write++;
             }
+        }
+        truncateTo(write);
+        return batch;
+    }
+
+    /** Drops every entry at index {@code size} and beyond, and keeps the pending flag honest. */
+    private static void truncateTo(int size) {
+        if (size < PENDING.size()) {
+            PENDING.subList(size, PENDING.size()).clear();
         }
         if (PENDING.isEmpty()) {
             hasPending = false;
         }
-        return batch;
     }
 
     private static void runBatch(List<Runnable> batch) {

@@ -101,9 +101,11 @@ public class ShaderPack {
 	@Getter private final Int2ObjectMap<ShaderStorageInfo> bufferObjects;
 	@Getter private final ShaderPackOptions shaderPackOptions;
 	private final ProfileSet profiles;
+	private final ProfileSet profiles2;
 	private OptionMenuContainer menuContainer;
 
 	private final ProfileSet.ProfileResult profile;
+	private final ProfileSet.ProfileResult profile2;
 	private final String profileInfo;
 
 	public ShaderPack(Path root, Iterable<StringPair> environmentDefines) throws IOException, IllegalStateException {
@@ -268,8 +270,17 @@ public class ShaderPack {
 		this.profiles = ProfileSet.fromTree(shaderProperties.getProfiles(), this.shaderPackOptions.getOptionSet());
 		this.profile = profiles.scan(this.shaderPackOptions.getOptionSet(), this.shaderPackOptions.getOptionValues());
 
+		// The second profile set (profile2.*) is an independent axis the
+		// options screen offers alongside the first; its current profile
+		// applies exactly like the first set's, including the programs it
+		// disables. Parsing it without scanning it left those exclusions
+		// on the floor: a program a profile2 profile turned off still ran.
+		this.profiles2 = ProfileSet.fromTree(shaderProperties.getProfiles2(), this.shaderPackOptions.getOptionSet());
+		this.profile2 = profiles2.scan(this.shaderPackOptions.getOptionSet(), this.shaderPackOptions.getOptionValues());
+
 		List<String> disabledPrograms = new ArrayList<>();
 		this.profile.current.ifPresent(profile -> disabledPrograms.addAll(profile.disabledPrograms));
+		this.profile2.current.ifPresent(profile -> disabledPrograms.addAll(profile.disabledPrograms));
 		shaderProperties.getConditionallyEnabledPrograms().forEach((program, shaderOption) -> {
 			// The value is an option expression, not a bare option name: the
 			// yardstick packs gate passes on compounds (FXAA && !RETRO_FILTER)
@@ -393,7 +404,7 @@ public class ShaderPack {
 
 	/**
 	 * The programs this pack disables for the current option values: profile
-	 * exclusions plus every {@code program.*.enabled} expression that evaluated
+	 * exclusions from both profile sets plus every {@code program.*.enabled} expression that evaluated
 	 * to false, keyed as {@code <folder>/<program>} (or the bare program name
 	 * for the base folder). The source provider already withholds their sources;
 	 * the plan compiler consults the same set so a disabled program cannot

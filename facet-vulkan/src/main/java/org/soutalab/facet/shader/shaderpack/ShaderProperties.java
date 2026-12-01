@@ -328,7 +328,10 @@ public class ShaderProperties {
 					}
 
 					final BufferBlendDirective directive = BufferBlendDirective.parse(key, value);
-					bufferBlendOverrides.computeIfAbsent(directive.program(), list -> new ArrayList<>()).add(directive.information());
+
+					if (directive != null) {
+						bufferBlendOverrides.computeIfAbsent(directive.program(), list -> new ArrayList<>()).add(directive.information());
+					}
 
 					return;
 				}
@@ -339,11 +342,24 @@ public class ShaderProperties {
 				}
 
                 final String[] modeArray = value.split(" ");
+
+				if (modeArray.length != 4) {
+					ShaderLogger.LOGGER.error("Unable to parse blend directive for " + pass + ", expected 4 blend functions but got " + modeArray.length + ": " + value);
+					return;
+				}
+
                 final int[] modes = new int[modeArray.length];
 
 				int i = 0;
 				for (String modeName : modeArray) {
-					modes[i] = BlendModeFunction.fromString(modeName).get().getGlId();
+					final Optional<BlendModeFunction> mode = BlendModeFunction.fromString(modeName);
+
+					if (!mode.isPresent()) {
+						ShaderLogger.LOGGER.error("Unable to parse blend directive for " + pass + ", unknown blend function " + modeName + ": " + value);
+						return;
+					}
+
+					modes[i] = mode.get().getGlId();
 					i++;
 				}
 
