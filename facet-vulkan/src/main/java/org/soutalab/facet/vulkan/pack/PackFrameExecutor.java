@@ -287,6 +287,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStageOf(
             PackExecutionPlan.OrderedPass.ComputeStage stage) {
         return switch (stage) {
+            case SETUP -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.SETUP;
             case BEGIN -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.BEGIN;
             case SHADOW -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.SHADOWCOMP;
             case PREPARE -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.PREPARE;
