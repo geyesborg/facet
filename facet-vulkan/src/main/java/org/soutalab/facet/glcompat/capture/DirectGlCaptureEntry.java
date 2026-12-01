@@ -1260,6 +1260,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // projection keeps closed).
             case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
                 Lane2StateMirror.current().setBlendEnabled(enabled); break; // GL_BLEND
+            // GL_STENCIL_TEST and GL_COLOR_LOGIC_OP are written through to the mirror's
+            // register key, the GL_BLEND pattern applied to the converter-owned bits:
+            // the key is the only seed a converter excursion reads for these two, and a
+            // raw enable that landed only in the flat record below left the key stale,
+            // so the excursion inherited stencil/logic-op off whatever the guest set
+            // (state census B-7).
+            case 0x0B90: Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
+            case 0x0BF2: Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
             case 0x0C11: NativeRasterState.current().noteScissorToggle();
                 NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
@@ -1313,6 +1321,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
                 return vulkan != null ? vulkan.facet$lightingEnabled() : GlsmEnableState.current().enabled(0x0B50);
             }
+            // The register key is the authority for these two, as it is for the three
+            // above: setCapability writes raw changes through to it, so the query
+            // answers from the same record the converter seeds from.
+            case 0x0B90: return Lane2StateMirror.current().register().key().stencilTestEnabled(); // GL_STENCIL_TEST
+            case 0x0BF2: return Lane2StateMirror.current().register().key().logicOpEnabled(); // GL_COLOR_LOGIC_OP
             default: break;
         }
         return GlsmEnableState.current().enabled(cap);
@@ -3885,14 +3898,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         int value;
         switch (pname) {
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - two limits
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                MemoryUtil.memPutInt(out, dimension);
-                MemoryUtil.memPutInt(out + 4, dimension);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the device's viewport limits, both components
+                MemoryUtil.memPutInt(out, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+                MemoryUtil.memPutInt(out + 4, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
                 return;
             }
             case 0x0BA2: // GL_VIEWPORT
@@ -4057,22 +4065,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, GlsmImmediateState.current().blue(), asDouble);
                 putFloatOrDouble(out, 3, GlsmImmediateState.current().alpha(), asDouble);
                 return;
-            case 0x0B70: // GL_DEPTH_RANGE
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x0B70: { // GL_DEPTH_RANGE - the recorded range, the ledger GLSMQueries answers from
+                putFloatOrDouble(out, 0, (float) GLStateManager.ctx().viewportState.depthRangeNear, asDouble);
+                putFloatOrDouble(out, 1, (float) GLStateManager.ctx().viewportState.depthRangeFar, asDouble);
                 return;
+            }
             case 0x0B21: // GL_LINE_WIDTH
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().lineWidth(), asDouble);
                 return;
             case 0x0B11: // GL_POINT_SIZE
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().pointSize(), asDouble);
                 return;
-            case 0x8005: // GL_BLEND_COLOR - the constant blend colour is never recorded; GL's initial value is black
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 0.0f, asDouble);
-                putFloatOrDouble(out, 2, 0.0f, asDouble);
-                putFloatOrDouble(out, 3, 0.0f, asDouble);
+            case 0x8005: { // GL_BLEND_COLOR - the recorded constant colour (GLSMBlend records every glBlendColor)
+                putFloatOrDouble(out, 0, GLStateManager.ctx().blendState.getBlendColorR(), asDouble);
+                putFloatOrDouble(out, 1, GLStateManager.ctx().blendState.getBlendColorG(), asDouble);
+                putFloatOrDouble(out, 2, GLStateManager.ctx().blendState.getBlendColorB(), asDouble);
+                putFloatOrDouble(out, 3, GLStateManager.ctx().blendState.getBlendColorA(), asDouble);
                 return;
+            }
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 return;
@@ -4098,14 +4108,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                putFloatOrDouble(out, 0, dimension, asDouble);
-                putFloatOrDouble(out, 1, dimension, asDouble);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the float spelling of the int answer
+                putFloatOrDouble(out, 0, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(), asDouble);
+                putFloatOrDouble(out, 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight(), asDouble);
                 return;
             }
             case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - points are not rasterized; one supported size

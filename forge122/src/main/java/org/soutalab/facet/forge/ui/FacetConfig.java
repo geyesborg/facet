@@ -15,6 +15,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 
 /**
  * Facet's native client configuration, stored at {@code config/facet-options.json}.
@@ -23,6 +25,13 @@ import java.nio.file.StandardCopyOption;
  * notification flags, and omits retired Celeritas terrain/raster legacy fields. Writes are
  * atomic (temp file + rename) and loads are defensive against missing, empty, malformed, or
  * partially-null JSON files.
+ *
+ * <p>Corruption handling is confined to load time (BH25-C1): a file whose content cannot
+ * be used is quarantined — renamed to {@code facet-options.json.broken.<timestamp>} with
+ * its content untouched — and a fresh config takes its place, after which the session runs
+ * in the completely normal state (no degraded flag reaches the save paths or the UI). If
+ * the quarantine rename itself fails, the original is left in place and the returned
+ * config is read-only, so no save can ever overwrite an un-quarantined original.
  */
 public class FacetConfig {
     private static final Logger LOGGER = LogManager.getLogger("Facet");
@@ -358,6 +367,7 @@ public class FacetConfig {
     public static FacetConfig load(Path path) {
         FacetConfig config;
         boolean resaveConfig = true;
+        boolean protectOriginal = false;
 
         if (Files.exists(path)) {
             try {
@@ -366,22 +376,33 @@ public class FacetConfig {
             } catch (IOException e) {
                 throw new RuntimeException("Could not read Facet config: " + path, e);
             } catch (JsonSyntaxException e) {
-                LOGGER.error("Could not parse Facet config at {}, falling back to defaults without overwriting file", path, e);
+                LOGGER.error("Could not parse Facet config at {}", path, e);
                 config = new FacetConfig();
-                resaveConfig = false;
+                if (!quarantineUnusableFile(path)) {
+                    resaveConfig = false;
+                    protectOriginal = true;
+                }
             }
         } else {
             config = new FacetConfig();
         }
 
         if (!isUsable(config)) {
-            LOGGER.error("Facet config at {} was empty or missing required sections, falling back to defaults without overwriting file", path);
+            LOGGER.error("Facet config at {} was empty or missing required sections", path);
             config = new FacetConfig();
-            resaveConfig = false;
+            if (Files.exists(path) && !quarantineUnusableFile(path)) {
+                resaveConfig = false;
+                protectOriginal = true;
+            }
         }
 
         config.configPath = path;
         sanitizeValues(config);
+        if (protectOriginal) {
+            // The broken original could not be moved out of the way, so it still sits
+            // at the config path: this session's config must never write over it.
+            config.setReadOnly();
+        }
 
         if (resaveConfig) {
             try {
@@ -392,6 +413,56 @@ public class FacetConfig {
         }
 
         return config;
+    }
+
+    private static final DateTimeFormatter QUARANTINE_STAMP =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+
+    /** The rename behind {@link #quarantineUnusableFile}; a seam so tests can fail it. */
+    @FunctionalInterface
+    interface QuarantineMover {
+        void move(Path from, Path to) throws IOException;
+    }
+
+    static QuarantineMover quarantineMover = (from, to) -> Files.move(from, to);
+
+    /**
+     * The quarantine target for an unusable config file:
+     * {@code <file name>.broken.<yyyyMMdd-HHmmss>}, with a sequence suffix appended
+     * while the name is taken, so a later corruption never overwrites an earlier
+     * quarantined file.
+     */
+    static Path quarantinePath(Path path) {
+        String baseName = path.getFileName() + ".broken." + QUARANTINE_STAMP.format(LocalDateTime.now());
+        Path candidate = path.resolveSibling(baseName);
+        int sequence = 2;
+        while (Files.exists(candidate)) {
+            candidate = path.resolveSibling(baseName + "." + sequence);
+            sequence++;
+        }
+        return candidate;
+    }
+
+    /**
+     * Moves an unusable config file to its quarantine name, preserving its content
+     * byte-for-byte for manual recovery, and returns whether the original path is now
+     * free for a fresh config. On failure the original is left exactly where it was
+     * and the caller keeps this session's config read-only instead.
+     */
+    private static boolean quarantineUnusableFile(Path path) {
+        Path target = quarantinePath(path);
+        try {
+            quarantineMover.move(path, target);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Could not quarantine the unusable Facet config at {};"
+                    + " leaving the original untouched and keeping this session's config"
+                    + " read-only so no save can overwrite it", path, e);
+            return false;
+        }
+        LOGGER.warn("Quarantined the unusable Facet config: {} -> {}."
+                + " The original content is preserved there; fix it and move it back"
+                + " to restore those settings", path, target);
+        return true;
     }
 
     /**

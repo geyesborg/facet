@@ -65,8 +65,8 @@ class DirectGlDynamicStateContractTest {
 
     private static ExtendedFixedState state(boolean scissor, boolean bias, int x, int y, int width, int height) {
         return ExtendedFixedState.of(1, 0, 1, 0, 0, 0, 0, 0, 0, 0,
-                1, 3, 7, 0, -1, -1, 0, 0, 0, true, bias, 0, 0,
-                0, 0, 80, 60, scissor, x, y, width, height, 3.0f);
+                1, 3, 7, 0, -1, -1, 0, 0, 0, 7, 0, -1, -1, 0, 0, 0, true, bias, 0, 0,
+                0, 0, 80, 60, scissor, x, y, width, height, 3.0f, 0.0f, 1.0f);
     }
 
     private static void assertScissor(VkRect2D rect, ExtendedFixedState state,
