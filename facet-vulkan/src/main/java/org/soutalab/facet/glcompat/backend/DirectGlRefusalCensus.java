@@ -15,7 +15,12 @@ public final class DirectGlRefusalCensus {
         // The frame's uniform snapshot ring could not fit a draw's snapshot. Kept apart
         // from DESCRIPTOR_EXHAUSTED, which is only for a Vulkan descriptor allocation
         // itself failing: the ring write involves no descriptor set (R-279).
-        FRAME_RING_EXHAUSTED;
+        FRAME_RING_EXHAUSTED,
+        // An advertised GL entry point whose execution the converter does not serve
+        // (query objects, polygon offset clamp): the call is refused here instead of
+        // being thrown at the mod that issued it (#439).
+        UNSUPPORTED_FEATURE;
+
 
         public String key() {
             return name().toLowerCase(Locale.ROOT);
