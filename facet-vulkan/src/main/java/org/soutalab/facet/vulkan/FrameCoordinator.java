@@ -991,21 +991,25 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // direct-GL slot, so both halves of the sink's frame gate - the bridge's
             // buffer and the context's slot - are live from here to the frame boundary.
             // The published targets are built from the frame target itself, colour plus
-            // the D32 depth: the seat supply above is the pack executor's depthless
+            // the chosen depth: the seat supply above is the pack executor's depthless
             // contract, and publishing it as-is would key the sink's main pipelines
             // with an undefined depth format and resume the main rendering without its
             // depth. A frame that opened no seat (no live target) publishes nothing,
-            // exactly as it opens no seat.
+            // exactly as it opens no seat. The depth view published is the attachment
+            // view at the format the device actually chose - dynamic rendering attaches
+            // it for depth and stencil alike, and the format is read from the one
+            // chooser rather than restated as a literal that can drift from the image.
             if (seatTargets != null && this.funnel.frameTarget instanceof GllessFrameTarget frameTarget) {
+                int depthFormat = VulkanDepthFormat.chosen(this.context.physicalDevice());
                 org.soutalab.facet.core.frame.ActiveRenderTargets mainTargets =
                         new org.soutalab.facet.core.frame.ActiveRenderTargets(
                                 java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
                                         frameTarget.colorView(), frameTarget.colorFormat(),
                                         org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
                                         org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
-                                frameTarget.depthView() != 0L
+                                frameTarget.depthStencilView() != 0L
                                         ? new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                                frameTarget.depthView(), VK_FORMAT_D32_SFLOAT,
+                                                frameTarget.depthStencilView(), depthFormat,
                                                 org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
                                                 org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)
                                         : null,
@@ -1024,7 +1028,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                         new DirectGlFrameBridge.MainImages(
                                 frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT,
                                 frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT,
-                                false));
+                                VulkanDepthFormat.hasStencil(depthFormat)));
             }
             // N05(2): bind every foreign-image transition recorded into this buffer to this recording. It becomes
             // fact only when the submission that carries it is accepted; opening a recording on a handle that still
