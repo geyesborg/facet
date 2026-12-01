@@ -8,7 +8,8 @@ package org.soutalab.facet.vulkan.batch;
  * bind a pipeline whenever the key changes between consecutive entries.
  *
  * <p>Entries come from {@link ImmediateBatcher#endFrame()}: opaque items sorted by
- * {@link DrawSortKey}, ordered items in capture sequence, and adjacent entries fused when they
+ * {@link DrawSortKey}, ordered items in capture sequence (world-space ordered items carrying
+ * a distance key rank back-to-front by it instead), and adjacent entries fused when they
  * describe one contiguous, identically-stated run (see the batcher). Only the first
  * {@link #entryCount()} slots of each array are live; a plan the batcher produced is a view
  * over the batcher's kept workspace, so it stays valid only until that batcher's next

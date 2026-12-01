@@ -38,6 +38,32 @@ class DrawSortKeyTest {
     }
 
     @Test
+    void distanceQuantizationIsMonotoneInSquaredDistance() {
+        assertEquals(0, DrawSortKey.quantizeDistanceSquared(0.0));
+        assertEquals(0, DrawSortKey.quantizeDistanceSquared(3.9));
+        assertEquals(1, DrawSortKey.quantizeDistanceSquared(4.0));
+        assertEquals(4, DrawSortKey.quantizeDistanceSquared(16.0));
+        assertEquals(25, DrawSortKey.quantizeDistanceSquared(100.0));
+        assertEquals(64, DrawSortKey.quantizeDistanceSquared(256.0));
+        assertEquals(16384, DrawSortKey.quantizeDistanceSquared(65536.0));
+    }
+
+    @Test
+    void distanceQuantizationClampsAtTheKeyTop() {
+        // 512 blocks squared is the top of the key's span; anything past it clamps.
+        assertEquals(0xFFFF, DrawSortKey.quantizeDistanceSquared(262140.0));
+        assertEquals(0xFFFF, DrawSortKey.quantizeDistanceSquared(262144.0));
+        assertEquals(0xFFFF, DrawSortKey.quantizeDistanceSquared(1.0e12));
+        assertEquals(0xFFFE, DrawSortKey.quantizeDistanceSquared(262136.0));
+    }
+
+    @Test
+    void distanceQuantizationReadsNonPositiveAndNaNAsAtTheCamera() {
+        assertEquals(0, DrawSortKey.quantizeDistanceSquared(-16.0));
+        assertEquals(0, DrawSortKey.quantizeDistanceSquared(Double.NaN));
+    }
+
+    @Test
     void outOfRangeFieldsAreMasked() {
         long key = DrawSortKey.encode(0x1FF, 0x1FFFF, 0x1FF, 0x1FF, 0x1FFFFFF);
         assertEquals(0xFF, DrawSortKey.passId(key));

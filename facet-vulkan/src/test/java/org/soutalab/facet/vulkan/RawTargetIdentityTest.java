@@ -6,10 +6,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** The raw-framebuffer and colour-texture identity spaces cannot meet each other or a framebuffer object's own. */
 class RawTargetIdentityTest {
-    @Test void defaultKeysByTheFramebuffer() {
-        assertFalse(RenderTargetRegistry.RAW_TEXTURE_IDENTITY, "the switch is off unless asked for");
-        assertEquals(RenderTargetRegistry.rawFramebufferIdentity(7), RenderTargetRegistry.rawTargetIdentity(7, 42));
+    @Test void defaultKeysDepthFreeByTheColourTexture() {
+        assertTrue(RenderTargetRegistry.RAW_TEXTURE_IDENTITY,
+                "the texture keying is the default since the #440 fix; =false is the opt-out");
+        assertEquals(RenderTargetRegistry.rawColorTextureIdentity(42),
+                RenderTargetRegistry.rawTargetIdentity(7, 42),
+                "a depth-free raw framebuffer is keyed by its colour texture");
         assertEquals(0L, RenderTargetRegistry.rawTargetIdentity(0, 42), "the default framebuffer stays identity 0");
+    }
+
+    @Test void depthAttachedKeepsTheCanonicalPairIdentity() {
+        long identity = RenderTargetRegistry.rawTargetIdentity(7, 42, 5);
+        assertTrue(RenderTargetRegistry.isRawColorDepthIdentity(identity),
+                "a depth texture keeps the (colour, depth) canonical identity ahead of the texture keying");
+        assertEquals(identity, RenderTargetRegistry.rawTargetIdentity(9, 42, 5),
+                "the canonical identity does not depend on the framebuffer name");
     }
 
     @Test void spacesAreDisjoint() {

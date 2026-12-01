@@ -6,6 +6,7 @@ package org.soutalab.facet.shader.compiler;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.shader.AttachmentFormatKey;
 import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
@@ -34,13 +35,15 @@ public final class NonTerrainProgramCatalog {
             float alphaDiscardThreshold,
             DescriptorBindingPlan bindings,
             boolean depthWrite,
-            boolean faceCullEnabled) {
+            boolean faceCullEnabled,
+            DepthCompareOp depthCompareOp) {
         public ProgramSpec {
             Objects.requireNonNull(programName, "programName");
             Objects.requireNonNull(spirv, "spirv");
             Objects.requireNonNull(targetFormats, "targetFormats");
             Objects.requireNonNull(blendSpec, "blendSpec");
             Objects.requireNonNull(bindings, "bindings");
+            Objects.requireNonNull(depthCompareOp, "depthCompareOp");
         }
     }
 

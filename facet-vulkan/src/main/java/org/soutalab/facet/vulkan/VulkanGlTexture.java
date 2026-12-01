@@ -469,6 +469,22 @@ public final class VulkanGlTexture {
      * measurements use), and deriving it from the filter as well would move textures whose clamp was measured.
      */
     private boolean mipmapNearest;
+    /**
+     * BH-32: the anisotropy this texture's sampler is asked for - the value the game recorded in
+     * {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, read by {@link #confirmSamplerStateFromRecord} like
+     * the filters and wrap above. GL's initial value is 1.0 (no anisotropic filtering), which is
+     * also what every sampler here was built with while the parameter went unread, so a texture
+     * whose parameter was never recorded keeps exactly its historical sampler. The raw request
+     * is kept, not the resolved value: the resolution depends on the device (feature and limit),
+     * and {@link SamplerAnisotropy#resolve} is applied where the sampler is built.
+     */
+    private float samplerAnisotropy = SamplerAnisotropy.DISABLED;
+    /** How many sampler builds enabled anisotropy, so the census can show the wiring is live. */
+    private static final java.util.concurrent.atomic.AtomicLong SAMPLER_ANISOTROPY_ENABLED =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** Whether the wanted-but-unsupported line has been printed yet; the count itself is the census. */
+    private static final java.util.concurrent.atomic.AtomicBoolean ANISOTROPY_UNSUPPORTED_NOTED =
+            new java.util.concurrent.atomic.AtomicBoolean();
     /** How many samplers took their minification from the record, and how many used a nearest mipmap mode. */
     private static final java.util.concurrent.atomic.AtomicLong SAMPLER_MIN_FROM_RECORD =
             new java.util.concurrent.atomic.AtomicLong();
@@ -477,7 +493,9 @@ public final class VulkanGlTexture {
 
     /** {@return BH-23's census: minification filters that came from the record, and nearest mipmap modes}. */
     public static String samplerFilterCensus() {
-        return "minFromRecord=" + SAMPLER_MIN_FROM_RECORD.get() + " mipmapNearest=" + SAMPLER_MIPMAP_NEAREST.get();
+        return "minFromRecord=" + SAMPLER_MIN_FROM_RECORD.get() + " mipmapNearest=" + SAMPLER_MIPMAP_NEAREST.get()
+                + " anisotropyEnabled=" + SAMPLER_ANISOTROPY_ENABLED.get()
+                + " anisotropyUnsupported=" + SamplerAnisotropy.wantedButUnsupported();
     }
     /** The highest reach any sampler in this process was created with, so the census reports what was built. */
     private static int samplerReachObserved = SAMPLER_MAX_LOD_DEFAULT;
@@ -2777,6 +2795,31 @@ public final class VulkanGlTexture {
         return this.samplerMaxLod;
     }
 
+    /**
+     * The anisotropy pair this texture's sampler is built with: the recorded request
+     * resolved against the device that owns the sampler (BH-32, see {@link SamplerAnisotropy}).
+     */
+    private SamplerAnisotropy.Resolved anisotropyResolved() {
+        SamplerAnisotropy.Resolved resolved = SamplerAnisotropy.resolve(this.samplerAnisotropy,
+                context.samplerAnisotropyEnabled(), context.maxSamplerAnisotropy());
+        if (resolved.enabled()) {
+            SAMPLER_ANISOTROPY_ENABLED.incrementAndGet();
+        }
+        return resolved;
+    }
+
+    /**
+     * {@return the anisotropy a sampler sampling this texture is effectively built with} -
+     * the recorded request resolved against the device, exactly 1.0 when disabled. The
+     * terrain seats that build their own atlas sampler (the Lane 1 frontend, the terrain
+     * pipeline) read this so the value they apply is the mirror's own answer, resolved
+     * once at the seat that holds the record, not a second decision at the second seat.
+     */
+    public float effectiveAnisotropy() {
+        return SamplerAnisotropy.resolve(this.samplerAnisotropy,
+                context.samplerAnisotropyEnabled(), context.maxSamplerAnisotropy()).maxAnisotropy();
+    }
+
     /** The recorded-parameter version this texture's sampler state was last confirmed against. */
     private int confirmedParameterVersion = -1;
 
@@ -2852,9 +2895,21 @@ public final class VulkanGlTexture {
                 ? VulkanTextureRegistry.captureStore().textureParameter(glTextureId, GL_TEXTURE_MAX_LEVEL) : -1;
         boolean reachChanges = maxLevelRecorded && recordedMaxLevel >= 0
                 && recordedMaxLevel != this.samplerMaxLod;
+        // BH-32: the anisotropy request, from the same record as the filters above. The capture
+        // seat records the float spellings rounded to the int record (FacetGllessHint), so the
+        // recorded int is the request; an unrecorded parameter is GL's initial value 1.0, which
+        // resolves to the historical disabled sampler, so a texture the game never asked about
+        // is rebuilt never and changed not at all.
+        boolean anisotropyRecorded = VulkanTextureRegistry.captureStore().textureParameterRecorded(glTextureId,
+                SamplerAnisotropy.GL_TEXTURE_MAX_ANISOTROPY_EXT);
+        float recordedAnisotropy = anisotropyRecorded
+                ? VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
+                        SamplerAnisotropy.GL_TEXTURE_MAX_ANISOTROPY_EXT)
+                : SamplerAnisotropy.DISABLED;
+        boolean anisotropyChanges = recordedAnisotropy != this.samplerAnisotropy;
         if (repeatU == this.wrapRepeatU && repeatV == this.wrapRepeatV
                 && magNearest == this.nearestFilter && minNearest == this.nearestMinFilter
-                && mipmapNearest == this.mipmapNearest && !reachChanges) {
+                && mipmapNearest == this.mipmapNearest && !reachChanges && !anisotropyChanges) {
             this.confirmedParameterVersion = parameterVersion;
             return;
         }
@@ -2871,12 +2926,14 @@ public final class VulkanGlTexture {
         boolean prevNearestFilter = this.nearestFilter;
         boolean prevNearestMinFilter = this.nearestMinFilter;
         boolean prevMipmapNearest = this.mipmapNearest;
+        float prevAnisotropy = this.samplerAnisotropy;
         int reachWas = this.samplerMaxLod;
         this.wrapRepeatU = repeatU;
         this.wrapRepeatV = repeatV;
         this.nearestFilter = magNearest;
         this.nearestMinFilter = minNearest;
         this.mipmapNearest = mipmapNearest;
+        this.samplerAnisotropy = recordedAnisotropy;
         if (reachChanges) {
             this.samplerMaxLod = Math.max(0, Math.min(recordedMaxLevel, Math.max(1, this.mipLevels) - 1));
         }
@@ -2889,6 +2946,7 @@ public final class VulkanGlTexture {
             this.nearestFilter = prevNearestFilter;
             this.nearestMinFilter = prevNearestMinFilter;
             this.mipmapNearest = prevMipmapNearest;
+            this.samplerAnisotropy = prevAnisotropy;
             this.samplerMaxLod = reachWas;
             throw failure;
         }
@@ -2901,11 +2959,23 @@ public final class VulkanGlTexture {
         if (mipmapNearest) {
             SAMPLER_MIPMAP_NEAREST.incrementAndGet();
         }
+        if (anisotropyChanges && anisotropyResolved().wantedButUnsupported()) {
+            // BH-32: the request is real but this device cannot serve it. Counted on the
+            // census surface and named once in the log - never silently dropped, never
+            // an exception on a texture-parameter path.
+            SamplerAnisotropy.noteWantedButUnsupported();
+            if (ANISOTROPY_UNSUPPORTED_NOTED.compareAndSet(false, true)) {
+                System.out.println("[Facet] FACET_SAMPLER_ANISOTROPY requested=" + recordedAnisotropy
+                        + " but the device was not created with the samplerAnisotropy feature;"
+                        + " samplers stay disabled (the count is in the sampler filter census)");
+            }
+        }
         this.generation++;
         System.out.println("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " repeatU=" + repeatU
                 + " repeatV=" + repeatV + " mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
                 + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
                 + " mipmapMode=" + (this.mipmapNearest ? "NEAREST" : "LINEAR") + " maxLod=" + this.samplerMaxLod
+                + " aniso=" + this.samplerAnisotropy
                 + (reachChanges ? " (maxLod was " + reachWas + ", now from the record's GL_TEXTURE_MAX_LEVEL "
                         + recordedMaxLevel + ")" : "")
                 + " (" + source + "; the sampler was built before the game set it) " + was);
@@ -3252,6 +3322,10 @@ public final class VulkanGlTexture {
      */
     private long createSamplerHandle() {
         VkDevice device = context.device();
+        // BH-32: the recorded anisotropy request, resolved against this device. A request of
+        // 1.0 (GL's initial value, and every unrecorded texture) resolves to disabled with the
+        // neutral 1.0 below - the exact configuration this builder used unconditionally before.
+        SamplerAnisotropy.Resolved anisotropy = anisotropyResolved();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo create = VkSamplerCreateInfo.calloc(stack).sType$Default()
                     // Minecraft's block atlas is a pixel-art texture: the OpenGL texture uses GL_NEAREST for
@@ -3270,10 +3344,11 @@ public final class VulkanGlTexture {
                             : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .mipLodBias(0.0f)
-                    .anisotropyEnable(false)
+                    .anisotropyEnable(anisotropy.enabled())
                     // Ignored while anisotropy is disabled, but set to the neutral value so the struct never
-                    // contains the zero that calloc leaves behind.
-                    .maxAnisotropy(1.0f)
+                    // contains the zero that calloc leaves behind: the resolution answers exactly 1.0
+                    // whenever it disables, so the disabled configuration is unchanged.
+                    .maxAnisotropy(anisotropy.maxAnisotropy())
                     // Comparison is a property of the source texture, not of the wrapper kind: it stays off for
                     // every mirror and colour publication, and a published depth wrapper carries the recorded
                     // GL_TEXTURE_COMPARE_MODE / GL_TEXTURE_COMPARE_FUNC of the shadow texture it stands for -
@@ -3326,7 +3401,8 @@ public final class VulkanGlTexture {
                         + " minFilter=" + create.minFilter() + " magFilter=" + create.magFilter()
                         + " mipmapMode=" + create.mipmapMode()
                         + " minLod=" + create.minLod() + " maxLod=" + create.maxLod()
-                        + " bias=" + create.mipLodBias() + " nearest=" + this.nearestFilter);
+                        + " bias=" + create.mipLodBias() + " nearest=" + this.nearestFilter
+                        + " aniso=" + create.maxAnisotropy());
             }
             return createdSampler;
         }
@@ -3475,11 +3551,12 @@ public final class VulkanGlTexture {
     public String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
             int sx, int sy, int width, int height, int xoffset, int yoffset) {
         return blitRectangleFrom(commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
-                xoffset, yoffset, null);
+                xoffset, yoffset, null, false);
     }
 
     String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
-            int sx, int sy, int width, int height, int xoffset, int yoffset, VulkanOpaqueCopy opaqueCopy) {
+            int sx, int sy, int width, int height, int xoffset, int yoffset, VulkanOpaqueCopy opaqueCopy,
+            boolean sourceFlipped) {
         if (commandBuffer == null || sourceImage == VK_NULL_HANDLE) {
             return "no command buffer or no source image";
         }
@@ -3544,8 +3621,13 @@ public final class VulkanGlTexture {
             // A 2D image's blit region must run z 0..1 (VUID-vkCmdBlitImage-srcImage-00247 / dstImage-00252): with
             // both z at 0 the region has a zero extent, and the driver is told to copy nothing - measured as 30
             // validation errors and an upload blit that did not write the mirror (the menu/loading splash path).
-            region.get(0).srcOffsets().get(0).set(sx, sy, 0);
-            region.get(0).srcOffsets().get(1).set(sx + width, sy + height, 1);
+            // P21: a flipped source (the borrowed present image) stores display-order rows:
+            // the GL rectangle's rows sit at the flipped offsets in it, and the blit reads
+            // the region upside down to land them in the mirror's GL order.
+            int srcY0 = sourceFlipped ? sourceHeight - (sy + height) : sy;
+            int srcY1 = sourceFlipped ? sourceHeight - sy : sy + height;
+            region.get(0).srcOffsets().get(0).set(sx, srcY0, 0);
+            region.get(0).srcOffsets().get(1).set(sx + width, srcY1, 1);
             region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                     .layerCount(1);
             region.get(0).dstOffsets().get(0).set(xoffset, yoffset, 0);
@@ -3555,7 +3637,8 @@ public final class VulkanGlTexture {
                 vkCmdBlitImage(commandBuffer, sourceImage, VK_IMAGE_LAYOUT_GENERAL, this.image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region, VK_FILTER_NEAREST);
             } else {
-                opaqueCopy.record(commandBuffer, sourceImage, sx, sy, this.image, xoffset, yoffset, width, height, stack);
+                opaqueCopy.record(commandBuffer, sourceImage, sx, sy, this.image, xoffset, yoffset, width, height,
+                        sourceHeight, sourceFlipped, stack);
             }
 
             // The source can be rendered into again as soon as the game continues. Its next write must not race

@@ -147,6 +147,31 @@ class SlabPoolTest {
     }
 
     @Test
+    void mixedTimelineDeferredCollectionReleasesExactlyTheCompletedSet() {
+        // earlyS7 rank 4: collectCompleted removes completed entries by swapping the
+        // tail into their slot, so the pending list's order is not preserved; the
+        // released SET, the returned count and the coalesced free runs must be.
+        SlabPool pool = new SlabPool(4 * PAGE, PAGE, 1);
+        SlabPool.Allocation a = pool.allocate(PAGE, 1L);
+        SlabPool.Allocation b = pool.allocate(PAGE, 1L);
+        SlabPool.Allocation c = pool.allocate(PAGE, 1L);
+        SlabPool.Allocation d = pool.allocate(PAGE, 1L);
+        pool.freeDeferred(a, 3L);
+        pool.freeDeferred(b, 1L);
+        pool.freeDeferred(c, 2L);
+        pool.freeDeferred(d, 1L);
+        assertEquals(2, pool.collectCompleted(1L), "only the two releases at timeline 1");
+        assertEquals(2, pool.pendingDeferredCount());
+        assertEquals(PAGE, pool.largestFreeRun(),
+                "b and d are single-page islands between live neighbours");
+        assertEquals(2, pool.collectCompleted(3L), "the remaining two releases");
+        assertEquals(0, pool.pendingDeferredCount());
+        SlabPool.Allocation whole = pool.allocate(4L * PAGE, 1L);
+        assertNotNull(whole, "the four freed pages coalesce back into one run");
+        assertEquals(0L, whole.offset());
+    }
+
+    @Test
     void oversizedRequestIsRefusedAndConsumesNoSlab() {
         SlabPool pool = new SlabPool(2 * PAGE, PAGE, 4);
 

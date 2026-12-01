@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import static org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus.Reason.*;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
@@ -69,12 +70,40 @@ public final class DirectGlShaderCompiler {
 
     /** Translates and compiles one vertex+fragment program pair. */
     public static CompiledProgram compileProgram(String vertexSource, String fragmentSource) {
+        return compileProgram(vertexSource, fragmentSource, null);
+    }
+
+    /**
+     * Translates and compiles one graphics program, with its geometry stage when the
+     * guest declared one ({@code geometrySource} null is the pair form above, on the
+     * identical path). The geometry stage lowers through the translator's direct-route
+     * geometry form and compiles into the bundle's third module; the sink adds it to
+     * the program's pipelines as the geometry stage of the same program.
+     * <p>
+     * The device gate sits here, before any translation: Vulkan's geometryShader
+     * feature is not universal, and a program whose geometry stage the device cannot
+     * run must fail as a counted, named refusal - never as a pair program with the
+     * stage silently dropped. The fact read is the created device's published
+     * capabilities (the seat compile-time callers without a device handle read);
+     * the sink re-checks its own device fact when the bundle arrives, so a stale
+     * publication can at worst refuse a runnable program, never run an unrunnable
+     * one.
+     */
+    public static CompiledProgram compileProgram(String vertexSource, String fragmentSource,
+                                                 String geometrySource) {
         if (fragmentSource == null) {
             return refuse(COMPILE_FAILED, "missing fragment shader source");
         }
+        if (geometrySource != null
+                && !PackCompilerCapabilities.deviceOrDefault().supportsGeometryShader()) {
+            return refuse(UNSUPPORTED_STAGE,
+                    "geometry shader stage unsupported: this device reports no geometryShader feature");
+        }
         ModGlslTranslator.Result translated;
         try {
-            translated = ModGlslTranslator.translateDirect(vertexSource, fragmentSource);
+            translated = geometrySource == null
+                    ? ModGlslTranslator.translateDirect(vertexSource, fragmentSource)
+                    : ModGlslTranslator.translateDirect(vertexSource, fragmentSource, geometrySource);
         } catch (RuntimeException | LinkageError failure) {
             return refuse(COMPILE_FAILED, "translation threw: " + failure.getMessage());
         }
@@ -84,11 +113,20 @@ public final class DirectGlShaderCompiler {
         if (!translated.images().isEmpty()) {
             return refuse(COMPILE_FAILED, "storage images are unsupported by the Lane 3 pipeline layout");
         }
+        if (geometrySource != null && translated.geometry() == null) {
+            // The lowering accepted the program but produced no geometry module:
+            // handing the sink a pair bundle here would drop the stage silently.
+            return refuse(COMPILE_FAILED, "the geometry stage was not lowered");
+        }
         try {
             int[] vertexWords = toWords(ModShaderCompiler.compile(translated.vertex(), true));
             int[] fragmentWords = toWords(ModShaderCompiler.compile(translated.fragment(), false));
+            SpirvModuleBundle bundle = translated.geometry() == null
+                    ? SpirvModuleBundle.of(vertexWords, fragmentWords)
+                    : new SpirvModuleBundle(vertexWords, fragmentWords,
+                            toWords(ModShaderCompiler.compileGeometry(translated.geometry())));
             return new CompiledProgram(
-                    SpirvModuleBundle.of(vertexWords, fragmentWords),
+                    bundle,
                     translated.attributes(), translated.uniforms(), translated.uniformBlockSize(),
                     translated.samplers(), translated.fragOutputCount(), translated.blocks(), null);
         } catch (RuntimeException | LinkageError failure) {

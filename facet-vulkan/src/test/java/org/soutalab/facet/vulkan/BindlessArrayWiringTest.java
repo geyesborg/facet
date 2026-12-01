@@ -121,7 +121,9 @@ class BindlessArrayWiringTest {
                 "the array twin is resolved from the prepared twin");
         assertTrue(body.contains("this.drawRecords.record(push, arrayIndex)"),
                 "the record write carries the resolved index (-1 on the per-texture form)");
-        assertTrue(occurrences(body, "textureInRecord, recordIndex, ordered, vertices") == 2,
+        // The needle carries the stage-3 distance argument the call gained: the flag and
+        // the distance must reach the batcher in both attempts alike.
+        assertTrue(occurrences(body, "textureInRecord, recordIndex, ordered, distanceKey, vertices") == 2,
                 "the flag reaches the batcher in the attempt and the mid-flush retry alike");
         assertTrue(body.contains("if (!colour && !textureInRecord) {"),
                 "an array capture registers no per-texture binding");

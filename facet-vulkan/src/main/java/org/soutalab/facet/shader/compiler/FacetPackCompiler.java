@@ -13,12 +13,15 @@ import org.lwjgl.vulkan.VK13;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.AttachmentFormatKey;
 import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
+import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout.UniformType;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec;
+import org.soutalab.facet.core.shader.ShadowCulling;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPackProgramSet;
 import org.soutalab.facet.core.shader.TerrainPassKind;
@@ -46,6 +49,7 @@ import org.soutalab.facet.shader.shaderpack.ProgramFallbackResolver;
 import org.soutalab.facet.shader.shaderpack.ProgramSet;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
+import org.soutalab.facet.shader.shaderpack.ShadowCullState;
 import org.soutalab.facet.shader.shaderpack.StringPair;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
@@ -55,6 +59,8 @@ import org.soutalab.facet.shader.transform.PatchShaderType;
 import org.soutalab.facet.shader.transform.TransformPatcher;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
+import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
+import org.soutalab.facet.vulkan.LightmapIdSource;
 import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 
 import java.io.IOException;
@@ -247,8 +253,11 @@ public final class FacetPackCompiler {
         Std140UniformPacker uniformPacker = Std140UniformPacker.buildStandard(
                 pack.customUniforms, frameState, harvested);
 
-        // Stained glass writes depth exactly when the translucent terrain program is the
-        // water program with blending forced off (the original pipeline derivation).
+        // The pack's stained-glass property: the translucent terrain program is the
+        // water program with blending forced off. This used to also drive the
+        // translucent programs' depth write; the depthtex contract removed that
+        // consumer (depthtex0 is the everything texture - see resolveDepthWrite),
+        // and the value now feeds only the block rendering settings.
         boolean writeStainedGlassDepth = resolver.resolve(ProgramId.Water)
                 .filter(source -> ProgramId.Water.getSourceName().equals(source.getName()))
                 .flatMap(source -> source.getDirectives().getBlendModeOverride())
@@ -378,10 +387,10 @@ public final class FacetPackCompiler {
                     withFetchNames(compiledGeneral.namedBindings(), true));
 
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), kind).scattered(remap, union.size());
+                    effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
                     .getReference();
-            boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
+            boolean depthWrite = resolveDepthWrite(kind);
             boolean faceCull = !isShadowKind;
 
             TerrainStageProgram generalProgram = new TerrainStageProgram(
@@ -404,7 +413,8 @@ public final class FacetPackCompiler {
                     faceCull,
                     withFetchBindings(src.getName(), compiled.bindings(), false),
                     false,
-                    generalProgram));
+                    generalProgram,
+                    DepthCompareOp.DEFAULT));
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
@@ -435,23 +445,39 @@ public final class FacetPackCompiler {
                     caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
+            // The program id's built-in defaults are the last word before the
+            // kind default: a pack that declares no blend (and no alpha test)
+            // for a program inherits the vanilla state the id carries - the
+            // armor glint's separate-function blend, the spider eyes' additive
+            // blend and alpha floor. In the GL engines that state flows
+            // through from the game's own renderer; here nothing flows, so the
+            // declared defaults are the only seat it can land in. A pack
+            // declaration always wins over the built-in.
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), null).scattered(remap, union.size());
-            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride())
+                    effectiveDrawBuffers(src.getDirectives()), defaultBlendOf(id),
+                    id.getBlendModeOverride()).scattered(remap, union.size());
+            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride()
+                    .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())))
                     .getReference();
             // The raster state the terrain programs already carry (diagnosis
-            // T1-1 (1c)): depth write follows the program's stage - the
-            // translucent-stage programs resolve to the pack's stained-glass
-            // derivation, exactly as the translucent terrain kinds do - and
+            // T1-1 (1c)): every program writes depth except the unconditional
+            // exceptions (the sky programs and the armor glint - see
+            // resolveDepthWrite), exactly as the terrain kinds resolve, and
             // face culling is on everywhere except the shadow stage, the
             // terrain rule. The executor's pipeline factory used to hardcode
             // both off, so entities, block entities and shadow casters wrote
-            // no depth and culled nothing.
-            boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, id);
-            boolean faceCull = !patch.shadow();
+            // no depth and culled nothing. Two refinements on top of that
+            // rule (shadow hunt 2, O-5): the stages the game itself draws
+            // with culling disabled keep culling off here too
+            // (isCullFreeStage), and a program that declares no blend mode
+            // takes its stage's default blend (defaultBlendOf) instead of
+            // the catalog-wide opaque overwrite.
+            boolean depthWrite = resolveDepthWrite(id);
+            boolean faceCull = !patch.shadow() && !isCullFreeStage(id);
+            DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
             nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
                     id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
-                    compiled.bindings(), depthWrite, faceCull));
+                    compiled.bindings(), depthWrite, faceCull, depthCompareOp));
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
@@ -471,7 +497,13 @@ public final class FacetPackCompiler {
                 terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames, uniformPacker.layout(),
                 enablement, translucentCatalogNames);
         PackExecutionPlan executionPlan = new PackExecutionPlan(
-                renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack));
+                renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack),
+                new PackSkyWeatherDirectives(
+                        directives.shouldRenderSun(),
+                        directives.shouldRenderMoon(),
+                        directives.shouldRenderStars(),
+                        directives.shouldRenderSkyDisc(),
+                        directives.shouldRenderWeather()));
 
         ShaderLogger.LOGGER.info(
                 "Compiled shader pack: targets={}, uniforms={} ({} B), terrainPasses={}, nonTerrain={}, orderedPasses={}",
@@ -481,6 +513,15 @@ public final class FacetPackCompiler {
                 terrainPrograms.size(),
                 nonTerrainSpecs.size(),
                 passes.size());
+        // The pack's unsupplied harvested members, once per compile (R-218):
+        // members no builtin, custom or declared initializer supplies read
+        // the zero writer's defined zeros, and the compile says which ones
+        // instead of letting them read 0 silently. Compile-time only - the
+        // per-frame cost is zero.
+        ShaderLogger.LOGGER.info(
+                "[Facet] FACET_PACK_UNSUPPLIED_UNIFORMS count={} names={}",
+                uniformPacker.unsuppliedUniformCount(),
+                uniformPacker.unsuppliedUniforms());
 
         return new CompiledShaderPack(
                 executionPlan,
@@ -493,7 +534,8 @@ public final class FacetPackCompiler {
                 computeModules,
                 computeIndirectPointers,
                 directives.getNoiseTextureResolution(),
-                dimensionName);
+                dimensionName,
+                uniformPacker.unsuppliedUniformCount());
     }
 
     public static List<StringPair> defaultEnvironmentDefines(PackCompilerCapabilities caps) {
@@ -508,12 +550,25 @@ public final class FacetPackCompiler {
         if (osMacro != null) {
             defines.add(new StringPair(osMacro, ""));
         }
-        // MC_NORMAL_MAP / MC_SPECULAR_MAP / IRIS_TAG_SUPPORT are deliberately
-        // not defined: Facet has no supply seat for them yet (pack-side PBR
-        // textures are unresolved and there is no tag-condition machinery), so
-        // defining them would publish a capability that does not exist - the
-        // INT-06 honesty rule applied to environment macros. Add each define
-        // only together with its supply.
+        // MC_NORMAL_MAP / MC_SPECULAR_MAP are defined exactly when their supply
+        // exists: the current block atlas's stitch offered PBR companions for the
+        // atlas the packs will sample (AtlasPbrCompanionSource, keyed to the same
+        // atlas name the frame environment resolves against) - the INT-06 honesty
+        // rule applied to environment macros: each define arrives only together
+        // with its supply, and a companion kind the atlas does not carry keeps its
+        // macro undefined. IRIS_TAG_SUPPORT stays deliberately undefined: there is
+        // still no tag-condition machinery, so defining it would publish a
+        // capability that does not exist.
+        AtlasPbrCompanionSource.Companions pbrSupply = AtlasPbrCompanionSource.current();
+        if (pbrSupply != null
+                && pbrSupply.atlasTextureId() == LightmapIdSource.atlasTextureId()) {
+            if (pbrSupply.hasNormals()) {
+                defines.add(new StringPair("MC_NORMAL_MAP", ""));
+            }
+            if (pbrSupply.hasSpecular()) {
+                defines.add(new StringPair("MC_SPECULAR_MAP", ""));
+            }
+        }
         defines.add(new StringPair("MC_RENDER_QUALITY", "1.0"));
         defines.add(new StringPair("MC_SHADOW_QUALITY", "1.0"));
         defines.add(new StringPair("MC_HAND_DEPTH", "0.125"));
@@ -675,6 +730,16 @@ public final class FacetPackCompiler {
                 // every frame to white), so an undeclared buffer is unchanged.
                 var setting = i < depthSettings.size() ? depthSettings.get(i) : null;
                 var depthClear = setting != null ? setting.getClearColor() : null;
+                // The hardware filtering form, resolved here: the settings'
+                // own false is both "declared false" and "never declared",
+                // and only the declared false disables filtering - an
+                // undeclared pack keeps the filtered default the executor
+                // has always bound (both yardstick packs declare true, which
+                // lands on the same form). The *Nearest flag stays the
+                // separate, stronger word at the sampler seat.
+                boolean hardwareFiltering = setting == null
+                        || !setting.isHardwareFilteringSpecified()
+                        || setting.getHardwareFiltering();
                 specs.add(new RenderTargetSpec(
                         "shadowtex" + i, RenderTargetSpec.Kind.SHADOW_MAP, DEPTH_VK_FORMAT,
                         1.0f, false,
@@ -685,7 +750,8 @@ public final class FacetPackCompiler {
                         setting != null && setting.getMipmap(),
                         1.0f, 0, 0,
                         false,
-                        setting != null && setting.getNearest()));
+                        setting != null && setting.getNearest(),
+                        hardwareFiltering));
             }
             var buffers = shadowDir.getColorSamplingSettings();
             for (int i = 0; i < buffers.size(); i++) {
@@ -703,7 +769,8 @@ public final class FacetPackCompiler {
                         setting.getMipmap(),
                         1.0f, 0, 0,
                         false,
-                        setting.getNearest()));
+                        setting.getNearest(),
+                        true));
             }
         }
 
@@ -784,7 +851,8 @@ public final class FacetPackCompiler {
                     fixedWidth,
                     fixedHeight,
                     clearFromFog,
-                    false));
+                    false,
+                    true));
         }
 
         return specs;
@@ -814,6 +882,16 @@ public final class FacetPackCompiler {
                             PackExecutionPlan.CustomImageSpec.Dimensionality.TWO;
                 })));
         return images;
+    }
+
+    /** The grammar's shadow-culling states in the plan's core form. */
+    private static ShadowCulling.Mode shadowCullingMode(ShadowCullState state) {
+        return switch (state) {
+            case ADVANCED -> ShadowCulling.Mode.ADVANCED;
+            case DISTANCE -> ShadowCulling.Mode.DISTANCE;
+            case SAFE_ZONE -> ShadowCulling.Mode.SAFE_ZONE;
+            case DEFAULT -> ShadowCulling.Mode.DEFAULT;
+        };
     }
 
     private List<OrderedPass> buildOrderedPasses(
@@ -924,7 +1002,15 @@ public final class FacetPackCompiler {
                     List.copyOf(shadowOutputs),
                     passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
                     shadowDir.shouldRenderEntities(),
-                    shadowDir.shouldRenderBlockEntities()));
+                    shadowDir.shouldRenderBlockEntities(),
+                    shadowDir.getDistanceRenderMul(),
+                    shadowDir.isDistanceRenderMulExplicit(),
+                    shadowDir.getEntityShadowDistanceMul(),
+                    shadowDir.shouldRenderPlayer(),
+                    new ShadowCulling(
+                            shadowCullingMode(shadowDir.getCullingState()),
+                            directives.shouldUseFrustumCulling(),
+                            shadowDir.getVoxelDistance())));
 
             // The shadow stage's compute runs AFTER the shadow rendering: the
             // shadow companions (shadow.csh) and the shadowcomp programs read
@@ -1038,14 +1124,16 @@ public final class FacetPackCompiler {
         gbufferOutputs.add("depthtex0");
         // The Iris/OptiFine canonical stage order (T0-7): the G-buffer stage splits
         // around the deferred passes. The opaque half (solid/cutout terrain, sky,
-        // entities) renders first; depthtex0 is then snapshotted into depthtex1, so
-        // the deferred passes - and everything after them - read the depth of the
-        // opaque scene only; the deferred passes light that scene; and only then does
-        // the translucent half (water terrain, weather/particle tail) draw over
-        // it, followed by the depthtex2 snapshot the composite passes sample. The
-        // hand is seated after that snapshot, in its own pass (EXE-04): Iris defines
-        // depthtex2 as the depth before the hand is drawn, so a hand riding inside
-        // the translucent half would leak into every composite sample of depthtex2.
+        // entities) renders first; depthtex0 is then snapshotted into depthtex1
+        // AND depthtex2, so the deferred passes - and everything after them - read
+        // the depth of the opaque scene only: depthtex1 is the no-translucent
+        // snapshot and depthtex2 the no-translucent, no-handheld one (the
+        // OptiFine depth-buffer contract, H3-07; both separations are built by
+        // snapshot placement, never by withholding depth writes). The deferred
+        // passes light that scene; and only then does the translucent half
+        // (water terrain, weather/particle tail) draw over it, its depth landing
+        // in depthtex0 alone, followed by the hand in its own pass (EXE-04):
+        // the hand is seated after both snapshots, so it leaks into neither.
         // The halves share the output list - the stage's attachment scope is one
         // contract, split in time - while their input lists are split per half
         // (O-3, above).
@@ -1058,6 +1146,8 @@ public final class FacetPackCompiler {
                 false));
         passes.add(new OrderedPass.DepthCopyPass(
                 "depthtex1-copy", "depthtex0", "depthtex1", BarrierSpec.NONE));
+        passes.add(new OrderedPass.DepthCopyPass(
+                "depthtex2-copy", "depthtex0", "depthtex2", BarrierSpec.NONE));
 
         // Deferred passes, each followed by its own compute companions.
         ProgramSource[] deferredSources = programSet.getDeferred();
@@ -1094,8 +1184,6 @@ public final class FacetPackCompiler {
                 List.copyOf(gbufferOutputs),
                 BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                 true));
-        passes.add(new OrderedPass.DepthCopyPass(
-                "depthtex2-copy", "depthtex0", "depthtex2", BarrierSpec.NONE));
 
         // The hand pass (EXE-04), seated between the depthtex2 snapshot and the
         // composite passes over the G-buffer stage's attachment scope. Its input
@@ -1148,7 +1236,7 @@ public final class FacetPackCompiler {
             ProgramSource src = packFinal.get();
             Optional<PackSpirvCompiler.CompiledProgram> compiled = compileFullscreenPass(
                     src, directives, caps, uniformLayout,
-                    TextureStage.COMPOSITE_AND_FINAL, enablement);
+                    TextureStage.COMPOSITE_AND_FINAL, enablement, true);
             if (compiled.isPresent()) {
                 namedBindings.put(src.getName(), compiled.get().namedBindings());
                 passes.add(new OrderedPass.FinalPass(
@@ -1252,7 +1340,11 @@ public final class FacetPackCompiler {
      * whatever the pack's {@code blend.*} directives declared (audit EXE-03).
      */
     private static BlendStateSpec fullscreenBlendSpec(ProgramSource src) {
-        return buildBlendSpec(src.getDirectives(), effectiveDrawBuffers(src.getDirectives()), null);
+        // The null kind is the opaque default the fullscreen wiring was
+        // written against; the cast picks the kind overload over the
+        // caller-chosen-default overload the catalog path uses (O-5).
+        return buildBlendSpec(src.getDirectives(), effectiveDrawBuffers(src.getDirectives()),
+                (TerrainPassKind) null);
     }
 
     /** One fullscreen program's viewport inside its targets (its {@code scale.*} directive). */
@@ -1353,6 +1445,16 @@ public final class FacetPackCompiler {
                         String targetName =
                                 org.soutalab.facet.core.shader.PackImageNames.canonical(
                                         binding.name());
+                        if (binding.kind()
+                                == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                                || binding.kind()
+                                == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                            // A hardware-sampler spelling is a sampled edge
+                            // on the depth target it samples, never a stored
+                            // one (ledger R-208).
+                            targetName = org.soutalab.facet.core.shader.PackImageNames
+                                    .hardwareSamplerTarget(targetName);
+                        }
                         if (!renderTargetNames.contains(targetName)) {
                             continue;
                         }
@@ -1897,9 +1999,30 @@ public final class FacetPackCompiler {
             PackUniformLayout uniformLayout,
             TextureStage stage,
             EnablementFilter enablement) {
+        return compileFullscreenPass(src, directives, caps, uniformLayout, stage, enablement, false);
+    }
+
+    /**
+     * As {@link #compileFullscreenPass(ProgramSource, PackDirectives, PackCompilerCapabilities,
+     * PackUniformLayout, TextureStage, EnablementFilter)}, with {@code finalPass} naming the
+     * pack's final stage: its program compiles through the FinalPass entry (P21), so a final
+     * that reads window coordinates takes the borrowed-present flip injection. Every other
+     * fullscreen stage compiles through the plain entry and is never injected.
+     */
+    private Optional<PackSpirvCompiler.CompiledProgram> compileFullscreenPass(
+            ProgramSource src,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            EnablementFilter enablement,
+            boolean finalPass) {
         return patchFullscreenSource(src, directives, caps, stage, enablement).map(patched -> trimToLimits(src.getName(),
-                spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
-                        patched.geometry(), uniformLayout),
+                finalPass
+                        ? spirvCompiler.compileGraphicsFinalPass(src.getName(), patched.vertex(),
+                                patched.fragment(), patched.geometry(), uniformLayout)
+                        : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
+                                patched.geometry(), uniformLayout),
                 caps));
     }
 
@@ -1959,7 +2082,7 @@ public final class FacetPackCompiler {
             return Optional.empty();
         }
         return Optional.of(trimToLimits(PRESENT_FINAL_NAME,
-                spirvCompiler.compileGraphics(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
+                spirvCompiler.compileGraphicsFinalPass(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
                         transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
                 caps));
     }
@@ -2270,6 +2393,17 @@ public final class FacetPackCompiler {
             }
             String targetName = org.soutalab.facet.core.shader.PackImageNames.canonical(
                     binding.name());
+            if (binding.kind()
+                    != org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                // A hardware-sampler spelling (shadowtex0HW / shadowtex1HW)
+                // samples the depth target, so the target is an input of the
+                // pass: under the raw spelling it matched no render target
+                // and the pass input lists - the executor's only source of
+                // read-side layout transitions - silently omitted the shadow
+                // map the program samples (ledger R-208).
+                targetName = org.soutalab.facet.core.shader.PackImageNames
+                        .hardwareSamplerTarget(targetName);
+            }
             if (renderTargetNames.contains(targetName) && !into.contains(targetName)) {
                 into.add(targetName);
             }
@@ -2367,13 +2501,36 @@ public final class FacetPackCompiler {
      * draw are inapplicable and skipped. The caller scatters the result over the
      * stage union before it reaches a pipeline.
      */
+    /** The pre-EST-02 call form: no built-in default override. */
     private static BlendStateSpec buildBlendSpec(
             ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind) {
+        return buildBlendSpec(directives, drawBuffers, kind, null);
+    }
+
+    private static BlendStateSpec buildBlendSpec(
+            ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind,
+            @Nullable BlendModeOverride builtInDefault) {
         int count = Math.max(1, drawBuffers.length);
         AttachmentBlendSpec defaultSpec = (kind == TerrainPassKind.MAIN_TRANSLUCENT || kind == TerrainPassKind.SHADOW_TRANSLUCENT)
                 ? AttachmentBlendSpec.alphaBlend()
                 : AttachmentBlendSpec.opaque();
+        return buildBlendSpec(directives, drawBuffers, defaultSpec, builtInDefault);
+    }
 
+    /**
+     * The blend-spec composition over a caller-chosen default: a declared
+     * program-wide override (shaders.properties, or the program's own
+     * built-in default) replaces the default, and per-buffer overrides
+     * replace individual slots of the result.
+     */
+    private static BlendStateSpec buildBlendSpec(
+            ProgramDirectives directives, int[] drawBuffers, AttachmentBlendSpec defaultSpec,
+            @Nullable BlendModeOverride builtInDefault) {
+        int count = Math.max(1, drawBuffers.length);
+
+        if (builtInDefault != null) {
+            defaultSpec = builtInDefault.toAttachmentBlendSpec();
+        }
         BlendModeOverride globalOverride = directives.getBlendModeOverride().orElse(null);
         if (globalOverride != null) {
             defaultSpec = globalOverride.toAttachmentBlendSpec();
@@ -2433,28 +2590,60 @@ public final class FacetPackCompiler {
         return new AlphaTest(AlphaTestFunction.GREATER, 0.0f);
     }
 
-    private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, TerrainPassKind kind) {
-        if (kind == TerrainPassKind.MAIN_TRANSLUCENT || kind == TerrainPassKind.SHADOW_TRANSLUCENT) {
-            return writeStainedGlassDepth;
+    /**
+     * The terrain depth-write rule: every kind writes depth. The OptiFine
+     * depth-buffer contract makes depthtex0 (and shadowtex0) the EVERYTHING
+     * textures - translucent terrain included - and builds the no-translucent
+     * depthtex1 / depthtex2 by snapshot placement (both copies sit between
+     * the opaque and translucent halves of the plan), never by withholding
+     * the translucent half's writes. The previous rule resolved the
+     * translucent kinds through the pack's stained-glass derivation, which
+     * left water writing no depth at all in normally-blending packs (BSL,
+     * Complementary): depthtex0 then equalled depthtex1 over water, and
+     * every water-depth consumer (depth absorption, refraction, reflection,
+     * underwater fog, shadowtex0's water contribution) read a scene with the
+     * water surface missing (H2-02). Vanilla and Iris both draw translucent
+     * terrain with depth writes on.
+     */
+    private static boolean resolveDepthWrite(TerrainPassKind kind) {
+        return true;
+    }
+
+    /**
+     * The non-terrain form of the depth-write rule: every program writes
+     * depth, exactly as the terrain kinds resolve - the catalog programs
+     * draw into the same depthtex0 the contract above describes, the water
+     * programs and the other translucent-stage programs included. Two
+     * unconditional exceptions stand ahead of the rule: the sky programs
+     * (see {@link #isSkyStage}) and the armor glint, each grounded in its
+     * vanilla renderer's masked depth writes.
+     */
+    private static boolean resolveDepthWrite(ProgramId id) {
+        if (isSkyStage(id)) {
+            return false;
+        }
+        if (id == ProgramId.ArmorGlint) {
+            // The glint is drawn over the armor at the armor's own depth with
+            // the depth test at EQUAL and writes masked off (vanilla
+            // LayerArmorBase.renderGlint: depthFunc(514), depthMask(false)):
+            // it decorates the surface the armor pass already stamped, and a
+            // depth-writing glint would stamp its shimmer into the depth the
+            // deferred passes read. Unconditional, like the sky rule - it is
+            // not a translucent-stage question.
+            return false;
         }
         return true;
     }
 
     /**
-     * The non-terrain form of the depth-write rule: a program is translucent-stage
-     * when the windows consume its draws in the translucent tail or as a
-     * translucent variant - the water programs, the {@code *_translucent}
-     * variants, clouds and weather (the engine's own stage taxonomy, the one
-     * {@code Lane2CaptureLedger} windows by). Shadow-stage programs are never
-     * translucent here: the shadow water program writes the shadow map's depth
-     * like every other caster. The sky programs are the one unconditional
-     * exception, ahead of the translucent derivation: see {@link #isSkyStage}.
+     * The depth comparison a non-terrain program's pipeline is built with: the
+     * program id's built-in default where one is declared (the armor glint's
+     * EQUAL), {@link DepthCompareOp#DEFAULT} everywhere else - the value every
+     * pipeline carried while the factory hardcoded it.
      */
-    private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, ProgramId id) {
-        if (isSkyStage(id)) {
-            return false;
-        }
-        return isTranslucentStage(id) ? writeStainedGlassDepth : true;
+    private static DepthCompareOp resolveDepthCompareOp(ProgramId id) {
+        DepthCompareOp declared = id.getDefaultDepthCompareOp();
+        return declared != null ? declared : DepthCompareOp.DEFAULT;
     }
 
     /**
@@ -2465,22 +2654,67 @@ public final class FacetPackCompiler {
      * horizontal sky quad at y=+16) into depthtex0/1, and the deferred and
      * composite passes then read the whole sky above that ceiling as
      * occluded (CLOUD-01: volumetric clouds survived only in the horizon
-     * band outside the dome quad). The rule is unconditional - it is NOT
-     * the translucent derivation: {@code writeStainedGlassDepth} answers a
-     * translucent-stage question (may see-through draws write depth so
-     * stained glass occludes correctly), and a pack that forces water
-     * blending off flips it to true, which must not resurrect the dome's
-     * depth write.
+     * band outside the dome quad). The exception is unconditional: it does
+     * not follow any pack declaration, so no pack shape (a pack that forces
+     * water blending off included) can resurrect the dome's depth write.
      */
     private static boolean isSkyStage(ProgramId id) {
         return id == ProgramId.SkyBasic || id == ProgramId.SkyTextured;
     }
 
+    /**
+     * The translucent-stage classification: the water programs, the
+     * {@code *_translucent} variants, clouds and weather (the engine's own
+     * stage taxonomy, the one {@code Lane2CaptureLedger} windows by). This
+     * now serves only the G-buffer halves' input split (the translucent
+     * catalog names fed to {@code buildOrderedPasses}); the depth-write rule
+     * no longer consults it - see {@link #resolveDepthWrite(ProgramId)}.
+     */
     private static boolean isTranslucentStage(ProgramId id) {
         return switch (id) {
             case Water, HandWater, BlockTrans, EntitiesTrans, ParticlesTrans,
                     Clouds, Weather -> true;
             default -> false;
         };
+    }
+
+    /**
+     * The stages whose draws the game itself issues with face culling
+     * disabled, so the pack pipelines must not cull them either (shadow
+     * hunt 2, O-5): the clouds ({@code RenderGlobal.renderClouds} and
+     * {@code renderCloudsFancy} both call {@code GlStateManager.disableCull})
+     * and the weather ({@code EntityRenderer.renderRainSnow} disables
+     * culling around the rain/snow draws). The sky joins them on the pack
+     * side: the dome, the void plane under the world and the sun/moon quads
+     * are inside-out geometry, and back-face culling eats the void plane
+     * and the far side of the celestial quads (hunt 3, section 1.3).
+     * Particles are deliberately NOT here: vanilla never disables culling
+     * for them - their quads are camera-facing by construction - so the
+     * hunt's prescription to free them as well does not match the vanilla
+     * original and is not taken.
+     */
+    private static boolean isCullFreeStage(ProgramId id) {
+        return switch (id) {
+            case SkyBasic, SkyTextured, Clouds, Weather -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * The catalog default blend for a program that declares none: the
+     * translucent stages blend by alpha, exactly as the translucent
+     * terrain kinds do, instead of overwriting opaquely (shadow hunt 2,
+     * O-5: rain, snow, particles, translucent entities and translucent
+     * blocks drew as opaque rectangles whenever a pack did not spell
+     * {@code blend.*}). SkyTextured joins them here - the sun and moon
+     * are alpha draws over the sky - though it is not a translucent stage
+     * for the depth-write derivation. A declared override
+     * (shaders.properties, or the program's built-in default) still wins
+     * over this default inside {@code buildBlendSpec}.
+     */
+    private static AttachmentBlendSpec defaultBlendOf(ProgramId id) {
+        return isTranslucentStage(id) || id == ProgramId.SkyTextured
+                ? AttachmentBlendSpec.alphaBlend()
+                : AttachmentBlendSpec.opaque();
     }
 }

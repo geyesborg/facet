@@ -200,7 +200,7 @@ class ParticleRecordsTwinContractTest {
         // UI/font guard kept: the particle term of the rule is the one this contract pins.
         assertTrue(backend.contains("boolean ordered = particle ? !facet$batchOrderFree(group)"),
                 "a particle group may be captured unordered, and only when its order is free");
-        assertTrue(backend.contains("recordIndex, ordered, vertices"),
+        assertTrue(backend.contains("recordIndex, ordered, distanceKey, vertices"),
                 "the verdict reaches captureQuads as the ordered argument");
     }
 

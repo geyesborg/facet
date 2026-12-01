@@ -61,6 +61,10 @@ final class DirectGlRuntime {
     static final int GL_TRIANGLE_STRIP = 0x0005;
     static final int GL_TRIANGLE_FAN = 0x0006;
     static final int GL_QUADS = 0x0007;
+    static final int GL_LINES_ADJACENCY = 0x000A;
+    static final int GL_LINE_STRIP_ADJACENCY = 0x000B;
+    static final int GL_TRIANGLES_ADJACENCY = 0x000C;
+    static final int GL_TRIANGLE_STRIP_ADJACENCY = 0x000D;
     static final int GL_TEXTURE_2D = 0x0DE1;
     static final int GL_TEXTURE_3D = 0x806F;
     static final int GL_TEXTURE_CUBE_MAP = 0x8513;
