@@ -14,8 +14,10 @@ import static org.junit.jupiter.api.Assertions.fail;
  * anywhere in the tree (production, tests, resources, documents, strings) are gone,
  * and the live neighbours they sat next to are still there. MeshUploadBudget retired
  * with the old terrain path (S2-b) - BackendDiagnostics already names the retirement
- * and reports its counters as zero - and TextureFormat's only consumer was the one
- * test that pinned its own defines, so both go with the zero-reference set.
+ * and reports its counters as zero, so it goes with the zero-reference set.
+ * TextureFormat was in the set on the same evidence, but pack-pbr-atlas brought a
+ * live production consumer (AtlasPbrCompanionComposer), so it is restored and
+ * pinned as a survivor below instead.
  * HostSlabSpace deliberately survives: production drives TerrainSectionStore through
  * VulkanSlabSpace, but the forge122 suite reaches HostSlabSpace through the embedded
  * facet-vulkan jar, so removing it from the production tree is a build change, not a
@@ -34,9 +36,6 @@ final class LegacySlice5RemovalContractTest {
             "org.soutalab.facet.shader.uniforms.transforms.SmoothedVec2f",
             "org.soutalab.facet.shader.shaderpack.loading.SourceSet",
             "org.soutalab.facet.shader.shaderpack.transform.StringTransformations",
-            "org.soutalab.facet.shader.texture.format.TextureFormat",
-            "org.soutalab.facet.shader.texture.format.TextureFormat$LabPBR",
-            "org.soutalab.facet.shader.texture.format.TextureFormat$Registry",
             "org.soutalab.facet.vulkan.MeshUploadBudget",
             "org.soutalab.facet.vulkan.ReusableDuplicate");
 
@@ -45,6 +44,14 @@ final class LegacySlice5RemovalContractTest {
             // not unreferenced on current main: Std140UniformPacker's biome supply
             // (pinned by FeederSupplyStarevalContractTest) consumes it, so it stays
             // and is pinned here as a survivor instead (landing composition).
+            // TextureFormat was in this slice's removal set (its only consumer at
+            // census time was its own pin test), but pack-pbr-atlas's
+            // AtlasPbrCompanionComposer is a live production consumer of the
+            // LabPBR registry (generatorFor), so the interface is restored and
+            // pinned here as a survivor instead (landing composition).
+            "org.soutalab.facet.shader.texture.format.TextureFormat",
+            "org.soutalab.facet.shader.texture.format.TextureFormat$LabPBR",
+            "org.soutalab.facet.shader.texture.format.TextureFormat$Registry",
             "org.soutalab.facet.shader.parsing.BiomeCategories",
             "org.soutalab.facet.vulkan.UploadBudgetLedger",
             "org.soutalab.facet.vulkan.terrain.lane1.HostSlabSpace",
