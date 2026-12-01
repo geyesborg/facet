@@ -125,6 +125,8 @@ public final class FacetTerrainDriver {
     /** The requirements the backend store was last handed (NONE until the first hand-off). */
     private org.soutalab.facet.core.shader.TerrainVertexRequirements appliedPackVertexRequirements =
             org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
+    /** Whether the last applied build options were in pack-ON mode (forces remesh even when requirements are NONE). */
+    private boolean appliedPackInUse;
 
     /** Records the active pack's terrain vertex requirements (null when no pack is active). */
     public static void setPackVertexRequirements(
@@ -149,8 +151,9 @@ public final class FacetTerrainDriver {
         org.soutalab.facet.core.shader.TerrainVertexRequirements packRequirements =
                 configuredPackVertexRequirements;
         if (packRequirements != null) {
-            base = new MesherOptions(base.leafMode(), true, packRequirements,
-                    base.greedyEnabled());
+            // Greedy merging cannot be used with a shader pack: pack fragment shaders
+            // sample gl_MultiTexCoord0 directly without Lane 1's per-cell fract() tiling.
+            base = new MesherOptions(base.leafMode(), true, packRequirements, false);
         }
         return base;
     }
@@ -816,27 +819,31 @@ public final class FacetTerrainDriver {
                 markDirty(k);
             }
         }
+        boolean wantedPackInUse = configuredPackVertexRequirements != null;
         org.soutalab.facet.core.shader.TerrainVertexRequirements wantedRequirements =
-                configuredPackVertexRequirements != null
+                wantedPackInUse
                         ? configuredPackVertexRequirements
                         : org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
-        if (!wantedRequirements.equals(appliedPackVertexRequirements)) {
-            // The pack's vertex requirements changed (diagnosis T1-2): hand the
-            // new set to the resident store - it materializes or releases the
-            // auxiliary columns from retained values where it can - and requeue
-            // every present section, so sections whose uploads predate the
-            // requirements are remeshed with the columns the mesher now emits.
-            // Until a backend exists there is no store to hand to (a fresh
-            // store starts at NONE, so only a non-NONE want waits).
+        if (wantedPackInUse != appliedPackInUse
+                || !wantedRequirements.equals(appliedPackVertexRequirements)) {
+            // The pack's active state or vertex requirements changed (diagnosis T1-2):
+            // hand the new set to the resident store - it materializes or releases the
+            // auxiliary columns from retained values where it can - and requeue every
+            // present section, so sections whose uploads predate the change are remeshed
+            // with the pack-appropriate merging (1x1 unit quads when packInUse) and columns.
+            // Until a backend exists there is no store to hand to (a fresh store starts at
+            // NONE, so only a non-NONE or pack-ON want waits).
             FacetBackend backend = FacetBackends.current();
             if (backend != null) {
                 backend.facet$lane1SetVertexRequirements(wantedRequirements);
+                appliedPackInUse = wantedPackInUse;
                 appliedPackVertexRequirements = wantedRequirements;
                 for (long k : present) {
                     markDirty(k);
                 }
-            } else if (wantedRequirements
+            } else if (!wantedPackInUse && wantedRequirements
                     == org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE) {
+                appliedPackInUse = false;
                 appliedPackVertexRequirements = wantedRequirements;
             }
         }
