@@ -1431,6 +1431,16 @@ public final class Lane2ImmediateRecorder {
     /** Why a preflight returned no descriptor, split by cause so the refusal can be acted on. */
     int prepareDescriptorFailures;
 
+    /**
+     * Groups opened onto a name's own mirror although the name is a framebuffer's colour
+     * attachment with no identity record ({@link #facet$unknownIdentityMirror}); counted at the
+     * group-open gate by {@link #facet$noteUnknownIdentityMirrorFallback}.
+     */
+    int unknownIdentityMirrorFallbacks;
+
+    /** Bounded FACET_UNKNOWN_IDENTITY_MIRROR window lines. */
+    int unknownIdentityMirrorLogs;
+
     /** Preflights refused because no pass had run yet, and the frame range they happened in. */
     int prepareNoPassRefusals;
 
@@ -5857,6 +5867,7 @@ public final class Lane2ImmediateRecorder {
                     + " lazyMirrorDeferrals=" + this.lazyMirrorDeferrals
                     + " lazyMirrorRetrySkips=" + this.lazyMirrorRetrySkips
                     + " prepareDescriptorFailures=" + this.prepareDescriptorFailures
+                    + " unknownIdentityMirrorFallbacks=" + this.unknownIdentityMirrorFallbacks
                     + " noPassRefusals=" + this.prepareNoPassRefusals
                     + " noPassFrames=" + this.prepareNoPassFirstFrame + ".." + this.prepareNoPassLastFrame
                     + " lastPrepareFailure=[" + this.lastPrepareFailure + "]");
@@ -15095,6 +15106,48 @@ this.frame.frameBufferOpen = false;
             long offTargetColorImage, long publishedIdentity, long publishedDepthKey) {
         return publishedImage != 0L && publishedDepthKey == 0L && publishedIdentity == Long.MIN_VALUE
                 && publishedImage != frameColorImage && publishedImage != offTargetColorImage;
+    }
+
+
+    /**
+     * Whether a sampled name stands for a framebuffer's image while nothing can publish that
+     * image for it: the stub's attachment table records the name as some framebuffer's colour
+     * attachment (so the name's own mirror is not its content - the content is whatever the
+     * framebuffer's draws produced), yet no identity record answers for the name and nothing is
+     * published under it. The three inputs are the facts the two sampling gates already read:
+     * the published image under the name, the identity the reverse map answers, and the
+     * framebuffer the attachment table names (0 when the name is no attachment at all - an
+     * ordinary texture, whose mirror IS its content and which is therefore not a fallback).
+     * Static and pure so the rule is pinned without a device.
+     */
+    static boolean facet$unknownIdentityMirror(long publishedImage, long identity,
+            int attachmentFramebuffer) {
+        return publishedImage == 0L && identity == Long.MIN_VALUE && attachmentFramebuffer != 0;
+    }
+
+
+    /**
+     * Counts one group that will sample a name's own mirror under the
+     * {@link #facet$unknownIdentityMirror} condition, and names the first few in the log.
+     * <p>
+     * The fallback itself is kept, deliberately: a name sampled before its framebuffer was ever
+     * bound has the mirror as its true content (nothing was drawn into the framebuffer yet), so
+     * refusing the batch would punch a hole where GL draws the allocation. What changes is that
+     * the substitution is no longer silent - the tally rides the verification line beside
+     * {@code prepareDescriptorFailures}, so a run where a real target's draws are being missed
+     * can be told from a run where mods merely sample fresh attachments.
+     */
+    void facet$noteUnknownIdentityMirrorFallback(int glTextureName, String gate) {
+        this.unknownIdentityMirrorFallbacks++;
+        if (this.unknownIdentityMirrorLogs < 8) {
+            this.unknownIdentityMirrorLogs++;
+            System.out.println("[Facet] FACET_UNKNOWN_IDENTITY_MIRROR name=" + glTextureName
+                    + " gate=" + gate
+                    + " framebuffer=" + FramebufferAttachmentTable.current()
+                            .framebufferForColorTexture(glTextureName)
+                    + " (a framebuffer's colour attachment with no identity record;"
+                    + " the group samples the name's own mirror)");
+        }
     }
 
 
