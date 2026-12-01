@@ -2054,6 +2054,35 @@ public final class Lane2ImmediateRecorder {
      */
     boolean lightmapUnitEnabled = true;
 
+    /**
+     * The entity/block id bracket the forge side holds around the entity and
+     * block-entity render calls (hunt L-E D-5): the id the pack's
+     * {@code mc_Entity} seat must carry for a draw submitted inside the bracket,
+     * resolved from the active pack's id maps by the mixins that open it. The
+     * Lane 2 capture reads the top at capture time; an empty stack reads -1,
+     * the repack's "no entity" value, which the ENTITY_INFO seat maps to the
+     * Iris none slot - the pre-fix capture hardcoded 0, a real id belonging to
+     * whichever entity the pack registered first. Same shape as the light-map
+     * coordinate pair above: per draw, pushed and popped around the render
+     * call that owns the draws, never frame state.
+     */
+    private final EntityIdStack entityIds = new EntityIdStack();
+
+    /** Opens an entity-id bracket: draws captured until the matching pop carry {@code entityId}. */
+    void pushCurrentEntityId(int entityId) {
+        this.entityIds.push(entityId);
+    }
+
+    /** Closes the innermost entity-id bracket; an unbalanced pop leaves the empty reading. */
+    void popCurrentEntityId() {
+        this.entityIds.pop();
+    }
+
+    /** The innermost open bracket's id, or -1 (none) when no bracket is open. */
+    int facet$currentEntityId() {
+        return this.entityIds.current();
+    }
+
     /** Light maps taken again on demand inside the reallocation window, and the last failure doing so. */
     int lightmapSuppliedOnDemand;
 
@@ -11371,6 +11400,12 @@ this.frame.frameBufferOpen = false;
             org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
         }
         org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind kind;
+        // The sky sub-stage (render-stage subdivision, EXE-08): read beside the
+        // kind, from the sub-section open at this submit. Only a SKY input carries
+        // it - the window side maps it onto the pack's renderStage ordinal, and
+        // every other kind keeps NONE so the fact cannot leak across kinds.
+        org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage skySubStage =
+                org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE;
         int boundTextureName = this.immediateState.boundTextureName();
         boolean texture2dEnabled = this.immediateState.texture2dEnabled();
         // GL semantics: a draw samples only while texturing is enabled - a texture
@@ -11381,6 +11416,7 @@ this.frame.frameBufferOpen = false;
         boolean samplesTexture = texture2dEnabled && boundTextureName != 0;
         if (org.soutalab.facet.vulkan.FramePassTimings.skySectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SKY;
+            skySubStage = org.soutalab.facet.vulkan.FramePassTimings.skySubStage();
         } else if (formatId == 5
                 || org.soutalab.facet.vulkan.FramePassTimings.particlesSectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.PARTICLE;
@@ -11414,20 +11450,25 @@ this.frame.frameBufferOpen = false;
                 textureSampler = texture.sampler();
             }
         }
+        float[] lightmap = this.owner.facet$lightmapForCapture();
         var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
                 new float[]{this.immediateState.colorRed(), this.immediateState.colorGreen(),
                         this.immediateState.colorBlue(), this.immediateState.colorAlpha()},
                 new float[]{0.0f, 0.0f},
                 // The lightmap constant travels in Minecraft's raw light space
                 // (0..240), the space the repack now emits per-vertex values in:
-                // full bright is 240, the funnel's own FULL_BRIGHT_LIGHTMAP.
-                new float[]{240.0f, 240.0f});
+                // full bright is 240, the funnel's own FULL_BRIGHT_LIGHTMAP. The
+                // value is this draw's own captured coordinate (hunt L-E D-5) -
+                // the group supply's read, minus its statistic; only a draw
+                // captured before any coordinate was ever set keeps the
+                // full-bright pair the capture used to hardcode for every draw.
+                lightmap != null ? lightmap : new float[]{240.0f, 240.0f});
         session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
-                boundTextureName, texture2dEnabled,
+                boundTextureName, texture2dEnabled, skySubStage,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),
-                        textureView, textureSampler, 0, constants));
+                        textureView, textureSampler, facet$currentEntityId(), constants));
     }
 
     /**

@@ -67,6 +67,14 @@ public class ShaderPackSourceNames {
 			} else {
 				addStarts(potentialFileNames, programId.getSourceName());
 			}
+
+			if (programId == ProgramId.ShadowWater) {
+				// The canonical pack file name is "shadowwater" (no underscore);
+				// ProgramId composes "shadow_water", so the canonical spelling is
+				// enumerated explicitly or real packs' shadowwater sources never
+				// enter the include graph (hunt t13 / R-216).
+				addStarts(potentialFileNames, "shadowwater");
+			}
 		}
 
 		return potentialFileNames.build();

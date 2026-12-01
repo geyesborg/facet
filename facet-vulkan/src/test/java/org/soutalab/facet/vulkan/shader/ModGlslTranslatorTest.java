@@ -425,13 +425,34 @@ class ModGlslTranslatorTest {
     }
 
     @Test
-    void namesUnsupportedImageShapesAndStages() {
-        assertTrue(ModGlslTranslator.translate("uniform image2D vertexImage; void main(){gl_Position=vec4(0.0);}",
-                "void main(){gl_FragColor=vec4(1.0);}").failure().contains("vertexImage"));
-        assertTrue(ModGlslTranslator.translate(QUAD_VERTEX,
-                "uniform image3D volume; void main(){gl_FragColor=vec4(1.0);}").failure().contains("volume"));
+    void lowersImagesOfEveryStageAndDimensionButRefusesArraysAndRectangles() {
+        // An image in the vertex stage lowers like any other (INT-04: the
+        // vertex-stage refusal broke guest programs reading a volume in the
+        // vertex stage, ACL's uimage3D among them).
+        ModGlslTranslator.Result vertexImage = ModGlslTranslator.translate(
+                "uniform image2D vertexImage; void main(){gl_Position=vec4(0.0);}",
+                "void main(){gl_FragColor=vec4(1.0);}");
+        assertTrue(vertexImage.ok(), vertexImage.failure());
+        assertEquals(List.of(new ModGlslTranslator.ImageBinding("vertexImage", "image2D", 0)),
+                vertexImage.images());
+
+        // The whole image type family lowers, not only the 2D trio.
+        ModGlslTranslator.Result volume = ModGlslTranslator.translate(QUAD_VERTEX,
+                "uniform uimage3D volume; void main(){gl_FragColor=vec4(1.0);}");
+        assertTrue(volume.ok(), volume.failure());
+        assertEquals(List.of(new ModGlslTranslator.ImageBinding("volume", "uimage3D", 0)), volume.images());
+
+        // Arrays keep the refusal: a binding count is not derivable from one declaration.
         assertTrue(ModGlslTranslator.translate(QUAD_VERTEX,
                 "uniform image2D images[2]; void main(){gl_FragColor=vec4(1.0);}").failure().contains("images"));
+
+        // Rectangle images keep a refusal too, with their own reason: Vulkan
+        // has no rectangle image for the descriptor to name.
+        ModGlslTranslator.Result rect = ModGlslTranslator.translate(QUAD_VERTEX,
+                "uniform image2DRect rect; void main(){gl_FragColor=vec4(1.0);}");
+        assertFalse(rect.ok());
+        assertTrue(rect.failure().contains("rect") && rect.failure().contains("no Vulkan counterpart"),
+                rect.failure());
     }
 
     /** U+0000, the terminator Iris's {@code GlShader} appends ({@code glShaderSource(handle, src + '\0')}). */
