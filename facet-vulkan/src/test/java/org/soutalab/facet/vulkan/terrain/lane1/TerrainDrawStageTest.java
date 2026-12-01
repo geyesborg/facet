@@ -296,13 +296,16 @@ class TerrainDrawStageTest {
         stage.prepareMainView(new CameraPose(1, 0, 0, 0, 0), allInside(), 2L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets);
         // Back-to-front (issue #429 section 3): from (1, 0, 0), section (1, 0, 0)'s centre
-        // is the farther one, so slot 1 emits before slot 0; within each section the axis
-        // run still precedes the general run, in slab order.
+        // is the farther one, so slot 1 emits before slot 0. Within a section the quads
+        // order by centroid (BH-02): slot 1's axis quad (centroid x=16.5) is farther than
+        // its general quad (x=16), so its axis run still precedes; slot 0's general quad
+        // (centroid x=0) is farther than its axis quad (x=0.5), so slot 0's general run
+        // now precedes its axis run.
         assertArrayEquals(new int[]{
                 6, 3, 1, 0,
                 6, 2, 1, 1,
-                6, 7, 0, 0,
-                6, 5, 0, 1
+                6, 5, 0, 1,
+                6, 7, 0, 0
         }, drawn.copy);
         assertSame(buffer, drawn.packed, "a view change reuses the command buffer");
     }
