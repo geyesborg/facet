@@ -994,18 +994,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return range;
     }
 
-    /**
-     * Both push ranges a draw layout must declare: the P21 flip pair (fragment,
-     * offset 0, 8 bytes) and the point-size float (vertex, offset 0, 4 bytes).
-     * The stages differ, so the two offset-0 ranges coexist legally.
-     */
-    private static VkPushConstantRange.Buffer pushConstantRanges(MemoryStack stack) {
-        VkPushConstantRange.Buffer ranges = VkPushConstantRange.calloc(2, stack);
-        ranges.get(0).stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
-        ranges.get(1).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT).offset(0).size(4);
-        return ranges;
-    }
-
     private static void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
                                           ExtendedFixedState state, long pipelineLayout, boolean mainTarget) {
         // P21: a main-target draw over the borrowed present image takes the flipped form -
@@ -1320,15 +1308,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     /**
-     * The one push-constant range every direct layout declares: the 4-byte vertex point size
-     * (the R-239 A-6 supply). Both layout seats declare it identically, so a program's draws
-     * may push against either layout, and a program whose shader never declares the block is
-     * unaffected - pushed values a stage does not declare are simply never read.
+     * The push-constant ranges every direct layout declares: the P21 flip pair (fragment,
+     * offset 0, 8 bytes) and the 4-byte vertex point size (the R-239 A-6 supply). The stages
+     * differ, so the two offset-0 ranges coexist legally. Both layout seats declare them
+     * identically, so a program's draws may push against either layout, and a program whose
+     * shader never declares a block is unaffected - pushed values a stage does not declare
+     * are simply never read.
      */
     private static VkPushConstantRange.Buffer pointSizePushRange(MemoryStack stack) {
-        var range = VkPushConstantRange.calloc(1, stack);
-        range.get(0).stageFlags(VK_SHADER_STAGE_VERTEX_BIT).offset(0).size(4);
-        return range;
+        VkPushConstantRange.Buffer ranges = VkPushConstantRange.calloc(2, stack);
+        ranges.get(0).stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
+        ranges.get(1).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT).offset(0).size(4);
+        return ranges;
     }
 
     /**
@@ -1389,7 +1380,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 this.samplerSetLayout = layout.get(0);
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
                         .pSetLayouts(stack.longs(this.uniformSetLayout, this.samplerSetLayout))
-                        .pPushConstantRanges(pushConstantRanges(stack));
+                        .pPushConstantRanges(pointSizePushRange(stack));
                 LongBuffer handle = stack.longs(0);
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter)");
@@ -1712,7 +1703,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             try {
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
                         .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout))
-                        .pPushConstantRanges(pushConstantRanges(stack));
+                        .pPushConstantRanges(pointSizePushRange(stack));
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter program blocks)");
                 return new BlockLayout(setLayout, handle.get(0));
@@ -2716,10 +2707,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
             }
             // Nothing here is destroyed on the spot (R4-15): a submission recorded earlier in
-            // this frame can still name the modules and pipelines, and destroying them under it
-            // is VUID-vkDestroyPipeline-pipeline-00765. The retire cleanup runs the destroys
-            // only once the submission sequence that could name them has completed - the same
-            // contract the descriptor-set frees already use.
+            // this frame can still name the modules and pipelines (VUID-vkDestroyPipeline-
+            // pipeline-00765), so the destroys run in the retire cleanup, once the submission
+            // sequence that could name them has completed - the descriptor-set frees' contract.
             long vertexModule = rec.vertexModule;
             long fragmentModule = rec.fragmentModule;
             long geometryModule = rec.geometryModule;

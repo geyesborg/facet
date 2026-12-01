@@ -604,14 +604,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             // ordering picks the window particles are consumed in.
             org.soutalab.facet.shader.shaderpack.PackDirectives directives =
                     pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
-            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,
-                    shadowEntityCullDistance,
-                    pack.executionPlan().skyWeatherDirectives(),
-                    shadowPlayer,
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities, shadowPlayer,
                     directives.getCloudSetting()
                             == org.soutalab.facet.shader.shaderpack.CloudSetting.OFF,
                     directives.getParticleRenderingSettings().orElse(
-                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED));
+                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED),
+                    pack.executionPlan().skyWeatherDirectives());
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,
+                    shadowEntityCullDistance);
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());

@@ -75,23 +75,35 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     /** Binds the executor recording this frame (called by the executor itself). */
     void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
               boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
-              float shadowEntityCullDistance,
-              PackSkyWeatherDirectives skyWeatherDirectives,
-              boolean shadowRenderPlayer, boolean cloudsOff,
-              org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering) {
+              float shadowEntityCullDistance) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
         this.shadowRenderEntities = shadowRenderEntities;
         this.shadowRenderBlockEntities = shadowRenderBlockEntities;
         this.shadowEntityCullDistance = shadowEntityCullDistance;
-        this.skyWeatherDirectives = skyWeatherDirectives == null
-                ? PackSkyWeatherDirectives.DEFAULTS : skyWeatherDirectives;
+    }
 
+    /**
+     * Binds the frame's window policy beside the distance bind above (called by
+     * the executor itself): the shadow player gate, the clouds-off tail skip,
+     * the particle ordering and the sky/weather directives.
+     */
+    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
+              boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
+              boolean shadowRenderPlayer, boolean cloudsOff,
+              org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering,
+              PackSkyWeatherDirectives skyWeatherDirectives) {
+        this.executor = executor;
+        this.slot = slot;
+        this.env = env;
+        this.shadowRenderEntities = shadowRenderEntities;
+        this.shadowRenderBlockEntities = shadowRenderBlockEntities;
         this.shadowRenderPlayer = shadowRenderPlayer;
         this.cloudsOff = cloudsOff;
         this.particleOrdering = particleOrdering;
-
+        this.skyWeatherDirectives = skyWeatherDirectives == null
+                ? PackSkyWeatherDirectives.DEFAULTS : skyWeatherDirectives;
     }
 
     /** Releases the frame binding at the end of the recording. */

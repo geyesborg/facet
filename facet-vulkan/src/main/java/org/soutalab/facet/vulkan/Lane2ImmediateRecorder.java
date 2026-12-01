@@ -11157,14 +11157,12 @@ public final class Lane2ImmediateRecorder {
                     || this.currentGroupDrawMode != drawMode
                     || facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)
                     || this.currentGroupLineWidth != drawnLineWidth
-
                     || this.currentGroupTexture != boundTexture
                     || this.currentGroupStateKey != stateKey || !samePass
                     || scissorMoved
                     || this.currentPreparedImmediate == null
-                    // The descriptor is built from the texture, so a texture change moves this term as well: the
-                    // texture is part of the descriptor's identity, never carried as an index, so a texture change
-                    // splits the group here as surely as it does at the texture term above.
+                    // The descriptor is built from the texture (its identity, never an index), so a
+                    // texture change splits the group here as surely as at the texture term above.
                     || this.currentPreparedImmediate.pipeline != prepared.pipeline
                     || this.currentPreparedImmediate.descriptor != prepared.descriptor
                     || matrixMoved
