@@ -380,17 +380,17 @@ public final class FacetFontAtlas {
         for (int p = 0; p < 256; p++) {
             ResourceLocation pageLoc = new ResourceLocation(
                     String.format("textures/font/unicode_page_%02x.png", p));
-            try (InputStream stream = mc.getResourceManager().getResource(pageLoc).getInputStream()) {
-                BufferedImage page = ImageIO.read(stream);
+            BufferedImage page = loadSheet("unicode page", pageLoc,
+                    () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
+            // A missing page (or a counted load failure) leaves its cell blank, like the per-page path.
+            if (page != null) {
                 g.drawImage(page, (p & 15) * unicodeDim, (p >> 4) * unicodeDim, null);
-            } catch (Exception ignored) {
             }
         }
-        try (InputStream stream = mc.getResourceManager()
-                .getResource(new ResourceLocation("textures/font/ascii.png")).getInputStream()) {
-            BufferedImage ascii = ImageIO.read(stream);
+        BufferedImage ascii = loadSheet("ascii sheet", ASCII_LOCATION,
+                () -> mc.getResourceManager().getResource(ASCII_LOCATION).getInputStream());
+        if (ascii != null) {
             g.drawImage(ascii, 0, 16 * unicodeDim, null);
-        } catch (Exception ignored) {
         }
         g.dispose();
         return image;
