@@ -1922,6 +1922,31 @@ public final class Lane2ImmediateRecorder {
     /** Bounded FACET_FBO_DEPTH_PUBLISHED lines: which depth names the sampling publication reached. */
     int fboDepthPublishLogs;
 
+    /**
+     * Depth publications the swapchain's argument guard declined
+     * ({@link PresentSwapchain#facet$publishFrameDepthTexture}); every arm of that guard can
+     * only arrive past this recorder's depth door and its own loud refusals, so each one
+     * counted here is an internal inconsistency made visible. Counted by
+     * {@link #facet$notePublishFrameDepthTextureRefusal}.
+     */
+    int publishFrameDepthTextureRefusals;
+
+    /** Bounded FACET_PUBLISH_FRAME_DEPTH_TEXTURE_REFUSED window lines. */
+    int publishFrameDepthTextureRefusalLogs;
+
+    /**
+     * Publications whose arguments passed the swapchain's guards but whose wrapper the
+     * texture registry declined to build - its {@code publishExternalImage} /
+     * {@code publishExternalDepthImage} answered null - across both publication methods.
+     * The colour doors report such a publication as made, so this tally is the only
+     * publication-seat record that it did not stand. Counted by
+     * {@link #facet$notePublishRegistryRefusal}.
+     */
+    int publishRegistryRefusals;
+
+    /** Bounded FACET_PUBLISH_REGISTRY_REFUSED window lines. */
+    int publishRegistryRefusalLogs;
+
     int fboTargetEnsureLogs;
 
     /**
@@ -8418,6 +8443,56 @@ public final class Lane2ImmediateRecorder {
                     + " layout=" + layout);
         }
         return true;
+    }
+
+
+    /**
+     * Counts one depth publication the swapchain's argument guard declined
+     * ({@link PresentSwapchain#facet$publishFrameDepthTexture}) and names the first few in
+     * the log. The door that offers a depth publication
+     * ({@link #facet$publishDepthFromSharedStore}) refuses every bad-argument case loudly
+     * before the swapchain is called - no image, no view, no extent record, no layout
+     * record, a size the texture's level parameters contradict - and the depth key it
+     * passes is a synthesized identity that is never zero, so an arrival at the swapchain's
+     * guard can only mean the two sides disagree about a fact both read: an internal
+     * inconsistency, counted here instead of returning in silence.
+     */
+    void facet$notePublishFrameDepthTextureRefusal(int glTextureName, long image, int width, int height,
+            String reason) {
+        this.publishFrameDepthTextureRefusals++;
+        if (this.publishFrameDepthTextureRefusalLogs < 8) {
+            this.publishFrameDepthTextureRefusalLogs++;
+            System.out.println("[Facet] FACET_PUBLISH_FRAME_DEPTH_TEXTURE_REFUSED name=" + glTextureName
+                    + " reason=" + reason
+                    + " image=0x" + Long.toHexString(image)
+                    + " size=" + width + "x" + height
+                    + " (the swapchain declined a depth publication its door had already cleared)");
+        }
+    }
+
+
+    /**
+     * Counts one publication whose wrapper the texture registry declined to build - its
+     * {@code publishExternalImage} / {@code publishExternalDepthImage} answered null after
+     * the swapchain's guards had passed - and names the first few in the log. The registry
+     * keeps its own refusal census (its failure count and patch-rejection lines), but at
+     * the publication seat the colour doors had already gone on to count the publication,
+     * log FACET_FBO_TEXTURE_PUBLISHED and answer true, so the name stood unpublished - a
+     * previous wrapper for another image already unpublished - behind a success signal.
+     * The depth door's own after-check answers false for the same event but names nothing;
+     * this tally is where both are counted and named.
+     */
+    void facet$notePublishRegistryRefusal(int glTextureName, long image, int width, int height,
+            boolean depth) {
+        this.publishRegistryRefusals++;
+        if (this.publishRegistryRefusalLogs < 8) {
+            this.publishRegistryRefusalLogs++;
+            System.out.println("[Facet] FACET_PUBLISH_REGISTRY_REFUSED name=" + glTextureName
+                    + " reason=registry-refused kind=" + (depth ? "depth" : "colour")
+                    + " image=0x" + Long.toHexString(image)
+                    + " size=" + width + "x" + height
+                    + " (the registry built no wrapper for a publication its guards had passed)");
+        }
     }
 
 
