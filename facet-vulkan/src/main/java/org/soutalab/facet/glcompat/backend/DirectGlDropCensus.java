@@ -39,6 +39,24 @@ import java.util.Locale;
  * traffic is contract-legal, and charging it made the breach census report a defect
  * the guest does not have. A direct (non-indirect) draw's extent overflow stays
  * {@code repack_failed} with its Breach: there the overflow can be a real defect.
+ *
+ * <p>An indirect extent skip additionally records the refused command's shadow
+ * instanceCount and the shadow capacity of every resolved attribute (the F2
+ * extension, DIAG-FP2-3B-2026-12-02 §6.3): rerun #14's terminal stream could not be
+ * split into "guest-reserved slots the GPU culling pass zeroed" versus "a live pass
+ * whose draws all fell" from the failing attribute alone - the instanceCount says
+ * whether the command itself was a reservation, and the full capacity list says
+ * whether the bake arena was bound on another attribute of the same array. Non-skip
+ * contexts record -1 / an empty list there. The capacities are recorded up to
+ * {@link #MAX_RECORDED_ATTRIB_CAPS} attributes; the context also carries the true
+ * resolved-attribute count, so a truncation is visible rather than silent.
+ *
+ * <p>The {@code indirectExtentSkips} counter is a since-boot cumulative - it has no
+ * decreasing path - so the summary also prints {@code indirectExtentSkipsWindow},
+ * the delta since the previous {@code dropSummary()} call. The acceptance bar for
+ * the skip stream is a rate (delta zero over a post-bake window), never the
+ * cumulative reaching zero (DIAG-FP2-3B-2026-12-02 §6.1, correcting
+ * FP2-MIRROR-LAG-DERIVATION-2026-12-01 §5.2).
  */
 public final class DirectGlDropCensus {
     public enum Reason {
@@ -61,6 +79,14 @@ public final class DirectGlDropCensus {
     /** How many of the most recent drop contexts the ring retains. */
     public static final int CONTEXT_RING_CAPACITY = 64;
 
+    /**
+     * How many attribute capacities one context records at most. A vertex array's
+     * resolved attribute list is guest-shaped and unbounded in principle; the ring
+     * stays preallocated, so the capacities are recorded up to this width and the
+     * true count rides beside them (see {@link DropContext#attribCount()}).
+     */
+    public static final int MAX_RECORDED_ATTRIB_CAPS = 32;
+
     /** How many ring entries the verify summary's tail prints, oldest first. */
     private static final int CONTEXT_TAIL_ENTRIES = 8;
 
@@ -80,15 +106,39 @@ public final class DirectGlDropCensus {
     private static final int[] RING_REPACK_CAPACITIES = new int[CONTEXT_RING_CAPACITY];
     private static final int[] RING_REPACK_RANGE_STARTS = new int[CONTEXT_RING_CAPACITY];
     private static final int[] RING_REPACK_RANGE_COUNTS = new int[CONTEXT_RING_CAPACITY];
+    // The indirect-skip extension (F2): the refused command's shadow instanceCount
+    // (-1 when the context is not an indirect extent skip) and every resolved
+    // attribute's shadow capacity, in resolved order. Generic (synthesized) columns
+    // and attributes whose buffer has no shadow record -1. The capacities live in a
+    // fixed-width preallocated block per slot; RING_ATTRIB_COUNTS holds the true
+    // resolved-attribute count, which may exceed the recorded width.
+    private static final int[] RING_INSTANCE_COUNTS = new int[CONTEXT_RING_CAPACITY];
+    private static final int[] RING_ATTRIB_COUNTS = new int[CONTEXT_RING_CAPACITY];
+    private static final int[][] RING_ATTRIB_CAPS =
+            new int[CONTEXT_RING_CAPACITY][MAX_RECORDED_ATTRIB_CAPS];
     private static int ringWrite;
     private static long contextsRecorded;
 
+    static {
+        java.util.Arrays.fill(RING_INSTANCE_COUNTS, -1);
+    }
+
+    /** The cumulative skip total the previous {@link #dropSummary()} printed; the
+     *  window readout is the difference. Guarded by the COUNTS lock, like the rest. */
+    private static long lastSummaryIndirectExtentSkips;
+
     /** One drop's context, as the ring retains it. The repack extent fields are -1
-     *  unless the drop is a {@code repack_failed} whose bounds check recorded them. */
+     *  unless the drop is a {@code repack_failed} whose bounds check recorded them.
+     *  {@code instanceCount} is the refused indirect command's shadow instanceCount
+     *  (-1 unless the context is an indirect extent skip); {@code attribCaps} holds
+     *  the recorded attribute shadow capacities in resolved order (at most
+     *  {@link #MAX_RECORDED_ATTRIB_CAPS} of the {@code attribCount} resolved
+     *  attributes; empty unless the context is an indirect extent skip). */
     public record DropContext(Reason reason, int vertexArray, int currentProgram,
                               int attribIndex, int attribBuffer,
                               long repackOffset, int repackStride, int repackShadowCapacity,
-                              int repackRangeStart, int repackRangeCount) {}
+                              int repackRangeStart, int repackRangeCount,
+                              int instanceCount, int attribCount, int[] attribCaps) {}
 
     private DirectGlDropCensus() {}
 
@@ -142,9 +192,32 @@ public final class DirectGlDropCensus {
                                               long repackOffset, int repackStride,
                                               int repackShadowCapacity,
                                               int repackRangeStart, int repackRangeCount) {
+        noteIndirectExtentSkip(vertexArray, currentProgram, attribIndex, attribBuffer,
+                repackOffset, repackStride, repackShadowCapacity,
+                repackRangeStart, repackRangeCount, -1, null, 0);
+    }
+
+    /**
+     * The skip note with the F2 discrimination context: the refused command's shadow
+     * {@code instanceCount} and the shadow capacities of all resolved attributes
+     * ({@code attribCaps}, of which the first {@code attribCount} entries are read;
+     * the caller may pass a reused scratch array - the values are copied into the
+     * ring). An instanceCount of 0 would mean the command was a guest reservation
+     * (its draws are GPU-gated off in real GL either way); a live count with the
+     * arena's capacity present on another attribute points the seat hunt at the
+     * binding, not the adoption.
+     */
+    public static void noteIndirectExtentSkip(int vertexArray, int currentProgram,
+                                              int attribIndex, int attribBuffer,
+                                              long repackOffset, int repackStride,
+                                              int repackShadowCapacity,
+                                              int repackRangeStart, int repackRangeCount,
+                                              int instanceCount, int[] attribCaps,
+                                              int attribCount) {
         record(Reason.INDIRECT_EXTENT_PENDING, vertexArray, currentProgram,
                 attribIndex, attribBuffer, repackOffset, repackStride,
-                repackShadowCapacity, repackRangeStart, repackRangeCount);
+                repackShadowCapacity, repackRangeStart, repackRangeCount,
+                instanceCount, attribCaps, attribCount);
     }
 
     /** How many indirect extent skips have been counted since boot. */
@@ -159,6 +232,20 @@ public final class DirectGlDropCensus {
                                int attribIndex, int attribBuffer,
                                long repackOffset, int repackStride, int repackShadowCapacity,
                                int repackRangeStart, int repackRangeCount) {
+        record(reason, vertexArray, currentProgram, attribIndex, attribBuffer,
+                repackOffset, repackStride, repackShadowCapacity,
+                repackRangeStart, repackRangeCount, -1, null, 0);
+    }
+
+    /** The full recording, with the indirect-skip extension fields (see
+     *  {@link #noteIndirectExtentSkip(int, int, int, int, long, int, int, int, int, int, int[], int)}).
+     *  Every slot write sets the extension fields too, so a reused slot never leaks
+     *  the previous occupant's instanceCount or capacities. */
+    private static void record(Reason reason, int vertexArray, int currentProgram,
+                               int attribIndex, int attribBuffer,
+                               long repackOffset, int repackStride, int repackShadowCapacity,
+                               int repackRangeStart, int repackRangeCount,
+                               int instanceCount, int[] attribCaps, int attribCount) {
         synchronized (COUNTS) {
             COUNTS[reason.ordinal()]++;
             int slot = ringWrite;
@@ -172,6 +259,16 @@ public final class DirectGlDropCensus {
             RING_REPACK_CAPACITIES[slot] = repackShadowCapacity;
             RING_REPACK_RANGE_STARTS[slot] = repackRangeStart;
             RING_REPACK_RANGE_COUNTS[slot] = repackRangeCount;
+            RING_INSTANCE_COUNTS[slot] = instanceCount;
+            RING_ATTRIB_COUNTS[slot] = attribCount;
+            int recorded = Math.min(Math.max(attribCount, 0), MAX_RECORDED_ATTRIB_CAPS);
+            for (int i = 0; i < recorded; i++) {
+                RING_ATTRIB_CAPS[slot][i] = attribCaps != null && i < attribCaps.length
+                        ? attribCaps[i] : -1;
+            }
+            for (int i = recorded; i < MAX_RECORDED_ATTRIB_CAPS; i++) {
+                RING_ATTRIB_CAPS[slot][i] = -1;
+            }
             ringWrite = (slot + 1) % CONTEXT_RING_CAPACITY;
             contextsRecorded++;
         }
@@ -192,11 +289,16 @@ public final class DirectGlDropCensus {
             int oldest = contextsRecorded <= CONTEXT_RING_CAPACITY ? 0 : ringWrite;
             for (int i = 0; i < size; i++) {
                 int slot = (oldest + i) % CONTEXT_RING_CAPACITY;
+                int recordedCaps = Math.min(Math.max(RING_ATTRIB_COUNTS[slot], 0),
+                        MAX_RECORDED_ATTRIB_CAPS);
+                int[] caps = new int[recordedCaps];
+                System.arraycopy(RING_ATTRIB_CAPS[slot], 0, caps, 0, recordedCaps);
                 out.add(new DropContext(REASONS[RING_REASONS[slot]], RING_VERTEX_ARRAYS[slot],
                         RING_PROGRAMS[slot], RING_ATTRIBS[slot], RING_BUFFERS[slot],
                         RING_REPACK_OFFSETS[slot], RING_REPACK_STRIDES[slot],
                         RING_REPACK_CAPACITIES[slot], RING_REPACK_RANGE_STARTS[slot],
-                        RING_REPACK_RANGE_COUNTS[slot]));
+                        RING_REPACK_RANGE_COUNTS[slot],
+                        RING_INSTANCE_COUNTS[slot], RING_ATTRIB_COUNTS[slot], caps));
             }
             return out;
         }
@@ -228,8 +330,16 @@ public final class DirectGlDropCensus {
                 if (!reasons.isEmpty()) reasons.append(' ');
                 reasons.append(reason.key()).append('=').append(count);
             }
+            // The skip counter is a since-boot cumulative (it never decreases), so
+            // beside it the summary prints the window: the delta since the previous
+            // dropSummary() call. A leg reading two summaries judges the skip RATE
+            // (the F1 bar form) instead of an absolute the counter cannot reach.
+            long skips = COUNTS[Reason.INDIRECT_EXTENT_PENDING.ordinal()];
+            long skipsWindow = skips - lastSummaryIndirectExtentSkips;
+            lastSummaryIndirectExtentSkips = skips;
             return "directGlDroppedDraws=" + total + " directGlDroppedByReason[" + reasons + ']'
-                    + " indirectExtentSkips=" + COUNTS[Reason.INDIRECT_EXTENT_PENDING.ordinal()]
+                    + " indirectExtentSkips=" + skips
+                    + " indirectExtentSkipsWindow=" + skipsWindow
                     + " " + contextSummaryLocked();
         }
     }
@@ -274,6 +384,27 @@ public final class DirectGlDropCensus {
                         .append(" cap=").append(RING_REPACK_CAPACITIES[slot])
                         .append(" range=").append(RING_REPACK_RANGE_STARTS[slot])
                         .append('+').append(RING_REPACK_RANGE_COUNTS[slot]);
+            }
+            if (RING_INSTANCE_COUNTS[slot] >= 0) {
+                // The refused indirect command's shadow instanceCount (F2): 0 marks
+                // a guest reservation slot, a live count a real command.
+                tail.append(" inst=").append(RING_INSTANCE_COUNTS[slot]);
+            }
+            if (RING_ATTRIB_COUNTS[slot] > 0) {
+                // Every resolved attribute's shadow capacity (F2): the arena's
+                // capacity appearing on a non-failing attribute is the signature
+                // that splits a binding seat from an adoption lag. A +N suffix
+                // marks a list longer than the recorded width.
+                int recorded = Math.min(RING_ATTRIB_COUNTS[slot], MAX_RECORDED_ATTRIB_CAPS);
+                tail.append(" caps=[");
+                for (int i = 0; i < recorded; i++) {
+                    if (i > 0) tail.append(',');
+                    tail.append(RING_ATTRIB_CAPS[slot][i]);
+                }
+                tail.append(']');
+                if (RING_ATTRIB_COUNTS[slot] > recorded) {
+                    tail.append('+').append(RING_ATTRIB_COUNTS[slot] - recorded);
+                }
             }
         }
         return "directGlDropContexts=" + contextsRecorded
