@@ -46,6 +46,8 @@ class StateCompletenessContractTest {
     private static final int GL_MAX_VIEWPORT_DIMS = 0x0D3A;
     private static final int GL_MAX_TEXTURE_IMAGE_UNITS = 0x8872;
     private static final int GL_MAX_VERTEX_ATTRIBS = 0x8869;
+    private static final int GL_MAX_ELEMENTS_VERTICES = 0x80E8;
+    private static final int GL_MAX_ELEMENTS_INDICES = 0x80E9;
     private static final int GL_LINE_WIDTH = 0x0B21;
     private static final int GL_POINT_SIZE = 0x0B1D;
     private static final int GL_POINT_SIZE_RANGE = 0x0B12;
@@ -219,6 +221,20 @@ class StateCompletenessContractTest {
         assertTrue(this.mirror.register().key().logicOpEnabled());
         assertTrue(DirectGlCaptureEntry.sharedEnabled(GL_COLOR_LOGIC_OP));
         assertTrue(this.mirror.register().key().stencilTestEnabled());
+    }
+
+    // -- E-6 remainder (R-239): the draw-range element limits answer the recommended hint --
+
+    @Test
+    void elementLimitsAnswerTheRecommendedHint() {
+        DirectGlStateTracker tracker = new DirectGlRuntime().stateTracker;
+
+        // GL_MAX_ELEMENTS_VERTICES / GL_MAX_ELEMENTS_INDICES are recommended batch-size
+        // hints, not hard bounds: the draw assembler passes count through, so the tracker
+        // answers the same named 4096 the hint layer answers instead of collapsing to 0
+        // (a 0 answer breaks mods that size their batches by this value).
+        assertEquals(4096, tracker.getInteger(GL_MAX_ELEMENTS_VERTICES));
+        assertEquals(4096, tracker.getInteger(GL_MAX_ELEMENTS_INDICES));
     }
 
     // -- D-1/D-2 + E-1/E-2: queries answer from the device limits and the tracker --

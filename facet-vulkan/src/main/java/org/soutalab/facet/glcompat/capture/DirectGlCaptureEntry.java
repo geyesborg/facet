@@ -4233,6 +4233,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 3, 1.0f, asDouble);
                 return;
             case 0x0B05: // GL_CURRENT_RASTER_TEXTURE_COORDS - GL's initial (0,0,0,1)
+            case 0x845F: // GL_CURRENT_RASTER_SECONDARY_COLOR - the spec's initial value, in all four components
+                // OpenGL Compatibility Profile spec Table 23.13 initial value; glRasterPos is refused, so the
+                // raster secondary colour can never move off (0, 0, 0, 1).
+
                 putFloatOrDouble(out, 0, 0.0f, asDouble);
                 putFloatOrDouble(out, 1, 0.0f, asDouble);
                 putFloatOrDouble(out, 2, 0.0f, asDouble);
