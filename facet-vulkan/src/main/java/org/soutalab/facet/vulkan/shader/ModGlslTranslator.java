@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.jetbrains.annotations.Nullable;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
 
@@ -89,8 +90,21 @@ public final class ModGlslTranslator {
     /** A sampler uniform and the binding it was given. */
     public record SamplerBinding(String name, String type, int binding) { }
 
-    /** A fragment storage image and the descriptor binding assigned after all combined samplers. */
-    public record ImageBinding(String name, String type, int binding) { }
+    /**
+     * A storage image of any graphics stage and the descriptor binding assigned after all
+     * combined samplers. {@code format} is the source's own format qualifier (e.g.
+     * {@code rgba8}), or null when it declared none: the qualifier is part of the image's
+     * type in the compiled module - a storage image written without one does not compile -
+     * so the lowering preserves it instead of refusing the declaration (C4-01).
+     * {@code memoryQualifiers} is the source's memory-qualifier run ({@code writeonly} and
+     * friends), or "": dropping it would silently widen the access the source declared.
+     */
+    public record ImageBinding(String name, String type, int binding,
+                               @Nullable String format, String memoryQualifiers) {
+        public ImageBinding(String name, String type, int binding) {
+            this(name, type, binding, null, "");
+        }
+    }
 
     /** A vertex input and the location it was given. */
     public record Attribute(String name, String type, int location) { }
@@ -110,12 +124,17 @@ public final class ModGlslTranslator {
      */
     public record BlockBinding(String name, String storage, int set, int binding, int declaredPoint) { }
 
-    /** The lowered program, or why it could not be lowered. */
+    /**
+     * The lowered program, or why it could not be lowered. {@code geometry} is
+     * the lowered geometry stage, or null when the program declares none (the
+     * only shape the guest routes ever produce: they take no geometry source).
+     */
     public record Result(String vertex, String fragment, List<Attribute> attributes, List<UniformMember> uniforms,
                          int uniformBlockSize, List<SamplerBinding> samplers, List<ImageBinding> images, List<String> varyings,
                          int fragOutputCount, boolean uniformsViaBuffer, Map<String, float[]> uniformDefaults,
                          String failure, String regionOffsetMember, List<String> sharedPerFrameMembers,
-                         List<UniformMember> extractedUniforms, List<BlockBinding> blocks) {
+                         List<UniformMember> extractedUniforms, List<BlockBinding> blocks,
+                         @Nullable String geometry) {
         public boolean ok() {
             return this.failure == null;
         }
@@ -131,14 +150,20 @@ public final class ModGlslTranslator {
      * uniform's initializer may be a constructor call ({@code uniform vec4 c = vec4(1.0);}): excluding them made
      * the whole declaration unparseable, so the uniform never reached the interface and its {@code glUniform*}
      * writes were dropped without a word. A storage qualifier cannot open a function definition, so the wider
-     * span is safe.
+     * span is safe. A memory-qualifier run between the storage qualifier and the type is captured too (group 4):
+     * {@code uniform writeonly image2D x;} is the plain spelling of a write-only storage image, and without the
+     * run the parse filed {@code writeonly} as the type and the image as an unknown uniform (C4-01). The run
+     * accepts the {@code facet_r_} spellings too: the reserved-word rename runs before this parse and rewrites
+     * the qualifier words themselves, and the stored form is normalised back to the source's own spelling.
      */
     private static final Pattern DECLARATION = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
-                    + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;{}]+);");
+                    + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                    + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)(\\w+)\\s+([^;{}]+);");
     private static final Pattern DECLARATOR = Pattern.compile(
-            "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
+            "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
     /**
      * A constant constructor initializer: a type name, an optional array size, and the argument text. The
      * bracket group also matches the unsized form {@code float[](...)} (group 2 is then empty, not null):
@@ -190,7 +215,10 @@ public final class ModGlslTranslator {
                     + "(\\w+)\\s+([^;{}]+);");
     private static final Pattern MAIN = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void)?\\s*\\)");
     private static final Pattern LAID_OUT_IMAGE = Pattern.compile(
-            "layout\\s*\\(([^)]*)\\)\\s*uniform\\s+(?:[iu]?image\\w+)\\s+(\\w+)");
+            "layout\\s*\\(([^)]*)\\)\\s*uniform\\s+"
+                    + "(?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*"
+                    + "(?:[iu]?image\\w+)\\s+(\\w+)");
     private static final Pattern RESERVED_WORDS_PATTERN = Pattern.compile(
             "\\b(?:texture|sample|buffer|shared|input|output|filter|image|active|common|partition|patch|"
                     + "resource|subroutine|precise|coherent|restrict|readonly|writeonly|superp)\\b");
@@ -279,15 +307,22 @@ public final class ModGlslTranslator {
 
     /**
      * One parsed global declaration. {@code explicitLocation} is the source's own {@code layout(location = N)},
-     * or -1 when it declared none; {@code interpolation} is its interpolation qualifier, or "".
+     * or -1 when it declared none; {@code interpolation} is its interpolation qualifier, or "";
+     * {@code memoryQualifiers} is its memory-qualifier run ({@code writeonly} and friends), or "" - only the
+     * legacy-spelling parse captures it, and only image declarations consume it.
      * The qualifier vocabulary is the legacy one plus {@code fragout} for a fragment stage's own {@code out}:
      * modern spellings are mapped onto it at parse time (vertex {@code in} -> {@code attribute}, vertex
      * {@code out} / fragment {@code in} -> {@code varying}, fragment {@code out} -> {@code fragout}).
      */
     private record Declaration(String qualifier, String type, String name, int arrayLength, int explicitLocation,
-                               String interpolation, String initializer) {
+                               String interpolation, String initializer, String memoryQualifiers) {
+        Declaration(String qualifier, String type, String name, int arrayLength, int explicitLocation,
+                    String interpolation, String initializer) {
+            this(qualifier, type, name, arrayLength, explicitLocation, interpolation, initializer, "");
+        }
+
         Declaration(String qualifier, String type, String name, int arrayLength) {
-            this(qualifier, type, name, arrayLength, -1, "", null);
+            this(qualifier, type, name, arrayLength, -1, "", null, "");
         }
     }
 
@@ -303,12 +338,12 @@ public final class ModGlslTranslator {
      * one. Never throws: a source outside the subset comes back with {@link Result#failure}.
      */
     public static Result translate(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, false, true, null, false);
+        return translate(vertexSource, fragmentSource, null, false, true, null, false);
     }
 
     /** Lane 3 always declares the std140 block at set 0, binding 0. */
     public static Result translateDirect(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, true, false, null, false);
+        return translate(vertexSource, fragmentSource, null, true, false, null, false);
     }
 
     /**
@@ -326,7 +361,13 @@ public final class ModGlslTranslator {
      * block the executor does supply.
      */
     public static Result translatePack(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, false, false, null, true);
+        return translate(vertexSource, fragmentSource, null, false, false, null, true);
+    }
+
+    /** As {@link #translatePack(String, String)}, with the program's geometry stage. */
+    public static Result translatePack(String vertexSource, String fragmentSource,
+                                       @Nullable String geometrySource) {
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, null, true);
     }
 
     /**
@@ -349,16 +390,192 @@ public final class ModGlslTranslator {
      */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        PackUniformLayout packLayout) {
-        return translate(vertexSource, fragmentSource, false, false, packLayout, true);
+        return translate(vertexSource, fragmentSource, null, false, false, packLayout, true);
     }
 
-    private static Result translate(String vertexSource, String fragmentSource, boolean direct,
-                                    boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {
+    /**
+     * As {@link #translatePack(String, String, PackUniformLayout)}, with the
+     * program's geometry stage: its declarations merge into the same interface
+     * (one uniform block, one binding assignment), its inputs take the vertex
+     * stage's output locations and its outputs the fragment stage's input
+     * locations, so the three modules link by construction.
+     */
+    public static Result translatePack(String vertexSource, String fragmentSource,
+                                       @Nullable String geometrySource, PackUniformLayout packLayout) {
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true);
+    }
+
+    /**
+     * The converter's compute entry: lowers ONE compute stage under the direct route's
+     * conventions - the packed loose-uniform block at set 0, binding 0, samplers and images
+     * in set 1, and named blocks seated by {@link #assignBlockBindings} exactly as a graphics
+     * stage's blocks are (the spelled GL binding point survives as the block's declared
+     * point). The lowered source travels in {@link Result#vertex}; every graphics-only field
+     * of the result is empty. Never throws, like the pair entries.
+     * <p>
+     * The single-stage shape is deliberately narrower than the pair lowering. A compute
+     * stage has no attributes, no varyings and no fragment outputs, and its entry point
+     * needs no wrapper (there is no clip depth to remap), so the user's {@code main} stays
+     * the entry point and the {@code layout(local_size_...)} declaration - which matches
+     * none of the declaration patterns - stays in the body where it belongs. The
+     * fixed-function builtin lowering does not run: the legacy builtins it rewrites
+     * (gl_ModelViewMatrix and friends) are vertex-stage state a compute stage cannot read
+     * in GL either, so a source naming one is the compiler's own error, not a lowering.
+     * Shared variables match no declaration pattern either and stay in the body.
+     */
+    public static Result translateComputeDirect(String computeSource) {
         try {
-            return translateOrThrow(vertexSource, fragmentSource, direct, extractShared, packLayout, packRoute);
+            return translateComputeOrThrow(computeSource);
         } catch (IllegalArgumentException outside) {
             return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
-                    Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of());
+                    Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of(), null);
+        }
+    }
+
+    private static Result translateComputeOrThrow(String computeSource) {
+        if (computeSource == null) {
+            throw new IllegalArgumentException("a stage has no source");
+        }
+        computeSource = withoutNulTerminator(computeSource, "compute");
+        String body = renameReserved(strip(computeSource), modernDialect(computeSource));
+        body = renameBuiltinCollidingFunctions(body, dialectVersion(computeSource));
+        // A laid-out image's format qualifier rides the ImageBinding to the
+        // re-declared header below (C4-01): the declaration is re-emitted
+        // from the binding, so the format survives the trip instead of
+        // refusing the program - a compute pass that names its output
+        // image's format is the plain Iris spelling (shadowcomp writes
+        // layout(rgba16f) uniform image2D ...), and refusing it left the
+        // whole pack's compute passes unlowered.
+        Map<String, String> imageFormats = imageFormatsOf(body);
+        List<Declaration> decls = new ArrayList<>();
+        body = removeDeclarations(body, decls, false);
+
+        Map<String, Declaration> uniforms = new LinkedHashMap<>();
+        for (Declaration d : decls) {
+            if (!"uniform".equals(d.qualifier)) {
+                continue;
+            }
+            Declaration seen = uniforms.putIfAbsent(d.name, d);
+            if (seen != null && (!seen.type.equals(d.type) || seen.arrayLength != d.arrayLength)) {
+                throw new IllegalArgumentException("uniform " + d.name + " is declared as " + seen.type + " and "
+                        + d.type);
+            }
+        }
+        // The packed block is emitted without an instance name, so its member names land
+        // in the stage's global scope: a uniform whose name the stage also uses for a
+        // non-uniform global would redefine that name, so it is emitted under an internal
+        // name instead - the same collision the pair lowering renames around.
+        java.util.Set<String> ioNames = new java.util.HashSet<>();
+        for (Declaration d : decls) {
+            if (!"uniform".equals(d.qualifier)) {
+                ioNames.add(d.name);
+            }
+        }
+        Map<String, String> uniformBlockRenames = new LinkedHashMap<>();
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type) || d.type.toLowerCase(java.util.Locale.ROOT).contains("image")
+                    || !ioNames.contains(d.name)) {
+                continue;
+            }
+            uniformBlockRenames.put(glName(d.name), "facet_u_" + d.name);
+        }
+        if (!uniformBlockRenames.isEmpty()) {
+            body = renameUniformReferences(body, decls, uniformBlockRenames);
+        }
+        List<UniformMember> members = new ArrayList<>();
+        Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
+        List<SamplerBinding> samplers = new ArrayList<>();
+        int offset = 0;
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type)) {
+                if (d.arrayLength != 0) {
+                    throw new IllegalArgumentException("sampler arrays are not lowered: " + d.name);
+                }
+                samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size()));
+                continue;
+            }
+            if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
+                if (!isStorageImageType(d.type)) {
+                    throw new IllegalArgumentException("image uniform " + d.name + " has unsupported image type "
+                            + d.type);
+                }
+                if (d.arrayLength != 0) {
+                    throw new IllegalArgumentException("image uniform arrays are not lowered: " + d.name);
+                }
+                continue;
+            }
+            int[] layout = std140(d.type, d.arrayLength);
+            offset = align(offset, layout[0]);
+            members.add(new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]));
+            if (d.initializer != null) {
+                uniformDefaults.put(glName(d.name), constantInitializer(d));
+            }
+            offset += layout[1];
+        }
+        int blockSize = align(offset, 16);
+        List<ImageBinding> images = new ArrayList<>();
+        for (Declaration d : uniforms.values()) {
+            if (isStorageImageType(d.type)) {
+                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size(),
+                        imageFormats.get(d.name), d.memoryQualifiers));
+            }
+        }
+
+        List<BlockBinding> blocks = new ArrayList<>();
+        String[] blockStages = assignBlockBindings(body, "", true, samplers.size(), images.size(),
+                true, false, false, false, blocks);
+        body = blockStages[0];
+
+        java.util.Set<String> shadowSamplers = new java.util.HashSet<>();
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type) && d.type.contains("Shadow")) {
+                shadowSamplers.add(d.name);
+            }
+        }
+        body = lowerTextureCalls(lowerModernShadowFetches(
+                lowerShadowCalls(guardFractionalPow(body)), shadowSamplers));
+
+        StringBuilder common = new StringBuilder();
+        if (!members.isEmpty()) {
+            common.append("layout(set = 0, binding = 0, std140) uniform FacetModUniforms {\n");
+            for (UniformMember m : members) {
+                common.append("    ").append(m.type).append(' ')
+                        .append(uniformBlockRenames.getOrDefault(m.name(), glslName(m.name())))
+                        .append(m.arrayLength > 0 ? "[" + m.arrayLength + "]" : "").append(";\n");
+            }
+            common.append("};\n");
+        }
+        for (SamplerBinding s : samplers) {
+            common.append("layout(set = 1, binding = ").append(s.binding).append(") uniform ").append(s.type)
+                    .append(' ').append(glslName(s.name)).append(";\n");
+        }
+        for (ImageBinding image : images) {
+            common.append("layout(set = 1, binding = ").append(image.binding);
+            if (image.format != null) {
+                common.append(", ").append(image.format);
+            }
+            common.append(") uniform ");
+            if (!image.memoryQualifiers.isEmpty()) {
+                common.append(image.memoryQualifiers).append(' ');
+            }
+            common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
+        }
+        String lowered = "#version 450\n" + common + body;
+        return new Result(lowered, null, List.of(), Collections.unmodifiableList(members), blockSize,
+                Collections.unmodifiableList(samplers), Collections.unmodifiableList(images),
+                List.of(), 0, true, Collections.unmodifiableMap(uniformDefaults), null, null,
+                List.of(), List.of(), Collections.unmodifiableList(blocks), null);
+    }
+
+    private static Result translate(String vertexSource, String fragmentSource,
+                                    @Nullable String geometrySource, boolean direct,
+                                    boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {
+        try {
+            return translateOrThrow(vertexSource, fragmentSource, geometrySource, direct, extractShared,
+                    packLayout, packRoute);
+        } catch (IllegalArgumentException outside) {
+            return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
+                    Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of(), null);
         }
     }
 
@@ -399,39 +616,65 @@ public final class ModGlslTranslator {
         return source.substring(0, end);
     }
 
-    private static Result translateOrThrow(String vertexSource, String fragmentSource, boolean direct,
+    private static Result translateOrThrow(String vertexSource, String fragmentSource,
+                                           @Nullable String geometrySource, boolean direct,
                                            boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {
         if (vertexSource == null) {
             vertexSource = FIXED_FUNCTION_VERTEX;
         }
+        if (geometrySource != null && (direct || extractShared)) {
+            // Geometry stages exist only on the pack route: the guest routes
+            // take no geometry source, and the GLSM stage-1 extraction has no
+            // geometry form. Refuse the combination instead of lowering a
+            // geometry stage against an interface the extraction rewrote.
+            throw new IllegalArgumentException("a geometry stage is only lowered on the pack route");
+        }
         vertexSource = withoutNulTerminator(vertexSource, "vertex");
         fragmentSource = withoutNulTerminator(fragmentSource, "fragment");
-        Matcher laidOutImage = LAID_OUT_IMAGE.matcher(strip(fragmentSource));
-        if (laidOutImage.find()) {
-            String qualifier = laidOutImage.group(1).trim();
-            String reason = qualifier.matches("(?:rgba|rg|r)[a-zA-Z0-9_]*")
-                    ? "has a format qualifier, which the storage-image descriptor path does not preserve"
-                    : "has a layout qualifier, which the storage-image descriptor path does not preserve";
-            throw new IllegalArgumentException("image uniform " + laidOutImage.group(2) + " " + reason);
-        }
+        geometrySource = withoutNulTerminator(geometrySource, "geometry");
         String vertex = renameReserved(strip(vertexSource), modernDialect(vertexSource));
         String fragment = renameReserved(strip(fragmentSource), modernDialect(fragmentSource));
+        String geometry = geometrySource == null ? null
+                : renameReserved(strip(geometrySource), modernDialect(geometrySource));
         vertex = renameBuiltinCollidingFunctions(vertex, dialectVersion(vertexSource));
         fragment = renameBuiltinCollidingFunctions(fragment, dialectVersion(fragmentSource));
+        if (geometry != null) {
+            geometry = renameBuiltinCollidingFunctions(geometry, dialectVersion(geometrySource));
+        }
+        // A laid-out image's format qualifier rides the ImageBinding to the
+        // re-declared header below (C4-01), exactly as on the compute entry:
+        // the declaration is re-emitted from the binding, so the format
+        // survives instead of refusing the program.
+        Map<String, String> imageFormats = imageFormatsOf(vertex, fragment, geometry);
         List<Declaration> vertexDecls = new ArrayList<>();
         List<Declaration> fragmentDecls = new ArrayList<>();
+        List<Declaration> geometryDecls = new ArrayList<>();
         vertex = removeDeclarations(vertex, vertexDecls, true);
         fragment = removeDeclarations(fragment, fragmentDecls, false);
+        if (geometry != null) {
+            geometry = removeDeclarations(geometry, geometryDecls, STAGE_GEOMETRY);
+        }
 
         // Fixed-function inputs become ordinary declarations, so everything below treats them like the mod's own.
         vertex = lowerBuiltins(vertex, vertexDecls, true);
         fragment = lowerBuiltins(fragment, fragmentDecls, false);
+        if (geometry != null) {
+            geometry = lowerGeometryBuiltins(geometry, geometryDecls);
+            if (BLOCK_HEAD.matcher(geometry).find()) {
+                // The block binding assignment runs over the vertex and
+                // fragment bodies only; a block declared in the geometry stage
+                // would reach shaderc with no seat. Loose uniforms - the pack
+                // shape - merge into the shared block above instead.
+                throw new IllegalArgumentException(
+                        "a named uniform or buffer block in the geometry stage is not lowered");
+            }
+        }
 
         // gl_FragCoord needs no fix-up: this renderer keeps images in GL's row order (row 0 at the bottom: the
         // projection only has its depth remapped and viewports keep GL's y), so Vulkan's upper-left origin counts the
         // same rows GL's lower-left origin does.
         Map<String, Declaration> uniforms = new LinkedHashMap<>();
-        for (List<Declaration> stage : List.of(vertexDecls, fragmentDecls)) {
+        for (List<Declaration> stage : List.of(vertexDecls, fragmentDecls, geometryDecls)) {
             for (Declaration d : stage) {
                 if (!"uniform".equals(d.qualifier)) {
                     continue;
@@ -454,7 +697,7 @@ public final class ModGlslTranslator {
         // in a stage that declares the uniform - in the other stage the name means the varying, and its
         // text is not touched.
         java.util.Set<String> ioNames = new java.util.HashSet<>();
-        for (List<Declaration> stage : List.of(vertexDecls, fragmentDecls)) {
+        for (List<Declaration> stage : List.of(vertexDecls, fragmentDecls, geometryDecls)) {
             for (Declaration d : stage) {
                 if (!"uniform".equals(d.qualifier)) {
                     ioNames.add(d.name);
@@ -473,6 +716,9 @@ public final class ModGlslTranslator {
         if (!uniformBlockRenames.isEmpty()) {
             vertex = renameUniformReferences(vertex, vertexDecls, uniformBlockRenames);
             fragment = renameUniformReferences(fragment, fragmentDecls, uniformBlockRenames);
+            if (geometry != null) {
+                geometry = renameUniformReferences(geometry, geometryDecls, uniformBlockRenames);
+            }
         }
         List<UniformMember> members = new ArrayList<>();
         Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
@@ -487,11 +733,14 @@ public final class ModGlslTranslator {
                 continue;
             }
             if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
-                if (!List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
-                    throw new IllegalArgumentException("image uniform " + d.name + " has unsupported image type " + d.type);
-                }
-                if (vertexDecls.stream().anyMatch(v -> v.name.equals(d.name) && "uniform".equals(v.qualifier))) {
-                    throw new IllegalArgumentException("image uniform " + d.name + " in the vertex stage is not lowered");
+                if (!isImageType(d.type)) {
+                    // The rectangle family is the one image shape with no Vulkan
+                    // counterpart at all; anything else outside the family is a
+                    // type this lowering does not know, named the same way.
+                    throw new IllegalArgumentException(d.type.contains("Rect")
+                            ? "image uniform " + d.name + " has rectangle image type " + d.type
+                                    + ", which has no Vulkan counterpart"
+                            : "image uniform " + d.name + " has unsupported image type " + d.type);
                 }
                 if (d.arrayLength != 0) {
                     throw new IllegalArgumentException("image uniform arrays are not lowered: " + d.name);
@@ -546,6 +795,9 @@ public final class ModGlslTranslator {
                     Pattern reference = Pattern.compile("\\b" + Pattern.quote(alias.getKey()) + "\\b");
                     vertex = reference.matcher(vertex).replaceAll(alias.getValue());
                     fragment = reference.matcher(fragment).replaceAll(alias.getValue());
+                    if (geometry != null) {
+                        geometry = reference.matcher(geometry).replaceAll(alias.getValue());
+                    }
                     float[] declaredDefault = uniformDefaults.remove(alias.getKey());
                     if (declaredDefault != null) {
                         uniformDefaults.putIfAbsent(alias.getValue(), declaredDefault);
@@ -609,13 +861,17 @@ public final class ModGlslTranslator {
                     continue;
                 }
                 Pattern reference = Pattern.compile("\\b" + Pattern.quote(name) + "\\b");
-                if (!reference.matcher(vertex).find() && !reference.matcher(fragment).find()) {
+                if (!reference.matcher(vertex).find() && !reference.matcher(fragment).find()
+                        && (geometry == null || !reference.matcher(geometry).find())) {
                     continue;
                 }
                 String canonical = PER_FRAME_NAME_ALIASES.get(name);
                 if (canonical != null) {
                     vertex = reference.matcher(vertex).replaceAll(canonical);
                     fragment = reference.matcher(fragment).replaceAll(canonical);
+                    if (geometry != null) {
+                        geometry = reference.matcher(geometry).replaceAll(canonical);
+                    }
                     if (declared.contains(canonical)) {
                         continue;
                     }
@@ -647,10 +903,10 @@ public final class ModGlslTranslator {
                 PackUniformLayout.UniformField field = packLayout.fieldNamed(member.name)
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "uniform " + member.name + " is not a field of the pack plan layout"));
-                int[] geometry = std140(member.type, member.arrayLength);
-                if (field.sizeBytes() != geometry[1]) {
+                int[] memberStd140 = std140(member.type, member.arrayLength);
+                if (field.sizeBytes() != memberStd140[1]) {
                     throw new IllegalArgumentException("uniform " + member.name + " is declared as "
-                            + member.type + " (" + geometry[1] + " bytes) but the pack plan layout carries it as "
+                            + member.type + " (" + memberStd140[1] + " bytes) but the pack plan layout carries it as "
                             + field.type() + " (" + field.sizeBytes() + " bytes)");
                 }
                 // Size alone does not prove agreement (diagnosis T1-2): a float
@@ -667,7 +923,7 @@ public final class ModGlslTranslator {
                             + field.type() + " - same size, different type category");
                 }
                 laidOut.add(new UniformMember(member.name, member.type, member.arrayLength,
-                        field.offsetBytes(), geometry[1]));
+                        field.offsetBytes(), memberStd140[1]));
             }
             laidOut.sort(Comparator.comparingInt(member -> member.offset));
             members = laidOut;
@@ -684,8 +940,9 @@ public final class ModGlslTranslator {
         boolean uniformsViaBuffer = direct || blockSize > ModPushConstantLimit.limit();
         List<ImageBinding> images = new ArrayList<>();
         for (Declaration d : uniforms.values()) {
-            if (List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
-                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size()));
+            if (isImageType(d.type)) {
+                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size(),
+                        imageFormats.get(d.name), d.memoryQualifiers));
             }
         }
 
@@ -889,6 +1146,15 @@ public final class ModGlslTranslator {
         fragment = blockStages[1];
 
         StringBuilder common = new StringBuilder();
+        if (!images.isEmpty()) {
+            // An image the source spelled a format for keeps it in the header
+            // below (C4-01); one it declared bare is re-declared formatless,
+            // and glslang accepts a formatless image load or store only under
+            // this extension - GL itself asks for no format. Without the line
+            // every stage of a formatless image program fails shaderc, the
+            // fragment image2D included; with it the whole family compiles.
+            common.append("#extension GL_EXT_shader_image_load_formatted : require\n");
+        }
         if (!members.isEmpty()) {
             if (uniformsViaBuffer) {
                 // The binding after every sampler and storage image: the pipeline declares the same index.
@@ -916,8 +1182,15 @@ public final class ModGlslTranslator {
                     .append(' ').append(glslName(s.name)).append(";\n");
         }
         for (ImageBinding image : images) {
-            common.append(direct ? "layout(set = 1, binding = " : "layout(set = 0, binding = ").append(image.binding).append(") uniform ")
-                    .append(image.type).append(' ').append(glslName(image.name)).append(";\n");
+            common.append(direct ? "layout(set = 1, binding = " : "layout(set = 0, binding = ").append(image.binding);
+            if (image.format != null) {
+                common.append(", ").append(image.format);
+            }
+            common.append(") uniform ");
+            if (!image.memoryQualifiers.isEmpty()) {
+                common.append(image.memoryQualifiers).append(' ');
+            }
+            common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
         }
 
         // GLSM stage 1 headers: the shared per-frame block rides in the common header (both stages
@@ -1100,13 +1373,143 @@ public final class ModGlslTranslator {
         fragment = lowerTextureCalls(lowerModernShadowFetches(
                 lowerShadowCalls(guardFractionalPow(fragment)), shadowSamplers));
 
+        // The converter's pipelines include a point-list form (a guest draw with GL_POINTS):
+        // Vulkan leaves the point size undefined when the vertex shader never writes
+        // gl_PointSize, where GL's own answer for a program that does not write it is the
+        // requested size - 1.0 unless glPointSize asked for more, a state this lane does not
+        // carry into the shader. On the direct route a guest that never mentions gl_PointSize
+        // therefore gets the default written after its main; a guest that writes (or reads) it
+        // keeps its own value, and the non-point topologies ignore the write either way.
+        boolean pointSizeDefault = direct && !vertex.contains("gl_PointSize");
+
+        // The geometry stage, when the program declares one. Its interface is
+        // not its own: an input is the vertex stage's output of the same name
+        // (at the location the varying assignment above already fixed) read as
+        // a per-vertex array, and an output is the fragment stage's input of
+        // the same name at that input's location. The checks are the link
+        // step's, done here because the stages compile separately: a geometry
+        // input no vertex output feeds, a type or interpolation disagreement,
+        // and a fragment input the geometry stage does not write (the direct
+        // vertex-to-fragment path no longer exists once a geometry stage sits
+        // between them, and there is no honest value to synthesize into an
+        // already-emitted vertex) are refusals, not guesses.
+        String geometryText = null;
+        if (geometry != null) {
+            Map<String, Declaration> geometryIns = new LinkedHashMap<>();
+            Map<String, Declaration> geometryOuts = new LinkedHashMap<>();
+            for (Declaration d : geometryDecls) {
+                if ("geomin".equals(d.qualifier)) {
+                    geometryIns.put(d.name, d);
+                } else if ("geomout".equals(d.qualifier)) {
+                    geometryOuts.put(d.name, d);
+                }
+            }
+            for (Declaration d : geometryIns.values()) {
+                Declaration v = vertexVaryings.get(d.name);
+                if (v == null) {
+                    throw new IllegalArgumentException(
+                            "geometry input " + d.name + " has no vertex output of the same name");
+                }
+                if (d.arrayLength == 0) {
+                    throw new IllegalArgumentException("geometry input " + d.name
+                            + " is not declared as an array over the primitive's vertices");
+                }
+                if (v.arrayLength != 0) {
+                    throw new IllegalArgumentException("varying " + d.name + " is an array of "
+                            + v.arrayLength + " in the vertex stage; an arrayed varying through a "
+                            + "geometry stage is not lowered");
+                }
+                if (!v.type.equals(d.type)) {
+                    throw new IllegalArgumentException("geometry input " + d.name + " is declared as "
+                            + d.type + " and the vertex output as " + v.type);
+                }
+                if (!effectiveInterpolation(v).equals(effectiveInterpolation(d))) {
+                    throw new IllegalArgumentException("geometry input " + d.name + " is "
+                            + effectiveInterpolation(d) + " and the vertex output is "
+                            + effectiveInterpolation(v));
+                }
+                if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
+                    throw new IllegalArgumentException("geometry input " + d.name + " declares location "
+                            + d.explicitLocation + " and the vertex output sits at "
+                            + varyingLocationByName.get(d.name));
+                }
+            }
+            for (Declaration d : geometryOuts.values()) {
+                Declaration f = fragmentVaryings.get(d.name);
+                if (f == null) {
+                    continue;
+                }
+                if (!f.type.equals(d.type)) {
+                    throw new IllegalArgumentException("geometry output " + d.name + " is declared as "
+                            + d.type + " and the fragment input as " + f.type);
+                }
+                if (!effectiveInterpolation(f).equals(effectiveInterpolation(d))) {
+                    throw new IllegalArgumentException("geometry output " + d.name + " is "
+                            + effectiveInterpolation(d) + " and the fragment input is "
+                            + effectiveInterpolation(f));
+                }
+                if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
+                    throw new IllegalArgumentException("geometry output " + d.name + " declares location "
+                            + d.explicitLocation + " and the fragment input sits at "
+                            + varyingLocationByName.get(d.name));
+                }
+            }
+            for (Declaration f : fragmentVaryings.values()) {
+                if (!geometryOuts.containsKey(f.name)) {
+                    throw new IllegalArgumentException("fragment varying " + f.name
+                            + " is not written by the geometry stage");
+                }
+            }
+            geometry = renameMain(geometry, "geometry");
+            geometry = lowerTextureCalls(lowerModernShadowFetches(
+                    lowerShadowCalls(guardFractionalPow(geometry)), shadowSamplers));
+            // The depth remap the vertex wrapper performs (see below) belongs
+            // to the LAST vertex-processing stage: with a geometry stage
+            // present the vertex stage's outputs feed it in GL depth range,
+            // and the remap moves to the one seat every emitted vertex passes
+            // through, the EmitVertex call itself.
+            boolean emits = EMIT_VERTEX_PATTERN.matcher(geometry).find();
+            if (emits) {
+                geometry = EMIT_VERTEX_PATTERN.matcher(geometry).replaceAll("facet_emitVertex()");
+            }
+            StringBuilder gs = new StringBuilder("#version 450\n").append(common);
+            if (emits) {
+                gs.append("void facet_emitVertex() {\n")
+                        .append("    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n")
+                        .append("    EmitVertex();\n}\n");
+            }
+            for (Declaration d : geometryIns.values()) {
+                gs.append("layout(location = ").append(varyingLocationByName.get(d.name)).append(") ")
+                        .append(interpolationPrefix(d)).append("in ").append(d.type).append(' ')
+                        .append(d.name).append("[];\n");
+            }
+            for (Declaration d : geometryOuts.values()) {
+                Integer shared = varyingLocationByName.get(d.name);
+                int width = locationsFor(d.type) * Math.max(1, d.arrayLength);
+                int location = shared != null ? shared
+                        : claimLocation(varyingLocations, d.explicitLocation, width,
+                                "geometry output " + d.name);
+                String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
+                gs.append("layout(location = ").append(location).append(") ")
+                        .append(interpolationPrefix(d)).append("out ").append(d.type).append(' ')
+                        .append(d.name).append(array).append(";\n");
+            }
+            gs.append(geometry).append("\nvoid main() {\n    facet_user_main();\n}\n");
+            geometryText = gs.toString();
+        }
+
         vs.append(vertex).append("\nvoid main() {\n")
                 .append(glsmFragmentRegion ? "    facet_v_regionOffset = facet_regionOffset();\n" : "")
                 .append("    facet_user_main();\n")
+                .append(pointSizeDefault ? "    gl_PointSize = 1.0;\n" : "")
                 .append(synthesizedAssignments(synthesizedVaryings, vertexAttributes))
                 // GL's clip depth is [-1, 1], Vulkan's [0, 1]. y is not flipped: like every other pass here the image
-                // keeps GL's row order (Lane2ImmediateRecorder.remapClipDepth remaps depth only).
-                .append("    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n}\n");
+                // keeps GL's row order (Lane2ImmediateRecorder.remapClipDepth remaps depth only). With a
+                // geometry stage the remap is the geometry stage's (see facet_emitVertex above): remapping
+                // here as well would remap the positions the geometry stage copies through a second time.
+                .append(geometryText == null
+                        ? "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n" : "")
+                .append("}\n");
         fs.append(fragment).append("\nvoid main() {\n    facet_user_main();\n}\n");
         return new Result(vs.toString(), fs.toString(), Collections.unmodifiableList(attributes),
                 Collections.unmodifiableList(members), blockSize, Collections.unmodifiableList(samplers),
@@ -1115,7 +1518,8 @@ public final class ModGlslTranslator {
                 Collections.unmodifiableMap(uniformDefaults), null, glsmRegionMember,
                 Collections.unmodifiableList(glsmSharedPerFrame),
                 Collections.unmodifiableList(glsmExtracted),
-                Collections.unmodifiableList(blocks));
+                Collections.unmodifiableList(blocks),
+                geometryText);
     }
 
     // -- synthesized vertex outputs for fragment-only varyings ----------------------------------
@@ -2491,7 +2895,16 @@ public final class ModGlslTranslator {
             }
         }    }
 
+    /** The stage kinds {@link #removeDeclarations} maps modern {@code in}/{@code out} spellings for. */
+    private static final int STAGE_VERTEX = 0;
+    private static final int STAGE_FRAGMENT = 1;
+    private static final int STAGE_GEOMETRY = 2;
+
     private static String removeDeclarations(String source, List<Declaration> out, boolean vertexStage) {
+        return removeDeclarations(source, out, vertexStage ? STAGE_VERTEX : STAGE_FRAGMENT);
+    }
+
+    private static String removeDeclarations(String source, List<Declaration> out, int stage) {
         byte[] activity = conditionalActivity(source);
         Matcher m = DECLARATION.matcher(source);
         StringBuilder rest = new StringBuilder();
@@ -2512,15 +2925,21 @@ public final class ModGlslTranslator {
             int explicit = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
             String interpolation = m.group(2) == null ? "" : m.group(2);
             String qualifier = m.group(3);
-            String type = m.group(4);
-            for (String declarator : splitDeclarators(m.group(5))) {
+            // The reserved-word rename runs before this parse and rewrites
+            // the qualifier words themselves (writeonly -> facet_r_writeonly:
+            // they are GLSL reserved words), so the run accepts both
+            // spellings and the stored form is the source's own.
+            String memoryQualifiers = m.group(4).replace("facet_r_", "").strip();
+            String type = m.group(5);
+            for (String declarator : splitDeclarators(m.group(6))) {
                 Matcher d = DECLARATOR.matcher(declarator);
                 if (!d.matches()) {
                     throw new IllegalArgumentException("unparsed declaration: " + m.group(0).strip());
                 }
-                int length = d.group(2) == null ? 0 : Integer.parseInt(d.group(2));
+                int length = sizedArrayLength(d.group(2), m.group(0).strip());
                 String initializer = d.group(3) == null ? null : d.group(3).strip();
-                out.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, initializer));
+                out.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, initializer,
+                        memoryQualifiers));
             }
             m.appendReplacement(rest, "");
         }
@@ -2550,10 +2969,12 @@ public final class ModGlslTranslator {
                     throw new IllegalArgumentException("unparsed declaration: " + io.group(0).strip());
                 }
                 builtin |= d.group(1).startsWith("gl_");
-                int length = d.group(2) == null ? 0 : Integer.parseInt(d.group(2));
-                String qualifier = vertexStage
-                        ? ("in".equals(io.group(3)) ? "attribute" : "varying")
-                        : ("in".equals(io.group(3)) ? "varying" : "fragout");
+                int length = ioArrayLength(d.group(2), stage, io.group(0).strip());
+                String qualifier = switch (stage) {
+                    case STAGE_VERTEX -> "in".equals(io.group(3)) ? "attribute" : "varying";
+                    case STAGE_GEOMETRY -> "in".equals(io.group(3)) ? "geomin" : "geomout";
+                    default -> "in".equals(io.group(3)) ? "varying" : "fragout";
+                };
                 int explicit = io.group(1) == null ? -1 : Integer.parseInt(io.group(1));
                 String interpolation = io.group(2) == null ? "" : io.group(2);
                 parsed.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, null));
@@ -2569,7 +2990,45 @@ public final class ModGlslTranslator {
         // The third spelling of the same interface: named interface blocks, flattened onto member
         // varyings (see flattenInterfaceBlocks). The conditional structure still survives in this text,
         // so the pass classifies its own matches the same way the two above do.
-        return flattenInterfaceBlocks(modern.toString(), out, vertexStage);
+        return flattenInterfaceBlocks(modern.toString(), out, stage);
+    }
+
+    /**
+     * The array length of a declarator whose brackets must carry a size: 0 for
+     * no brackets. An unsized bracket here is a refusal, not a parse failure -
+     * outside a geometry stage's per-vertex inputs (see {@link #ioArrayLength})
+     * GLSL itself gives an unsized array no meaning this lowering could keep.
+     */
+    private static int sizedArrayLength(String bracket, String declaration) {
+        if (bracket == null) {
+            return 0;
+        }
+        if (bracket.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "declaration " + declaration + " declares an unsized array, which is not lowered");
+        }
+        return Integer.parseInt(bracket);
+    }
+
+    /**
+     * The array length of an {@code in}/{@code out} declarator. A geometry
+     * stage's inputs are arrays over the primitive's vertices and are spelled
+     * unsized as often as sized; the unsized form is recorded as -1 and the
+     * geometry emission spells it unsized again, letting the stage's own
+     * primitive layout fix the count.
+     */
+    private static int ioArrayLength(String bracket, int stage, String declaration) {
+        if (bracket == null) {
+            return 0;
+        }
+        if (bracket.isEmpty()) {
+            if (stage == STAGE_GEOMETRY) {
+                return -1;
+            }
+            throw new IllegalArgumentException(
+                    "declaration " + declaration + " declares an unsized array, which is not lowered");
+        }
+        return Integer.parseInt(bracket);
     }
 
     /**
@@ -2588,10 +3047,11 @@ public final class ModGlslTranslator {
      * program links exactly when its scalar spelling would. The shapes with no honest flattening are
      * refusals, not guesses: an instance used as a whole value (only its members cross the boundary),
      * an explicit location anywhere on an arrayed instance (a block array's members stride by the
-     * whole block, a flattened array varying's elements do not), an array member inside an arrayed
-     * instance, and an unsized instance array.
+     * whole block, a flattened array varying's elements do not), and an array member inside an arrayed
+     * instance. An unsized instance array is a refusal everywhere except the geometry stage, whose
+     * block instances are per-vertex arrays by definition and are spelled unsized as often as sized.
      */
-    private static String flattenInterfaceBlocks(String source, List<Declaration> out, boolean vertexStage) {
+    private static String flattenInterfaceBlocks(String source, List<Declaration> out, int stage) {
         byte[] activity = conditionalActivity(source);
         Matcher m = INTERFACE_BLOCK_HEAD.matcher(source);
         StringBuilder rest = new StringBuilder();
@@ -2619,30 +3079,40 @@ public final class ModGlslTranslator {
             int instanceLength = 0;
             if (tail.group(2) != null) {
                 if (tail.group(3).isEmpty()) {
-                    throw new IllegalArgumentException("interface block " + blockName
-                            + " declares an instance array with no size, which is not lowered");
+                    // A geometry stage's block instances are arrays over the
+                    // primitive's vertices and are spelled unsized as often as
+                    // sized; the unsized form is recorded as -1, like a scalar
+                    // geometry input's. Everywhere else it stays a refusal.
+                    if (stage != STAGE_GEOMETRY) {
+                        throw new IllegalArgumentException("interface block " + blockName
+                                + " declares an instance array with no size, which is not lowered");
+                    }
+                    instanceLength = -1;
+                } else {
+                    instanceLength = Integer.parseInt(tail.group(3));
                 }
-                instanceLength = Integer.parseInt(tail.group(3));
             }
             int base = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
-            if (base >= 0 && instanceLength > 0) {
+            if (base >= 0 && instanceLength != 0) {
                 throw new IllegalArgumentException("interface block " + blockName
                         + " carries a location on an arrayed instance, which is not lowered");
             }
             String blockInterpolation = m.group(2) == null ? "" : m.group(2);
             List<InterfaceMember> members = parseInterfaceBlockMembers(blockName,
                     source.substring(m.end(), close));
-            String qualifier = vertexStage
-                    ? ("in".equals(m.group(3)) ? "attribute" : "varying")
-                    : ("in".equals(m.group(3)) ? "varying" : "fragout");
+            String qualifier = switch (stage) {
+                case STAGE_VERTEX -> "in".equals(m.group(3)) ? "attribute" : "varying";
+                case STAGE_GEOMETRY -> "in".equals(m.group(3)) ? "geomin" : "geomout";
+                default -> "in".equals(m.group(3)) ? "varying" : "fragout";
+            };
             Map<String, String> flatNameByMember = new LinkedHashMap<>();
             int running = 0;
             for (InterfaceMember member : members) {
-                if (member.explicitLocation() >= 0 && instanceLength > 0) {
+                if (member.explicitLocation() >= 0 && instanceLength != 0) {
                     throw new IllegalArgumentException("interface block member " + blockName + "."
                             + member.name() + " carries a location on an arrayed instance, which is not lowered");
                 }
-                if (member.arrayLength() > 0 && instanceLength > 0) {
+                if (member.arrayLength() > 0 && instanceLength != 0) {
                     throw new IllegalArgumentException("interface block member " + blockName + "."
                             + member.name() + " is an array inside an arrayed instance, which is not lowered");
                 }
@@ -2654,7 +3124,7 @@ public final class ModGlslTranslator {
                 String flat = instance == null ? member.name() : blockName + "_" + member.name();
                 flatNameByMember.put(member.name(), flat);
                 out.add(new Declaration(qualifier, member.type(), flat,
-                        Math.max(member.arrayLength(), instanceLength), explicit,
+                        instanceLength == -1 ? -1 : Math.max(member.arrayLength(), instanceLength), explicit,
                         member.interpolation().isEmpty() ? blockInterpolation : member.interpolation(), null));
             }
             if (instance != null) {
@@ -2692,7 +3162,7 @@ public final class ModGlslTranslator {
                     throw new IllegalArgumentException("interface block member " + d.group(1)
                             + " carries an initializer, which is not lowered");
                 }
-                int length = d.group(2) == null ? 0 : Integer.parseInt(d.group(2));
+                int length = sizedArrayLength(d.group(2), declarator.strip());
                 members.add(new InterfaceMember(mm.group(3), d.group(1), length, explicit, interpolation));
             }
             cursor = mm.end();
@@ -2781,6 +3251,42 @@ public final class ModGlslTranslator {
         return s;
     }
 
+    /** A geometry stage's vertex emission call, rewritten onto the depth-remapping wrapper at emission. */
+    private static final Pattern EMIT_VERTEX_PATTERN = Pattern.compile("\\bEmitVertex\\s*\\(\\s*\\)");
+    private static final Pattern GL_PRIMITIVE_ID_IN_PATTERN = Pattern.compile("\\bgl_PrimitiveIDIn\\b");
+    private static final Pattern GL_POSITION_IN_PATTERN = Pattern.compile("\\bgl_PositionIn\\s*\\[");
+    /**
+     * The geometry stage's leftover check: the shared list plus the two
+     * built-ins only a geometry stage has (the per-vertex input block
+     * {@code gl_in} and {@code gl_InvocationID}), which are valid 450 as
+     * spelled and need no lowering.
+     */
+    private static final Pattern GL_GEOMETRY_LEFTOVER_PATTERN = Pattern.compile(
+            "\\bgl_(?!Position\\b|FragColor\\b|FragData\\b|FragCoord\\b|FragDepth\\b|FrontFacing\\b|PointSize\\b|PointCoord\\b|ClipDistance\\b|PrimitiveID\\b|Layer\\b|VertexIndex\\b|InstanceIndex\\b|in\\b|InvocationID\\b)(\\w+)");
+
+    /**
+     * The geometry stage's built-in lowerings: the two legacy input spellings
+     * with modern counterparts (the per-vertex position array, the primitive
+     * id), the shared uniform built-ins (a geometry stage reads the same
+     * matrices a vertex stage does), and the leftover refusal every stage
+     * gets. The fixed-function vertex inputs and {@code gl_TexCoord} have no
+     * geometry meaning, so a source naming one meets the refusal by name.
+     */
+    private static String lowerGeometryBuiltins(String source, List<Declaration> decls) {
+        String s = source;
+        s = GL_POSITION_IN_PATTERN.matcher(s).replaceAll("gl_in[");
+        s = GL_PRIMITIVE_ID_IN_PATTERN.matcher(s).replaceAll("gl_PrimitiveID");
+        s = replaceBuiltinPattern(s, GL_MVP_PATTERN, "facet_ModelViewProjectionMatrix", "uniform", "mat4", decls);
+        s = replaceBuiltinPattern(s, GL_MV_PATTERN, "facet_ModelViewMatrix", "uniform", "mat4", decls);
+        s = replaceBuiltinPattern(s, GL_PROJ_PATTERN, "facet_ProjectionMatrix", "uniform", "mat4", decls);
+        s = replaceBuiltinPattern(s, GL_NORMAL_SCALE_PATTERN, "facet_NormalScale", "uniform", "float", decls);
+        Matcher leftover = GL_GEOMETRY_LEFTOVER_PATTERN.matcher(s);
+        if (leftover.find()) {
+            throw new IllegalArgumentException("built-in gl_" + leftover.group(1) + " is not lowered");
+        }
+        return s;
+    }
+
     private static String replaceBuiltinPattern(String s, Pattern pattern, String name, String qualifier, String type,
                                                 List<Declaration> decls) {
         Matcher m = pattern.matcher(s);
@@ -2807,6 +3313,94 @@ public final class ModGlslTranslator {
 
     private static boolean isSamplerType(String type) {
         return type.startsWith("sampler") || type.startsWith("isampler") || type.startsWith("usampler");
+    }
+
+    /**
+     * The storage-image types with a Vulkan counterpart: the full GLSL family
+     * (an optional {@code i}/{@code u} prefix over every dimensionality), not
+     * only the 2D trio this lowering first carried. The rectangle types are
+     * deliberately absent - Vulkan has no rectangle image, so a source naming
+     * one keeps a refusal, with its own reason at the check. Multisampled
+     * storage types are in the family: whether the device accepts one is
+     * shaderc's verdict, not a reason to refuse the type by name here.
+     */
+    private static final Pattern IMAGE_TYPE = Pattern.compile(
+            "[iu]?image(?:1D|2D|3D|Cube|1DArray|2DArray|CubeArray|Buffer|2DMS|2DMSArray)");
+
+    private static boolean isImageType(String type) {
+        return IMAGE_TYPE.matcher(type).matches();
+    }
+
+    /**
+     * The storage-image types the lowering re-declares itself: 1D, 2D and 3D
+     * in all three signednesses. The cube, array, buffer and multisampled
+     * members of {@link #isImageType} ride the pack path's wider harvest
+     * (their descriptors come from the source's own declarations there), but
+     * a stage this lowering re-declares headers for - the compute entry -
+     * carries only these: the executor's image placeholders exist for these
+     * dimensionalities, and the rest stay refused at the check until they
+     * have one (C4-01's boundary; 3D and 1D placeholders are the L-J seat).
+     */
+    private static final Pattern STORAGE_IMAGE_TYPE = Pattern.compile("[iu]?image(?:1D|2D|3D)");
+
+    private static boolean isStorageImageType(String type) {
+        return STORAGE_IMAGE_TYPE.matcher(type).matches();
+    }
+
+    /** Every GLSL image format qualifier: the layout tokens that are an image's format. */
+    private static final java.util.Set<String> IMAGE_FORMAT_QUALIFIERS = java.util.Set.of(
+            "rgba32f", "rgba16f", "rg32f", "rg16f", "r11f_g11f_b10f", "r32f", "r16f",
+            "rgba16", "rgb10_a2", "rgba8", "rg16", "rg8", "r16", "r8",
+            "rgba16_snorm", "rgba8_snorm", "rg16_snorm", "rg8_snorm", "r16_snorm", "r8_snorm",
+            "rgba32i", "rgba16i", "rgba8i", "rg32i", "rg16i", "rg8i", "r32i", "r16i", "r8i",
+            "rgba32ui", "rgba16ui", "rgba8ui", "rgb10_a2ui", "rg32ui", "rg16ui", "rg8ui",
+            "r32ui", "r16ui", "r8ui");
+
+    /**
+     * The format qualifier each laid-out image declaration carries, by image
+     * name, across the given stage texts. A bare layout token that is
+     * neither a format nor an assignment ({@code layout(foo)}) is refused
+     * with the image's name: it is not a spelling this lowering can carry,
+     * and silently dropping it could change the image's type. Two stages
+     * declaring one image with different formats are refused the same way.
+     * The scan runs on the renamed stage texts - the same texts the
+     * declaration parse reads - so the names here are the parse's names.
+     */
+    private static Map<String, String> imageFormatsOf(String... stages) {
+        Map<String, String> formats = new LinkedHashMap<>();
+        for (String stage : stages) {
+            if (stage == null) {
+                continue;
+            }
+            Matcher m = LAID_OUT_IMAGE.matcher(stage);
+            while (m.find()) {
+                String format = null;
+                for (String token : m.group(1).split(",")) {
+                    String trimmed = token.strip();
+                    if (trimmed.isEmpty()) {
+                        continue;
+                    }
+                    if (IMAGE_FORMAT_QUALIFIERS.contains(trimmed)) {
+                        format = trimmed;
+                        continue;
+                    }
+                    if (trimmed.contains("=")) {
+                        continue;
+                    }
+                    throw new IllegalArgumentException("image " + m.group(2) + " declares layout token "
+                            + trimmed + ", which is not an image format qualifier this lowering carries");
+                }
+                if (format == null) {
+                    continue;
+                }
+                String previous = formats.putIfAbsent(m.group(2), format);
+                if (previous != null && !previous.equals(format)) {
+                    throw new IllegalArgumentException("image " + m.group(2) + " is declared with format "
+                            + previous + " in one stage and " + format + " in another");
+                }
+            }
+        }
+        return formats;
     }
 
     /**

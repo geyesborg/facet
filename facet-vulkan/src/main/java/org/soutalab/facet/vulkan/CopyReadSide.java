@@ -811,6 +811,22 @@ final class CopyReadSide {
     }
 
     /**
+     * The same value {@link #facet$lightmapForGroup()} answers, without the
+     * full-bright group statistic: the Lane 2 capture reads the coordinate for a
+     * draw the group path will also supply when the capture settles or flushes,
+     * so noting the statistic here as well would count one draw's full-bright
+     * supply twice (hunt L-E D-5). Null still means "no coordinate captured
+     * yet"; the caller falls back to the full-bright pair, the pre-fix capture
+     * constant.
+     */
+    float[] facet$lightmapForCapture() {
+        if (!funnel.lightmapUnitEnabled && LIGHTMAP_FULL_BRIGHT_GUI) {
+            return FULL_BRIGHT_LIGHTMAP;
+        }
+        return lightmapCoordKnown() ? lightmapCoords() : null;
+    }
+
+    /**
      * Points the game's main framebuffer at the shared images so the frame is produced in Vulkan-owned memory.
      * <p>
      * On by default since both GPUs accepted it with the same picture: AMD 0.001 mean absolute difference and 0.00 % of
@@ -992,6 +1008,9 @@ final class CopyReadSide {
                         funnel.textureRegistry, funnel.directGlAttachmentSlab);
                 org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR
                         .setSink(funnel.directGlSink);
+                // The frame bridge's converter seat: the machinery's pass
+                // begins close this sink's held main instance through it.
+                DirectGlFrameBridge.registerConverterSink(funnel.directGlSink);
             }
         }
         return funnel.textureRegistry;
