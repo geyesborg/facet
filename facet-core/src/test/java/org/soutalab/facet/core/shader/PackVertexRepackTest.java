@@ -488,6 +488,25 @@ class PackVertexRepackTest {
     }
 
     @Test
+    void tangentRetryReadsTheOtherTriangleThroughTheFrameCache() {
+        // Corner 1 repeats corner 0's UV, so triangle (0,1,2) has a degenerate UV
+        // Jacobian: its first touch through the cache must read as "no frame"
+        // (the pre-fix cache stored the degenerate marker but dereferenced the
+        // null local - an NPE the fallback test caught), and the quad retry then
+        // answers from triangle (0,2,3)'s frame: T = (1,0,0), B = (0,1,0) against
+        // N = (0,0,1) gives (1,0,0,-1) at every expanded vertex.
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {0f, 0f}, {1f, 1f}, {0f, 1f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        for (int v = 0; v < 6; v++) {
+            assertTangent(result, v, 1f, 0f, 0f, -1f);
+        }
+    }
+
+    @Test
     void tangentWithoutVertexNormalsSharesTheGeometricFrame() {
         // POSITION_TEX (format 6) carries no normal field: every vertex of the
         // triangle falls back to the frame's geometric normal (0,0,1), so all

@@ -573,7 +573,10 @@ public final class PackVertexRepack {
             frame = work.tangentFrames.get(key);
             if (frame == null) {
                 frame = triangleFrame(in, layout, i0, i1, i2);
-                work.tangentFrames.put(key, frame == null ? TriangleFrame.DEGENERATE : frame);
+                if (frame == null) {
+                    frame = TriangleFrame.DEGENERATE;
+                }
+                work.tangentFrames.put(key, frame);
             }
             if (frame == TriangleFrame.DEGENERATE) {
                 return null;
