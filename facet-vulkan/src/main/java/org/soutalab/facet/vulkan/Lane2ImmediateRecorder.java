@@ -7219,7 +7219,6 @@ public final class Lane2ImmediateRecorder {
         target.retireChainPair(identity);
         this.targetRegistry.forgetChainPair(identity);
         this.framebufferIdentityIsMain.remove(identity);
-        this.rawDeletedAttachmentTargets.remove(Long.valueOf(identity));
     }
 
 
@@ -7232,7 +7231,6 @@ public final class Lane2ImmediateRecorder {
     }
 
     public void facet$rawAttachmentChanged(int framebuffer) {
-        this.rawDeletedAttachmentTargets.remove(Long.valueOf(RenderTargetRegistry.rawFramebufferIdentity(framebuffer)));
         // The attach is also a registration: a framebuffer whose binds the raw-bind report never saw (GLSM's binds
         // go through its own state cache, and a bind made before this backend existed reports to nothing) still
         // needs its identity recorded and its pair borrowing the shared depth before the pass that draws into it.
