@@ -74,7 +74,9 @@ class DsPerfAppendsStoreContractTest {
     @Test
     void keyAddressedRangesSurviveTheRequirementsReplacePath() {
         TerrainSectionStore store = newStore();
-        store.upload(1, 2, 3, geometry(3, new short[]{7, 8, 9}), 1L);
+        // Since bundle L-I (general mc_Entity), the ids column covers every quad,
+        // general ones included: 3 axis quads + the helper's 1 general quad = 4 entries.
+        store.upload(1, 2, 3, geometry(3, new short[]{7, 8, 9, 0}), 1L);
         // The requirements switch rewrites the resident's descriptor in place through
         // the same sorted-array replace the key search reads.
         store.setRequirements(MC_ENTITY, 2L);

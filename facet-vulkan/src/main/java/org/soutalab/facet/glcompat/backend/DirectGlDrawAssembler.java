@@ -1192,7 +1192,7 @@ final class DirectGlDrawAssembler {
                 // span has no 8-bit index type, so riding the element buffer as-is would
                 // make the sink read the byte indices back as uint16 pairs - the widened
                 // stream keeps the values exact (a byte index always fits uint16).
-                indexSpan = streamIndices(indexValues, indexCount, canonical ? 0 : rangeStart, indexType);
+                indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
             } else {
                 // No record pre-check here: ensureBufferInSink itself materialises the
                 // record for a mirror-only buffer (glprobe seat A), so a null record is
