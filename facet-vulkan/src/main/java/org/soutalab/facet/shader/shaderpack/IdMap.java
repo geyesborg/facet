@@ -58,7 +58,7 @@ public class IdMap {
     private final boolean hasLegacySection;
 
     private static final Pattern LEGACY_DIRECTIVE_PATTERN = Pattern.compile(
-            "(?m)^\\s*#\\s*(?:if|elif|ifdef|ifndef)\\b[^\\n]*\\bMC_VERSION\\b[^\\n]*\\b11202\\b");
+            "(?m)^\\s*#\\s*(?:if|elif|ifdef|ifndef)\\b[^\\n]*\\bMC_VERSION\\b[^\\n]*\\b1(?:0[89]|1[0-2])\\d{2}\\b");
 
     record ParsedIdMap(Object2IntMap<NamespacedId> simpleMap, Int2ObjectMap<List<BlockEntry>> nbtEntries) {}
 
