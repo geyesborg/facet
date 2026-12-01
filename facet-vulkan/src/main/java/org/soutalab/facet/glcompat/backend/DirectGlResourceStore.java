@@ -1190,6 +1190,59 @@ final class DirectGlResourceStore {
             retireSinkCopy(rec);
             rec.shadow = null;
             rec.mirrorGeneration = mirror.generation(buffer);
+            rec.mirrorRespecGeneration = mirror.respecGeneration(buffer);
+            rec.mirrorSize = 0;
+            mirror.consumeDirtyRange(buffer);
+            return rec;
+        }
+        if (rec.shadow != null && rec.mirrorSize == size
+                && rec.mirrorRespecGeneration == mirror.respecGeneration(buffer)) {
+            // Differential repair (shadow-diff-sync ruling, candidate A): the mirror
+            // rewrote the buffer in place at the same size - no respec since the
+            // adoption - so only the recorded dirty envelope is copied, into the
+            // existing shadow and, when a sink copy is live, into the same sink
+            // buffer at the same offset. The wholesale form this replaces retired
+            // the sink copy and re-created it at the full size for every same-size
+            // sub-data write. The in-place sink write follows this store's own
+            // partial-update convention (bufferSubDataImpl writes sub-ranges into a
+            // live sink buffer the same way): no frame-reference tracking exists on
+            // this route - the sink's buffer operations expose no frame query and
+            // record no per-buffer draw stamp, and the executor's swap seat is a
+            // no-op - so the escape the ruling's WAR valve names is structural
+            // rather than per-frame: any redefinition (respec or size change) still
+            // takes the retire-and-recreate path below, and only byte ranges the
+            // guest actually rewrote are ever written in place.
+            long[] dirty = mirror.consumeDirtyRange(buffer);
+            long start = 0L;
+            long end = size;
+            if (dirty != null && dirty[1] >= 0L) {
+                start = Math.max(0L, Math.min(dirty[0], size));
+                end = Math.max(start, Math.min(dirty[1], size));
+            }
+            if (end > start) {
+                ByteBuffer source = mirrorBytes.duplicate();
+                source.position((int) start);
+                source.limit((int) end);
+                ByteBuffer target = rec.shadow.duplicate();
+                target.position((int) start);
+                target.put(source.slice());
+                if (rec.sinkCreated && this.shell.sink() != null) {
+                    if (end <= rec.sinkCapacity) {
+                        ByteBuffer slice = rec.shadow.duplicate();
+                        slice.position((int) start);
+                        slice.limit((int) end);
+                        this.shell.sink().bufferOps().writeBuffer(rec.sinkId, start,
+                                MemorySegment.ofBuffer(slice.slice()));
+                    } else {
+                        // The live sink copy is smaller than the adopted size -
+                        // a capacity drift the sizing rule never produces; fall
+                        // back to the whole-shadow write into the existing buffer
+                        // rather than write past it.
+                        syncBufferToSink(rec);
+                    }
+                }
+            }
+            rec.mirrorGeneration = mirror.generation(buffer);
             return rec;
         }
         DirectGlRecords.Buffer refreshed = materializeMirrorShadow(buffer, rec);
@@ -1237,7 +1290,14 @@ final class DirectGlResourceStore {
             retireSinkCopy(rec);
         }
         rec.shadow = shadow;
-        rec.mirrorGeneration = org.soutalab.facet.vulkan.GlsmBufferState.current().generation(buffer);
+        org.soutalab.facet.vulkan.GlsmBufferState mirrorState =
+                org.soutalab.facet.vulkan.GlsmBufferState.current();
+        rec.mirrorGeneration = mirrorState.generation(buffer);
+        rec.mirrorRespecGeneration = mirrorState.respecGeneration(buffer);
+        rec.mirrorSize = size;
+        // The full copy covers every write up to this generation, so the dirty
+        // envelope the differential path would read starts empty from here.
+        mirrorState.consumeDirtyRange(buffer);
         return rec;
     }
 
@@ -1304,12 +1364,32 @@ final class DirectGlResourceStore {
         }
     }
 
+    /**
+     * The size a fresh sink allocation for a record asks for: the shadow's size,
+     * grown geometrically from the record's previous sink capacity - twice the
+     * previous capacity when that reaches past the size, never more than twice the
+     * size itself (shadow-diff-sync amendment, 2026-12-01). Repeated growth steps
+     * then land in doubling capacity classes instead of a fresh exact-size
+     * allocation class per step. The shadow side does not follow the rule: its
+     * capacity IS the buffer's extent for every bounds check that reads it (the
+     * repack's range check above all), so spare shadow capacity would read as
+     * readable extent - the sink copy's capacity is named by no extent check,
+     * which is what makes the growth safe on this side only. Content is always
+     * written and read at the logical (shadow) size; the pad is never served.
+     */
+    private static long sinkAllocationSize(DirectGlRecords.Buffer rec, long size) {
+        long grown = Math.min(rec.sinkCapacity * 2L, size * 2L);
+        return Math.max(size, grown);
+    }
+
     private void syncBufferToSink(DirectGlRecords.Buffer rec) {
         if (this.shell.sink() == null || rec.shadow == null) {
             return;
         }
         if (!rec.sinkCreated) {
-            rec.sinkId = this.shell.sink().bufferOps().createBuffer(rec.shadow.capacity(), 0);
+            long allocationSize = sinkAllocationSize(rec, rec.shadow.capacity());
+            rec.sinkId = this.shell.sink().bufferOps().createBuffer(allocationSize, 0);
+            rec.sinkCapacity = allocationSize;
             rec.sinkCreated = true;
         }
         ByteBuffer view = rec.shadow.duplicate();
