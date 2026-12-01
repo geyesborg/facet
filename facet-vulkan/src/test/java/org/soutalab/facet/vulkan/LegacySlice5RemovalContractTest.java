@@ -26,7 +26,6 @@ final class LegacySlice5RemovalContractTest {
     private static final List<String> REMOVED = List.of(
             "org.soutalab.facet.shader.stareval.function.BasicFunctionContext",
             "org.soutalab.facet.shader.stareval.expression.BasicVariableExpression",
-            "org.soutalab.facet.shader.parsing.BiomeCategories",
             "org.soutalab.facet.shader.shaderpack.materialmap.BlockMatch",
             "org.soutalab.facet.shader.shaderpack.materialmap.LegacyBlockTags",
             "org.soutalab.facet.shader.model.DynamicUniformHolder",
@@ -42,6 +41,11 @@ final class LegacySlice5RemovalContractTest {
             "org.soutalab.facet.vulkan.ReusableDuplicate");
 
     private static final List<String> SURVIVORS = List.of(
+            // BiomeCategories was in this slice's original removal set, but it is
+            // not unreferenced on current main: Std140UniformPacker's biome supply
+            // (pinned by FeederSupplyStarevalContractTest) consumes it, so it stays
+            // and is pinned here as a survivor instead (landing composition).
+            "org.soutalab.facet.shader.parsing.BiomeCategories",
             "org.soutalab.facet.vulkan.UploadBudgetLedger",
             "org.soutalab.facet.vulkan.terrain.lane1.HostSlabSpace",
             "org.soutalab.facet.vulkan.terrain.lane1.VulkanSlabSpace",
