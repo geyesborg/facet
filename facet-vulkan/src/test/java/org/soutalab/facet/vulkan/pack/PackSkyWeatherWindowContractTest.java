@@ -59,6 +59,21 @@ class PackSkyWeatherWindowContractTest {
                 sky(Lane2CaptureLedger.SkySubStage.NONE)));
     }
 
+    private static final PackSkyWeatherDirectives NO_MOON =
+            new PackSkyWeatherDirectives(true, false, true, true, true);
+
+    @Test
+    void moonDirectiveDisablesOnlyTheMoonQuad() {
+        assertTrue(PackLane2Windows.skyInputDisabled(NO_MOON,
+                sky(Lane2CaptureLedger.SkySubStage.MOON)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_MOON,
+                sky(Lane2CaptureLedger.SkySubStage.SUN)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_MOON,
+                sky(Lane2CaptureLedger.SkySubStage.STARS)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_MOON,
+                sky(Lane2CaptureLedger.SkySubStage.NONE)));
+    }
+
     @Test
     void defaultsDisableNoSkyPart() {
         for (Lane2CaptureLedger.SkySubStage subStage

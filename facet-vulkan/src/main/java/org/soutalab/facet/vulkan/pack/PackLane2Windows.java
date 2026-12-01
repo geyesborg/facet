@@ -161,6 +161,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                                     Lane2CaptureLedger.Input input) {
         return switch (input.skySubStage()) {
             case SUN -> !directives.renderSun();
+            case MOON -> !directives.renderMoon();
             default -> false;
         };
     }
