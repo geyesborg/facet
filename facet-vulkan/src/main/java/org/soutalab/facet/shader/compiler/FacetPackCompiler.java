@@ -250,8 +250,11 @@ public final class FacetPackCompiler {
         Std140UniformPacker uniformPacker = Std140UniformPacker.buildStandard(
                 pack.customUniforms, frameState, harvested);
 
-        // Stained glass writes depth exactly when the translucent terrain program is the
-        // water program with blending forced off (the original pipeline derivation).
+        // The pack's stained-glass property: the translucent terrain program is the
+        // water program with blending forced off. This used to also drive the
+        // translucent programs' depth write; the depthtex contract removed that
+        // consumer (depthtex0 is the everything texture - see resolveDepthWrite),
+        // and the value now feeds only the block rendering settings.
         boolean writeStainedGlassDepth = resolver.resolve(ProgramId.Water)
                 .filter(source -> ProgramId.Water.getSourceName().equals(source.getName()))
                 .flatMap(source -> source.getDirectives().getBlendModeOverride())
@@ -384,7 +387,7 @@ public final class FacetPackCompiler {
                     effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
                     .getReference();
-            boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
+            boolean depthWrite = resolveDepthWrite(kind);
             boolean faceCull = !isShadowKind;
 
             TerrainStageProgram generalProgram = new TerrainStageProgram(
@@ -454,14 +457,14 @@ public final class FacetPackCompiler {
                     .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())))
                     .getReference();
             // The raster state the terrain programs already carry (diagnosis
-            // T1-1 (1c)): depth write follows the program's stage - the
-            // translucent-stage programs resolve to the pack's stained-glass
-            // derivation, exactly as the translucent terrain kinds do - and
+            // T1-1 (1c)): every program writes depth except the unconditional
+            // exceptions (the sky programs and the armor glint - see
+            // resolveDepthWrite), exactly as the terrain kinds resolve, and
             // face culling is on everywhere except the shadow stage, the
             // terrain rule. The executor's pipeline factory used to hardcode
             // both off, so entities, block entities and shadow casters wrote
             // no depth and culled nothing.
-            boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, id);
+            boolean depthWrite = resolveDepthWrite(id);
             boolean faceCull = !patch.shadow();
             DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
             nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
@@ -1066,14 +1069,16 @@ public final class FacetPackCompiler {
         gbufferOutputs.add("depthtex0");
         // The Iris/OptiFine canonical stage order (T0-7): the G-buffer stage splits
         // around the deferred passes. The opaque half (solid/cutout terrain, sky,
-        // entities) renders first; depthtex0 is then snapshotted into depthtex1, so
-        // the deferred passes - and everything after them - read the depth of the
-        // opaque scene only; the deferred passes light that scene; and only then does
-        // the translucent half (water terrain, weather/particle tail) draw over
-        // it, followed by the depthtex2 snapshot the composite passes sample. The
-        // hand is seated after that snapshot, in its own pass (EXE-04): Iris defines
-        // depthtex2 as the depth before the hand is drawn, so a hand riding inside
-        // the translucent half would leak into every composite sample of depthtex2.
+        // entities) renders first; depthtex0 is then snapshotted into depthtex1
+        // AND depthtex2, so the deferred passes - and everything after them - read
+        // the depth of the opaque scene only: depthtex1 is the no-translucent
+        // snapshot and depthtex2 the no-translucent, no-handheld one (the
+        // OptiFine depth-buffer contract, H3-07; both separations are built by
+        // snapshot placement, never by withholding depth writes). The deferred
+        // passes light that scene; and only then does the translucent half
+        // (water terrain, weather/particle tail) draw over it, its depth landing
+        // in depthtex0 alone, followed by the hand in its own pass (EXE-04):
+        // the hand is seated after both snapshots, so it leaks into neither.
         // The halves share the output list - the stage's attachment scope is one
         // contract, split in time - while their input lists are split per half
         // (O-3, above).
@@ -1086,6 +1091,8 @@ public final class FacetPackCompiler {
                 false));
         passes.add(new OrderedPass.DepthCopyPass(
                 "depthtex1-copy", "depthtex0", "depthtex1", BarrierSpec.NONE));
+        passes.add(new OrderedPass.DepthCopyPass(
+                "depthtex2-copy", "depthtex0", "depthtex2", BarrierSpec.NONE));
 
         // Deferred passes, each followed by its own compute companions.
         ProgramSource[] deferredSources = programSet.getDeferred();
@@ -1122,8 +1129,6 @@ public final class FacetPackCompiler {
                 List.copyOf(gbufferOutputs),
                 BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                 true));
-        passes.add(new OrderedPass.DepthCopyPass(
-                "depthtex2-copy", "depthtex0", "depthtex2", BarrierSpec.NONE));
 
         // The hand pass (EXE-04), seated between the depthtex2 snapshot and the
         // composite passes over the G-buffer stage's attachment scope. Its input
@@ -2471,26 +2476,35 @@ public final class FacetPackCompiler {
         return new AlphaTest(AlphaTestFunction.GREATER, 0.0f);
     }
 
-    private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, TerrainPassKind kind) {
-        if (kind == TerrainPassKind.MAIN_TRANSLUCENT || kind == TerrainPassKind.SHADOW_TRANSLUCENT) {
-            return writeStainedGlassDepth;
-        }
+    /**
+     * The terrain depth-write rule: every kind writes depth. The OptiFine
+     * depth-buffer contract makes depthtex0 (and shadowtex0) the EVERYTHING
+     * textures - translucent terrain included - and builds the no-translucent
+     * depthtex1 / depthtex2 by snapshot placement (both copies sit between
+     * the opaque and translucent halves of the plan), never by withholding
+     * the translucent half's writes. The previous rule resolved the
+     * translucent kinds through the pack's stained-glass derivation, which
+     * left water writing no depth at all in normally-blending packs (BSL,
+     * Complementary): depthtex0 then equalled depthtex1 over water, and
+     * every water-depth consumer (depth absorption, refraction, reflection,
+     * underwater fog, shadowtex0's water contribution) read a scene with the
+     * water surface missing (H2-02). Vanilla and Iris both draw translucent
+     * terrain with depth writes on.
+     */
+    private static boolean resolveDepthWrite(TerrainPassKind kind) {
         return true;
     }
 
     /**
-     * The non-terrain form of the depth-write rule: a program is translucent-stage
-     * when the windows consume its draws in the translucent tail or as a
-     * translucent variant - the water programs, the {@code *_translucent}
-     * variants, clouds and weather (the engine's own stage taxonomy, the one
-     * {@code Lane2CaptureLedger} windows by). Shadow-stage programs are never
-     * translucent here: the shadow water program writes the shadow map's depth
-     * like every other caster. Two unconditional exceptions stand ahead of the
-     * translucent derivation: the sky programs (see {@link #isSkyStage}) and
-     * the armor glint, each grounded in its vanilla renderer's masked depth
-     * writes.
+     * The non-terrain form of the depth-write rule: every program writes
+     * depth, exactly as the terrain kinds resolve - the catalog programs
+     * draw into the same depthtex0 the contract above describes, the water
+     * programs and the other translucent-stage programs included. Two
+     * unconditional exceptions stand ahead of the rule: the sky programs
+     * (see {@link #isSkyStage}) and the armor glint, each grounded in its
+     * vanilla renderer's masked depth writes.
      */
-    private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, ProgramId id) {
+    private static boolean resolveDepthWrite(ProgramId id) {
         if (isSkyStage(id)) {
             return false;
         }
@@ -2504,7 +2518,7 @@ public final class FacetPackCompiler {
             // not a translucent-stage question.
             return false;
         }
-        return isTranslucentStage(id) ? writeStainedGlassDepth : true;
+        return true;
     }
 
     /**
@@ -2526,17 +2540,22 @@ public final class FacetPackCompiler {
      * horizontal sky quad at y=+16) into depthtex0/1, and the deferred and
      * composite passes then read the whole sky above that ceiling as
      * occluded (CLOUD-01: volumetric clouds survived only in the horizon
-     * band outside the dome quad). The rule is unconditional - it is NOT
-     * the translucent derivation: {@code writeStainedGlassDepth} answers a
-     * translucent-stage question (may see-through draws write depth so
-     * stained glass occludes correctly), and a pack that forces water
-     * blending off flips it to true, which must not resurrect the dome's
-     * depth write.
+     * band outside the dome quad). The exception is unconditional: it does
+     * not follow any pack declaration, so no pack shape (a pack that forces
+     * water blending off included) can resurrect the dome's depth write.
      */
     private static boolean isSkyStage(ProgramId id) {
         return id == ProgramId.SkyBasic || id == ProgramId.SkyTextured;
     }
 
+    /**
+     * The translucent-stage classification: the water programs, the
+     * {@code *_translucent} variants, clouds and weather (the engine's own
+     * stage taxonomy, the one {@code Lane2CaptureLedger} windows by). This
+     * now serves only the G-buffer halves' input split (the translucent
+     * catalog names fed to {@code buildOrderedPasses}); the depth-write rule
+     * no longer consults it - see {@link #resolveDepthWrite(ProgramId)}.
+     */
     private static boolean isTranslucentStage(ProgramId id) {
         return switch (id) {
             case Water, HandWater, BlockTrans, EntitiesTrans, ParticlesTrans,
