@@ -127,6 +127,13 @@ public final class ShaderPackAccess {
             FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
             FacetTerrainDriver.setPackVertexRequirements(
                     rt.compiledPack().terrainPrograms().vertexRequirements());
+        } else {
+            // BH13-1: a failed recompile deactivated the pack inside the runtime
+            // (activate() deactivates first and only installs a pack on success),
+            // so no pack is active - the terrain build contract must fall back
+            // to the no-pack form instead of keeping the dead pack's settings
+            // in force indefinitely.
+            clearTerrainPackSeats();
         }
         if (applied) {
             // Persist the pending values under the pack they were made for, and
@@ -142,6 +149,20 @@ public final class ShaderPackAccess {
             }
         }
         return applied;
+    }
+
+    /**
+     * The no-pack form of the terrain build contract: the face table's
+     * mc_Entity column returns to raw ids (T1-2f) and the terrain's auxiliary
+     * columns stand down (T1-2). This is the clear side of the driver's seat
+     * contract ("pushed when a pack activates, cleared when it deactivates") -
+     * every path that leaves the runtime with no active pack comes through
+     * here: the explicit no-pack selection, a failed activation, a failed
+     * option recompile (BH13-1) and a failed dimension recompile (R-203).
+     */
+    private static void clearTerrainPackSeats() {
+        FacetTerrainDriver.setPackBlockSettings(null);
+        FacetTerrainDriver.setPackVertexRequirements(null);
     }
 
     /** Brings the runtime's activation in line with the persisted selection. */
@@ -170,9 +191,8 @@ public final class ShaderPackAccess {
         if (wanted.isEmpty()) {
             rt.deactivate();
             // T1-2f: no pack - the face table's mc_Entity column returns to raw ids.
-            FacetTerrainDriver.setPackBlockSettings(null);
             // T1-2: no pack - the terrain's auxiliary columns stand down too.
-            FacetTerrainDriver.setPackVertexRequirements(null);
+            clearTerrainPackSeats();
             failedSelectionFingerprint = null;
             return true;
         }
@@ -188,6 +208,12 @@ public final class ShaderPackAccess {
             // mesher and the resident store through the driver's seat.
             FacetTerrainDriver.setPackVertexRequirements(
                     rt.compiledPack().terrainPrograms().vertexRequirements());
+        } else {
+            // BH13-1: activation failed (or produced no compiled pack) - the
+            // runtime deactivated the previous pack, so its terrain build
+            // contract must not stay in force: clear the seats to the no-pack
+            // form, matching the state the runtime reports (no pack active).
+            clearTerrainPackSeats();
         }
         failedSelectionFingerprint = !activated
                 && rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
@@ -213,28 +239,40 @@ public final class ShaderPackAccess {
         return current != null && !current.equals(failedSelectionFingerprint);
     }
 
-    /**
-     * A cheap on-disk fingerprint of a pack: the pack entry itself (a folder or a
-     * zip file) plus the direct children of its {@code shaders/} directory, each
-     * as name:size:mtime. Null when the fingerprint cannot be read - an unreadable
-     * pack never triggers a retry.
-     */
+    /** The selected pack's on-disk fingerprint (see the two-arg seat). */
     private static String packFingerprint(String packName) {
+        Path root = runtime().shaderpacksRoot();
+        if (root == null) {
+            return null;
+        }
+        return packFingerprint(root, packName);
+    }
+
+    /**
+     * A cheap on-disk fingerprint of a pack over an explicit shaderpacks root:
+     * the pack entry itself (a folder or a zip file) plus EVERY entry of its
+     * {@code shaders/} tree, walked recursively, each as name:size:mtime. The
+     * recursion is BH13-2: dimension programs live one level deeper
+     * ({@code shaders/world0/} and friends) and shared includes under lib/
+     * subdirectories, so the previous direct-children-only walk was blind to
+     * an in-place edit of exactly the files a user fixes after a compile
+     * failure - the fingerprint never moved and the T1-5g retry never fired.
+     * The walk runs at most once a second and only while a selection sits in
+     * COMPILE_FAILED, so the full listing stays cheap. Null when the
+     * fingerprint cannot be read - an unreadable pack never triggers a retry.
+     */
+    static String packFingerprint(Path root, String packName) {
         try {
-            Path root = runtime().shaderpacksRoot();
-            if (root == null) {
-                return null;
-            }
             Path pack = root.resolve(packName);
             StringBuilder out = new StringBuilder();
             appendFingerprint(out, pack);
             Path shaders = pack.resolve("shaders");
             if (Files.isDirectory(shaders)) {
                 List<Path> entries = new ArrayList<>();
-                try (java.util.stream.Stream<Path> stream = Files.list(shaders)) {
+                try (java.util.stream.Stream<Path> stream = Files.walk(shaders)) {
                     stream.forEach(entries::add);
                 }
-                entries.sort(java.util.Comparator.comparing(p -> p.getFileName().toString()));
+                entries.sort(java.util.Comparator.comparing(Path::toString));
                 for (Path entry : entries) {
                     appendFingerprint(out, entry);
                 }
@@ -344,6 +382,18 @@ public final class ShaderPackAccess {
                         rt.compiledPack().terrainPrograms().vertexRequirements());
             }
             if (!rt.packActive()) {
+                // The dimension recompile failed: activate() deactivated the
+                // old dimension's pack first, so the runtime holds no pack -
+                // the terrain build contract falls back to the no-pack form
+                // exactly as on a failed activation (BH13-1's seat contract;
+                // this was the one deactivation path that did not come through
+                // the clear), and the failure's fingerprint is recorded so the
+                // T1-5g retry can release it when the pack's files change on
+                // disk, again exactly as syncSelection records it there.
+                clearTerrainPackSeats();
+                failedSelectionFingerprint =
+                        rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
+                                ? packFingerprint(syncedSelection) : null;
                 return;
             }
         }
@@ -391,6 +441,68 @@ public final class ShaderPackAccess {
         float[] halfLives = packSmoothingHalfLives(rt.compiledPack());
         ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks,
                 halfLives[0], halfLives[1], halfLives[2]);
+    }
+
+    /**
+     * The shadow supply sweep's gate and camera (R-176 ruling (a)): the sweep
+     * at the end of the world pass' block-entity drive runs only when the
+     * frame's state has actually been fed (the camera-setup hook consumed the
+     * pending feed - a pass whose camera setup never ran keeps the previous
+     * frame's shadow volume, and sweeping against it would supply casters for
+     * a volume the shaders are not using) and the active pack's plan carries
+     * a shadow pass that asks for entity or block-entity casters. The capture
+     * side of the gate (an open Lane 2 capture) is the caller's own read.
+     *
+     * @return the shadow viewpoint as a culling camera over the fed state, or
+     *         null when the sweep must not run this pass
+     */
+    public static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull() {
+        return shadowSupplyCameraOrNull(false);
+    }
+
+    /**
+     * The entity shadow supply sweep's gate and camera (R-176 Slice 3,
+     * ruling (f)): the block-entity sweep's gate with the plan condition
+     * narrowed to the shadow pass' entity directive - a pack that asks its
+     * shadow pass for block-entity casters only does not earn an entity
+     * sweep, and one that asks for entities only still does.
+     *
+     * @return the shadow viewpoint as a culling camera over the fed state, or
+     *         null when the entity sweep must not run this pass
+     */
+    public static net.minecraft.client.renderer.culling.ICamera shadowEntitySupplyCameraOrNull() {
+        return shadowSupplyCameraOrNull(true);
+    }
+
+    private static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull(boolean entitiesOnly) {
+        if (passFeedPending) {
+            return null;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+            if (!rt.packActive()) {
+                return null;
+            }
+        }
+        org.soutalab.facet.shader.compiler.CompiledShaderPack pack = rt.compiledPack();
+        if (pack == null) {
+            return null;
+        }
+        boolean due = false;
+        for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
+                : pack.executionPlan().passes()) {
+            if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
+                    && (entitiesOnly ? shadow.renderEntities()
+                            : shadow.renderBlockEntities() || shadow.renderEntities())) {
+                due = true;
+                break;
+            }
+        }
+        if (!due) {
+            return null;
+        }
+        return org.soutalab.facet.forge.ShadowFrustumCamera.of(pack.frameState());
     }
 
     /**
@@ -468,11 +580,36 @@ public final class ShaderPackAccess {
     }
 
     /**
+     * The active pack's parsed directives for the current dimension, or null
+     * when no pack is active (or its directives cannot be read): the bridge
+     * the HUD-side directive consumers read - the vignette and underwater
+     * overlay gates and the clouds override, whose vanilla seats run outside
+     * the pack frame and so cannot read the plan. A failed read degrades to
+     * "no pack", leaving vanilla behavior untouched, never to a broken frame.
+     */
+    public static org.soutalab.facet.shader.shaderpack.PackDirectives activePackDirectives() {
+        try {
+            synchronized (ShaderPackAccess.class) {
+                ShaderPackRuntime rt = runtime();
+                if (!rt.packActive() || rt.compiledPack() == null) {
+                    return null;
+                }
+                return rt.compiledPack().sourcePack()
+                        .getProgramSet(rt.compiledPack().dimensionName())
+                        .getPackDirectives();
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    /**
      * The active pack's smoothing halflives, {wetness, dryness, eyeBrightness}
      * in seconds: the compiled dimension's program set directives, the same
      * source the runtime reads the shadow constants from. A pack whose
      * directives cannot be read falls back to the directive defaults (the
-     * PackDirectives constructor's 600 / 200 / 10).
+     * PackDirectives constructor's 600 / 200 / 10) - with the failure logged,
+     * not swallowed (Q-3).
      */
     private static float[] packSmoothingHalfLives(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
@@ -484,6 +621,8 @@ public final class ShaderPackAccess {
                     directives.getDrynessHalfLife(),
                     directives.getEyeBrightnessHalfLife()};
         } catch (RuntimeException e) {
+            LOGGER.warn("Failed to read smoothing half-lives for dimension '{}', "
+                    + "falling back to the directive defaults", compiled.dimensionName(), e);
             return new float[] {600.0f, 200.0f, 10.0f};
         }
     }

@@ -121,6 +121,37 @@ class PackLane2WindowUniformContractTest {
                 "the model capture does not read the funnel's entity-id bracket");
     }
 
+    // ------------------------------------------------- currentRenderedItemId
+
+    @Test
+    void theCaptureStampsTheOpenRenderedItemBracket() throws IOException {
+        String recorder = source("org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
+        String capture = bodyBetween(recorder,
+                "private void facet$captureLane2Input(", "private boolean facet$holdForCapture()");
+        assertTrue(capture.contains("facet$currentRenderedItemId()"),
+                "the capture does not read the open rendered-item bracket:"
+                        + " currentRenderedItemId stays the frame constant -1");
+        String backend = source("org/soutalab/facet/vulkan/FacetBackend.java");
+        assertTrue(backend.contains("default void pushCurrentRenderedItemId(int itemId)")
+                        && backend.contains("default void popCurrentRenderedItemId()"),
+                "the backend carries no rendered-item bracket");
+        String adapter = source("org/soutalab/facet/vulkan/VulkanBackendAdapter.java");
+        assertTrue(adapter.contains("this.funnel.pushCurrentRenderedItemId(itemId)")
+                        && adapter.contains("this.funnel.popCurrentRenderedItemId()"),
+                "the adapter does not delegate the rendered-item bracket to the funnel");
+    }
+
+    @Test
+    void theWindowPatchWritesThePayloadsRenderedItemId() throws IOException {
+        String windows = source("org/soutalab/facet/vulkan/pack/PackLane2Windows.java");
+        String patch = bodyBetween(windows,
+                "private void patchUniforms(", "private void writeNormalMatrix(");
+        assertTrue(patch.contains(
+                        "writeInt(slice, \"currentRenderedItemId\", payload.renderedItemId())"),
+                "the window patch does not write the draw's captured rendered item id:"
+                        + " the hand draws keep the frame block's -1");
+    }
+
     @Test
     void theCaptureLightmapReadCarriesNoStatistic() throws IOException {
         String readSide = source("org/soutalab/facet/vulkan/CopyReadSide.java");

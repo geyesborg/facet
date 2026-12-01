@@ -621,7 +621,8 @@ public final class TextureCopyService {
                 try {
                     String recorded = this.host.registry().blitInto(destName, commands, image,
                             sourceImageWidth, sourceImageHeight, x, y, width, height, xoffset, yoffset,
-                            windowSource ? this.opaqueCopy : null);
+                            windowSource ? this.opaqueCopy : null,
+                            windowSource && facet$borrowedFrameImage(image));
                     if (recorded == null) {
                         // Relinquish the buffer before handing it off: a failed submit may already have disposed
                         // of it, and a later flush may fail after a batch has partly reached the GPU.
@@ -729,7 +730,16 @@ public final class TextureCopyService {
         // cached read against a fresh one showed 65374 of 65536 pixels differing - so a cache keyed on the rectangle is
         // stale by construction and one keyed on the content marker never hits. The read is the copy's price.
         long readbackStartedNanos = System.nanoTime();
-        int[] pixels = readImageRectangle(image, x, y, width, height);
+        // P21: the host route out of a borrowed source reads the flipped rows and reverses
+        // them, exactly as the native route's blit conversion does - the mirror is a GL
+        // texture and stays in GL order whichever route served the copy.
+        boolean flippedSource = facet$borrowedFrameImage(image);
+        int[] pixels = flippedSource
+                ? readImageRectangle(image, x, PresentFlip.flipY(sourceImageHeight, y, height), width, height)
+                : readImageRectangle(image, x, y, width, height);
+        if (pixels != null && flippedSource) {
+            PresentFlip.reverseRows(pixels, width, height);
+        }
         this.textureCopyReadbackNanos += System.nanoTime() - readbackStartedNanos;
         this.textureCopyReadbacks++;
         if (pixels == null) {
@@ -1034,6 +1044,17 @@ public final class TextureCopyService {
         return extent == null ? null : new int[] {(int) extent[0], (int) extent[1]};
     }
 
+    /**
+     * Whether {@code image} is the frame target's colour image while a present borrow is
+     * live (P21): that image's rows are display order (row 0 = top), not the GL order every
+     * owned image keeps, so reads and copies out of it convert their Y and row order.
+     */
+    private boolean facet$borrowedFrameImage(long image) {
+        return this.host.frameTarget() instanceof GllessFrameTarget target
+                && target.hasLivePresentBorrow()
+                && image == target.colorImage();
+    }
+
     private long ownedReadImage(int readFbo) {
         GllessFrameTarget glless = this.host.offTargetTarget();
         if (readFbo != 0) {
@@ -1182,12 +1203,29 @@ public final class TextureCopyService {
      * but named in the log instead of silent.
      *
      * @param readFbo the GL name bound to {@code GL_READ_FRAMEBUFFER} (0 = the window)
-     * @param address the caller's destination address (a PBO binding is an offset - refused)
+     * @param address the caller's destination address (a raw PBO offset is never dereferenced;
+     *                a bound pack buffer reaches this seat already resolved by the capture
+     *                layer, through the capacity form below)
      * @return whether the pixels were written
      */
     public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
             int format, int type, long address) {
+        return facet$readPixels(readFbo, x, y, width, height, format, type, address, Long.MAX_VALUE);
+    }
+
+    /**
+     * As {@link #facet$readPixels(int, int, int, int, int, int, int, long)}, writing at most
+     * {@code capacity} bytes: the destination may be a pixel pack buffer's storage, whose end
+     * is known, rather than a client pointer. Every form this seat serves writes four bytes per
+     * pixel, so a rectangle that does not fit the capacity is a refusal before any byte moves -
+     * the same bound {@code facet$getTexImage}'s capacity form carries.
+     */
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
         if (address == 0L || width <= 0 || height <= 0) {
+            return false;
+        }
+        if (!readPixelsFitsCapacity(width, height, capacity)) {
             return false;
         }
         // GL_UNSIGNED_BYTE (0x1401) is the only type the callers a readback can serve need; GL_RGBA (0x1908) and
@@ -1237,9 +1275,19 @@ public final class TextureCopyService {
         if (!this.host.waitForIdle()) {
             return false;
         }
-        int[] pixels = readImageRectangle(image, x, y, width, height);
+        // P21: a read of the borrowed present image reads display-order rows: the GL
+        // rectangle's rows sit at the flipped offset in the image, and the rows come out
+        // top-first, so they are reversed back to the GL contract (row 0 = bottom) the
+        // caller is owed. An owned image is in GL order already and reads straight through.
+        boolean borrowedRead = facet$borrowedFrameImage(image);
+        int[] pixels = borrowedRead
+                ? readImageRectangle(image, x, PresentFlip.flipY(extent[1], y, height), width, height)
+                : readImageRectangle(image, x, y, width, height);
         if (pixels == null) {
             return false;
+        }
+        if (borrowedRead) {
+            PresentFlip.reverseRows(pixels, width, height);
         }
         // ARGB ints -> RGBA or BGRA bytes, in image row order - row 0 is the picture's bottom, which is also the row
         // order GL's readback contract returns.
@@ -1444,6 +1492,16 @@ public final class TextureCopyService {
         return "refused-" + reason;
     }
 
+    /**
+     * Whether a readback rectangle fits a destination of {@code capacity} bytes. Every form
+     * {@code facet$readPixels} serves writes four bytes per pixel. The comparison divides the
+     * capacity instead of multiplying the pixel count: {@code width * height} fits a long, but
+     * times four it would not, and an overflowed product must never read as fitting.
+     */
+    static boolean readPixelsFitsCapacity(int width, int height, long capacity) {
+        return width > 0 && height > 0 && capacity >= 0L && (long) width * (long) height <= capacity / 4L;
+    }
+
     /** Copy bounds without overflowing an int sum; all callers check this before readback or Vulkan recording. */
     static boolean rectangleFits(int x, int y, int width, int height, int imageWidth, int imageHeight) {
         return x >= 0 && y >= 0 && width > 0 && height > 0
@@ -1578,6 +1636,14 @@ public final class TextureCopyService {
                 return null;
             }
             VkCommandBuffer commands = this.host.context().beginCommands();
+            // The barriers transition the whole depth image, so on a stencil-bearing format they name
+            // both aspects (a depth-only transition of a stencil image is
+            // VUID-VkImageMemoryBarrier-image-03320). The copy below keeps the depth aspect alone:
+            // only the depth plane is read back, and the float decode after it is unchanged.
+            int barrierAspect = VulkanDepthFormat.hasStencil(depthFormat)
+                    ? org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT
+                            | org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_STENCIL_BIT
+                    : org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT;
             org.lwjgl.vulkan.VkBufferImageCopy.Buffer copy =
                     org.lwjgl.vulkan.VkBufferImageCopy.calloc(1, stack);
             copy.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
@@ -1596,7 +1662,7 @@ public final class TextureCopyService {
                     .srcAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_WRITE_BIT)
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_READ_BIT);
-            toTransfer.get(0).subresourceRange().aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT)
+            toTransfer.get(0).subresourceRange().aspectMask(barrierAspect)
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
@@ -1615,7 +1681,7 @@ public final class TextureCopyService {
                     .srcAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_READ_BIT)
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_READ_BIT);
-            backToGeneral.get(0).subresourceRange().aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT)
+            backToGeneral.get(0).subresourceRange().aspectMask(barrierAspect)
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,

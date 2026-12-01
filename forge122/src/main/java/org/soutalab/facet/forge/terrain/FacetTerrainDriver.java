@@ -24,16 +24,22 @@ import org.soutalab.facet.impl.render.terrain.sprite.SpriteUtil;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * The Lane 1 terrain driver (S2-b): facet's own replacement for the retired Celeritas world
@@ -119,6 +125,8 @@ public final class FacetTerrainDriver {
     /** The requirements the backend store was last handed (NONE until the first hand-off). */
     private org.soutalab.facet.core.shader.TerrainVertexRequirements appliedPackVertexRequirements =
             org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
+    /** Whether the last applied build options were in pack-ON mode (forces remesh even when requirements are NONE). */
+    private boolean appliedPackInUse;
 
     /** Records the active pack's terrain vertex requirements (null when no pack is active). */
     public static void setPackVertexRequirements(
@@ -143,8 +151,9 @@ public final class FacetTerrainDriver {
         org.soutalab.facet.core.shader.TerrainVertexRequirements packRequirements =
                 configuredPackVertexRequirements;
         if (packRequirements != null) {
-            base = new MesherOptions(base.leafMode(), true, packRequirements,
-                    base.greedyEnabled());
+            // Greedy merging cannot be used with a shader pack: pack fragment shaders
+            // sample gl_MultiTexCoord0 directly without Lane 1's per-cell fract() tiling.
+            base = new MesherOptions(base.leafMode(), true, packRequirements, false);
         }
         return base;
     }
@@ -195,7 +204,8 @@ public final class FacetTerrainDriver {
     private boolean sweepKeysDirty = true;
     /** Gates the per-tick bookkeeping (diff, light promotion, fingerprint sweep) to client ticks. */
     private final TickGate tickGate = new TickGate();
-    private final Map<Long, CompletableFuture<MeshBuffers>> pending = new HashMap<>();
+    private final Long2ObjectOpenHashMap<CompletableFuture<MeshBuffers>> pending =
+            new Long2ObjectOpenHashMap<>();
     /** Frame-counter stamp of each dirty key's current stay in {@link #dirty} (R-124 oldest-age readout). */
     private final Long2LongOpenHashMap dirtySinceFrame = new Long2LongOpenHashMap();
     /** Wall-clock stamp (millis) of each pending key's build issue (R-124 oldest-age readout). */
@@ -224,7 +234,7 @@ public final class FacetTerrainDriver {
     private int visibleSectionCount;
 
     /** Sections whose upload the store refused, with the frame at which a retry is due. */
-    private final Map<Long, Long> starvedUntil = new HashMap<>();
+    private final Long2LongOpenHashMap starvedUntil = new Long2LongOpenHashMap();
 
     /**
      * The block-entity index the per-tick diff maintains for {@link #renderBlockEntities}:
@@ -241,6 +251,36 @@ public final class FacetTerrainDriver {
             new HashMap<>();
     /** Tile entities the section index cannot early-out (see {@link #tileEntitiesBySection}). */
     private final List<TileEntity> unsectionedTileEntities = new ArrayList<>();
+    /**
+     * The block entities the current pass' main drive has already rendered -
+     * the shadow supply sweep's exclusion set (R-176 ruling (d)): identity is
+     * the only exact key (one block entity issues many draw calls, and the
+     * capture ledger in facet-core cannot hold Minecraft objects), so the set
+     * is identity-based and frame-local: {@link #renderBlockEntities} clears
+     * it at the head of every pass and records each drive into it, the mixin
+     * seat records its {@code setTileEntities} drives through
+     * {@link #noteMainPassBlockEntityDriven}, and the sweep adds its own
+     * drives as it makes them, so a block entity supplied twice in one pass -
+     * by two candidate sources, or by the main drive and the sweep - is driven
+     * exactly once. Nothing is allocated per frame beyond the set's own
+     * growth; it is emptied, never rebuilt.
+     */
+    private final Set<TileEntity> mainDrivenBlockEntities =
+            Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * The entities the current pass' main drive has already rendered - the
+     * entity shadow supply sweep's exclusion set (R-176 Slice 3, ruling
+     * (d)/(f)): the twin of {@link #mainDrivenBlockEntities} for the entity
+     * loop, which lives in the mixin seat rather than in this driver. The
+     * mixin clears it at the head of every pass' entity drive
+     * ({@link #clearMainDrivenEntities}), records each drive into it
+     * ({@link #noteMainPassEntityDriven}), and the sweep adds its own drives
+     * as it makes them, so an entity is driven exactly once per pass.
+     * Identity-based and frame-local for the same reasons as the
+     * block-entity set; emptied, never rebuilt.
+     */
+    private final Set<net.minecraft.entity.Entity> mainDrivenEntities =
+            Collections.newSetFromMap(new IdentityHashMap<>());
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
@@ -562,6 +602,8 @@ public final class FacetTerrainDriver {
         tileEntitiesBySection.clear();
         tileEntitySectionBoxes.clear();
         unsectionedTileEntities.clear();
+        mainDrivenBlockEntities.clear();
+        mainDrivenEntities.clear();
         tileEntityPopulation = 0;
         tileEntityIndexBuilt = false;
         dirty.clear();
@@ -569,12 +611,16 @@ public final class FacetTerrainDriver {
         tickGate.reset();
         sweepKeysDirty = true;
         for (CompletableFuture<MeshBuffers> future : pending.values()) {
-            future.cancel(false);
+            discardPendingBuild(future);
         }
         pending.clear();
         pendingSinceMillis.clear();
         pendingBuildGenerations.clear();
         littleTiles.reset();
+        // A world switch can rebuild the backend's tables against a new numbering
+        // while faceData (and its rebuild seat above) survives: re-arm the table
+        // push here too (DS-AUDIT F-3).
+        pushedTextureCellCount = -1;
         this.world = world;
     }
 
@@ -742,6 +788,11 @@ public final class FacetTerrainDriver {
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("stUpload");
         }
+        // The drain can append fresh sprite numbers (LittleTiles) after this frame's
+        // push already ran in ensureBuildSide: re-check the gate so they reach the
+        // backend in the same frame instead of one frame late (DS-AUDIT F-5). When
+        // nothing grew this is a size comparison only.
+        pushTextureCellTableIfGrown();
         scheduleBuilds(cameraX, cameraY, cameraZ);
         visibleSectionCount = resident.size();
         if (statsActive) {
@@ -768,27 +819,31 @@ public final class FacetTerrainDriver {
                 markDirty(k);
             }
         }
+        boolean wantedPackInUse = configuredPackVertexRequirements != null;
         org.soutalab.facet.core.shader.TerrainVertexRequirements wantedRequirements =
-                configuredPackVertexRequirements != null
+                wantedPackInUse
                         ? configuredPackVertexRequirements
                         : org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
-        if (!wantedRequirements.equals(appliedPackVertexRequirements)) {
-            // The pack's vertex requirements changed (diagnosis T1-2): hand the
-            // new set to the resident store - it materializes or releases the
-            // auxiliary columns from retained values where it can - and requeue
-            // every present section, so sections whose uploads predate the
-            // requirements are remeshed with the columns the mesher now emits.
-            // Until a backend exists there is no store to hand to (a fresh
-            // store starts at NONE, so only a non-NONE want waits).
+        if (wantedPackInUse != appliedPackInUse
+                || !wantedRequirements.equals(appliedPackVertexRequirements)) {
+            // The pack's active state or vertex requirements changed (diagnosis T1-2):
+            // hand the new set to the resident store - it materializes or releases the
+            // auxiliary columns from retained values where it can - and requeue every
+            // present section, so sections whose uploads predate the change are remeshed
+            // with the pack-appropriate merging (1x1 unit quads when packInUse) and columns.
+            // Until a backend exists there is no store to hand to (a fresh store starts at
+            // NONE, so only a non-NONE or pack-ON want waits).
             FacetBackend backend = FacetBackends.current();
             if (backend != null) {
                 backend.facet$lane1SetVertexRequirements(wantedRequirements);
+                appliedPackInUse = wantedPackInUse;
                 appliedPackVertexRequirements = wantedRequirements;
                 for (long k : present) {
                     markDirty(k);
                 }
-            } else if (wantedRequirements
+            } else if (!wantedPackInUse && wantedRequirements
                     == org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE) {
+                appliedPackInUse = false;
                 appliedPackVertexRequirements = wantedRequirements;
             }
         }
@@ -803,7 +858,6 @@ public final class FacetTerrainDriver {
             }
             spriteIndex = new AtlasSpriteIndex();
             spriteIndex.setAtlasSize(width, height);
-            pushedTextureCellCount = -1;
             faceData = ForgeBlockFaceData.build(spriteIndex, configuredPackBlockSettings);
             faceDataPackSettings = configuredPackBlockSettings;
             faceDataGeneration++;
@@ -811,6 +865,10 @@ public final class FacetTerrainDriver {
             // indices of the previous numbering and are dropped, to be re-registered as
             // the resident sections' rebuilds are accepted.
             animatedTextures.clear();
+            // The backend's cell/rect tables were pushed against the previous
+            // numbering: re-arm the push even when the new index has the same size
+            // (DS-AUDIT F-3 - the size-only gate would otherwise keep stale tables).
+            pushedTextureCellCount = -1;
             noteFaceTableCensus(width, height);
         }
         pushTextureCellTableIfGrown();
@@ -935,7 +993,7 @@ public final class FacetTerrainDriver {
                 if (stale != null) {
                     pendingSinceMillis.remove(k);
                     pendingBuildGenerations.remove(k);
-                    stale.cancel(false);
+                    discardPendingBuild(stale);
                 }
                 // The scanner reads a 3x3x3 neighbourhood, so the vanished section
                 // was part of its neighbours' meshes: faces a neighbour culled
@@ -1105,6 +1163,11 @@ public final class FacetTerrainDriver {
      * so a changed fingerprint re-dirties the section. Swept in a rotating
      * window on tick boundaries so the whole resident set is re-checked every
      * second or so without a per-frame full pass.
+     * <p>
+     * This world-reading form serves the sweep. The build seat in {@link
+     * #scheduleBuilds} records {@link ForgeSectionScanner#lastFillFingerprint()}
+     * instead - the same chain over the same arrays, computed by the scanner over
+     * the neighbourhood its fill gathered for the snapshot the build consumes.
      */
     private int lightFingerprint(int sx, int sy, int sz) {
         if (!(world instanceof net.minecraft.world.World w)) {
@@ -1273,16 +1336,17 @@ public final class FacetTerrainDriver {
         return (int) (combined ^ (combined >>> 32));
     }
 
+    // One 64-bit little-endian load per word (earlyS7): the scalar form assembled the
+    // word from eight byte loads with shifts - the fingerprint walks six arrays per
+    // section, so the load shape is the sweep's inner loop. The view handle reads
+    // exactly the word the assembly built (byte 0 is the low byte), so every
+    // fingerprint value is unchanged.
+    private static final java.lang.invoke.VarHandle WORD_VIEW =
+            java.lang.invoke.MethodHandles.byteArrayViewVarHandle(long[].class,
+                    java.nio.ByteOrder.LITTLE_ENDIAN);
+
     private static long wordAt(byte[] data, int wordIndex) {
-        int base = wordIndex << 3;
-        return (long) (data[base] & 0xFF)
-                | ((long) (data[base + 1] & 0xFF) << 8)
-                | ((long) (data[base + 2] & 0xFF) << 16)
-                | ((long) (data[base + 3] & 0xFF) << 24)
-                | ((long) (data[base + 4] & 0xFF) << 32)
-                | ((long) (data[base + 5] & 0xFF) << 40)
-                | ((long) (data[base + 6] & 0xFF) << 48)
-                | ((long) (data[base + 7] & 0xFF) << 56);
+        return (long) WORD_VIEW.get(data, wordIndex << 3);
     }
 
     private static long mixWord(long hash, long word) {
@@ -1403,7 +1467,19 @@ public final class FacetTerrainDriver {
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.triggerSection(world, sx, sy, sz);
             }
-            lightFingerprints.put(k, lightFingerprint(sx, sy, sz));
+            org.soutalab.facet.vulkan.FramePassTimings.begin("stLightFingerprint");
+            try {
+                // The fingerprint of the data the build was actually issued from:
+                // the scanner computed it over the arrays its fill just gathered,
+                // instead of this seat re-walking the same six light arrays (plus
+                // the neighbour strips) out of the world a second time (earlyS7).
+                // The value is the same chain over the same bytes; the sweep below
+                // keeps re-reading the world through lightFingerprint, which has no
+                // fill to take the value from.
+                lightFingerprints.put(k, ForgeSectionScanner.lastFillFingerprint());
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("stLightFingerprint");
+            }
             if (!populatedChunks.contains(net.minecraft.util.math.ChunkPos.asLong(sx, sz))) {
                 // The chunk's light is not populated yet: this mesh will carry zero light.
                 // Queue a rebuild for when the light arrives (vanilla re-meshes on light
@@ -1412,8 +1488,13 @@ public final class FacetTerrainDriver {
             } else {
                 awaitingLight.remove(k);
             }
-            CompletableFuture<MeshBuffers> future =
-                    scheduler.build(snapshot, faceData, buildOptions());
+            CompletableFuture<MeshBuffers> future;
+            org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
+            try {
+                future = scheduler.build(snapshot, faceData, buildOptions());
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
+            }
             future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());
@@ -1511,21 +1592,51 @@ public final class FacetTerrainDriver {
         return true;
     }
 
+    /**
+     * Drops one pending build out of the drain's reach (a vanished section, a world
+     * switch): cancels it, and returns its buffers when it had already finished (F-7).
+     * A build still in flight keeps its buffers until it completes; the scheduler's
+     * completion guarantee returns them when the late completion is refused, so no
+     * discard path strands a checked-out {@link MeshBuffers} outside the pool.
+     */
+    void discardPendingBuild(CompletableFuture<MeshBuffers> future) {
+        if (future.cancel(false)) {
+            return;
+        }
+        // cancel refused the future, so it had already completed. An exceptional
+        // completion returned its buffers at the throw seat; a normal completion is
+        // still carrying them, and this discard is their only way back to the pool.
+        if (!future.isCancelled() && !future.isCompletedExceptionally() && scheduler != null) {
+            MeshBuffers buffers = future.getNow(null);
+            if (buffers != null) {
+                scheduler.releaseBuffers(buffers);
+            }
+        }
+    }
+
     private void drainFinishedBuilds() {
         FacetBackend backend = FacetBackends.current();
         if (backend == null) {
             return;
         }
         int uploads = 0;
-        Iterator<Map.Entry<Long, CompletableFuture<MeshBuffers>>> it = pending.entrySet().iterator();
+        ObjectIterator<Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>>> it =
+                pending.long2ObjectEntrySet().iterator();
         while (it.hasNext() && uploads < MAX_UPLOADS_PER_FRAME) {
-            Map.Entry<Long, CompletableFuture<MeshBuffers>> entry = it.next();
+            Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>> entry = it.next();
             CompletableFuture<MeshBuffers> future = entry.getValue();
             if (!future.isDone()) {
                 continue;
             }
+            // The key is taken before the remove, not after: a fastutil entry is a
+            // live view of its table slot, and the iterator's remove invalidates it
+            // (its index becomes -1), so getLongKey() after the remove throws
+            // ArrayIndexOutOfBoundsException. While pending was a java.util.HashMap
+            // the entry was a detached node and this order was harmless; item 22's
+            // fastutil conversion made it a deterministic crash on the first
+            // completed build the drain touched (2026-12-01, both fixtures).
+            long k = entry.getLongKey();
             it.remove();
-            long k = entry.getKey();
             pendingSinceMillis.remove(k);
             int buildGeneration = pendingBuildGenerations.remove(k);
             if (future.isCancelled()) {
@@ -1558,7 +1669,14 @@ public final class FacetTerrainDriver {
                     if (LittleTilesTerrainAdapter.present() && spriteIndex != null) {
                         littleTiles.appendTo(buffers, world, keyX(k), keyY(k), keyZ(k), spriteIndex);
                     }
-                    backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), toRaw(buffers));
+                    SectionGeometryRaw raw;
+                    org.soutalab.facet.vulkan.FramePassTimings.begin("stToRaw");
+                    try {
+                        raw = toRaw(buffers);
+                    } finally {
+                        org.soutalab.facet.vulkan.FramePassTimings.end("stToRaw");
+                    }
+                    backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
                     if (backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);
@@ -1611,7 +1729,7 @@ public final class FacetTerrainDriver {
                 animatedScratch[count++] = index;
             }
         }
-        animatedTextures.setSection(k, java.util.Arrays.copyOf(animatedScratch, count));
+        animatedTextures.setSection(k, animatedScratch, count);
     }
 
     /**
@@ -1666,7 +1784,9 @@ public final class FacetTerrainDriver {
      * the pooled buffers' backing arrays, consumed synchronously by the store's bulk copy
      * before the buffers return to the pool in the caller's finally - the old form built a
      * record and two list copies per quad on this thread. The per-corner light column
-     * (R-107) rides as the one concatenated array, in the store's layout.
+     * (R-107) rides per layer in the buffers' own light arrays (earlyS7): the store
+     * bulk-copies the six runs straight into the light segment, so the concatenated
+     * column copy {@code MeshBuffers.cornerLightColumn()} built per upload is gone.
      */
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) {
         return new SectionGeometryRaw(
@@ -1678,7 +1798,10 @@ public final class FacetTerrainDriver {
                         buffers.generalPositions(2)},
                 new int[][]{buffers.generalMeta(0), buffers.generalMeta(1), buffers.generalMeta(2)},
                 new int[]{buffers.generalCount(0), buffers.generalCount(1), buffers.generalCount(2)},
-                buffers.cornerLightColumn(),
+                new int[][]{buffers.axisLightArray(0), buffers.axisLightArray(1),
+                        buffers.axisLightArray(2)},
+                new int[][]{buffers.generalLightArray(0), buffers.generalLightArray(1),
+                        buffers.generalLightArray(2)},
                 new float[][]{buffers.axisMidArray(0), buffers.axisMidArray(1),
                         buffers.axisMidArray(2)},
                 new float[][]{buffers.generalMidArray(0), buffers.generalMidArray(1),
@@ -1805,23 +1928,32 @@ public final class FacetTerrainDriver {
      * pay the per-entity renderer and bounding-box calls the old full walk paid for every
      * loaded tile entity on both passes. When the index does not describe the loaded
      * population (the first frames, a world change, or a tile entity that arrived since
-     * the tick's rebuild), the full walk below runs exactly as it always did.
+     * the tick's rebuild), the full walk below runs instead - over a snapshot, like the
+     * index path, because the walk calls arbitrary mod renderers (see
+     * {@link #walkLoadedTileEntities}).
      */
     public void renderBlockEntities(ICamera camera, float partialTicks) {
         if (world == null) {
             return;
         }
         int pass = net.minecraftforge.client.MinecraftForgeClient.getRenderPass();
+        // A new pass' block-entity drive begins here: the shadow supply
+        // sweep's driven set starts empty, and this drive - plus the mixin
+        // seat's setTileEntities drives, recorded through
+        // noteMainPassBlockEntityDriven - fills it before the sweep reads it
+        // at the end of the same renderEntities call.
+        mainDrivenBlockEntities.clear();
         TileEntityRendererDispatcher.instance.preDrawBatch();
         if (!tileEntityIndexBuilt
                 || tileEntityPopulation != world.loadedTileEntityList.size()) {
-            for (TileEntity te : world.loadedTileEntityList) {
+            walkLoadedTileEntities(world.loadedTileEntityList, te -> {
                 if (te.shouldRenderInPass(pass)
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                    mainDrivenBlockEntities.add(te);
                     TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                 }
-            }
+            });
         } else {
             for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
                 if (camera != null && !camera.isBoundingBoxInFrustum(
@@ -1831,6 +1963,7 @@ public final class FacetTerrainDriver {
                 for (TileEntity te : entry.getValue()) {
                     if (te.shouldRenderInPass(pass)
                             && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                        mainDrivenBlockEntities.add(te);
                         TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                     }
                 }
@@ -1838,10 +1971,377 @@ public final class FacetTerrainDriver {
             for (TileEntity te : unsectionedTileEntities) {
                 if (te.shouldRenderInPass(pass)
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                    mainDrivenBlockEntities.add(te);
                     TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                 }
             }
         }
         TileEntityRendererDispatcher.instance.drawBatch(pass);
+    }
+
+    /**
+     * Records one block entity the main pass drove outside
+     * {@link #renderBlockEntities} - the mixin seat's {@code setTileEntities}
+     * loop - into the shadow supply sweep's driven set.
+     */
+    public void noteMainPassBlockEntityDriven(TileEntity te) {
+        mainDrivenBlockEntities.add(te);
+    }
+
+    /** One shadow supply sweep's census: frustum hits, split by who drove them, and failures. */
+    public record ShadowSweepOutcome(long frustumHits, long mainDriven, long driven, long failures) {
+        static final ShadowSweepOutcome ZERO = new ShadowSweepOutcome(0L, 0L, 0L, 0L);
+    }
+
+    /** The sweep's drive seam: renders one block entity through the vanilla dispatcher. */
+    @FunctionalInterface
+    interface BlockEntityDrive {
+        void render(TileEntity te);
+    }
+
+    /**
+     * The shadow supply sweep (R-176 Slice 2, ruling (a)/(c)/(d)): drives,
+     * through the vanilla dispatcher and under the caller's sweep bracket, the
+     * block entities inside the shadow frustum that this pass' main drive did
+     * not drive - the casters whose geometry the pack's shadow window can only
+     * consume if somebody issues the draw, which the game's own pass never
+     * does for casters outside its frustum. The drive form is the main pass'
+     * own ({@code render(te, partialTicks, -1)}): the dispatcher's own
+     * distance cutoff (64 m by default) stays in force, and the matrices and
+     * dispatcher viewer state stay at the main viewpoint - only the culling
+     * camera differs. Every drive is isolated per block entity: a throwing
+     * renderer costs that one caster its shadow, never the frame.
+     * <p>
+     * Candidates come from the same live index the main drive walks (with the
+     * same full-walk fallback while the index does not describe the loaded
+     * population), plus the mixin seat's extra candidates (RenderGlobal's
+     * {@code setTileEntities}). A candidate counts as a frustum hit when it
+     * passes the pass predicate and the renderer check and its render box
+     * intersects the shadow frustum; the census is noted into the capture
+     * session beside the outcome. A candidate supplied by two sources is
+     * driven exactly once (the driven set is marked before the drive); the
+     * census attributes a doubly-supplied hit to the main side, as the set
+     * cannot tell a sweep mark from a main mark after the fact - the
+     * exactly-once drive, the invariant that matters, is exact.
+     *
+     * @param session the open capture session the census is noted into, or
+     *                null to count only into the returned outcome
+     */
+    public ShadowSweepOutcome renderShadowSupplyBlockEntities(
+            ICamera shadowCamera, float partialTicks, int pass,
+            Iterable<TileEntity> extraCandidates,
+            org.soutalab.facet.vulkan.pack.Lane2CaptureSession session) {
+        boolean[] batchOpen = {false};
+        ShadowSweepOutcome outcome = sweepShadowSupply(shadowCamera, pass, extraCandidates,
+                session, te -> {
+                    if (!batchOpen[0]) {
+                        TileEntityRendererDispatcher.instance.preDrawBatch();
+                        batchOpen[0] = true;
+                    }
+                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                });
+        if (batchOpen[0]) {
+            TileEntityRendererDispatcher.instance.drawBatch(pass);
+        }
+        return outcome;
+    }
+
+    /** The sweep over this driver's live index; the drive is injected so the contract tests can record it. */
+    ShadowSweepOutcome sweepShadowSupply(ICamera shadowCamera, int pass,
+                                         Iterable<TileEntity> extraCandidates,
+                                         org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+                                         BlockEntityDrive drive) {
+        if (world == null) {
+            return ShadowSweepOutcome.ZERO;
+        }
+        ShadowSweep sweep = new ShadowSweep(shadowCamera, pass, mainDrivenBlockEntities, session, drive);
+        if (!tileEntityIndexBuilt
+                || tileEntityPopulation != world.loadedTileEntityList.size()) {
+            sweep.considerWalked(world.loadedTileEntityList);
+        } else {
+            for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
+                net.minecraft.util.math.AxisAlignedBB sectionBox =
+                        tileEntitySectionBoxes.get(entry.getKey());
+                if (sectionBox != null && !shadowCamera.isBoundingBoxInFrustum(sectionBox)) {
+                    continue;
+                }
+                sweep.considerIndexed(entry.getValue());
+            }
+            sweep.considerIndexed(unsectionedTileEntities);
+        }
+        if (extraCandidates != null) {
+            sweep.considerWalked(extraCandidates);
+        }
+        return sweep.outcome();
+    }
+
+    /**
+     * One sweep's per-candidate accounting (R-176 Slice 2): the pass
+     * predicate, the renderer check (for the candidate sources that do not
+     * guarantee one), the shadow frustum test, the driven set's
+     * exactly-once mark, and the isolated drive. Kept apart from the driver
+     * so the contract tests can run the whole discipline over stub block
+     * entities with a recording drive.
+     */
+    static final class ShadowSweep {
+        private final ICamera shadowCamera;
+        private final int pass;
+        private final Set<TileEntity> drivenSet;
+        private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession session;
+        private final BlockEntityDrive drive;
+        private long frustumHits;
+        private long mainDriven;
+        private long driven;
+        private long failures;
+
+        ShadowSweep(ICamera shadowCamera, int pass, Set<TileEntity> drivenSet,
+                    org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+                    BlockEntityDrive drive) {
+            this.shadowCamera = shadowCamera;
+            this.pass = pass;
+            this.drivenSet = drivenSet;
+            this.session = session;
+            this.drive = drive;
+        }
+
+        /** Candidates the section index supplies: membership already proves a renderer exists. */
+        void considerIndexed(Iterable<TileEntity> candidates) {
+            for (TileEntity te : candidates) {
+                consider(te, false);
+            }
+        }
+
+        /** Candidates from a raw walk: the renderer check is the walker's own, as in the main drive. */
+        void considerWalked(Iterable<TileEntity> candidates) {
+            for (TileEntity te : candidates) {
+                consider(te, true);
+            }
+        }
+
+        private void consider(TileEntity te, boolean requireRenderer) {
+            if (!te.shouldRenderInPass(pass)) {
+                return;
+            }
+            if (requireRenderer
+                    && TileEntityRendererDispatcher.instance.getRenderer(te) == null) {
+                return;
+            }
+            net.minecraft.util.math.AxisAlignedBB box;
+            try {
+                box = te.getRenderBoundingBox();
+            } catch (Throwable failure) {
+                // A box that throws when read cannot be frustum-tested; the
+                // failure is this one block entity's, counted and isolated.
+                noteFailure();
+                return;
+            }
+            if (box == null || !shadowCamera.isBoundingBoxInFrustum(box)) {
+                return;
+            }
+            frustumHits++;
+            if (session != null) {
+                session.noteShadowSweepFrustumHit();
+            }
+            if (!drivenSet.add(te)) {
+                mainDriven++;
+                if (session != null) {
+                    session.noteShadowSweepMainDriven();
+                }
+                return;
+            }
+            try {
+                drive.render(te);
+                driven++;
+                if (session != null) {
+                    session.noteShadowSweepDriven();
+                }
+            } catch (Throwable failure) {
+                noteFailure();
+            }
+        }
+
+        private void noteFailure() {
+            failures++;
+            if (session != null) {
+                session.noteShadowSweepFailure();
+            }
+        }
+
+        ShadowSweepOutcome outcome() {
+            return new ShadowSweepOutcome(frustumHits, mainDriven, driven, failures);
+        }
+    }
+
+    /**
+     * Empties the entity shadow supply sweep's driven set: the mixin seat
+     * calls this at the head of every pass' entity drive, before the loop's
+     * first drive can record into it.
+     */
+    public void clearMainDrivenEntities() {
+        mainDrivenEntities.clear();
+    }
+
+    /**
+     * Records one entity the main pass drove - the mixin seat's entity loop
+     * calls this at its renderEntityStatic seat - into the entity shadow
+     * supply sweep's driven set.
+     */
+    public void noteMainPassEntityDriven(net.minecraft.entity.Entity entity) {
+        mainDrivenEntities.add(entity);
+    }
+
+    /** One entity shadow supply sweep's census: shadow-camera hits, split by who drove them, and failures. */
+    public record EntityShadowSweepOutcome(long frustumHits, long mainDriven, long driven, long failures) {
+        static final EntityShadowSweepOutcome ZERO = new EntityShadowSweepOutcome(0L, 0L, 0L, 0L);
+    }
+
+    /**
+     * The entity sweep's renderability verdict, re-based on the shadow
+     * camera: the production verdict is the main drive's own gates with the
+     * viewpoint swapped - the render manager's shouldRender against the
+     * shadow frustum (in place of the main pass' subchunk visibility walk,
+     * which only knows the main frustum), the main drive's riding bypass,
+     * and its world-bounds sanity (inside the world height, over a loaded
+     * block). The first-person exclusion is deliberately NOT part of the
+     * verdict: lifting it is ruling (f)'s second difference, and it lives
+     * here, in the verdict's definition, rather than as a special case in
+     * the sweep.
+     */
+    @FunctionalInterface
+    public interface EntityShadowGate {
+        boolean shouldRender(net.minecraft.entity.Entity entity);
+    }
+
+    /** The entity sweep's drive seam: renders one entity through the vanilla render manager. */
+    @FunctionalInterface
+    public interface EntityDrive {
+        void render(net.minecraft.entity.Entity entity);
+    }
+
+    /**
+     * The entity shadow supply sweep (R-176 Slice 3, ruling (f)): drives,
+     * through the vanilla render manager and under the caller's sweep
+     * bracket, the entities the shadow camera finds renderable that this
+     * pass' main drive did not drive - the casters whose geometry the pack's
+     * shadow window can only consume if somebody issues the draw, which the
+     * game's own pass never does for casters outside its frustum. The drive
+     * form is the main pass' own ({@code renderEntityStatic(entity,
+     * partialTicks, false)}): the matrices and the render manager's viewer
+     * state stay at the main viewpoint - only the culling camera differs -
+     * and the drive appends nothing to the outline or multipass lists, which
+     * are the main pass' own bookkeeping. Every drive is isolated per
+     * entity: a throwing renderer costs that one caster its shadow, never
+     * the frame.
+     * <p>
+     * Candidates are the pass' gathered entity list - the same cached set
+     * the main drive walked - supplied by the mixin seat. A candidate counts
+     * as a hit when the gate's verdict accepts it; the census is noted into
+     * the capture session beside the outcome.
+     *
+     * @param session the open capture session the census is noted into, or
+     *                null to count only into the returned outcome
+     */
+    public EntityShadowSweepOutcome renderShadowSupplyEntities(
+            Iterable<net.minecraft.entity.Entity> candidates,
+            org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+            EntityShadowGate gate, EntityDrive drive) {
+        return new EntityShadowSweep(mainDrivenEntities, session, gate, drive).sweep(candidates);
+    }
+
+    /**
+     * One entity sweep's per-candidate accounting (R-176 Slice 3): the
+     * shadow-camera verdict, the driven set's exactly-once mark, and the
+     * isolated drive - the entity twin of {@link ShadowSweep}, kept apart
+     * from the driver so the contract tests can run the whole discipline
+     * over stub entities with a recording drive.
+     */
+    static final class EntityShadowSweep {
+        private final Set<net.minecraft.entity.Entity> drivenSet;
+        private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession session;
+        private final EntityShadowGate gate;
+        private final EntityDrive drive;
+        private long frustumHits;
+        private long mainDriven;
+        private long driven;
+        private long failures;
+
+        EntityShadowSweep(Set<net.minecraft.entity.Entity> drivenSet,
+                          org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+                          EntityShadowGate gate, EntityDrive drive) {
+            this.drivenSet = drivenSet;
+            this.session = session;
+            this.gate = gate;
+            this.drive = drive;
+        }
+
+        EntityShadowSweepOutcome sweep(Iterable<net.minecraft.entity.Entity> candidates) {
+            for (net.minecraft.entity.Entity entity : candidates) {
+                consider(entity);
+            }
+            return outcome();
+        }
+
+        private void consider(net.minecraft.entity.Entity entity) {
+            boolean renderable;
+            try {
+                renderable = gate.shouldRender(entity);
+            } catch (Throwable failure) {
+                // A verdict that throws when evaluated (a renderer's
+                // shouldRender is guest code) cannot be frustum-tested; the
+                // failure is this one entity's, counted and isolated.
+                noteFailure();
+                return;
+            }
+            if (!renderable) {
+                return;
+            }
+            frustumHits++;
+            if (session != null) {
+                session.noteShadowEntitySweepFrustumHit();
+            }
+            if (!drivenSet.add(entity)) {
+                mainDriven++;
+                if (session != null) {
+                    session.noteShadowEntitySweepMainDriven();
+                }
+                return;
+            }
+            try {
+                drive.render(entity);
+                driven++;
+                if (session != null) {
+                    session.noteShadowEntitySweepDriven();
+                }
+            } catch (Throwable failure) {
+                noteFailure();
+            }
+        }
+
+        private void noteFailure() {
+            failures++;
+            if (session != null) {
+                session.noteShadowEntitySweepFailure();
+            }
+        }
+
+        EntityShadowSweepOutcome outcome() {
+            return new EntityShadowSweepOutcome(frustumHits, mainDriven, driven, failures);
+        }
+    }
+
+    /**
+     * Walks the world's loaded tile entities over a snapshot taken at walk start.
+     * The walk's action calls arbitrary mod renderers, which may load or unload tile
+     * entities while it runs; iterating the live list directly throws
+     * ConcurrentModificationException in that case (ledger R-122 - bundle M moved the
+     * main path to snapshot iteration, and this fallback walk is the same discipline).
+     * The population visited is the one present when the walk starts - the same
+     * semantics the per-tick index gives the main path - and when nothing mutates
+     * during the walk, the visited set and order are exactly the live list's.
+     */
+    static void walkLoadedTileEntities(List<TileEntity> loaded, Consumer<TileEntity> action) {
+        for (TileEntity te : new ArrayList<>(loaded)) {
+            action.accept(te);
+        }
     }
 }

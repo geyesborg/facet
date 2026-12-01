@@ -223,6 +223,11 @@ class LandedFixGuardContractTest {
      * is guarded to run only while no borrow is live, so the borrow-aware name it records against
      * is the owned image there, and the discipline this guard exists for - no site naming the
      * owned field behind a borrow - is exactly what its guard keeps.
+     * <p>
+     * The BH-10 masked-clear path added two more sites, taking the count to six: the pre-draw
+     * barrier that orders the masked colour draw and the masked hand-back barrier, both in
+     * {@code GllessFrameTarget}'s frame region. They are counted, not exempted, for the same
+     * reason: both name the borrow-aware image, which is the discipline.
      */
     @Test
     void theFrameLayoutBarriersAndClearActOnTheBorrowAwareImage() throws IOException {
@@ -230,10 +235,11 @@ class LandedFixGuardContractTest {
         int pair = target.indexOf("private final class Pair {");
         assertTrue(pair >= 0, "the Pair class bounds the frame target's own region");
         String frameRegion = target.substring(0, pair);
-        assertEquals(4, count(frameRegion, ".image(colorImage())"),
-                "the acquire/release, clear-to-transfer and transfer-to-attachment barriers and"
-                        + " the sampling bootstrap's initial transition all name the borrow-aware"
-                        + " colour image");
+        assertEquals(6, count(frameRegion, ".image(colorImage())"),
+                "the acquire/release, clear-to-transfer and transfer-to-attachment barriers,"
+                        + " the sampling bootstrap's initial transition and the masked clear's"
+                        + " pre-draw and hand-back barriers all name the borrow-aware colour"
+                        + " image");
         assertEquals(0, count(frameRegion, ".image(this.colorImage)"),
                 "no frame-image barrier names the owned image field directly");
         assertTrue(frameRegion.contains("vkCmdClearColorImage(command, colorImage(),"),

@@ -61,6 +61,10 @@ final class DirectGlRuntime {
     static final int GL_TRIANGLE_STRIP = 0x0005;
     static final int GL_TRIANGLE_FAN = 0x0006;
     static final int GL_QUADS = 0x0007;
+    static final int GL_LINES_ADJACENCY = 0x000A;
+    static final int GL_LINE_STRIP_ADJACENCY = 0x000B;
+    static final int GL_TRIANGLES_ADJACENCY = 0x000C;
+    static final int GL_TRIANGLE_STRIP_ADJACENCY = 0x000D;
     static final int GL_TEXTURE_2D = 0x0DE1;
     static final int GL_TEXTURE_3D = 0x806F;
     static final int GL_TEXTURE_CUBE_MAP = 0x8513;
@@ -158,6 +162,17 @@ final class DirectGlRuntime {
             // Forget them at the swap; the outgoing sink's buffers are its own
             // to reap.
             this.drawAssembler.forgetStreamBuffers();
+            // Every other record kind holds sink identities with the same
+            // disease (BH4-5): texture, buffer, renderbuffer and framebuffer
+            // records and program handles all keep the outgoing sink's numbers,
+            // and the incoming sink restarts its numbering, so a remembered id
+            // would aim writes and destroys at the new sink's own unrelated
+            // objects. Forget them all at the swap; each kind re-creates its
+            // sink copy at its point of need (buffer sync, texture shape
+            // ensure, framebuffer realization, program gate re-creation).
+            this.resourceStore.forgetSinkIdentities();
+            this.framebufferController.forgetSinkIdentities();
+            this.programStore.forgetSinkIdentities();
             this.stateTracker.invalidatePushedExtendedState();
         }
         this.sink = sink;

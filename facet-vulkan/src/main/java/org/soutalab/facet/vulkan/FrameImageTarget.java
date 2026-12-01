@@ -87,8 +87,24 @@ public interface FrameImageTarget {
     /** The depth image. */
     long depthImage();
 
-    /** The depth image view. */
+    /**
+     * The depth image's sampling view: the depth aspect alone, always. A descriptor sampling a
+     * stencil-bearing depth image through a view that also names the stencil aspect is invalid
+     * (VUID-VkDescriptorImageInfo-imageView-01976), so this is the only view a shader may be handed.
+     */
     long depthView();
+
+    /**
+     * {@return the depth image's attachment view}: the depth and stencil aspects together when the
+     * depth format carries stencil, the depth aspect alone when it does not. Dynamic rendering names
+     * this one view for both its depth and stencil attachments (a stencil attachment over a
+     * depth-only view is VUID-VkRenderingInfo-pStencilAttachment-06090), and a legacy framebuffer
+     * attaches it for the same reason. Defaults to {@link #depthView()} for a target whose depth has
+     * only the one view.
+     */
+    default long depthStencilView() {
+        return depthView();
+    }
 
     /** {@return the layout the depth image rests in between passes}, for a readback that must name it. */
     default int depthLayout() {

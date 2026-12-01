@@ -214,6 +214,7 @@ public final class PatchGroups {
               "features.options.MixinEntityRenderer",
               "core.TileEntitySignRendererMixin",
               "core.RenderManagerEntityIdMixin",
+              "core.ItemRendererRenderedItemIdMixin",
               "features.render.tileentity.TileEntityRenderDispatcherMixin",
               "features.render.tileentity.piston.TileEntityPistonRendererMixin"
         );
@@ -246,7 +247,8 @@ public final class PatchGroups {
               "core.FontRendererMixin",
               "core.GuiIngameMixin",
               "core.GuiIngameForgeNoPlayerGuardMixin",
-              "features.options.MixinGuiIngameForge"
+              "features.options.MixinGuiIngameForge",
+              "features.options.MixinItemRendererUnderwaterOverlay"
         );
         group("particles", "particles", false,
               "particles fall back to the generic recording through the GL stub (unmeasured)",
@@ -255,7 +257,8 @@ public final class PatchGroups {
         );
         group("sky", "sky and weather", false,
               "cloud cellisation stops (unmeasured)",
-              "core.ForgeCloudCellsMixin"
+              "core.ForgeCloudCellsMixin",
+              "features.options.MixinGameSettingsClouds"
         );
         group("shaders", "mod shader chains", false,
               "the chain bridge stops; this is independent of the modPrograms opt-in (unmeasured)",

@@ -7,6 +7,7 @@ import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
+import org.soutalab.facet.core.shader.ShadowCulling;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPackProgramSet;
 import org.soutalab.facet.core.shader.TerrainPassKind;
@@ -18,6 +19,8 @@ import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
 import org.soutalab.facet.shader.shaderpack.StringPair;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
+import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
+import org.soutalab.facet.vulkan.LightmapIdSource;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -443,11 +446,42 @@ class FacetPackCompilerTest {
     }
 
     @Test
+    void pbrDefinesFollowTheAtlasCompanionSupply() {
+        // INT-06's other half: MC_NORMAL_MAP / MC_SPECULAR_MAP are defined exactly
+        // when the current atlas's stitch offered that companion kind - each macro
+        // arrives only together with its supply, per kind, and an offer composed
+        // for a different atlas is not this atlas's supply.
+        try {
+            LightmapIdSource.installAtlasId(() -> 4242);
+            AtlasPbrCompanionSource.offer(4242, 64, 64,
+                    new byte[][]{new byte[64 * 64 * 4]}, 3, null, 0);
+            List<StringPair> defines = FacetPackCompiler.defaultEnvironmentDefines(
+                    PackCompilerCapabilities.DEFAULT_VULKAN_13);
+            assertTrue(defines.stream().anyMatch(p -> p.getKey().equals("MC_NORMAL_MAP")),
+                    "normals supplied -> MC_NORMAL_MAP");
+            assertFalse(defines.stream().anyMatch(p -> p.getKey().equals("MC_SPECULAR_MAP")),
+                    "specular not supplied -> no MC_SPECULAR_MAP");
+            AtlasPbrCompanionSource.offer(9999, 64, 64,
+                    new byte[][]{new byte[64 * 64 * 4]}, 3,
+                    new byte[][]{new byte[64 * 64 * 4]}, 2);
+            defines = FacetPackCompiler.defaultEnvironmentDefines(
+                    PackCompilerCapabilities.DEFAULT_VULKAN_13);
+            assertFalse(defines.stream().anyMatch(p -> p.getKey().equals("MC_NORMAL_MAP")),
+                    "another atlas's offer is not this atlas's supply");
+            assertFalse(defines.stream().anyMatch(p -> p.getKey().equals("MC_SPECULAR_MAP")));
+        } finally {
+            AtlasPbrCompanionSource.clear();
+            LightmapIdSource.installAtlasId(() -> -1);
+        }
+    }
+
+    @Test
     void environmentDefinesNameTheActualOsAndPublishNoUnsuppliedMacros() {
         // Complementary audit INT-18: the OS macro follows the host OS instead
-        // of a fixed MC_OS_LINUX, and macros with no supply seat behind them
-        // (MC_NORMAL_MAP / MC_SPECULAR_MAP / IRIS_TAG_SUPPORT) stay undefined
-        // rather than publishing a capability Facet does not have.
+        // of a fixed MC_OS_LINUX, and macros whose supply is absent in this
+        // state (no PBR companions offered for the current atlas, and no
+        // tag-condition machinery for IRIS_TAG_SUPPORT) stay undefined rather
+        // than publishing a capability Facet does not have.
         String original = System.getProperty("os.name");
         try {
             assertOsMacro("Windows 11", "MC_OS_WINDOWS");
@@ -627,6 +661,85 @@ class FacetPackCompilerTest {
         }
     }
 
+    @Test
+    void packDeclaringMidBlockCompilesAndRaisesTheMidBlockRequirement(@TempDir Path tempDir) throws IOException {
+        // C4-04 (ledger R-207): both yardstick packs declare at_midBlock only in
+        // the shadow program - Complementary and BSL as `attribute vec3`, used as
+        // gl_Vertex.xyz + at_midBlock.xyz / 64.0 for shadow voxelization - while
+        // other packs declare the vec4 form in terrain and read the block's light
+        // emission from .w. The supply is the mesher-baked mid-block column, and
+        // the mesher bakes it only when the combined terrain requirements carry
+        // midBlock - so this seam (pack source in, requirement out, real shaderc
+        // compile of both forms) is what keeps the advertised
+        // IRIS_FEATURE_BLOCK_EMISSION_ATTRIBUTE honest. The lowering to the
+        // fetch column is pinned in FacetTerrainTransformerTest, the baked
+        // values (corner offsets of +/-32 in 1/64-block units around the block
+        // centre, emission in w) in SectionMesherTest.
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shadow.vsh"), """
+                #version 120
+                attribute vec3 at_midBlock;
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    vec3 blockCenter = gl_Vertex.xyz + at_midBlock.xyz / 64.0;
+                    gl_Position = ftransform() + vec4(blockCenter.x * 0.0, 0.0, 0.0, 0.0);
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), """
+                #version 120
+                attribute vec4 at_midBlock;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    tint = gl_Color + vec4(at_midBlock.w * 0.0);
+                    gl_Position = ftransform() + vec4(at_midBlock.xyz * 0.0, 0.0);
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(compiled.terrainPrograms().hasShadowPass());
+            assertTrue(compiled.terrainPrograms().programFor(TerrainPassKind.SHADOW_SOLID).isPresent());
+            var requirements = compiled.terrainPrograms().vertexRequirements();
+            assertTrue(requirements.midBlock());
+            assertTrue(requirements.needsMidBlockColumn());
+            assertEquals(16, requirements.midBlockBytesPerQuad());
+        }
+    }
+
+    @Test
+    void packWithoutMidBlockLeavesTheRequirementOff(@TempDir Path tempDir) throws IOException {
+        // Negative control for the C4-04 seam: the same pack shape with no
+        // at_midBlock declaration anywhere must not raise the requirement - the
+        // column is baked per section, so an unconditional requirement would
+        // tax every pack for an attribute it never reads.
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var requirements = compiled.terrainPrograms().vertexRequirements();
+            assertFalse(requirements.midBlock());
+            assertFalse(requirements.needsMidBlockColumn());
+            assertEquals(0, requirements.midBlockBytesPerQuad());
+        }
+    }
+
     /**
      * The render targets' default clear colours follow the Iris rule
      * (ClearPassCreator): with no clear-colour directive of its own,
@@ -730,6 +843,122 @@ class FacetPackCompilerTest {
                     shadow.terrainKinds());
             assertFalse(shadow.renderEntities());
             assertFalse(shadow.renderBlockEntities());
+        }
+    }
+
+    @Test
+    void shadowDistanceMultipliersReachTheShadowPass(@TempDir Path tempDir) throws IOException {
+        // Issue #442: the two shadow distance multipliers were parsed into the
+        // directives and never consumed. They ride on the pass in raw form -
+        // the terrain multiplier with its explicit flag (undeclared is the -1
+        // sentinel, NOT a declared 1.0) and the entity multiplier beside it -
+        // and resolve against the pack's own base shadow distance.
+        String shadowFsh = """
+                #version 120
+                /*
+                const float shadowDistance = 200.0;
+                const float shadowDistanceRenderMul = 0.5;
+                const float entityShadowDistanceMul = 0.25;
+                */
+                #include "/common.glsl"
+                uniform sampler2D gtexture;
+                uniform float myDayFactor;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = boostColor(texture2D(gtexture, texcoord) * tint) * myDayFactor;
+                }
+                """;
+        Path shaders = writeShadowPack(tempDir, shadowFsh);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertEquals(0.5f, shadow.distanceRenderMul());
+            assertTrue(shadow.distanceRenderMulExplicit());
+            assertEquals(0.25f, shadow.entityShadowDistanceMul());
+            assertEquals(100.0f, shadow.terrainCullDistance(200.0f));
+            assertEquals(50.0f, shadow.entityCullDistance(200.0f));
+        }
+    }
+
+    @Test
+    void undeclaredShadowDistanceMultipliersGateNothing(@TempDir Path tempDir) throws IOException {
+        // Issue #442: a pack declaring neither multiplier keeps the
+        // pre-directive behaviour exactly - the sentinel state on the pass and
+        // no distance gate at either consumption seat.
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertEquals(-1.0f, shadow.distanceRenderMul());
+            assertFalse(shadow.distanceRenderMulExplicit());
+            assertEquals(1.0f, shadow.entityShadowDistanceMul());
+            assertEquals(-1.0f, shadow.terrainCullDistance(160.0f));
+            assertEquals(-1.0f, shadow.entityCullDistance(160.0f));
+        }
+    }
+
+    @Test
+    void shadowPlayerAndCullingDirectivesReachTheShadowPass(@TempDir Path tempDir) throws IOException {
+        // PACK-TOGGLES-WIRE-FIX-2026-12-01: shadowPlayer and the culling pair
+        // (shadow.culling / frustum.culling) were parsed into the pack's
+        // directives and dropped there - the plan's shadow pass is their
+        // carrier to the executor's window gate and the terrain culling seat.
+        // The declared values here are the yardsticks': Complementary declares
+        // shadowPlayer=true, both declare shadow.culling=reversed, BSL
+        // declares frustum.culling=false.
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadowPlayer = true
+                shadow.culling = reversed
+                frustum.culling = false
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertTrue(shadow.renderPlayer());
+            assertEquals(new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, false, 0.0f),
+                    shadow.culling());
+        }
+    }
+
+    @Test
+    void shadowCullingFalseReachesThePlanAsDistanceMode(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadow.culling = false
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertFalse(shadow.renderPlayer(),
+                    "shadowPlayer undeclared keeps the grammar's default: the player does not cast");
+            assertEquals(new ShadowCulling(ShadowCulling.Mode.DISTANCE, true, 0.0f),
+                    shadow.culling());
+        }
+    }
+
+    @Test
+    void undeclaredShadowTogglesLeaveThePlanAtTheDirectiveDefaults(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertFalse(shadow.renderPlayer());
+            assertEquals(ShadowCulling.DEFAULTS, shadow.culling());
         }
     }
 
@@ -961,14 +1190,18 @@ class FacetPackCompilerTest {
     }
 
     /**
-     * The depthtex2 order contract (EXE-04): Iris defines {@code depthtex2} as the
-     * scene depth before the hand is drawn, so the plan seats the hand in its own
-     * pass between the {@code depthtex2} snapshot and the post chain - not inside
-     * the translucent G-buffer half, whose draws (translucent terrain, particles,
-     * weather) the snapshot must include. The hand pass carries the G-buffer
-     * stage's attachment scope (its pipelines are the stage's) and the hand
-     * program's own sampled targets as its input list, so the executor transitions
-     * and feedback-isolates exactly what the hand reads.
+     * The depthtex2 order contract (EXE-04, snapshot placement corrected by
+     * H3-07): the OptiFine depth-buffer contract defines {@code depthtex2} as
+     * the scene depth with no translucent objects and no handheld objects, so
+     * the snapshot sits at the opaque boundary, beside the {@code depthtex1}
+     * snapshot - ahead of the deferred passes, the translucent G-buffer half
+     * and the hand. The hand still rides in its own pass (EXE-04), seated
+     * between the snapshot and the post chain - not inside the translucent
+     * G-buffer half - so its depth lands in depthtex0 alone and in neither
+     * snapshot. The hand pass carries the G-buffer stage's attachment scope
+     * (its pipelines are the stage's) and the hand program's own sampled
+     * targets as its input list, so the executor transitions and
+     * feedback-isolates exactly what the hand reads.
      */
     @Test
     void handPassSitsBetweenDepthtex2SnapshotAndThePostChain(@TempDir Path tempDir) throws IOException {
@@ -995,8 +1228,9 @@ class FacetPackCompilerTest {
             int post = indexOfFirst(passes,
                     p -> p instanceof OrderedPass.CompositePass || p instanceof OrderedPass.FinalPass);
             assertTrue(translucent >= 0, "the translucent G-buffer half exists: " + passes);
-            assertTrue(snapshot > translucent,
-                    "the depthtex2 snapshot follows the translucent half: " + passes);
+            assertTrue(snapshot < translucent,
+                    "the depthtex2 snapshot precedes the translucent half "
+                            + "(no translucent depth in it): " + passes);
             assertTrue(hand > snapshot,
                     "the hand pass is seated after the depthtex2 snapshot: " + passes);
             assertTrue(post > hand,
@@ -1073,15 +1307,23 @@ class FacetPackCompilerTest {
     }
 
     /**
-     * The stage-order contract (NEON-PACK-DIAGNOSIS-2026-11-30, T0-7): the plan must
-     * follow the Iris/OptiFine canonical order - opaque G-buffers, the depthtex1
-     * snapshot, the deferred passes, the translucent G-buffers, the depthtex2
-     * snapshot, composite, final. The old single GBufferPass ran the translucent
-     * kinds (water, and with them the hand/weather/particle tail) BEFORE the
-     * deferred passes, so deferred lighting overwrote them wholesale, and both
-     * depth copies trailed the whole stage, leaving depthtex1 == depthtex0 ==
-     * depthtex2 at composite time and the water depth (depthtex1 - depthtex0)
-     * permanently zero.
+     * The stage-order contract (NEON-PACK-DIAGNOSIS-2026-11-30, T0-7; depth
+     * snapshots corrected by H3-07): the plan must follow the Iris/OptiFine
+     * canonical order - opaque G-buffers, the depthtex1 AND depthtex2
+     * snapshots, the deferred passes, the translucent G-buffers, composite,
+     * final. The OptiFine depth-buffer contract defines depthtex1 as the
+     * no-translucent snapshot and depthtex2 as no-translucent, no-handheld;
+     * both separations are built by snapshot placement, so both copies sit at
+     * the opaque boundary (the handheld separation is completed by the hand
+     * drawing after the snapshots, in its own pass after the translucent
+     * half). The old single GBufferPass ran the translucent kinds (water, and
+     * with them the hand/weather/particle tail) BEFORE the deferred passes,
+     * so deferred lighting overwrote them wholesale, and both depth copies
+     * trailed the whole stage, leaving depthtex1 == depthtex0 == depthtex2
+     * at composite time and the water depth (depthtex1 - depthtex0)
+     * permanently zero; the intermediate form moved only depthtex1 up and
+     * left depthtex2 trailing the translucent half, where it duplicated
+     * depthtex0 instead of excluding translucent depth (H3-07).
      */
     @Test
     void planSplitsTheGBufferStageAroundTheDeferredPasses(@TempDir Path tempDir) throws IOException {
@@ -1117,11 +1359,12 @@ class FacetPackCompilerTest {
             int composite = indexOfFirst(passes, p -> p instanceof OrderedPass.CompositePass);
             int last = indexOfFirst(passes, p -> p instanceof OrderedPass.FinalPass);
             assertTrue(passes.indexOf(opaque) < copy1, "opaque G-buffers precede the depthtex1 copy");
-            assertTrue(copy1 < deferred, "the depthtex1 copy precedes the deferred passes");
+            assertTrue(copy1 < copy2, "the depthtex2 copy sits beside the depthtex1 copy");
+            assertTrue(copy2 < deferred, "both depth copies precede the deferred passes");
             assertTrue(deferred < passes.indexOf(translucent),
                     "the deferred passes precede the translucent G-buffers");
-            assertTrue(passes.indexOf(translucent) < copy2,
-                    "the translucent G-buffers precede the depthtex2 copy");
+            assertTrue(copy2 < passes.indexOf(translucent),
+                    "the depthtex2 copy precedes the translucent G-buffers (no translucent depth in it)");
             assertTrue(copy2 < composite, "the depthtex2 copy precedes the composite passes");
             assertTrue(composite < last, "the composite passes precede the final pass");
 
@@ -1135,11 +1378,11 @@ class FacetPackCompilerTest {
 
     /**
      * The copies are structural, not deferred-driven: a pack with no deferred
-     * programs still snapshots depthtex1 between the halves (composite programs
-     * sample depthtex1) and depthtex2 after the translucent half. The hand pass
-     * is structural too (EXE-04): it sits between the depthtex2 copy and the
-     * composite passes whether or not the pack declares a hand program, so the
-     * snapshot never carries the hand's depth.
+     * programs still snapshots depthtex1 and depthtex2 at the opaque boundary,
+     * between the halves (composite programs sample both). The hand pass is
+     * structural too (EXE-04): it sits between the translucent half and the
+     * composite passes whether or not the pack declares a hand program, so
+     * the snapshots never carry the hand's depth.
      */
     @Test
     void planKeepsTheDepthCopiesWithoutDeferredPrograms(@TempDir Path tempDir) throws IOException {
@@ -1159,8 +1402,8 @@ class FacetPackCompilerTest {
                 return p.getClass().getSimpleName();
             }).toList();
             assertEquals(List.of(
-                    "gbuffer-opaque", "copy->depthtex1",
-                    "gbuffer-translucent", "copy->depthtex2", "HandPass",
+                    "gbuffer-opaque", "copy->depthtex1", "copy->depthtex2",
+                    "gbuffer-translucent", "HandPass",
                     "CompositePass", "FinalPass"), skeleton,
                     "the split, both copies and the hand seat survive with no deferred programs in the pack");
         }
@@ -1267,6 +1510,155 @@ class FacetPackCompilerTest {
                     .toList();
             assertEquals(List.of("composite", "composite1", "composite3"), compositeNames,
                     "an enabled option gate lets its program into the plan");
+        }
+    }
+
+    /** A pack final that is observably its own program: it scales the sample by a declared uniform. */
+    private static final String BOOST_FINAL_FSH = """
+            #version 120
+            uniform sampler2D colortex0;
+            uniform float finalBoost;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(colortex0, texcoord) * finalBoost;
+            }
+            """;
+
+    private static Path writePresentPack(Path tempDir, boolean withFinal) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        if (withFinal) {
+            Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("final.fsh"), BOOST_FINAL_FSH, StandardCharsets.UTF_8);
+        }
+        return shaders;
+    }
+
+    private static OrderedPass.FinalPass onlyFinalPass(CompiledShaderPack compiled) {
+        List<OrderedPass.FinalPass> finals = compiled.executionPlan().passes().stream()
+                .filter(p -> p instanceof OrderedPass.FinalPass)
+                .map(p -> (OrderedPass.FinalPass) p)
+                .toList();
+        assertEquals(1, finals.size(), "the plan carries exactly one final pass");
+        return finals.get(0);
+    }
+
+    /**
+     * The present fallback (BH19-1): in the Iris/OptiFine model the final
+     * program is optional - a pack without one presents the composite output
+     * directly. Before this fix such a pack's plan carried no FinalPass, so
+     * the executor reported every frame's final as skipped, the runtime
+     * settled each attempt as a frame failure, and the activation machine
+     * terminally FAILED the pack after three strikes. The compiler now
+     * synthesizes the missing final from its built-in passthrough program:
+     * the plan always carries a drawable final, so a final-less pack's
+     * frames present and never accrue a frame failure for that reason.
+     */
+    @Test
+    void packWithoutFinalGetsTheSynthesizedPresent(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePresentPack(tempDir, false);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.FinalPass finalPass = onlyFinalPass(compiled);
+            assertEquals("final", finalPass.name());
+            assertEquals(List.of(OrderedPass.FinalPass.SWAPCHAIN), finalPass.outputTargets());
+            assertTrue(finalPass.program().isPresent(),
+                    "the synthesized final carries a real program the executor can draw");
+            assertEquals(SpirvModuleBundle.SPIRV_MAGIC, finalPass.program().get().vertexWords()[0]);
+            assertEquals(SpirvModuleBundle.SPIRV_MAGIC, finalPass.program().get().fragmentWords()[0]);
+            assertTrue(finalPass.inputTargets().contains("colortex0"),
+                    "the present reads the composite chain's output");
+            assertTrue(compiled.namedBindingsFor("final").stream()
+                            .anyMatch(b -> "colortex0".equals(b.name())),
+                    "the executor's binding table names colortex0 for the synthesized final");
+            List<OrderedPass> passes = compiled.executionPlan().passes();
+            int composite = indexOfFirst(passes, p -> p instanceof OrderedPass.CompositePass);
+            int last = indexOfFirst(passes, p -> p instanceof OrderedPass.FinalPass);
+            assertTrue(composite >= 0 && last > composite,
+                    "the synthesized final still closes the frame, after the composite passes");
+        }
+    }
+
+    /**
+     * The second BH19-1 shape: the pack HAS a final, but the user (or the
+     * pack's profile) disabled it with {@code program.final.enabled=false}.
+     * The disabled program stays out of the plan - its declared uniform
+     * never reaches the layout - and the synthesized present takes its
+     * place, so the pack still presents instead of dying by frame failures.
+     */
+    @Test
+    void disabledFinalGetsTheSynthesizedPresent(@TempDir Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Path world0 = shaders.resolve("world0");
+        Files.createDirectories(world0);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                program.world0/final.enabled = false
+                """, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(world0.resolve("final.fsh"), BOOST_FINAL_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(Set.copyOf(compiled.sourcePack().getDisabledPrograms())
+                            .contains("world0/final"),
+                    "the gate resolves the pack's final as disabled");
+            assertTrue(compiled.executionPlan().uniformLayout().fieldNamed("finalBoost").isEmpty(),
+                    "the disabled final's own uniform never reaches the layout: its program is out");
+            OrderedPass.FinalPass finalPass = onlyFinalPass(compiled);
+            assertTrue(finalPass.program().isPresent(),
+                    "the synthesized present replaces the disabled final");
+            assertEquals(SpirvModuleBundle.SPIRV_MAGIC, finalPass.program().get().fragmentWords()[0]);
+            assertTrue(finalPass.inputTargets().contains("colortex0"));
+        }
+    }
+
+    /**
+     * The unchanged shape (BH19-1): a pack whose final compiles keeps ITS
+     * final - the synthesis is a fallback for a missing plan entry, never a
+     * replacement. The pack final's declared uniform reaches the layout
+     * through the harvest, and its compiled fragment differs from the
+     * built-in passthrough the final-less pack receives.
+     */
+    @Test
+    void packWithFinalKeepsItsOwnFinal(@TempDir Path tempDir) throws IOException {
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        Path noFinalDir = tempDir.resolve("nofinal");
+        Files.createDirectories(noFinalDir);
+        int[] synthesizedFragment;
+        try (CompiledShaderPack compiled = compiler.compile(
+                writePresentPack(noFinalDir, false), Map.of(),
+                PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            synthesizedFragment = onlyFinalPass(compiled).program().get().fragmentWords();
+        }
+        Path withFinalDir = tempDir.resolve("withfinal");
+        Files.createDirectories(withFinalDir);
+        try (CompiledShaderPack compiled = compiler.compile(
+                writePresentPack(withFinalDir, true), Map.of(),
+                PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.FinalPass finalPass = onlyFinalPass(compiled);
+            assertTrue(finalPass.program().isPresent());
+            assertTrue(compiled.executionPlan().uniformLayout().fieldNamed("finalBoost").isPresent(),
+                    "the pack final's declared uniform is harvested into the layout");
+            assertFalse(java.util.Arrays.equals(
+                            synthesizedFragment, finalPass.program().get().fragmentWords()),
+                    "the planned final is the pack's own program, not the synthesized passthrough");
         }
     }
 

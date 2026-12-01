@@ -62,6 +62,8 @@ import static org.lwjgl.vulkan.KHRSwapchain.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
 import static org.lwjgl.vulkan.KHRExternalSemaphoreFd.VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2;
+import static org.lwjgl.vulkan.KHRSurface.vkDestroySurfaceKHR;
+import static org.lwjgl.vulkan.KHRSurface.vkGetPhysicalDeviceSurfaceSupportKHR;
 
 /**
  * A persistent Vulkan device created for exactly the GPU the current OpenGL context runs on.
@@ -3312,20 +3314,30 @@ public final class VulkanContext {
             }
             this.idleDeferredFenceCount = 0;
             // The bindless binding dies before the shared quad index buffer and the frame-linear ring
-            // (plan section 2.1's fixed order): its descriptor array and deferred-release queue are
-            // drained against a device the teardown wait above has already confirmed idle.
-            if (this.bindlessBinding != null) {
-                this.bindlessBinding.delete();
-                this.bindlessBinding = null;
-            }
-            if (this.sharedQuadIndexBuffer != null) {
-                this.sharedQuadIndexBuffer.delete();
-                this.sharedQuadIndexBuffer = null;
-            }
-            destroyStaging();
-            destroyTextureStagingBacking();
+            // (plan section 2.1's fixed order). The whole group - bindless, quad index, both staging
+            // backings and the upload ring - is gated on ringDrained, the one confirmation that
+            // postdates the teardown flush: queued submissions read the staging bytes and the ring,
+            // so destroying any of them on an unconfirmed drain is the use-after-free the ring's own
+            // gate exists to prevent (DS audit L-4: the staging destroys used to run ungated, beside
+            // a comment claiming an idle confirmation that only ringDrained establishes). When the
+            // drain did not confirm, the group is left to the process teardown, the same disposition
+            // as the held deferred submissions above; the device is destroyed below regardless.
             if (ringDrained) {
+                if (this.bindlessBinding != null) {
+                    this.bindlessBinding.delete();
+                    this.bindlessBinding = null;
+                }
+                if (this.sharedQuadIndexBuffer != null) {
+                    this.sharedQuadIndexBuffer.delete();
+                    this.sharedQuadIndexBuffer = null;
+                }
+                destroyStaging();
+                destroyTextureStagingBacking();
                 destroyUploadRing();
+            } else {
+                System.out.println("[Facet] FACET_TEARDOWN the bindless binding, shared quad index"
+                        + " buffer, staging backings and upload ring are NOT destroyed (the teardown"
+                        + " drain did not confirm idle); they are left to the process teardown");
             }
             savePipelineCache();
             for (Long ballast : EXPERIMENT_BALLAST) {
@@ -3795,8 +3807,13 @@ public final class VulkanContext {
     private void initialize(String applicationName, GlDeviceIdentity openGl) {
         this.interopPath = openGl != null;
         createInstance(applicationName);
-        matchPhysicalDevice(openGl);
-        createLogicalDevice();
+        openPresentProbe();
+        try {
+            matchPhysicalDevice(openGl);
+            createLogicalDevice();
+        } finally {
+            closePresentProbe();
+        }
         createQueueAndCommandPool();
         createPipelineCache();
         reportDeviceContractIfReady();
@@ -3985,6 +4002,113 @@ public final class VulkanContext {
     }
 
     /**
+     * BH-19: opens the present probe selection reads from - a surface for the window the frames will
+     * reach, created by the swapchain's own platform dispatch so the probe asks about the same surface
+     * the swapchain will be built on. Best-effort by design: no resolvable window (headless, harness and
+     * probe contexts) or a surface that cannot be created leaves selection unprobed, which is the
+     * historical behaviour exactly; the swapchain's own build-time check remains the guard there. The
+     * surface is selection-only and is destroyed before {@link #initialize} returns.
+     */
+    private void openPresentProbe() {
+        long window;
+        try {
+            window = VulkanSwapchain.currentWindowHandle();
+        } catch (RuntimeException | LinkageError ignored) {
+            return;
+        }
+        if (window == 0L) {
+            return;
+        }
+        List<String> reasons = new ArrayList<String>();
+        long surface;
+        try {
+            surface = VulkanSwapchain.createProbeSurface(this, window, reasons);
+        } catch (RuntimeException | LinkageError error) {
+            System.out.println("[Facet] BH-19 present probe unavailable (" + describe(error)
+                    + "); device selection proceeds unprobed");
+            return;
+        }
+        if (surface == VK_NULL_HANDLE) {
+            System.out.println("[Facet] BH-19 present probe unavailable (" + String.join("; ", reasons)
+                    + "); device selection proceeds unprobed");
+            return;
+        }
+        this.presentProbeSurface = surface;
+    }
+
+    private void closePresentProbe() {
+        if (this.presentProbeSurface != VK_NULL_HANDLE) {
+            vkDestroySurfaceKHR(this.instance, this.presentProbeSurface, null);
+            this.presentProbeSurface = VK_NULL_HANDLE;
+        }
+    }
+
+    /** One candidate's queue families as selection reads them, with the probe's answers when probed. */
+    private static final class QueueProbe {
+        int[] flags;
+        int[] counts;
+        /** Per-family present knowledge in {@link QueueFamilySelection}'s tri-state; null when unprobed. */
+        int[] present;
+    }
+
+    private QueueProbe probeQueues(VkPhysicalDevice candidate) {
+        QueueProbe probe = new QueueProbe();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer count = stack.ints(0);
+            vkGetPhysicalDeviceQueueFamilyProperties(candidate, count, null);
+            probe.flags = new int[count.get(0)];
+            probe.counts = new int[count.get(0)];
+            if (count.get(0) > 0) {
+                VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.calloc(count.get(0), stack);
+                vkGetPhysicalDeviceQueueFamilyProperties(candidate, count, families);
+                for (int i = 0; i < count.get(0); i++) {
+                    probe.flags[i] = families.get(i).queueFlags();
+                    probe.counts[i] = families.get(i).queueCount();
+                }
+            }
+        }
+        if (this.presentProbeSurface != VK_NULL_HANDLE && probe.flags.length > 0) {
+            probe.present = probePresentSupport(candidate, probe.flags.length);
+        }
+        return probe;
+    }
+
+    /**
+     * Present support of every queue family of {@code candidate} against the probe surface. The
+     * synthetic BH-19 hook answers in the driver's place: with
+     * {@code -Dfacet.vulkan.assumeNoPresentSupport=true} every family reports unsupported, so the
+     * selection refusal path is exercised on machines whose families all present. A failed query is
+     * {@link QueueFamilySelection#PRESENT_UNKNOWN}, not a "no": it is not evidence against the family.
+     */
+    private int[] probePresentSupport(VkPhysicalDevice candidate, int familyCount) {
+        int[] present = new int[familyCount];
+        if (VulkanSwapchain.assumeNoPresentSupport()) {
+            java.util.Arrays.fill(present, QueueFamilySelection.PRESENT_UNSUPPORTED);
+            return present;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer supported = stack.mallocInt(1);
+            for (int i = 0; i < familyCount; i++) {
+                int result = vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, this.presentProbeSurface, supported);
+                present[i] = result != VK_SUCCESS
+                        ? QueueFamilySelection.PRESENT_UNKNOWN
+                        : supported.get(0) == VK_TRUE
+                                ? QueueFamilySelection.PRESENT_SUPPORTED
+                                : QueueFamilySelection.PRESENT_UNSUPPORTED;
+            }
+        }
+        return present;
+    }
+
+    /** Counts and names a BH-19 selection refusal: no enumerated candidate can present to the surface. */
+    private void notePresentSelectionRefusal(String detail) {
+        VulkanSwapchain.notePresentSupportRefusal();
+        System.out.println("[Facet] FACET_PRESENT_SELECTION_REFUSED " + detail
+                + (VulkanSwapchain.assumeNoPresentSupport()
+                        ? " (forced by -Dfacet.vulkan.assumeNoPresentSupport=true; not a device result)" : ""));
+    }
+
+    /**
      * Matches the physical device by GL device UUID. The rules are the ones {@link VulkanBootstrap} proves on the
      * target GPUs: a CPU device and a device without Vulkan 1.3 are rejected, the UUID must equal one of the GL
      * device UUIDs, and there is no fallback to a different GPU. The first match wins.
@@ -4055,6 +4179,25 @@ public final class VulkanContext {
                             + "(maxPushConstantsSize=" + candidatePushLimit + " < " + PUSH_CONSTANT_BYTES_MINIMUM + ")");
                     continue;
                 }
+                // BH-19: present support is part of the candidate contract when it was probed, checked
+                // here for the same reason the interop and push-constant checks live in this loop - a
+                // device that cannot present to the window's surface is a candidate passed over, not a
+                // failure discovered after selection. The exception is the interop path: its device is
+                // pinned by GL UUID and falling to another GPU would break the sharing contract, so the
+                // pinned device is still chosen and createLogicalDevice makes the present-aware family
+                // choice, refusing there when no family of the pinned device can present either.
+                QueueProbe queueProbe = probeQueues(candidate);
+                if (queueProbe.present != null
+                        && QueueFamilySelection.chooseQueueFamily(queueProbe.flags, queueProbe.counts,
+                                queueProbe.present) < 0
+                        && openGl == null) {
+                    if (this.skippedForPresentSupport == null) {
+                        this.skippedForPresentSupport = new ArrayList<String>();
+                    }
+                    this.skippedForPresentSupport.add(properties.properties().deviceNameString());
+                    continue;
+                }
+                this.chosenQueueProbe = queueProbe;
                 this.physicalDevice = candidate;
                 this.maxPushConstantsSize = candidatePushLimit;
                 // Register it with the depth-format contract here, where a device first exists: the terrain pipeline and
@@ -4073,6 +4216,13 @@ public final class VulkanContext {
                 break;
             }
             if (this.physicalDevice == null) {
+                if (this.skippedForPresentSupport != null && this.skippedForInteropExtensions == null
+                        && this.skippedForPushConstants == null) {
+                    // Present is the only reason every candidate was passed over: this refusal is
+                    // BH-19's, and it is counted as one.
+                    notePresentSelectionRefusal("no enumerated device can present to the window surface: "
+                            + String.join(", ", this.skippedForPresentSupport));
+                }
                 String skipped = (this.skippedForInteropExtensions == null ? ""
                         : " Candidates skipped for lacking the interop fd extensions: "
                                 + String.join(", ", this.skippedForInteropExtensions) + ".")
@@ -4080,7 +4230,11 @@ public final class VulkanContext {
                                 : " Candidates skipped for a push-constant budget below " + PUSH_CONSTANT_BYTES_MINIMUM
                                         + " bytes: " + String.join(", ", this.skippedForPushConstants)
                                         + " (even the narrow immediate form spends the 128 bytes Vulkan"
-                                        + " guarantees).");
+                                        + " guarantees).")
+                        + (this.skippedForPresentSupport == null ? ""
+                                : " Candidates skipped because no graphics+transfer queue family can present"
+                                        + " to the window surface (BH-19): "
+                                        + String.join(", ", this.skippedForPresentSupport) + ".");
                 throw new IllegalStateException(openGl == null
                         ? "No Vulkan physical device satisfies the requirements (no OpenGL identity to match against, which"
                                 + " is the no-bridge case)." + skipped
@@ -4125,6 +4279,12 @@ public final class VulkanContext {
     private List<String> skippedForInteropExtensions;
     /** Candidates passed over because their push-constant limit cannot carry what the renderer spends per draw. */
     private List<String> skippedForPushConstants;
+    /** Candidates passed over because no graphics+transfer queue family can present to the probe surface (BH-19). */
+    private List<String> skippedForPresentSupport;
+    /** The chosen device's queue families and probe answers, carried from selection to device creation (BH-19). */
+    private QueueProbe chosenQueueProbe;
+    /** The BH-19 probe surface: created for selection only, destroyed before initialize returns. */
+    private long presentProbeSurface = VK_NULL_HANDLE;
     /** The extensions the chosen device advertised, kept until the contract line can be printed with the queue. */
     private Set<String> advertisedDeviceExtensions;
     /** The device extensions this context actually enabled, named in the contract line rather than implied. */
@@ -4169,10 +4329,35 @@ public final class VulkanContext {
     private boolean shaderCullDistanceSupported;
     /** Whether geometryShader was reported by the device and therefore enabled at creation. */
     private boolean geometryShaderSupported;
+
+    /** {@return whether geometry shaders were reported by the device and enabled at creation}. */
+    public boolean geometryShaderSupported() {
+        return this.geometryShaderSupported;
+    }
+
     /** Whether independentBlend was reported by the device and therefore enabled at creation. */
     private boolean independentBlendSupported;
+    /** Whether logicOp was reported by the device and therefore enabled at creation. */
+    private boolean logicOpSupported;
+    /** Whether fillModeNonSolid was reported by the device and therefore enabled at creation. */
+    private boolean fillModeNonSolidSupported;
+    /** Whether wideLines was reported by the device and therefore enabled at creation. */
+    private boolean wideLinesSupported;
+    /** Whether largePoints was reported by the device and therefore enabled at creation. */
+    private boolean largePointsSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
+    /**
+     * Whether samplerAnisotropy was reported by the device and therefore enabled at creation (BH-32).
+     * Anisotropy is the one sampler feature the engine never asked for: every sampler was built with
+     * it disabled whatever the game recorded in {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, so the value a
+     * texture asked for could not reach any sampler. It is enabled here under the same rule as the
+     * features above - only when the device reports it, because enabling an unsupported one fails
+     * vkCreateDevice outright.
+     */
+    private boolean samplerAnisotropySupported;
+    /** VkPhysicalDeviceLimits.maxSamplerAnisotropy, a limit rather than a feature (0 when unreported). */
+    private float maxSamplerAnisotropy;
     private boolean storageImageReadWithoutFormatSupported;
     private boolean storageImageWriteWithoutFormatSupported;
     /** Whether drawIndirectFirstInstance was reported by the device and therefore enabled at creation. */
@@ -4221,6 +4406,17 @@ public final class VulkanContext {
     /** VkPhysicalDeviceLimits.maxCombinedClipAndCullDistances, a limit rather than a feature (0 when unreported). */
     private int maxCombinedClipAndCullDistances;
     /**
+     * The effective point-size range the converter advertises and clamps to, derived from
+     * VkPhysicalDeviceLimits.pointSizeRange at creation: with {@code largePoints} enabled it is
+     * [max(1.0, deviceMin), deviceMax]; without it the only size Vulkan rasterizes is 1.0, so the
+     * range collapses to [1.0, 1.0]. Both read 1.0 before a device is created, which is also the
+     * answer the queries gave before this supply existed.
+     */
+    private float pointSizeRangeMin = 1.0f;
+    private float pointSizeRangeMax = 1.0f;
+    /** VkPhysicalDeviceLimits.pointSizeGranularity, the device's step between point sizes (1.0 before creation). */
+    private float pointSizeGranularity = 1.0f;
+    /**
      * The selected device's {@code maxPushConstantsSize}, recorded at selection (0 before a device is chosen).
      * The immediate pipelines read it through {@link #facet$pushConstantFallback()} when they are built, which
      * is always after selection, to pick the full or the narrow push form.
@@ -4250,6 +4446,51 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code independentBlend} enabled}. */
     public boolean independentBlendEnabled() {
         return this.independentBlendSupported;
+    }
+
+    /** {@return whether the device was created with {@code logicOp} enabled}. */
+    public boolean logicOpEnabled() {
+        return this.logicOpSupported;
+    }
+
+    /** {@return whether the device was created with {@code fillModeNonSolid} enabled}. */
+    public boolean fillModeNonSolidEnabled() {
+        return this.fillModeNonSolidSupported;
+    }
+
+    /** {@return whether the device was created with {@code wideLines} enabled}. */
+    public boolean wideLinesEnabled() {
+        return this.wideLinesSupported;
+    }
+
+    /** {@return whether the device was created with {@code samplerAnisotropy} enabled (BH-32)}. */
+    public boolean samplerAnisotropyEnabled() {
+        return this.samplerAnisotropySupported;
+    }
+
+    /** {@return the device's {@code maxSamplerAnisotropy}}; 0 means the limit was never read (BH-32). */
+    public float maxSamplerAnisotropy() {
+        return this.maxSamplerAnisotropy;
+    }
+
+    /** {@return whether the device was created with {@code largePoints} enabled}. */
+    public boolean largePointsEnabled() {
+        return this.largePointsSupported;
+    }
+
+    /** {@return the smallest point size the converter advertises and clamps to}. */
+    public float pointSizeRangeMin() {
+        return this.pointSizeRangeMin;
+    }
+
+    /** {@return the largest point size the converter advertises and clamps to}. */
+    public float pointSizeRangeMax() {
+        return this.pointSizeRangeMax;
+    }
+
+    /** {@return the device's point-size granularity, the step the queries answer}. */
+    public float pointSizeGranularity() {
+        return this.pointSizeGranularity;
     }
 
     /** {@return whether the device was created with {@code timelineSemaphore} enabled (Stage 2)}. */
@@ -4729,18 +4970,28 @@ public final class VulkanContext {
             }
             VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.calloc(count.get(0), stack);
             vkGetPhysicalDeviceQueueFamilyProperties(this.physicalDevice, count, families);
-            this.queueFamilyIndex = -1;
+            int[] queueFlags = new int[count.get(0)];
+            int[] queueCounts = new int[count.get(0)];
             for (int i = 0; i < count.get(0); i++) {
-                int flags = families.get(i).queueFlags();
-                // Both bits are required: this class submits transfers on the same queue it records graphics work
-                // for, exactly like the bootstrap contract check.
-                if ((flags & VK_QUEUE_GRAPHICS_BIT) != 0 && (flags & VK_QUEUE_TRANSFER_BIT) != 0
-                        && families.get(i).queueCount() > 0) {
-                    this.queueFamilyIndex = i;
-                    break;
-                }
+                queueFlags[i] = families.get(i).queueFlags();
+                queueCounts[i] = families.get(i).queueCount();
             }
+            // The choice is QueueFamilySelection's (BH-19): both bits are required - this class submits
+            // transfers on the same queue it records graphics work for, exactly like the bootstrap
+            // contract check - and when selection probed present support for this device, a family that
+            // cannot present to the window surface is passed over for one that can. Unprobed, the result
+            // is the historical first fit. The probe answers are the ones matchPhysicalDevice read for
+            // this device against the same surface, carried over rather than re-queried.
+            int[] presentSupport = this.chosenQueueProbe == null ? null : this.chosenQueueProbe.present;
+            this.queueFamilyIndex = QueueFamilySelection.chooseQueueFamily(queueFlags, queueCounts, presentSupport);
             if (this.queueFamilyIndex < 0) {
+                if (presentSupport != null) {
+                    notePresentSelectionRefusal("device " + this.deviceName
+                            + " has no graphics+transfer queue family that can present to the window surface");
+                    throw new IllegalStateException("The matched Vulkan device " + this.deviceName
+                            + " has no queue family that supports both graphics and transfer and can present"
+                            + " to the window surface (BH-19).");
+                }
                 throw new IllegalStateException("The matched Vulkan device " + this.deviceName
                         + " has no queue family that supports both graphics and transfer.");
             }
@@ -4857,20 +5108,48 @@ public final class VulkanContext {
             // declared states as-is where this is enabled and flattens to
             // attachment 0 where it is not.
             this.independentBlendSupported = supportedFeatures.independentBlend();
+            // The DirectGL fixed-state features the converter's pipelines name: a pipeline
+            // that sets logicOpEnable without logicOp enabled is invalid
+            // (VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607), LINE/POINT
+            // polygon modes require fillModeNonSolid, and a dynamic line width above 1
+            // requires wideLines. None of the three was ever queried or enabled, so the
+            // sink set all three unconditionally; they now follow the same
+            // query-and-enable discipline as every feature above, and the sink gates its
+            // use of each on the published answer.
+            this.logicOpSupported = supportedFeatures.logicOp();
+            this.fillModeNonSolidSupported = supportedFeatures.fillModeNonSolid();
+            this.wideLinesSupported = supportedFeatures.wideLines();
+            // The point-size supply (R-239 A-6): a converted program whose vertex shader writes
+            // gl_PointSize != 1.0 is only legal when largePoints was enabled at creation
+            // (VUID-RuntimeSpirv-largePoints-06332). It was never queried or enabled, so the
+            // translator had to pin the size to the constant 1.0; it now follows the same
+            // query-and-enable discipline, and the limits read below publishes the range the
+            // sink clamps the pushed value to and the queries advertise.
+            this.largePointsSupported = supportedFeatures.largePoints();
             this.drawIndirectFirstInstanceSupported = supportedFeatures.drawIndirectFirstInstance();
             this.storageImageReadWithoutFormatSupported = supportedFeatures.shaderStorageImageReadWithoutFormat();
             this.storageImageWriteWithoutFormatSupported = supportedFeatures.shaderStorageImageWriteWithoutFormat();
             this.pipelineStatisticsQuerySupported = supportedFeatures.pipelineStatisticsQuery();
+            // BH-32: anisotropic filtering is a sampler feature like the ones above - a sampler
+            // built with anisotropyEnable(true) on a device created without it is a validation
+            // error, so the recorded GL_TEXTURE_MAX_ANISOTROPY_EXT values the mirrors read had
+            // nowhere legal to go until the feature was enabled here.
+            this.samplerAnisotropySupported = supportedFeatures.samplerAnisotropy();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
             enabledFeatures.shaderCullDistance(this.shaderCullDistanceSupported);
             enabledFeatures.geometryShader(this.geometryShaderSupported);
             enabledFeatures.independentBlend(this.independentBlendSupported);
+            enabledFeatures.logicOp(this.logicOpSupported);
+            enabledFeatures.fillModeNonSolid(this.fillModeNonSolidSupported);
+            enabledFeatures.wideLines(this.wideLinesSupported);
+            enabledFeatures.largePoints(this.largePointsSupported);
             enabledFeatures.drawIndirectFirstInstance(this.drawIndirectFirstInstanceSupported);
             enabledFeatures.shaderStorageImageReadWithoutFormat(this.storageImageReadWithoutFormatSupported);
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
             enabledFeatures.pipelineStatisticsQuery(this.pipelineStatisticsQuerySupported);
+            enabledFeatures.samplerAnisotropy(this.samplerAnisotropySupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
@@ -4878,6 +5157,19 @@ public final class VulkanContext {
             this.maxClipDistances = deviceProperties.limits().maxClipDistances();
             this.maxCullDistances = deviceProperties.limits().maxCullDistances();
             this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
+            this.maxSamplerAnisotropy = deviceProperties.limits().maxSamplerAnisotropy();
+            // The point-size range the A-6 supply advertises and clamps to: the device's own
+            // range with its minimum lifted to 1.0 (GL point sizes start at 1) when largePoints
+            // is enabled; the collapsed [1.0, 1.0] when it is not, because 1.0 is then the only
+            // size the device rasterizes. The granularity is the device's step as reported.
+            if (this.largePointsSupported) {
+                this.pointSizeRangeMin = Math.max(1.0f, deviceProperties.limits().pointSizeRange(0));
+                this.pointSizeRangeMax = deviceProperties.limits().pointSizeRange(1);
+            } else {
+                this.pointSizeRangeMin = 1.0f;
+                this.pointSizeRangeMax = 1.0f;
+            }
+            this.pointSizeGranularity = deviceProperties.limits().pointSizeGranularity();
             // The pack compiler's copy of these device facts, published once for
             // the compile seats that hold no device handle (hunt H4-03, the
             // GlComputeLimits pattern below): the runtime's activation used to
@@ -4903,6 +5195,28 @@ public final class VulkanContext {
                     deviceProperties.limits().maxPerStageDescriptorSampledImages(),
                     deviceProperties.limits().maxPerStageDescriptorStorageImages(),
                     deviceProperties.limits().maxPerStageDescriptorStorageBuffers());
+            // The general device limits the converter's state queries answer
+            // (GlDeviceLimits): published beside the compute limits from the same read,
+            // replacing the tracker's fixed claims (16384 / 32 / 16 and a viewport width
+            // standing in for GL_MAX_VIEWPORT_DIMS).
+            GlDeviceLimits.publish(
+                    deviceProperties.limits().maxImageDimension2D(),
+                    deviceProperties.limits().maxViewportDimensions(0),
+                    deviceProperties.limits().maxViewportDimensions(1),
+                    deviceProperties.limits().maxVertexInputAttributes(),
+                    deviceProperties.limits().maxPerStageDescriptorSampledImages(),
+                    this.pointSizeRangeMin, this.pointSizeRangeMax, this.pointSizeGranularity,
+                    deviceProperties.limits().lineWidthRange(0),
+                    deviceProperties.limits().lineWidthRange(1),
+                    this.wideLinesSupported);
+            // The anisotropy cap GL queries give (GlAnisotropyCap): the same limits read,
+            // published once for the same routers. The feature bit is the ENABLED one - the
+            // device as created, not as reported - so the answer states what this device
+            // will actually serve: where nothing above enables samplerAnisotropy the cap
+            // stays 1, and an enablement added to the block above (BH-32) composes here
+            // without this call changing.
+            GlAnisotropyCap.publish(enabledFeatures.samplerAnisotropy(),
+                    deviceProperties.limits().maxSamplerAnisotropy());
 
             // What a shared-descriptor design (architecture section 11.6) can build here: the array sizes the device
             // promises and whether it can index them non-uniformly. Logged once per device because the answer decides

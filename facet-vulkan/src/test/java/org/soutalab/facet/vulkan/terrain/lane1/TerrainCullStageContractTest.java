@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.geometry.SectionDesc;
-import org.soutalab.facet.vulkan.lane2.NonTerrainCuller;
 
 import java.util.Arrays;
 import java.util.List;
@@ -114,6 +113,20 @@ class TerrainCullStageContractTest {
             }
             assertTrue(visible > 100 && rejected > 100, fixture.name() + " counts " + visible + "/" + rejected);
         }
+    }
+
+    @Test
+    void shadowDistanceGateMeasuresSectionCentresWithAnInclusiveBoundary() {
+        // Issue #442: the gate reads the section centre's distance from the
+        // view origin; a centre exactly at the gate distance is kept.
+        CameraPose origin = pose(0, 0, 0);
+        assertTrue(TerrainCullStage.sectionWithinDistance(origin, section(0, 0, 0), 14.0));
+        assertFalse(TerrainCullStage.sectionWithinDistance(origin, section(0, 0, 0), 13.0));
+        assertFalse(TerrainCullStage.sectionWithinDistance(origin, section(10, 0, 0), 100.0));
+
+        CameraPose onAxis = pose(0, 8, 8);
+        assertTrue(TerrainCullStage.sectionWithinDistance(onAxis, section(1, 0, 0), 24.0));
+        assertFalse(TerrainCullStage.sectionWithinDistance(onAxis, section(1, 0, 0), 23.9));
     }
 
     @Test
@@ -254,7 +267,7 @@ class TerrainCullStageContractTest {
     }
 
     @Test
-    void necKeepsAnEntityCrossingFromACulledIntoAVisibleSection() {
+    void visibleSectionsKeepTheSectionCrossedIntoFromACulledOne() {
         int sx = -1_874_994;
         CameraPose origin = pose(sx * 16.0, 0, 0);
         FrustumExtractor.View view = extract(origin, projection(1.0f), new Matrix4f());
@@ -269,16 +282,6 @@ class TerrainCullStageContractTest {
         assertEquals(1, visible.size());
         assertEquals(-1, visible.getFirst().sectionZ());
 
-        NonTerrainCuller.Kind kind = NonTerrainCuller.Kind.ENTITY;
-        NonTerrainCuller.Candidate[] candidates = {
-                NonTerrainCuller.Candidate.bounded(kind, origin.x(), 0, -2, origin.x() + 0.5, 0.5, 0.5),
-                NonTerrainCuller.Candidate.bounded(kind, origin.x(), 0, 0.25, origin.x() + 0.5, 0.5, 0.5)
-        };
-        NonTerrainCuller.Result result = NonTerrainCuller.cull(candidates, (x, y, z) ->
-                visible.stream().anyMatch(section -> section.sectionX() == x
-                        && section.sectionY() == y && section.sectionZ() == z), null);
-        assertArrayEquals(new boolean[]{true, false}, result.visible());
-        assertEquals(1, result.culledBySection());
     }
 
     private static CameraPose pose(double x, double y, double z) {

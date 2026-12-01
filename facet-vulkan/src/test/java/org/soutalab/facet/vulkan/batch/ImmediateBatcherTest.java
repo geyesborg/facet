@@ -73,6 +73,69 @@ class ImmediateBatcherTest {
         assertEquals(5, plan.pipelineKey(2));
     }
 
+    /** One distanced capture in the record-riding form; the record differs per call so nothing fuses. */
+    private static void captureDistanced(ImmediateBatcher batcher, int record, boolean ordered,
+                                         int distanceKey) {
+        assertTrue(batcher.captureQuads(0, 42, 0, 0, 77, true, record, ordered, distanceKey,
+                vertices(1), 1, BYTES_PER_VERTEX));
+    }
+
+    @Test
+    void distancedOrderedItemsDrawBackToFront() {
+        // Stage 3 of the translucent ruling: within one pass, the world-space ordered
+        // population ranks by quantized camera distance, farthest first - capture order
+        // no longer decides between different distances. Index ranges follow capture
+        // order, so the entries identify by firstIndex: 0, 6, 12 in capture order.
+        ImmediateBatcher batcher = batcherOn(new DirectStagingRing(1, 1 << 16));
+        captureDistanced(batcher, 1, true, 10);
+        captureDistanced(batcher, 2, true, 900);
+        captureDistanced(batcher, 3, true, 300);
+        BatchPlan plan = batcher.endFrame();
+        assertEquals(3, plan.entryCount());
+        assertEquals(6, plan.firstIndex(0), "the farthest item draws first");
+        assertEquals(12, plan.firstIndex(1));
+        assertEquals(0, plan.firstIndex(2), "the nearest item draws last");
+    }
+
+    @Test
+    void equalQuantizedDistancesKeepCaptureOrder() {
+        // The tie form stage 1 established: equal keys fall back to the capture slot.
+        ImmediateBatcher batcher = batcherOn(new DirectStagingRing(1, 1 << 16));
+        captureDistanced(batcher, 1, true, 500);
+        captureDistanced(batcher, 2, true, 500);
+        captureDistanced(batcher, 3, true, 500);
+        BatchPlan plan = batcher.endFrame();
+        assertEquals(3, plan.entryCount());
+        assertEquals(0, plan.firstIndex(0));
+        assertEquals(6, plan.firstIndex(1));
+        assertEquals(12, plan.firstIndex(2));
+    }
+
+    @Test
+    void distancelessOrderedItemsKeepCaptureOrder() {
+        // The GUI population's form is untouched by stage 3: no distance, pure sequence.
+        ImmediateBatcher batcher = batcherOn(new DirectStagingRing(1, 1 << 16));
+        captureDistanced(batcher, 1, true, DrawSortKey.NO_DISTANCE);
+        captureDistanced(batcher, 2, true, DrawSortKey.NO_DISTANCE);
+        BatchPlan plan = batcher.endFrame();
+        assertEquals(2, plan.entryCount());
+        assertEquals(0, plan.firstIndex(0));
+        assertEquals(6, plan.firstIndex(1));
+    }
+
+    @Test
+    void aDistanceKeyOnAnOpaqueItemDoesNotMoveIt() {
+        // The distance folds into the ordered rank only; opaque items keep the
+        // pipeline/state/layer rank whether or not a value was supplied.
+        ImmediateBatcher batcher = batcherOn(new DirectStagingRing(1, 1 << 16));
+        captureDistanced(batcher, 1, false, 0xFFFF);
+        captureDistanced(batcher, 2, true, 0);
+        BatchPlan plan = batcher.endFrame();
+        assertEquals(2, plan.entryCount());
+        assertEquals(0, plan.firstIndex(0), "the opaque item still leads its pass");
+        assertEquals(6, plan.firstIndex(1));
+    }
+
     @Test
     void passesStayInPassOrder() {
         ImmediateBatcher batcher = batcherOn(new DirectStagingRing(1, 1 << 16));

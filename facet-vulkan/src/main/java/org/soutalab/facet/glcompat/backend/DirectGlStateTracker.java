@@ -55,10 +55,27 @@ final class DirectGlStateTracker {
     int cullFaceMode = 0x0405; // GL_BACK
     int frontFaceMode = 0x0901; // GL_CCW
     int polygonMode = 0x1B02; // GL_FILL
+    // The back face's polygon mode, tracked apart from the front's: glPolygonMode takes a
+    // face argument the single field used to drop. Vulkan pipelines carry one mode, so the
+    // state key keeps the front's (front faces stay exactly as the guest set them) and the
+    // back's value is retained here rather than silently discarded.
+    int polygonModeBack = 0x1B02; // GL_FILL
     float polygonOffsetFactor, polygonOffsetUnits;
     int stencilFunc = 0x0207, stencilRef, stencilFuncMask = 0xFFFFFFFF; // GL_ALWAYS
     int stencilWriteMask = 0xFFFFFFFF;
     int stencilFail = 0x1E00, stencilDepthFail = 0x1E00, stencilPass = 0x1E00; // GL_KEEP
+    // The back face's stencil state, tracked apart from the front's: the *Separate setters
+    // take a face argument that used to be dropped, so a guest's back-face stencil program
+    // silently rewrote the front's. The common (non-Separate) setters set both faces, as GL
+    // specifies; GL_FRONT_AND_BACK Separate calls do the same.
+    int stencilBackFunc = 0x0207, stencilBackRef, stencilBackFuncMask = 0xFFFFFFFF; // GL_ALWAYS
+    int stencilBackWriteMask = 0xFFFFFFFF;
+    int stencilBackFail = 0x1E00, stencilBackDepthFail = 0x1E00, stencilBackPass = 0x1E00; // GL_KEEP
+    // Per-draw-buffer blend factors for buffers beyond 0: the sink builds a single color
+    // attachment, so these cannot reach a pipeline yet, but the guest's calls are recorded
+    // (and answerable) instead of being silently dropped the way blendFuncSeparatei used
+    // to drop every buf != 0.
+    final Map<Integer, int[]> blendFuncPerBuffer = new HashMap<>();
     final int[] viewport = {0, 0, 0, 0};
     final int[] scissor = {0, 0, 0, 0};
     final double[] depthRange = {0.0, 1.0};
@@ -106,6 +123,8 @@ final class DirectGlStateTracker {
             case RenderStateKey.POLYGON_POINT -> 0x1B00;
             default -> 0x1B02;
         };
+        // The key carries one polygon mode for both faces; the back's copy starts there.
+        this.polygonModeBack = this.polygonMode;
         int mask = key.colorWriteMask();
         for (int i = 0; i < 4; i++) {
             this.colorMask[i] = (mask & (1 << i)) != 0;
@@ -178,6 +197,16 @@ final class DirectGlStateTracker {
             this.polygonOffsetFactor = raster.polygonOffsetFactor();
             this.polygonOffsetUnits = raster.polygonOffsetUnits();
             this.lineWidth = GlsmImmediateState.current().lineWidth();
+            // Two more groups the key cannot carry, seeded from the same household
+            // ledger: the front-face winding and the polygon offset live in
+            // NativeRasterState, and without a seed a converter draw after a raw-GL
+            // excursion read this tracker's construction defaults (CCW, offset 0/0)
+            // whatever the game had set (state census C-2/C-3). Both seed
+            // unconditionally: unlike the two rectangles, their defaults are GL's own
+            // defaults, so a never-set household value seeds exactly what GL promises.
+            this.frontFaceMode = raster.frontFace();
+            this.polygonOffsetFactor = raster.polygonOffsetFactor();
+            this.polygonOffsetUnits = raster.polygonOffsetUnits();
         } else {
             float[] matrix = new float[16];
             register.currentMatrix(matrix);
@@ -239,6 +268,11 @@ final class DirectGlStateTracker {
             if (glsmState.lineWidth() != this.lineWidth) {
                 glsmState.lineWidth(this.lineWidth);
             }
+            // The C-2/C-3 seeds' write-back siblings: an excursion that moved the
+            // winding or the polygon offset through the GLSM face leaves its outcome
+            // in the household ledger, like the blend and cull outcomes above.
+            raster.frontFace(this.frontFaceMode);
+            raster.polygonOffset(this.polygonOffsetFactor, this.polygonOffsetUnits);
         }
         register.setKey(stateKey());
         // The register contract is the guest's program, not the converter's current one:
@@ -341,6 +375,10 @@ final class DirectGlStateTracker {
                 compareOp(this.depthFunc), logicOpVk(this.logicOp),
                 compareOp(this.stencilFunc), this.stencilRef, this.stencilFuncMask, this.stencilWriteMask,
                 stencilOp(this.stencilFail), stencilOp(this.stencilDepthFail), stencilOp(this.stencilPass),
+                compareOp(this.stencilBackFunc), this.stencilBackRef, this.stencilBackFuncMask,
+                this.stencilBackWriteMask,
+                stencilOp(this.stencilBackFail), stencilOp(this.stencilBackDepthFail),
+                stencilOp(this.stencilBackPass),
                 this.frontFaceMode == 0x0901, polygonOffsetFill,
                 polygonOffsetFill ? this.polygonOffsetFactor : 0.0f,
                 polygonOffsetFill ? this.polygonOffsetUnits : 0.0f,
@@ -348,7 +386,8 @@ final class DirectGlStateTracker {
                 this.enabledCaps.contains(GL_SCISSOR_TEST),
                 this.scissor[0], this.scissor[1],
                 this.scissorSet ? this.scissor[2] : -1, this.scissorSet ? this.scissor[3] : -1,
-                this.lineWidth);
+                this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1],
+                this.pointSize);
         if (!state.equals(this.lastPushedExtendedState)) {
             this.shell.sink().setExtendedFixedState(state);
             this.lastPushedExtendedState = state;
@@ -482,7 +521,24 @@ final class DirectGlStateTracker {
     public void blendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         if (buf == 0) {
             blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+        } else if (buf > 0) {
+            // Recorded, not dropped: the sink's single attachment cannot consume a
+            // per-buffer factor set yet, but the guest's state survives in the tracker
+            // (and answers through blendFuncForBuffer) instead of vanishing.
+            this.blendFuncPerBuffer.put(buf, new int[]{srcRGB, dstRGB, srcAlpha, dstAlpha});
         }
+    }
+
+    /** {@return the tracked blend factors for one draw buffer} - buffer 0's live factors,
+     * a recorded per-buffer set, or buffer 0's factors where none was recorded (GL's
+     * initial per-buffer state follows the common factors). */
+    int[] blendFuncForBuffer(int buf) {
+        if (buf == 0) {
+            return new int[]{this.blendSrcRgb, this.blendDstRgb, this.blendSrcAlpha, this.blendDstAlpha};
+        }
+        int[] recorded = this.blendFuncPerBuffer.get(buf);
+        return recorded != null ? recorded.clone()
+                : new int[]{this.blendSrcRgb, this.blendDstRgb, this.blendSrcAlpha, this.blendDstAlpha};
     }
 
     public void blendEquation(int mode) {
@@ -526,7 +582,17 @@ final class DirectGlStateTracker {
     }
 
     public void polygonMode(int face, int mode) {
-        this.polygonMode = mode;
+        // The face argument routes the value: GL_FRONT (0x0404) moves only the front's
+        // mode, GL_BACK (0x0405) only the back's, GL_FRONT_AND_BACK (0x0408) both. The
+        // state key consumes the front's (see the field's note).
+        if (face == 0x0404) {
+            this.polygonMode = mode;
+        } else if (face == 0x0405) {
+            this.polygonModeBack = mode;
+        } else {
+            this.polygonMode = mode;
+            this.polygonModeBack = mode;
+        }
     }
 
     public void polygonOffset(float factor, float units) {
@@ -535,31 +601,65 @@ final class DirectGlStateTracker {
     }
 
     public void stencilFunc(int func, int ref, int mask) {
+        // The common form addresses both faces (GL_FRONT_AND_BACK semantics).
         this.stencilFunc = func;
         this.stencilRef = ref;
         this.stencilFuncMask = mask;
+        this.stencilBackFunc = func;
+        this.stencilBackRef = ref;
+        this.stencilBackFuncMask = mask;
     }
 
     public void stencilFuncSeparate(int face, int func, int ref, int mask) {
-        stencilFunc(func, ref, mask);
+        if (face == 0x0405) { // GL_BACK
+            this.stencilBackFunc = func;
+            this.stencilBackRef = ref;
+            this.stencilBackFuncMask = mask;
+        } else if (face == 0x0404) { // GL_FRONT
+            this.stencilFunc = func;
+            this.stencilRef = ref;
+            this.stencilFuncMask = mask;
+        } else { // GL_FRONT_AND_BACK
+            stencilFunc(func, ref, mask);
+        }
     }
 
     public void stencilOp(int sfail, int dpfail, int dppass) {
         this.stencilFail = sfail;
         this.stencilDepthFail = dpfail;
         this.stencilPass = dppass;
+        this.stencilBackFail = sfail;
+        this.stencilBackDepthFail = dpfail;
+        this.stencilBackPass = dppass;
     }
 
     public void stencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
-        stencilOp(sfail, dpfail, dppass);
+        if (face == 0x0405) { // GL_BACK
+            this.stencilBackFail = sfail;
+            this.stencilBackDepthFail = dpfail;
+            this.stencilBackPass = dppass;
+        } else if (face == 0x0404) { // GL_FRONT
+            this.stencilFail = sfail;
+            this.stencilDepthFail = dpfail;
+            this.stencilPass = dppass;
+        } else { // GL_FRONT_AND_BACK
+            stencilOp(sfail, dpfail, dppass);
+        }
     }
 
     public void stencilMask(int mask) {
         this.stencilWriteMask = mask;
+        this.stencilBackWriteMask = mask;
     }
 
     public void stencilMaskSeparate(int face, int mask) {
-        stencilMask(mask);
+        if (face == 0x0405) { // GL_BACK
+            this.stencilBackWriteMask = mask;
+        } else if (face == 0x0404) { // GL_FRONT
+            this.stencilWriteMask = mask;
+        } else { // GL_FRONT_AND_BACK
+            stencilMask(mask);
+        }
     }
 
     public void viewport(int x, int y, int width, int height) {
@@ -601,18 +701,22 @@ final class DirectGlStateTracker {
 
     public int getInteger(int pname) {
         // The compute-limit family answers from the published device limits, the same supply
-        // the capture router reads; this mirror's other answers stay the fixed claims below.
+        // the capture router reads; the general limit family below reads the same way.
         int compute = org.soutalab.facet.vulkan.GlComputeLimits.answer(pname, 0);
         if (compute != Integer.MIN_VALUE) {
             return compute;
         }
         return switch (pname) {
-            case GL_MAX_TEXTURE_SIZE -> 16384;
-            case GL_MAX_TEXTURE_IMAGE_UNITS -> 32;
-            case GL_MAX_VERTEX_ATTRIBS -> 16;
+            // The device-limit family answers from the published device limits
+            // (GlDeviceLimits), replacing this tracker's former fixed claims.
+            case GL_MAX_TEXTURE_SIZE -> org.soutalab.facet.vulkan.GlDeviceLimits.maxImageDimension2D();
+            case GL_MAX_TEXTURE_IMAGE_UNITS -> org.soutalab.facet.vulkan.GlDeviceLimits.maxTextureImageUnits();
+            case GL_MAX_VERTEX_ATTRIBS -> org.soutalab.facet.vulkan.GlDeviceLimits.maxVertexInputAttributes();
             case 0x935C -> org.soutalab.facet.vulkan.ClipControlState.current().origin(); // GL_CLIP_ORIGIN
             case 0x935D -> org.soutalab.facet.vulkan.ClipControlState.current().depthMode(); // GL_CLIP_DEPTH_MODE
-            case 0x0D32 -> this.viewport[2]; // GL_MAX_VIEWPORT_DIMS handled by the buffer form
+            case 0x0D3A -> org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(); // GL_MAX_VIEWPORT_DIMS, buffer form writes both
+            case 0x80E8, 0x80E9 -> 4096; // GL_MAX_ELEMENTS_VERTICES / GL_MAX_ELEMENTS_INDICES - the recommended
+            // draw-range hint, aligned with the hint layer's named answer; the decode passes count through
             default -> 0;
         };
     }
@@ -621,6 +725,15 @@ final class DirectGlStateTracker {
         if (pname == GL_VIEWPORT) {
             for (int i = 0; i < 4 && params.hasRemaining(); i++) {
                 params.put(params.position() + i, this.viewport[i]);
+            }
+            return;
+        }
+        if (pname == 0x0D3A) { // GL_MAX_VIEWPORT_DIMS: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
             }
             return;
         }
@@ -639,16 +752,58 @@ final class DirectGlStateTracker {
     }
 
     public float getFloat(int pname) {
-        return 0.0f;
+        // The state-backed scalar answers read the tracked values; the point-size range
+        // family answers from the published device limits (GlDeviceLimits), the same supply
+        // the capture router reads - the scalar form of a range answers its first component.
+        // A pname this tracker does not hold still answers 0.0f rather than inventing a value.
+        return switch (pname) {
+            case 0x0B21 -> this.lineWidth; // GL_LINE_WIDTH
+            case 0x0B1D -> this.pointSize; // GL_POINT_SIZE
+            case 0x0B12, 0x846D -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin();
+            case 0x0B13 -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeGranularity();
+            case 0x0803 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
+            case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
+            default -> 0.0f;
+        };
     }
 
     public void getFloat(int pname, FloatBuffer params) {
+        if (pname == 0x0B12 || pname == 0x846D) { // GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMax());
+            }
+            return;
+        }
+        if (pname == 0x0B70) { // GL_DEPTH_RANGE: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), (float) this.depthRange[0]);
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, (float) this.depthRange[1]);
+            }
+            return;
+        }
+        if (pname == 0x8005) { // GL_BLEND_COLOR: a four-component answer.
+            for (int i = 0; i < 4 && i < params.remaining(); i++) {
+                params.put(params.position() + i, this.blendColor[i]);
+            }
+            return;
+        }
         if (params.hasRemaining()) {
             params.put(params.position(), getFloat(pname));
         }
     }
 
     public boolean getBoolean(int pname) {
+        // Capability pnames answer from the tracked enables; the one boolean state
+        // value this tracker holds answers from its field. Everything else keeps the
+        // capability answer rather than inventing one.
+        if (pname == 0x0B72) { // GL_DEPTH_WRITEMASK
+            return this.depthMask;
+        }
         return this.enabledCaps.contains(pname);
     }
 
@@ -707,6 +862,108 @@ final class DirectGlStateTracker {
     }
 
     public void waitSync(long sync, int flags, long timeout) {
+    }
+
+    public int getSynci(long sync, int pname, IntBuffer length) {
+        // Answered from the same model as the rest of the sync family: fences are minted
+        // names (GlsmNameLedger) whose waits report GL_ALREADY_SIGNALED, so a status
+        // query reads GL_SIGNALED and the condition is the only one fenceSync accepts.
+        // This seat used to throw UnsupportedOperationException at the caller (#439).
+        if (length != null && length.remaining() > 0) {
+            length.put(length.position(), 1);
+        }
+        return switch (pname) {
+            case GL_OBJECT_TYPE -> GL_SYNC_FENCE;
+            case GL_SYNC_CONDITION -> GL_SYNC_GPU_COMMANDS_COMPLETE;
+            case GL_SYNC_STATUS -> GL_SIGNALED;
+            default -> 0; // GL_SYNC_FLAGS (no flags were set) and unknown pnames
+        };
+    }
+
+    // -- query objects ------------------------------------------------------------------
+    // Query objects are named and answered here but never executed: the converter has
+    // no occlusion/timer query path to the sink. Begin/end and counter calls are counted
+    // refusals (UNSUPPORTED_FEATURE, #439) where this family used to throw at the mod.
+    // The value answers follow the sync objects' precedent above (a fence with no GPU
+    // backing reports itself signaled): a result is always available - nothing is ever
+    // in flight - and a samples-passed result is the minimal positive value, because
+    // the draws between begin and end really were submitted; a zero would tell a
+    // culling caller that everything it drew was invisible. Timer results read 0,
+    // the no-measurement answer a profiler degrades on gracefully.
+
+    private static final int GL_QUERY_RESULT = 0x8866;
+    private static final int GL_QUERY_RESULT_AVAILABLE = 0x8867;
+    private static final int GL_QUERY_RESULT_NO_WAIT = 0x9194;
+    private static final int GL_SAMPLES_PASSED = 0x8914;
+    private static final int GL_ANY_SAMPLES_PASSED = 0x8C2F;
+    private static final int GL_ANY_SAMPLES_PASSED_CONSERVATIVE = 0x8D6A;
+
+    private static final int GL_OBJECT_TYPE = 0x9112;
+    private static final int GL_SYNC_CONDITION = 0x9113;
+    private static final int GL_SYNC_STATUS = 0x9114;
+    private static final int GL_SYNC_FENCE = 0x9116;
+    private static final int GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+    private static final int GL_SIGNALED = 0x9119;
+
+    private int nextQuery = 1;
+    /** Live query ids -> the target recorded at beginQuery/queryCounter (0 = never begun). */
+    private final Map<Integer, Integer> queryTargets = new HashMap<>();
+
+    public int genQuery() {
+        int id = this.nextQuery++;
+        this.queryTargets.put(id, 0);
+        return id;
+    }
+
+    public void genQueries(IntBuffer ids) {
+        int position = ids.position();
+        int remaining = ids.remaining();
+        for (int i = 0; i < remaining; i++) {
+            ids.put(position + i, genQuery());
+        }
+    }
+
+    public void deleteQuery(int id) {
+        this.queryTargets.remove(id);
+    }
+
+    public boolean isQuery(int id) {
+        return this.queryTargets.containsKey(id);
+    }
+
+    public void beginQuery(int target, int id) {
+        // Lenient about a name this tracker never minted (the backend records no GL
+        // errors): the begin still gives the id its target, as a generated name's would.
+        this.queryTargets.put(id, target);
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "beginQuery target=0x" + Integer.toHexString(target) + " id=" + id
+                        + " (query objects are not executed)");
+    }
+
+    public void endQuery(int target) {
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "endQuery target=0x" + Integer.toHexString(target)
+                        + " (query objects are not executed)");
+    }
+
+    public void queryCounter(int id, int target) {
+        this.queryTargets.put(id, target);
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "queryCounter target=0x" + Integer.toHexString(target) + " id=" + id
+                        + " (query objects are not executed)");
+    }
+
+    /** The one value source behind every glGetQueryObject* form. */
+    public long queryObjectValue(int id, int pname) {
+        if (pname == GL_QUERY_RESULT_AVAILABLE) {
+            return 1;
+        }
+        if (pname == GL_QUERY_RESULT || pname == GL_QUERY_RESULT_NO_WAIT) {
+            int target = this.queryTargets.getOrDefault(id, 0);
+            return target == GL_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED
+                    || target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE ? 1 : 0;
+        }
+        return 0;
     }
 
     public void memoryBarrier(int barriers) {
