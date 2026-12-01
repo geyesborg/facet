@@ -2789,6 +2789,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * The deferred clear with the pass it will be recorded in and the masked clear form: a
+     * deferred clear snapshotted under a partial channel mask takes the masked form against
+     * {@code renderPass} instead of erasing every channel natively.
+     *
+     * @return whether a clear was waiting
+     */
+    public boolean recordChainPairDeferredClear(long identity, VkCommandBuffer command, int width, int height,
+            int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
+        Pair pair = existingChainPair(identity);
+        return pair != null && pair.recordDeferredClearAttachments(command, width, height, colorAttachments,
+                renderPass, maskedDraw);
+    }
+
+    /**
      * A game's own {@code glClear} against the identity's pair, with the colour and depth the game latched.
      * <p>
      * Recorded at the point the clear was consumed, which keeps it between the draws before it and the draws after it
@@ -3581,6 +3595,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private boolean deferredClearPending;
         private final float[] deferredClearColour = new float[4];
         private float deferredClearDepth;
+        /** The channel mask in force when the clear was deferred, snapshotted with the colour under deferClear's live-read rule. */
+        private int deferredChannelMask = 0xF;
 
         /** {@return whether a clear is waiting for the pass that follows it}. */
         boolean hasDeferredClear() {
@@ -3613,6 +3629,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
             }
             FramebufferClearState.current().clearColor(this.deferredClearColour);
             this.deferredClearDepth = (float) FramebufferClearState.current().depth();
+            // The channel mask rides with the colour: this snapshot follows the same live-read
+            // rule as the colour above (deferClear runs while the game's clear state is the
+            // state the pair is being initialised under), and the in-pass recording honors a
+            // partial mask with the masked form instead of erasing every channel.
+            this.deferredChannelMask = NativeRasterState.current().colorMask();
             this.deferredClearPending = true;
             this.clears++;
         }
@@ -3687,6 +3708,18 @@ public final class GllessFrameTarget implements FrameImageTarget {
          */
         boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
                 int colorAttachments) {
+            return recordDeferredClearAttachments(command, width, height, colorAttachments, 0L, null);
+        }
+
+        /**
+         * The deferred clear with the masked form available: when the clear was deferred under
+         * a partial channel mask, the colour half is drawn through {@code maskedDraw} (every
+         * colour slot, the one colour - the same footprint the native form has here) and only
+         * the depth stays a native clear attachment. Without a pass/draw pair, or under a full
+         * mask, the recording is the native one, unchanged.
+         */
+        boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
+                int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
             if (!this.deferredClearPending) {
                 return false;
             }
@@ -3700,7 +3733,24 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 return false;
             }
             int colours = Math.max(1, Math.min(colorAttachments, 1 + this.extraColorCount));
+            boolean masked = maskedDraw != null && renderPass != 0L
+                    && MaskedClearDraw.requiresMaskedForm(this.deferredChannelMask);
             try (MemoryStack stack = stackPush()) {
+                org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
+                rect.get(0).rect().offset().set(0, 0);
+                rect.get(0).rect().extent().set(clearWidth, clearHeight);
+                rect.get(0).baseArrayLayer(0).layerCount(1);
+                if (masked) {
+                    maskedDraw.recordInPass(command, stack, renderPass, colours, -1,
+                            this.deferredChannelMask, this.deferredClearColour, 0, 0, clearWidth, clearHeight);
+                    org.lwjgl.vulkan.VkClearAttachment.Buffer depthOnly =
+                            org.lwjgl.vulkan.VkClearAttachment.calloc(1, stack);
+                    depthOnly.get(0).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
+                    depthOnly.get(0).colorAttachment(0);
+                    depthOnly.get(0).clearValue().depthStencil().depth(this.deferredClearDepth).stencil(0);
+                    vkCmdClearAttachments(command, depthOnly, rect);
+                    return true;
+                }
                 org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
                         org.lwjgl.vulkan.VkClearAttachment.calloc(colours + 1, stack);
                 for (int slot = 0; slot < colours; slot++) {
@@ -3717,10 +3767,6 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 depth.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
                 depth.colorAttachment(0);
                 depth.clearValue().depthStencil().depth(this.deferredClearDepth).stencil(0);
-                org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
-                rect.get(0).rect().offset().set(0, 0);
-                rect.get(0).rect().extent().set(clearWidth, clearHeight);
-                rect.get(0).baseArrayLayer(0).layerCount(1);
                 vkCmdClearAttachments(command, attachments, rect);
             }
             return true;
