@@ -1497,7 +1497,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     org.lwjgl.vulkan.VkViewport.calloc(1, stack);
             flipped.get(0)
                     .x(vpX)
-                    .y(height - (vpY + vpH))
+                    .y(PresentFlip.flipViewportY((float) height, vpY))
                     .width(vpW)
                     .height(-vpH)
                     .minDepth(0f).maxDepth(1f);
