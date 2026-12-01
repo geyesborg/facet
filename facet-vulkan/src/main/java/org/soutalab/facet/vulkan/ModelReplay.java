@@ -426,6 +426,15 @@ final class ModelReplay {
         // route below takes them, so a model draw inside the capture zone reaches
         // the pack windows as a MODEL input like any other captured draw.
         facet$captureModelInput(mesh, texture, projection, modelView, combineColor, lightCoord);
+        org.soutalab.facet.vulkan.pack.Lane2CaptureSession captureSession = b.frame.captureSession();
+        if (mesh != null && !mesh.isEmpty() && captureSession != null
+                && captureSession.shadowSupplySweepActive()) {
+            // The shadow supply sweep's own model draw (R-176 ruling): registered
+            // above as a shadow-only capture input; neither fixed-path route below
+            // may queue or draw it - the pack's shadow window is its only
+            // consumer. Accepted, on the immediate seat's rule for the same case.
+            return true;
+        }
         if (b.MODEL_INSTANCES && mesh != null && !mesh.isEmpty()
                 && facet$appendModelInstance(mesh, texture, state, key, projection, modelView, quads, combineColor,
                         lightCoord)) {

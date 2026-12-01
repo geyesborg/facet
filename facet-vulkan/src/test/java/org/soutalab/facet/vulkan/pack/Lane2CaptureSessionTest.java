@@ -119,6 +119,68 @@ class Lane2CaptureSessionTest {
     }
 
     @Test
+    void sweepCapturesRegisterShadowOnlyAndKeepTheirPayloads() {
+        Lane2CaptureSession session = new Lane2CaptureSession(11L);
+        var mainPayload = payload(1, 4);
+        var sweepPayload = payload(1, 8);
+        long mainId = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, mainPayload);
+        assertFalse(session.shadowSupplySweepActive());
+        session.beginShadowSupplySweep();
+        assertTrue(session.shadowSupplySweepActive());
+        long sweepId = session.capture(Lane2CaptureLedger.InputKind.TESR, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, sweepPayload);
+        session.endShadowSupplySweep();
+        assertFalse(session.shadowSupplySweepActive());
+        long afterId = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(1, 4));
+        var inputs = session.ledger().inputs();
+        // Only the capture inside the bracket carries the mark; the captures
+        // around it are main-pass inputs exactly as before the ruling.
+        assertFalse(inputs.get(0).shadowOnly());
+        assertTrue(inputs.get(1).shadowOnly());
+        assertEquals(Lane2CaptureLedger.Window.SHADOW, inputs.get(1).window());
+        assertFalse(inputs.get(2).shadowOnly());
+        // A sweep input's payload is stored and addressed like any other.
+        assertSame(sweepPayload, session.payload(sweepId));
+        var counters = session.ledger().counters();
+        assertEquals(3L, counters.captured());
+        assertEquals(2L, counters.capturedMain());
+        assertEquals(1L, counters.capturedShadowOnly());
+        session.seal();
+        // The main view refuses the sweep input; the shadow view takes it.
+        // The main casters are consumed in both views, as casters always are.
+        assertFalse(session.ledger().consumeDrawnMain(sweepId));
+        assertTrue(session.ledger().consumeDrawnShadow(sweepId));
+        assertTrue(session.ledger().consumeDrawnMain(mainId));
+        assertTrue(session.ledger().consumeDrawnMain(afterId));
+        assertTrue(session.ledger().consumeDrawnShadow(mainId));
+        assertTrue(session.ledger().consumeDrawnShadow(afterId));
+        assertEquals(0L, session.ledger().counters().unconsumedMain());
+        assertEquals(0L, session.ledger().counters().unconsumedShadow());
+    }
+
+    @Test
+    void windowPredicatesRouteShadowOnlyInputsToTheShadowWindowAlone() {
+        // A shadow-only input of a hand kind, in the hand's own translucency:
+        // neither the hand window nor the tail may claim it, and the shadow
+        // window's phase predicate takes it in its own phase only.
+        var shadowHand = new Lane2CaptureLedger.Input(1L, Lane2CaptureLedger.InputKind.HAND,
+                false, true, 0, 4, 0, 0, true, Lane2CaptureLedger.SkySubStage.NONE, true);
+        assertFalse(PackLane2Windows.isHandInput(shadowHand));
+        assertFalse(PackLane2Windows.isTailInput(shadowHand));
+        assertTrue(PackLane2Windows.isShadowInput(shadowHand, false));
+        assertFalse(PackLane2Windows.isShadowInput(shadowHand, true));
+        // A non-caster kind is shadow-eligible through the mark alone.
+        var shadowParticle = new Lane2CaptureLedger.Input(2L, Lane2CaptureLedger.InputKind.PARTICLE,
+                true, true, 0, 4, 0, 0, true, Lane2CaptureLedger.SkySubStage.NONE, true);
+        assertFalse(shadowParticle.castsShadow());
+        assertTrue(PackLane2Windows.isShadowInput(shadowParticle, true));
+        // The unmarked forms keep their pre-ruling routing.
+        var plainHand = new Lane2CaptureLedger.Input(3L, Lane2CaptureLedger.InputKind.HAND,
+                false, true, 0, 4, 0, 0, true, Lane2CaptureLedger.SkySubStage.NONE, false);
+        assertTrue(PackLane2Windows.isHandInput(plainHand));
+        assertFalse(PackLane2Windows.isShadowInput(plainHand, false));
+    }
+
+    @Test
     void shadowGatherCensusIsSeparateFromCapturedInputs() {
         Lane2CaptureSession session = new Lane2CaptureSession(5L);
         session.noteShadowGatheredBlockEntities(12);

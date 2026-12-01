@@ -86,6 +86,8 @@ final class BackendDiagnostics {
         long skippedShadow = counters.skippedShadow().values().stream()
                 .mapToLong(Long::longValue).sum();
         return "[captured=" + counters.captured()
+                + ",capturedMain=" + counters.capturedMain()
+                + ",capturedShadowOnly=" + counters.capturedShadowOnly()
                 + ",byKind=" + counters.capturedByKind()
                 + ",byProgram=" + counters.capturedByProgram()
                 + ",drawnMain=" + counters.drawnMain()
@@ -93,6 +95,7 @@ final class BackendDiagnostics {
                 + ",skippedMain=" + skippedMain + counters.skippedMain()
                 + ",skippedShadow=" + skippedShadow + counters.skippedShadow()
                 + ",unconsumedMain=" + counters.unconsumedMain()
+                + ",unconsumedShadow=" + counters.unconsumedShadow()
                 + ",duplicates=" + counters.duplicateConsume()
                 + ",unmatched=" + counters.unmatchedConsume()
                 + ",beforeSeal=" + counters.consumeBeforeSeal()
