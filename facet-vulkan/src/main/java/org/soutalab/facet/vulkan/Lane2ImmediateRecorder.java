@@ -2960,6 +2960,13 @@ public final class Lane2ImmediateRecorder {
      */
     int currentGroupDrawMode;
 
+    /**
+     * The point size the open group was opened under: the raw GL_POINT_SIZE of the offer that opened it.
+     * The split predicate compares it for point batches, the close stamps it onto the group, and the push
+     * block writer clamps it into the record pad. 1.0 while no point group is open.
+     */
+    float currentGroupPointSize = 1.0F;
+
     int[] currentGroupState = new int[7];
 
     /**
@@ -9971,18 +9978,26 @@ public final class Lane2ImmediateRecorder {
             }
             reason = null;
         }
+        // The point size this offer was made under, read once here: the group it opens (or joins) carries
+        // it into its draw record, and the merge decisions below compare against the open group's own.
+        // 1.0 for a non-point offer, which no reader consults.
+        float offerPointSize = 1.0F;
         if (VulkanImmediateDrawer.isPointMode(drawMode)) {
-            // Points are drawn, not refused: the point-list pipelines rasterize them at the one
-            // size this renderer implements - 1.0, the default the colour family's vertex shaders
-            // write as gl_PointSize. A batch that asked OpenGL for another size is accepted at
-            // 1.0 and the difference is *reported* instead of being silent, on the line width's
-            // terms above: under the GL-less window a refusal is drawn by nobody.
+            // Points are drawn, not refused: the colour family's point-list pipeline rasterizes them at
+            // the size the group's draw record supplies (the record pad's x, clamped to the device's
+            // effective range where the record is written). A batch is narrowed only when that clamp
+            // actually moves its size - an ask inside the range is drawn at the size asked - and the
+            // difference is *reported* instead of being silent, on the line width's terms above: under
+            // the GL-less window a refusal is drawn by nobody.
             float askedSize = this.facet$requestedPointSize();
-            if (Math.abs(askedSize - 1.0F) > 0.01F) {
+            offerPointSize = askedSize;
+            float drawnSize = VulkanDirectGlSink.clampPointSize(askedSize,
+                    this.facet$pointSizeRangeMin(), this.facet$pointSizeRangeMax());
+            if (Math.abs(askedSize - drawnSize) > 0.01F) {
                 this.immediateStatistics.notePointBatchesNarrowed();
                 if (this.immediateStatistics.pointBatchesNarrowed() <= 4) {
                     System.out.println("[Facet] FACET_POINT_NARROWED requested=" + askedSize
-                            + " drawn=1.0 mode=" + drawMode + " format=" + formatId
+                            + " drawn=" + drawnSize + " mode=" + drawMode + " format=" + formatId
                             + " - drawn rather than refused, because a refusal draws nothing under GL-less");
                 }
             }
@@ -10431,6 +10446,10 @@ public final class Lane2ImmediateRecorder {
                     // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
                     // batch fast-merged past this term would be re-expanded in the open group's mode, not its own.
                     && this.currentGroupDrawMode == drawMode
+                    // The point size's term, on the draw mode's: a draw record carries one size per group,
+                    // so a point batch offered under another size cannot join the open group either. The
+                    // comparison is unconditional because a non-point offer reads 1.0 on both sides.
+                    && !facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)
                     && this.currentGroupTexture == boundTexture
                     && this.currentGroupStateKey == stateKey
                     && this.currentGroupTextureImage != null
@@ -10630,6 +10649,8 @@ public final class Lane2ImmediateRecorder {
                     this.mergeRefusal("affine-f" + formatId + (this.currentGroupPreTransformed ? "-pre" : ""));
                 } else if (this.currentGroupDrawMode != drawMode) {
                     this.mergeRefusal("draw-mode");
+                } else if (facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)) {
+                    this.mergeRefusal("point-size");
                 } else {
                     this.mergeRefusal("fog-or-light");
                 }
@@ -10641,6 +10662,7 @@ public final class Lane2ImmediateRecorder {
             if (NO_MERGE || retained != null || this.currentImmediateMesh == null
                     || this.currentGroupFormatId != formatId
                     || this.currentGroupDrawMode != drawMode
+                    || facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)
                     || this.currentGroupTexture != boundTexture
                     || this.currentGroupStateKey != stateKey || !samePass
                     || scissorMoved
@@ -10722,6 +10744,7 @@ public final class Lane2ImmediateRecorder {
                 this.currentGroupPolygonOffsetUnits = 0.0F;
                 this.currentGroupBatches = 0;
                 this.currentGroupDrawMode = drawMode;
+                this.currentGroupPointSize = offerPointSize;
                 // Flight A1: the group's accounting stamp is decided here, where the retained offer is in
                 // hand - a retained offer always opens its own group (the split predicate above), so this is
                 // the one place the accept addition below and the close-side stamp take the same fact from.
@@ -12639,6 +12662,28 @@ this.frame.frameBufferOpen = false;
     }
 
     final java.nio.FloatBuffer pointSizeScratch = org.lwjgl.BufferUtils.createFloatBuffer(1);
+
+
+    /**
+     * {@return whether two point sizes differ by more than the accept path's own significance threshold} -
+     * the same 0.01 the narrowed tally uses, so a difference too small to report is also too small to
+     * split a group over.
+     */
+    static boolean facet$pointSizesDiffer(float first, float second) {
+        return Math.abs(first - second) > 0.01F;
+    }
+
+
+    /**
+     * {@return the point size a group's draw record carries}: the raw size the group was offered under,
+     * clamped to the device's effective range - the same clamp ({@link VulkanDirectGlSink#clampPointSize})
+     * the direct route applies where it pushes its point-size constant, so both routes rasterize a point
+     * batch at the same size.
+     */
+    float facet$recordPointSize(ImmediateGroup group) {
+        return VulkanDirectGlSink.clampPointSize(group.pointSize,
+                this.facet$pointSizeRangeMin(), this.facet$pointSizeRangeMax());
+    }
 
 
     /** {@return the point size OpenGL currently has set}, or 1.0 when it cannot be read. */
@@ -17000,6 +17045,7 @@ this.frame.frameBufferOpen = false;
             group.closedInUiBracket = FramePassTimings.uiSectionActive();
             group.fromFontRun = this.fontRunSubmitting;
             group.drawMode = this.currentGroupDrawMode;
+            group.pointSize = this.currentGroupPointSize;
             group.color = this.currentGroupColor;
             group.blendSrc = this.currentGroupBlendSrc;
             group.blendDst = this.currentGroupBlendDst;
@@ -19643,7 +19689,10 @@ this.frame.frameBufferOpen = false;
         // The lit fog is part of the block's content: the same group drawn unfogged writes selector 0 at 240,
         // and a cached block from that arm would otherwise be reused unchanged.
         hash = facet$mixPushKey(hash, 0x1f0);
-        return facet$mixPushFloats(hash, group.fog);
+        hash = facet$mixPushFloats(hash, group.fog);
+        // The point size is block content too (the record pad's x at 208, for an unlit group): two groups
+        // that differ only in the size their point batches asked for must not share a cached block.
+        return facet$mixPushKey(hash, Float.floatToRawIntBits(group.pointSize));
     }
 
     static long facet$mixPushKey(long hash, int value) {
@@ -21858,6 +21907,14 @@ this.frame.frameBufferOpen = false;
                 // the shaders' fog branch is a no-op there.
                 if (light == null) {
                     facet$writeFogPush(group, push);
+                    // The point size, in the record pad's x (offset 208): the colour family's point-list
+                    // variant reads it as gl_PointSize, and every other unlit family declares the slot as
+                    // padding it never reads. Written for every unlit group because the push buffer is
+                    // shared by the whole flush: a lit group's light-map coordinate pair lives at the same
+                    // offset, so an unlit group that skipped the write would inherit the lit value. The
+                    // group's raw size is clamped here, at the supply seat, to the device's effective
+                    // range - the same clamp the direct route applies to its push constant.
+                    push.putFloat(208, facet$recordPointSize(group));
                 } else {
                     facet$writeLitFogPush(group, push);
                 }

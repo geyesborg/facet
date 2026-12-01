@@ -35,6 +35,15 @@ public final class ImmediateGroup {
      * they ever carry.
      */
     public int drawMode = org.lwjgl.opengl.GL11.GL_QUADS;
+    /**
+     * The point size this group's point batches were offered under (GL_POINT_SIZE when the group opened), or
+     * 1.0 for a group that carries no point batch. One group carries exactly one size for the same reason it
+     * carries exactly one {@link #drawMode}: the draw record the colour family's point pipeline reads holds
+     * one size per group (in the record pad's x), so the accept path's split predicate compares this too.
+     * The value is the raw GL value the game set; the clamp to the device's effective range happens at the
+     * one seat that writes the record, never here.
+     */
+    public float pointSize = 1.0f;
     /** The GL texture id this group's draws sample; 0 when untextured. */
     public int texture;
 
@@ -385,6 +394,7 @@ public final class ImmediateGroup {
     /** Clears the fields the accept path may set after construction; {@link #reset} and {@link #recycle} share it. */
     private void clearForReuse() {
         this.drawMode = org.lwjgl.opengl.GL11.GL_QUADS;
+        this.pointSize = 1.0f;
         this.modelRun = null;
         this.indexFlushExempt = false;
         this.color = null;
