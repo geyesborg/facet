@@ -151,12 +151,6 @@ final class DirectGlResourceStore {
         return id == null || id == 0 ? null : this.textures.get(id);
     }
 
-    /** The GL name bound for the target on the active unit, 0 when nothing is bound. */
-    private int boundTextureId(int target) {
-        Integer id = this.boundTextures.get(DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
-        return id == null ? 0 : id;
-    }
-
     /**
      * Bytes one client-memory pixel group occupies for the (format, type) pair, or -1
      * when the shape is not one this store converts. Packed types report their total
