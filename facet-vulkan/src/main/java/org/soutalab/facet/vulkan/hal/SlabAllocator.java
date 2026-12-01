@@ -52,6 +52,13 @@ import static org.lwjgl.vulkan.VK10.vkUnmapMemory;
  * request is genuine exhaustion and still throws, so the dedicated shape never converts a leak or a true
  * capacity wall into silent device-memory growth.
  * <p>
+ * <b>Large-request pre-routing (shadow-diff-sync ruling, 2026-12-01):</b> a request at or past a quarter
+ * of a slab ({@link #routesDirectlyToDedicatedSlab(long, long)} - 16 MiB at the production 64 MiB slab
+ * size) never enters the ordinary ledger at all: {@link #allocate(long, long)} serves it from a dedicated
+ * slab on the first attempt. A slab fits at most four such blocks, so sub-allocation buys almost no
+ * sharing at that size while carrying the whole fragmentation exposure above; the fragmentation
+ * fallback stays as the safety net for sub-threshold requests, whose refusals it still classifies.
+ * <p>
  * <b>Fixed-page path (r8 ruling #8945 (A)):</b> a request whose 4096-page-rounded size is exactly
  * {@link FixedPagePool#FIXED_PAGE_SIZE_BYTES} (the 64 KiB staging class) is served first by a
  * {@link FixedPagePool} whose pages are exactly that size, so a free page is always a contiguous run of the
@@ -206,6 +213,16 @@ public final class SlabAllocator {
         }
         long pagedSize = alignUp(sizeBytes, SlabPool.DEFAULT_PAGE_SIZE_BYTES);
         if (pagedSize > this.slabSizeBytes) {
+            return allocateOversized(pagedSize);
+        }
+        if (routesDirectlyToDedicatedSlab(pagedSize, this.slabSizeBytes)) {
+            // A request at or past a quarter of a slab goes straight to a dedicated
+            // slab (shadow-diff-sync ruling, 2026-12-01): at that size the ordinary
+            // pool can hold at most four such blocks per slab, so sub-allocating one
+            // buys almost no sharing and pays the full fragmentation exposure - the
+            // rerun #13 crash was a 41 MB request against 64 MiB slabs, under this
+            // threshold's big sibling. The fragmentation fallback further below
+            // stays as the safety net for sub-threshold requests.
             return allocateOversized(pagedSize);
         }
         if (pagedSize == FixedPagePool.FIXED_PAGE_SIZE_BYTES) {
@@ -532,6 +549,16 @@ public final class SlabAllocator {
     static boolean servesViaDedicatedSlab(long ordinaryFreeBytes, long ordinaryLargestFreeRun,
             long pagedSizeBytes) {
         return ordinaryFreeBytes >= pagedSizeBytes && ordinaryLargestFreeRun < pagedSizeBytes;
+    }
+
+    /**
+     * Whether a request is routed to a dedicated slab at the entrance of
+     * {@link #allocate(long, long)}, before the ordinary ledger is consulted at all:
+     * at or past a quarter of a slab (16 MiB at the production 64 MiB slab size).
+     * Package-private so the device-less tests can pin the threshold's truth table.
+     */
+    static boolean routesDirectlyToDedicatedSlab(long pagedSizeBytes, long slabSizeBytes) {
+        return pagedSizeBytes >= slabSizeBytes / 4L;
     }
 
     private SlabAllocation allocateOversized(long pagedSize) {

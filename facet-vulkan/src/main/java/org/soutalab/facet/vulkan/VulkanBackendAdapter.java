@@ -145,6 +145,22 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     VulkanGlTexture atlasTexture;
 
+    /**
+     * The atlas's PBR companions (the pack environment's {@code normals} / {@code specular}
+     * answers), uploaded from the stitch-time offer in
+     * {@link org.soutalab.facet.shader.texture.AtlasPbrCompanionSource} at
+     * the atlas mirror's establishment seat. Unlike the atlas mirror itself - a registry
+     * object this class only borrows - these are created and owned here, so every seat
+     * that drops or replaces them deletes them. Either stays null when the current atlas
+     * has no supply for its kind, and the executor's constant default then answers the
+     * name, as it did before the supply existed.
+     */
+    VulkanGlTexture atlasNormalsTexture;
+    VulkanGlTexture atlasSpecularTexture;
+
+    /** The offer generation {@link #atlasNormalsTexture} / {@link #atlasSpecularTexture} were built from; -1 = none. */
+    long atlasPbrGeneration = -1L;
+
 
     /**
      * Creates the instance that exists from window creation, before any world renderer does.
@@ -285,6 +301,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     /** The frame whose S1 cull dispatch has been recorded (once per frame, first main layer). */
     long lane1CullDispatchedFrame = -1L;
+
+    // facet$lane1PrepareFrame scratch, hoisted out of the per-frame path: the entry runs
+    // once per frame on the frame thread and none of these are retained by the callees
+    // (the light list is consumed synchronously by the frontend's grid build).
+    private final org.joml.Matrix4f prepareProj = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f prepareMv = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f prepareMvZero = new org.joml.Matrix4f();
+    private final float[] prepareVulkanProj = new float[16];
+    private final float[] prepareMvZeroValues = new float[16];
+    private final float[] prepareGathered = new float[4 * DynamicLightService.MAX_LIGHTS];
+    private final java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>
+            prepareLights = new java.util.ArrayList<>();
 
     @Override
     public void facet$setTextureCellTable(int[] packedCells) {
@@ -569,6 +597,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                                 registry == null || this.funnel.atlasGlId <= 0 ? null
                                         : registry.existing(this.funnel.atlasGlId));
                     }
+                    // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
+                    // The frontend derives atlasCellsU from this width and atlasCellsV
+                    // from this height, and each packed cell component is produced and
+                    // consumed on its own axis' basis (the driver seeds AtlasSpriteIndex
+                    // with the real width and height). Do not move any one seat to a
+                    // different basis alone; pinned by AtlasPerAxisBasisPinTest.
                     frontend.recordPass(
                             kind,
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
@@ -609,12 +643,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // driver's matrices arrive as heap float[], so they are set element-wise instead
         // (column-major, the same order the array carries). FloatBuffer.wrap on a heap
         // array segfaulted in MemUtilUnsafe the first time this seat was reached.
-        Matrix4f proj = new Matrix4f().set(
+        Matrix4f proj = this.prepareProj.set(
                 projection[0], projection[1], projection[2], projection[3],
                 projection[4], projection[5], projection[6], projection[7],
                 projection[8], projection[9], projection[10], projection[11],
                 projection[12], projection[13], projection[14], projection[15]);
-        Matrix4f mv = new Matrix4f().set(
+        Matrix4f mv = this.prepareMv.set(
                 modelView[0], modelView[1], modelView[2], modelView[3],
                 modelView[4], modelView[5], modelView[6], modelView[7],
                 modelView[8], modelView[9], modelView[10], modelView[11],
@@ -626,13 +660,13 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // the Gribb-Hartmann set this seat used to hand-roll (near = row 2 under the
         // Vulkan depth convention); the extractor additionally falls back to permissive
         // planes for a non-finite or singular transform instead of publishing garbage.
-        Matrix4f mvZero = new Matrix4f(mv);
+        Matrix4f mvZero = this.prepareMvZero.set(mv);
         mvZero.m30(0.0f);
         mvZero.m31(0.0f);
         mvZero.m32(0.0f);
-        float[] vulkanProj = new float[16];
+        float[] vulkanProj = this.prepareVulkanProj;
         this.funnel.vulkanProjection(proj).get(vulkanProj);
-        float[] mvZeroValues = new float[16];
+        float[] mvZeroValues = this.prepareMvZeroValues;
         mvZero.get(mvZeroValues);
         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.View frameView =
                 org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extract(
@@ -641,10 +675,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConvention
                                 .VULKAN_ZERO_TO_ONE);
         java.util.List<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> lights =
-                new java.util.ArrayList<>();
+                this.prepareLights;
+        lights.clear();
         DynamicLightService service = this.dynamicLightService;
         if (service != null) {
-            float[] gathered = new float[4 * DynamicLightService.MAX_LIGHTS];
+            float[] gathered = this.prepareGathered;
             int count = service.gatherLights(gathered, cameraX, cameraY, cameraZ);
             for (int i = 0; i < count; i++) {
                 float level = gathered[i * 4 + 3];
@@ -1300,6 +1335,15 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.atlasTexture.delete();
             this.atlasTexture = null;
         }
+        if (this.atlasNormalsTexture != null) {
+            this.atlasNormalsTexture.delete();
+            this.atlasNormalsTexture = null;
+        }
+        if (this.atlasSpecularTexture != null) {
+            this.atlasSpecularTexture.delete();
+            this.atlasSpecularTexture = null;
+        }
+        this.atlasPbrGeneration = -1L;
         if (this.funnel.lightmapTexture != null) {
             this.funnel.lightmapTexture.delete();
             this.funnel.lightmapTexture = null;
@@ -1469,6 +1513,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     @Override
     public void popCurrentEntityId() {
         this.funnel.popCurrentEntityId();
+    }
+
+    @Override
+    public void pushCurrentRenderedItemId(int itemId) {
+        this.funnel.pushCurrentRenderedItemId(itemId);
+    }
+
+    @Override
+    public void popCurrentRenderedItemId() {
+        this.funnel.popCurrentRenderedItemId();
     }
 
     float[] lightmapCoords() {
@@ -1943,6 +1997,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 atlas.view(), atlas.sampler());
     }
 
+    /** The pack frame environment's {@code normals} answer: the atlas's PBR normal-map companion, when supplied. */
+    public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packAtlasNormalsTexture() {
+        VulkanGlTexture normals = this.atlasNormalsTexture;
+        if (normals == null || normals.view() == 0L) {
+            return null;
+        }
+        return new org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture(
+                normals.view(), normals.sampler());
+    }
+
+    /** The pack frame environment's {@code specular} answer: the atlas's PBR specular-map companion, when supplied. */
+    public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packAtlasSpecularTexture() {
+        VulkanGlTexture specular = this.atlasSpecularTexture;
+        if (specular == null || specular.view() == 0L) {
+            return null;
+        }
+        return new org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture(
+                specular.view(), specular.sampler());
+    }
+
     /** The pack frame environment's lightmap answer; see {@link #facet$packAtlasTexture()}. */
     public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packLightmapTexture() {
         VulkanGlTexture lightmap = this.funnel.lightmapTexture;
@@ -2054,6 +2128,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
             int format, int type, long address) {
         return this.funnel.facet$readPixels(readFbo, x, y, width, height, format, type, address);
+    }
+
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
+        return this.funnel.facet$readPixels(readFbo, x, y, width, height, format, type, address, capacity);
     }
 
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address) {
