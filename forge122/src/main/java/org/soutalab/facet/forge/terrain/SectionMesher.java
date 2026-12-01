@@ -280,23 +280,20 @@ public final class SectionMesher {
                 correctEscapedFaces(data, states, dir);
                 correctSameState(snapshot, data, states, dir);
                 correctLeafSuppression(snapshot, data, options, dir);
-                if (options.packInUse()) {
-                    for (int w = 0; w < WORDS; w++) {
-                        singles[w] = mask[w] & noGreedy[w];
-                        mask[w] &= ~noGreedy[w];
-                    }
-                    emitSingles(snapshot, data, options, out, dir, layer);
-                }
-                if (options.greedyEnabled()) {
-                    greedyLayer(snapshot, data, options, out, dir, layer);
-                } else {
-                    // K2 diagnostic arm (Gate G2-31): no merging at all - the surviving
-                    // mask (after the pack's noGreedy separation above) goes out face by
-                    // face, so the face set is the greedy arm's, only unmerged.
+                if (options.packInUse() || !options.greedyEnabled()) {
+                    // Shader packs (packInUse) sample gl_MultiTexCoord0 directly in
+                    // gbuffers_terrain without Lane 1's per-cell fract() tiling and
+                    // derive sprite bounds from (texCoord - mc_midTexCoord), so any
+                    // merged quad (extentU > 1 || extentV > 1) walks across adjacent
+                    // sprites in the block atlas. Emit every surviving face as a 1x1
+                    // unit quad under a pack, matching the pack-OFF greedyEnabled=false
+                    // arm (K2 diagnostic arm, Gate G2-31).
                     for (int w = 0; w < WORDS; w++) {
                         singles[w] = mask[w];
                     }
                     emitSingles(snapshot, data, options, out, dir, layer);
+                } else {
+                    greedyLayer(snapshot, data, options, out, dir, layer);
                 }
             }
         }
