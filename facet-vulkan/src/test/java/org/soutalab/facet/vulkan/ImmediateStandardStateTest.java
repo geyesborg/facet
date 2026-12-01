@@ -70,14 +70,14 @@ class ImmediateStandardStateTest {
         assertEquals(passFold(key, pass), Lane2ImmediateRecorder.facet$immediateBranchKey(1, key, pass));
     }
 
-    /** The pass fold of {@code facet$immediateBranchKey}, restated: the mix, then the fold under the line bit. */
+    /** The pass fold of {@code facet$immediateBranchKey}, restated: the mix, then the fold under the topology bits. */
     private static long passFold(long branch, long pass) {
         long mix = pass;
         mix ^= mix >>> 33;
         mix *= 0xff51afd7ed558ccdL;
         mix ^= mix >>> 33;
-        long flag = branch & Lane2ImmediateRecorder.LINE_KEY_BIT;
-        return ((branch & ~Lane2ImmediateRecorder.LINE_KEY_BIT) * 31L + mix)
-                & ~Lane2ImmediateRecorder.LINE_KEY_BIT | flag;
+        long flag = branch & Lane2ImmediateRecorder.TOPOLOGY_KEY_BITS;
+        return ((branch & ~Lane2ImmediateRecorder.TOPOLOGY_KEY_BITS) * 31L + mix)
+                & ~Lane2ImmediateRecorder.TOPOLOGY_KEY_BITS | flag;
     }
 }

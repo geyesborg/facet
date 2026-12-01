@@ -2602,6 +2602,63 @@ class ModGlslTranslatorTest {
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
+    private static final String POINT_FREE_VERTEX = """
+            #version 120
+            attribute vec2 position;
+            void main(void) {
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+            """;
+
+    private static final String POINT_WRITING_VERTEX = """
+            #version 120
+            attribute vec2 position;
+            void main(void) {
+                gl_PointSize = 3.0;
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+            """;
+
+    private static final String PLAIN_FRAGMENT = """
+            #version 120
+            void main() {
+                gl_FragColor = vec4(1.0);
+            }
+            """;
+
+    /**
+     * The direct route's point-size default (rendering hunt R1-4): the converter's pipelines
+     * include a point-list form, and Vulkan leaves the point size undefined when the vertex
+     * shader never writes {@code gl_PointSize}. A guest that never mentions it gets the
+     * default written into the wrapper main; a guest that writes its own keeps it.
+     */
+    @Test
+    void directRouteWritesTheDefaultPointSize() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(POINT_FREE_VERTEX, PLAIN_FRAGMENT);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("gl_PointSize = 1.0;"), result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+    }
+
+    @Test
+    void directRouteKeepsAGuestWrittenPointSize() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(POINT_WRITING_VERTEX, PLAIN_FRAGMENT);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("gl_PointSize = 3.0;"), result.vertex());
+        assertFalse(result.vertex().contains("gl_PointSize = 1.0;"),
+                "a guest that sizes its own points is not overridden by the default");
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+    }
+
+    @Test
+    void packRouteDoesNotWriteTheDefaultPointSize() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translatePack(POINT_FREE_VERTEX, PLAIN_FRAGMENT);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertFalse(result.vertex().contains("gl_PointSize"),
+                "the default is scoped to the direct route, whose legacy guest programs rely "
+                        + "on the GL fallback; the pack route's output is unchanged by it");
+    }
+
     @Test
     void packTranslationWithoutBlocksReportsNoBlocks() {
         ModGlslTranslator.Result pack = ModGlslTranslator.translatePack(QUAD_VERTEX, COMBINE_FRAGMENT);

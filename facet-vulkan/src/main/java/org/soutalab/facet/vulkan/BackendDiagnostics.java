@@ -478,6 +478,7 @@ final class BackendDiagnostics {
                 + " lastDroppedClearOwner=" + (funnel.offTargetTarget() == null ? -1
                         : funnel.offTargetTarget().lastDroppedClearOwnerName())
                 + " lineBatchesNarrowed=" + funnel.immediateStatistics.lineBatchesNarrowed()
+                + " pointBatchesNarrowed=" + funnel.immediateStatistics.pointBatchesNarrowed()
                 // BH-07/BH-10/BH-03's counters, at the same place as BH-08's: captured per batch, so a leg says how
                 // many batches carried an alpha pair the old pipelines could not express, how many carried a write
                 // mask that was not all four channels, and which alpha comparison reached the shader. Before the fix

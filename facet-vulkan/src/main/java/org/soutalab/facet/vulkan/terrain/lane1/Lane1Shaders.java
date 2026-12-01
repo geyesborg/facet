@@ -18,7 +18,7 @@ public final class Lane1Shaders {
     private Lane1Shaders() {
     }
 
-    /** Shared header: the descriptor and light-grid layouts every Lane 1 shader agrees on. */
+    /** Shared section descriptor and camera-relative positioning. */
     private static final String COMMON = """
             struct SectionDesc {
                 ivec3 section;
@@ -35,12 +35,6 @@ public final class Lane1Shaders {
             vec3 relativeSectionOrigin(ivec3 section, ivec3 cameraSection, vec3 cameraFrac) {
                 return vec3(section - cameraSection) * 16.0 - cameraFrac;
             }
-            struct LightRecord {
-                vec3 position;
-                float radius;
-                vec3 color;
-                float intensity;
-            };
             """;
 
     /** Frustum cull: one invocation per section, emitting VkDrawIndirectCommand records. */
@@ -124,13 +118,14 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad per six vertices. */
-    public static final String AXIS_VERTEX = "#version 450\n"
-            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
-            + COMMON + """
-            layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
-            layout(std430, set = 0, binding = 1) readonly buffer AxisQuads { uvec4 quads[]; };
-            layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
+    /** Shared draw push layout and LightGrid sampling for the built-in terrain vertex stages. */
+    private static final String DRAW_LIGHTING = """
+            struct LightRecord {
+                vec3 position;
+                float radius;
+                vec3 color;
+                float intensity;
+            };
             layout(std430, set = 0, binding = 4) readonly buffer LightUbo { LightRecord lights[]; };
             layout(std430, set = 0, binding = 5) readonly buffer ClusterMasks { uint64_t masks[]; };
             layout(push_constant) uniform DrawPush {
@@ -143,13 +138,6 @@ public final class Lane1Shaders {
                 int pushPad2;
                 vec4 cameraFrac;
             } pc;
-            layout(location = 0) out vec2 fragCell;
-            layout(location = 1) out vec4 fragColor;
-            layout(location = 2) out vec2 fragLightMap;
-            layout(location = 3) out vec3 fragWorldPos;
-            layout(location = 4) out vec3 fragDynamicLight;
-            layout(location = 5) out vec2 fragLocalUv;
-            const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
             vec3 evaluateLights(vec3 worldPos) {
                 ivec3 cell = ivec3(floor((worldPos - vec3(pc.gridOrigin.xyz)) / 16.0));
                 if (any(lessThan(cell, ivec3(0))) || cell.x >= 16 || cell.y >= 8 || cell.z >= 16) return vec3(0.0);
@@ -165,6 +153,22 @@ public final class Lane1Shaders {
                 }
                 return sum;
             }
+            """;
+
+    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad per six vertices. */
+    public static final String AXIS_VERTEX = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + DRAW_LIGHTING + """
+            layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
+            layout(std430, set = 0, binding = 1) readonly buffer AxisQuads { uvec4 quads[]; };
+            layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
+            layout(location = 0) out vec2 fragCell;
+            layout(location = 1) out vec4 fragColor;
+            layout(location = 2) out vec2 fragLightMap;
+            layout(location = 3) out vec3 fragWorldPos;
+            layout(location = 4) out vec3 fragDynamicLight;
+            layout(location = 5) out vec2 fragLocalUv;
+            const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
             void main() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
                 uvec4 q = quads[quadIndex];
@@ -244,7 +248,7 @@ public final class Lane1Shaders {
     /** Vertex-pulling general draw: reads the 84 B GeneralQuad stream. */
     public static final String GENERAL_VERTEX = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
-            + COMMON + """
+            + COMMON + DRAW_LIGHTING + """
             layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
             // Flat word stream, 21 words per GeneralQuad (12 position floats, then
             // textureIndex / lightWord / normalPacked / flags as bit-cast ints, the four
@@ -257,16 +261,6 @@ public final class Lane1Shaders {
             // the cell table: the consumer-side restore of ruling 5.4-2 - no fixed cell size
             // is assumed, so 32x32 / 64x64 / HD sprites keep their real extent.
             layout(std430, set = 0, binding = 9) readonly buffer TextureRects { vec4 textureRects[]; };
-            layout(push_constant) uniform DrawPush {
-                mat4 viewProj;
-                ivec4 cameraSection;
-                ivec4 gridOrigin;
-                int lightCount;
-                float pushPad1;
-                int textureCellCount;
-                int pushPad2;
-                vec4 cameraFrac;
-            } pc;
             layout(location = 0) out vec2 fragAtlasUv;
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out vec2 fragLightMap;
@@ -325,7 +319,7 @@ public final class Lane1Shaders {
                 fragColor = vec4(tint * aoFactor * shade, alpha);
                 fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
                 fragWorldPos = worldPos;
-                fragDynamicLight = vec3(0.0);
+                fragDynamicLight = evaluateLights(worldPos + vec3(0.5));
             }
             """;
 

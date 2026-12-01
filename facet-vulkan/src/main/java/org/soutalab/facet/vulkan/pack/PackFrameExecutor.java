@@ -63,6 +63,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         final Map<Integer, Boolean> shadowByBinding = new HashMap<>();
         /** The GLSL type spelling of each image/sampler binding, when its route surfaces one. */
         final Map<Integer, String> imageTypeByBinding = new HashMap<>();
+        /**
+         * The texture stage this program's custom-texture declarations belong
+         * to (hunt H3-05 evidence 3): image resolution consults the stage's
+         * own table before the frame's attachments, so a stage-scoped
+         * declaration under a render target's name wins for this program only.
+         */
+        org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage =
+                org.soutalab.facet.shader.shaderpack.texture.TextureStage.GBUFFERS_AND_SHADOW;
 
         void add(int binding, DescriptorBindingPlan.Kind kind, int stageMask, int count,
                  String name, String declaredType) {
@@ -173,14 +181,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.textures = new PackTextures(context, submitter, this.framesInFlight);
         this.customImages = new PackCustomImages(context, plan.customImages());
         this.centerDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
-        for (Map<String, org.soutalab.facet.shader.shaderpack.texture.CustomTextureData> byStage
-                : pack.sourcePack().getCustomTextureDataMap().values()) {
-            textures.loadCustomTextures(byStage);
-        }
+        // Stage-scoped custom textures load into their stage's own table (hunt
+        // H3-05 evidence 3): flattening them into one map made same-named
+        // declarations collide across stages and left a stage's override of a
+        // render target name unresolvable per stage.
+        pack.sourcePack().getCustomTextureDataMap().forEach(textures::loadCustomTextures);
         textures.loadCustomTextures(pack.sourcePack().getIrisCustomTextureDataMap());
         // The noise texture (diagnosis T0-5c): the pack's texture.noise image, or
-        // the generated field - "noisetex" must never reach the 1x1 fallback.
-        textures.loadNoise(pack.sourcePack().getCustomNoiseTexture());
+        // the generated field at the pack's declared resolution - "noisetex"
+        // must never reach the 1x1 fallback.
+        textures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
+                pack.noiseTextureResolution());
 
         registerPrograms();
         createTimestampPool();
@@ -231,6 +242,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                     continue;
                 }
                 ProgramInfo info = new ProgramInfo();
+                info.textureStage = pass instanceof PackExecutionPlan.OrderedPass.PreparePass
+                        ? org.soutalab.facet.shader.shaderpack.texture.TextureStage.PREPARE
+                        : pass instanceof PackExecutionPlan.OrderedPass.DeferredPass
+                        ? org.soutalab.facet.shader.shaderpack.texture.TextureStage.DEFERRED
+                        : org.soutalab.facet.shader.shaderpack.texture.TextureStage.COMPOSITE_AND_FINAL;
                 List<NamedDescriptorBinding> named = pack.namedBindingsFor(pass.name());
                 Map<Integer, String> names = namesByBinding(named);
                 Map<Integer, String> types = typesByBinding(named);
@@ -258,6 +274,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     continue;
                 }
                 ProgramInfo info = new ProgramInfo();
+                info.textureStage = textureStageOf(
+                        ((PackExecutionPlan.OrderedPass.ComputePass) pass).stage());
                 List<NamedDescriptorBinding> named = pack.namedBindingsFor(pass.name());
                 Map<Integer, String> names = namesByBinding(named);
                 Map<Integer, String> types = typesByBinding(named);
@@ -276,6 +294,25 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.registerProgram(key, info.layoutBindings);
             }
         }
+    }
+
+    /**
+     * The texture stage a compute pass's custom-texture declarations belong
+     * to: the pass's position in the frame graph. A shadow-position compute
+     * pass is the shadowcomp program group, whose declarations live under
+     * {@code texture.shadowcomp.*}.
+     */
+    private static org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStageOf(
+            PackExecutionPlan.OrderedPass.ComputeStage stage) {
+        return switch (stage) {
+            case SETUP -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.SETUP;
+            case BEGIN -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.BEGIN;
+            case SHADOW -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.SHADOWCOMP;
+            case PREPARE -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.PREPARE;
+            case DEFERRED -> org.soutalab.facet.shader.shaderpack.texture.TextureStage.DEFERRED;
+            case COMPOSITE, FINAL ->
+                    org.soutalab.facet.shader.shaderpack.texture.TextureStage.COMPOSITE_AND_FINAL;
+        };
     }
 
     private static Map<Integer, String> namesByBinding(List<NamedDescriptorBinding> named) {
@@ -1415,7 +1452,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         writes.add(imageWrite(binding, name,
                                 info.shadowByBinding.getOrDefault(binding.binding(), false),
                                 env, overrides,
-                                info.imageTypeByBinding.get(binding.binding())));
+                                info.imageTypeByBinding.get(binding.binding()), info.textureStage));
             }
         }
         return writes;
@@ -1449,10 +1486,18 @@ public final class PackFrameExecutor implements AutoCloseable {
      * name resolved to a custom texture, an environment texture, or nothing.
      * No layout transition is recorded here: the passes and stages transition
      * every bound target ahead of their scopes (see transitionProgramInputs).
+     * <p>
+     * Within the sampled and combined kinds, a pack-declared custom texture
+     * under the binding's name resolves before the render target of the same
+     * name (hunt H3-05 evidence 3 / O-7): the declaration is the pack's
+     * explicit override of that slot for the declaring stage. A storage
+     * binding is never answered by a custom texture - a store must land in
+     * the target or a custom image, never in a read-only upload.
      */
     private PackDescriptorManager.Write imageWrite(
             PackDescriptorManager.LayoutBinding binding, String name, boolean shadowSampler,
-            PackFrameEnvironment env, WindowDrawOverrides overrides, String declaredType) {
+            PackFrameEnvironment env, WindowDrawOverrides overrides, String declaredType,
+            org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
         DescriptorBindingPlan.Kind kind = binding.kind();
         if (kind == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
             if (name != null && attachments.has(name)) {
@@ -1477,6 +1522,28 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return PackDescriptorManager.Write.sampledImage(binding.binding(),
                         textures.centerDepthSmooth().imageView());
             }
+            if (name != null) {
+                // A pack-declared custom texture under this name wins over the
+                // render target of the same name (hunt H3-05 evidence 3 / O-7):
+                // BSL declares texture.composite.colortex7 = tex/dirt.png, and
+                // resolving the attachment first bound the target instead. The
+                // stage's own declaration is consulted first, then stage-less
+                // ones; other stages' declarations are invisible here.
+                PackTextures.TextureImage custom = textures.customForStage(textureStage, name);
+                if (custom != null) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            custom.imageView());
+                }
+                // A name declared as the vanilla lightmap marker answers with
+                // the frame environment's lightmap.
+                if (textures.isLightmapMarker(name)) {
+                    var lightmap = env.texture("lightmap");
+                    if (lightmap.isPresent()) {
+                        return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                                lightmap.get().imageView());
+                    }
+                }
+            }
             if (name != null && attachments.has(name)) {
                 return PackDescriptorManager.Write.sampledImage(binding.binding(),
                         attachments.readView(name));
@@ -1486,11 +1553,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                         customImages.view(name));
             }
             if (name != null) {
-                PackTextures.TextureImage custom = textures.custom(name);
-                if (custom != null) {
-                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
-                            custom.imageView());
-                }
                 var resolved = env.texture(name);
                 if (resolved.isPresent()) {
                     return PackDescriptorManager.Write.sampledImage(binding.binding(),
@@ -1531,6 +1593,23 @@ public final class PackFrameExecutor implements AutoCloseable {
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
                     centerDepth.imageView(), centerDepth.sampler());
         }
+        if (name != null) {
+            // The same custom-texture priority as the sampled branch (hunt
+            // H3-05 evidence 3 / O-7): a declared custom texture under a
+            // render target's name wins for this program's stage.
+            PackTextures.TextureImage custom = textures.customForStage(textureStage, name);
+            if (custom != null) {
+                return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                        custom.imageView(), custom.sampler());
+            }
+            if (textures.isLightmapMarker(name)) {
+                var lightmap = env.texture("lightmap");
+                if (lightmap.isPresent()) {
+                    return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                            lightmap.get().imageView(), lightmap.get().sampler());
+                }
+            }
+        }
         if (name != null && attachments.has(name)) {
             // The comparison sampler follows the GLSL declaration type the compiler
             // recorded (sampler*Shadow), never the name prefix: shadowcolor* are
@@ -1563,11 +1642,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                     customImages.view(name), sampler);
         }
         if (name != null) {
-            PackTextures.TextureImage custom = textures.custom(name);
-            if (custom != null) {
-                return PackDescriptorManager.Write.combinedImage(binding.binding(),
-                        custom.imageView(), custom.sampler());
-            }
             var resolved = env.texture(name);
             if (resolved.isPresent()) {
                 return PackDescriptorManager.Write.combinedImage(binding.binding(),
@@ -1612,7 +1686,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (name == null) {
             reason = PackTextures.FallbackReason.OTHER;
         } else if (!storageBinding && (PackFrameEnvironment.isAtlasTextureName(name)
-                || PackFrameEnvironment.isLightmapTextureName(name))) {
+                || PackFrameEnvironment.isLightmapTextureName(name)
+                || textures.isLightmapMarker(name))) {
             reason = PackTextures.FallbackReason.NULL_SUPPLY;
         } else {
             reason = PackTextures.FallbackReason.NAME_UNRESOLVED;
