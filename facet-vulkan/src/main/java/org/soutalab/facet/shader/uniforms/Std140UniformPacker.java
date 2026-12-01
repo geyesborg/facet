@@ -51,6 +51,16 @@ public final class Std140UniformPacker {
     private final List<BoundField> boundFields;
     private final CustomUniforms customUniforms;
     private final float[] matScratch = new float[16];
+    /**
+     * The frame the stareval custom uniforms were last evaluated for (hunt H1-07):
+     * {@link #writeFrame} runs once per stage slice - three times per frame - and an
+     * unconditional {@code updateAll()} per write made {@code smooth(...)} converge
+     * three times too fast and handed each slice a different {@code smooth()} /
+     * {@code random()} value for the same frame. Evaluation is a frame-level act:
+     * the first slice write of a frame evaluates, the rest write the same cached
+     * values. Frame ids are non-negative ({@link FrameContext}), so -1 is "never".
+     */
+    private long customUniformsFrameId = -1L;
 
     private Std140UniformPacker(PackUniformLayout layout, List<BoundField> boundFields, CustomUniforms customUniforms) {
         this.layout = layout;
@@ -90,8 +100,9 @@ public final class Std140UniformPacker {
             throw new IllegalArgumentException("packUniformUbo size " + packUniformUbo.byteSize()
                     + " is smaller than layout blockSizeBytes " + layout.blockSizeBytes());
         }
-        if (customUniforms != null) {
+        if (customUniforms != null && ctx.frameId() != customUniformsFrameId) {
             customUniforms.updateAll();
+            customUniformsFrameId = ctx.frameId();
         }
         for (BoundField bf : boundFields) {
             bf.writer.write(packUniformUbo, bf.field.offsetBytes(), ctx, state, slice);
