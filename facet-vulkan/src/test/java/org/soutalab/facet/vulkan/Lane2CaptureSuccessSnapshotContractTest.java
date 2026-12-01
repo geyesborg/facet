@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind;
+import org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -27,7 +28,7 @@ class Lane2CaptureSuccessSnapshotContractTest {
         coordinator.frameId = 7L;
         var good = coordinator.beginCapture(7L);
         assertNotNull(good);
-        good.ledger().capture(InputKind.ENTITY, false, true, 0, 0, 0, 0, false);
+        good.ledger().capture(InputKind.ENTITY, false, true, 0, 0, 0, 0, false, SkySubStage.NONE);
         good.noteShadowGatheredBlockEntities(3);
         good.noteShadowBlockEntityCasterDrawn();
         good.noteShadowBlockEntityCasterDrawn();
@@ -66,8 +67,8 @@ class Lane2CaptureSuccessSnapshotContractTest {
         coordinator.frameId = 2L;
         var second = coordinator.beginCapture(2L);
         assertNotNull(second);
-        second.ledger().capture(InputKind.TESR, false, false, 0, 0, 0, 0, false);
-        second.ledger().capture(InputKind.TESR, false, false, 0, 0, 0, 0, false);
+        second.ledger().capture(InputKind.TESR, false, false, 0, 0, 0, 0, false, SkySubStage.NONE);
+        second.ledger().capture(InputKind.TESR, false, false, 0, 0, 0, 0, false, SkySubStage.NONE);
         second.noteShadowGatheredBlockEntities(5);
         coordinator.settleCapture(2L, true);
 
