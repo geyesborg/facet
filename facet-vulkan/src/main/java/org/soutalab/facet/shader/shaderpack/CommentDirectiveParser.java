@@ -25,6 +25,28 @@ public class CommentDirectiveParser {
 
 	public static Optional<CommentDirective> findDirective(String haystack, CommentDirective.Type type) {
 		String needle = type.name();
+
+		return scanComment(haystack, needle).map(scan ->
+			new CommentDirective(CommentDirective.Type.valueOf(needle), scan.value, scan.location));
+	}
+
+	/**
+	 * The value of the comment directive with the given key
+	 * ({@code /* KEY:value *}{@code /}) in the haystack, or empty when the
+	 * haystack carries none. The pack-level comment directives
+	 * ({@code SHADOWRES}, {@code SHADOWFOV}, {@code GAUX4FORMAT}, ...) have no
+	 * {@link CommentDirective.Type} of their own; they are looked up by key
+	 * through the same scan the typed directives use.
+	 */
+	public static Optional<String> findCommentValue(String haystack, String key) {
+		return scanComment(haystack, key).map(scan -> scan.value);
+	}
+
+	/** One located comment directive: its trimmed value and where its key starts. */
+	private record CommentScan(String value, int location) {
+	}
+
+	private static Optional<CommentScan> scanComment(String haystack, String needle) {
 		String prefix = needle + ":";
 		String suffix = "*/";
 
@@ -44,9 +66,9 @@ public class CommentDirectiveParser {
 		}
 
 		// Remove everything up to and including the prefix
-		haystack = haystack.substring(indexOfPrefix + prefix.length());
+		String rest = haystack.substring(indexOfPrefix + prefix.length());
 
-		int indexOfSuffix = haystack.indexOf(suffix);
+		int indexOfSuffix = rest.indexOf(suffix);
 
 		// If there isn't a proper suffix, this directive is malformed and should be discarded.
 		if (indexOfSuffix == -1) {
@@ -54,9 +76,7 @@ public class CommentDirectiveParser {
 		}
 
 		// Remove the suffix and everything afterwards, also trim any whitespace
-		haystack = haystack.substring(0, indexOfSuffix).trim();
-
-		return Optional.of(new CommentDirective(CommentDirective.Type.valueOf(needle), haystack, indexOfPrefix));
+		return Optional.of(new CommentScan(rest.substring(0, indexOfSuffix).trim(), indexOfPrefix));
 	}
 
 	// Test code for directive parsing. It's a bit homegrown but it works.

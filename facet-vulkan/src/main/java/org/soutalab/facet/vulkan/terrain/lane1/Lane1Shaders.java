@@ -18,7 +18,7 @@ public final class Lane1Shaders {
     private Lane1Shaders() {
     }
 
-    /** Shared header: the descriptor and light-grid layouts every Lane 1 shader agrees on. */
+    /** Shared section descriptor and camera-relative positioning. */
     private static final String COMMON = """
             struct SectionDesc {
                 ivec3 section;
@@ -30,16 +30,11 @@ public final class Lane1Shaders {
                 int lightBase;
                 int mcEntityBase;
                 int midTexCoordBase;
+                int midBlockBase;
             };
             vec3 relativeSectionOrigin(ivec3 section, ivec3 cameraSection, vec3 cameraFrac) {
                 return vec3(section - cameraSection) * 16.0 - cameraFrac;
             }
-            struct LightRecord {
-                vec3 position;
-                float radius;
-                vec3 color;
-                float intensity;
-            };
             """;
 
     /** Frustum cull: one invocation per section, emitting VkDrawIndirectCommand records. */
@@ -123,13 +118,14 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad per six vertices. */
-    public static final String AXIS_VERTEX = "#version 450\n"
-            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
-            + COMMON + """
-            layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
-            layout(std430, set = 0, binding = 1) readonly buffer AxisQuads { uvec4 quads[]; };
-            layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
+    /** Shared draw push layout and LightGrid sampling for the built-in terrain vertex stages. */
+    private static final String DRAW_LIGHTING = """
+            struct LightRecord {
+                vec3 position;
+                float radius;
+                vec3 color;
+                float intensity;
+            };
             layout(std430, set = 0, binding = 4) readonly buffer LightUbo { LightRecord lights[]; };
             layout(std430, set = 0, binding = 5) readonly buffer ClusterMasks { uint64_t masks[]; };
             layout(push_constant) uniform DrawPush {
@@ -137,18 +133,11 @@ public final class Lane1Shaders {
                 ivec4 cameraSection;
                 ivec4 gridOrigin;
                 int lightCount;
-                float atlasCellsAcross;
+                float pushPad1;
                 int textureCellCount;
                 int pushPad2;
                 vec4 cameraFrac;
             } pc;
-            layout(location = 0) out vec2 fragCell;
-            layout(location = 1) out vec4 fragColor;
-            layout(location = 2) out vec2 fragLightMap;
-            layout(location = 3) out vec3 fragWorldPos;
-            layout(location = 4) out vec3 fragDynamicLight;
-            layout(location = 5) out vec2 fragLocalUv;
-            const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
             vec3 evaluateLights(vec3 worldPos) {
                 ivec3 cell = ivec3(floor((worldPos - vec3(pc.gridOrigin.xyz)) / 16.0));
                 if (any(lessThan(cell, ivec3(0))) || cell.x >= 16 || cell.y >= 8 || cell.z >= 16) return vec3(0.0);
@@ -164,6 +153,22 @@ public final class Lane1Shaders {
                 }
                 return sum;
             }
+            """;
+
+    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad per six vertices. */
+    public static final String AXIS_VERTEX = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + DRAW_LIGHTING + """
+            layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
+            layout(std430, set = 0, binding = 1) readonly buffer AxisQuads { uvec4 quads[]; };
+            layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
+            layout(location = 0) out vec2 fragCell;
+            layout(location = 1) out vec4 fragColor;
+            layout(location = 2) out vec2 fragLightMap;
+            layout(location = 3) out vec3 fragWorldPos;
+            layout(location = 4) out vec3 fragDynamicLight;
+            layout(location = 5) out vec2 fragLocalUv;
+            const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
             void main() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
                 uvec4 q = quads[quadIndex];
@@ -190,8 +195,8 @@ public final class Lane1Shaders {
                 vec3 worldPos = vec3(d.section) * 16.0 + local;
                 vec3 relative = relativeSectionOrigin(d.section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
                 gl_Position = pc.viewProj * vec4(relative, 1.0);
-                float cellU = float(q.z & 255u);
-                float cellV = float((q.z >> 8) & 255u);
+                float cellU = float((q.z & 255u) | (((q.x >> 21u) & 15u) << 8u));
+                float cellV = float(((q.z >> 8u) & 255u) | (((q.x >> 25u) & 15u) << 8u));
                 fragCell = vec2(cellU, cellV);
                 // Canonical UV orientation contract (Neon A-1 orientation ruling, 2026-11-29):
                 // PackedAxisQuad's canonical UV is vanilla FaceBakery's per-face standard
@@ -210,6 +215,13 @@ public final class Lane1Shaders {
                                      flipV ? (1.0 - corner.y) : corner.y);
                 fragLocalUv = uvCorner * vec2(float(extentU), float(extentV));
                 float shade = float((q.z >> 24) & 255u) / 255.0;
+                // The baked vertex-colour alpha byte is split across the record
+                // (PackedAxisQuad.alpha): its low seven bits ride in word3's flags
+                // byte and its top bit in word0 bit 29 - word0's old top byte now
+                // carries the 12-bit texture cells' high bits. 255 for canonical
+                // FaceBakery faces, a real translucency for a mod baker's quad
+                // (WATER-02).
+                float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;
                 vec3 tint = ((q.w & (1u << 24)) != 0u)
                         ? vec3(float(q.w & 255u), float((q.w >> 8) & 255u), float((q.w >> 16) & 255u)) / 255.0
                         : vec3(1.0);
@@ -225,7 +237,7 @@ public final class Lane1Shaders {
                 uint lightWord = auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
-                fragColor = vec4(tint * shade * aoFactor, 1.0);
+                fragColor = vec4(tint * shade * aoFactor, alpha);
                 fragLightMap = vec2(float((field >> 6) & 63u), float(field & 63u)) / 60.0;
                 fragWorldPos = worldPos;
                 // V2-5: the vertex stage evaluates the cluster's dynamic lights (findLSB walk).
@@ -236,7 +248,7 @@ public final class Lane1Shaders {
     /** Vertex-pulling general draw: reads the 84 B GeneralQuad stream. */
     public static final String GENERAL_VERTEX = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
-            + COMMON + """
+            + COMMON + DRAW_LIGHTING + """
             layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
             // Flat word stream, 21 words per GeneralQuad (12 position floats, then
             // textureIndex / lightWord / normalPacked / flags as bit-cast ints, the four
@@ -249,16 +261,6 @@ public final class Lane1Shaders {
             // the cell table: the consumer-side restore of ruling 5.4-2 - no fixed cell size
             // is assumed, so 32x32 / 64x64 / HD sprites keep their real extent.
             layout(std430, set = 0, binding = 9) readonly buffer TextureRects { vec4 textureRects[]; };
-            layout(push_constant) uniform DrawPush {
-                mat4 viewProj;
-                ivec4 cameraSection;
-                ivec4 gridOrigin;
-                int lightCount;
-                float atlasCellsAcross;
-                int textureCellCount;
-                int pushPad2;
-                vec4 cameraFrac;
-            } pc;
             layout(location = 0) out vec2 fragAtlasUv;
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out vec2 fragLightMap;
@@ -310,10 +312,14 @@ public final class Lane1Shaders {
                 // 45-degree normals took the west/east 0.6 in the pre-fix form).
                 int shadeWord = floatBitsToInt(generalWords[wordBase + 20u]);
                 float shade = float(shadeWord & 255) / 255.0;
-                fragColor = vec4(tint * aoFactor * shade, 1.0);
+                // The shade word's second byte is the baked vertex-colour alpha
+                // (GeneralQuad.alpha): a mod fluid's or baker's real translucency
+                // survives into the vertex colour (WATER-02).
+                float alpha = float((shadeWord >> 8) & 255) / 255.0;
+                fragColor = vec4(tint * aoFactor * shade, alpha);
                 fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
                 fragWorldPos = worldPos;
-                fragDynamicLight = vec3(0.0);
+                fragDynamicLight = evaluateLights(worldPos + vec3(0.5));
             }
             """;
 
@@ -329,7 +335,7 @@ public final class Lane1Shaders {
                 float fogDensity;
                 int fogMode;
                 float alphaCutoff;
-                float atlasCellsAcross;
+                vec2 atlasCells;
             } fog;
             layout(location = 0) in vec2 fragCell;
             layout(location = 5) in vec2 fragLocalUv;
@@ -341,7 +347,7 @@ public final class Lane1Shaders {
             void main() {
                 // Per-block tiling: the cell selects the sprite, the face-local coordinate wraps
                 // inside it (a greedy-merged face repeats its sprite once per block).
-                vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCellsAcross, 1.0);
+                vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCells, vec2(1.0));
                 vec4 texel = texture(atlas, uv);
                 if (texel.a < fog.alphaCutoff) discard;
                 // The lightmap is a 16x16 texel grid with u = block light, v = sky light
@@ -386,7 +392,7 @@ public final class Lane1Shaders {
                 float fogDensity;
                 int fogMode;
                 float alphaCutoff;
-                float atlasCellsAcross;
+                vec2 atlasCells;
             } fog;
             layout(location = 0) in vec2 fragAtlasUv;
             layout(location = 1) in vec4 fragColor;
@@ -433,7 +439,7 @@ public final class Lane1Shaders {
 
     /** R-125 general capture recovers the cell from the composed atlas UV. */
     public static final String GENERAL_FRAGMENT_CAPTURE = sampledFragment(
-            GENERAL_FRAGMENT, "fragAtlasUv", "vec2 cell = floor(fragAtlasUv * fog.atlasCellsAcross);",
+            GENERAL_FRAGMENT, "fragAtlasUv", "vec2 cell = floor(fragAtlasUv * fog.atlasCells);",
             SampledTexelCapture.STREAM_GENERAL);
 
     private static String sampledFragment(String source, String uv, String cell, int stream) {

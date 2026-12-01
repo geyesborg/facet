@@ -39,7 +39,10 @@ import static org.lwjgl.vulkan.VK10.*;
  *
  * <p>The line variant is a topology, not a family: {@link #createForLines} builds the same
  * records pipeline with a line-list assembly, the form the selection outline's batches take
- * now that a line group can also be captured or drawn directly through its twin.
+ * now that a line group can also be captured or drawn directly through its twin. The point
+ * variant ({@link #createForPoints}) is the same shape with a point-list assembly; the
+ * family's vertex shaders write {@code gl_PointSize = 1.0} as their default output, which is
+ * what a point rasterization consumes (the other topologies ignore the value).
  *
  * <p>Threading: render thread only (creation also runs on the pipeline prewarm thread, as
  * every immediate family's does, through {@link ImmediateRecordsPipelines}).
@@ -73,12 +76,15 @@ public final class VulkanImmediateColourRecordsPipeline {
     private final int cull;
     /** Draw line lists instead of triangles: the selection outline and other line batches. */
     private final boolean lines;
+    /** Draw point lists instead of triangles: {@code GL_POINTS} batches. */
+    private final boolean points;
     /** The Vulkan compare op the mirrored {@code glDepthFunc} mapped to. */
     private final int depthCompareOp;
 
     private VulkanImmediateColourRecordsPipeline(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
-            boolean lines, int depthCompareOp, long recordsSetLayout, int colorAttachments) {
+            boolean lines, boolean points, int depthCompareOp, long recordsSetLayout,
+            int colorAttachments) {
         this.context = context;
         this.renderPass = renderPass;
         this.colorBlend = colorBlend;
@@ -86,6 +92,7 @@ public final class VulkanImmediateColourRecordsPipeline {
         this.depthWrite = depthWrite;
         this.cull = cull;
         this.lines = lines;
+        this.points = points;
         this.depthCompareOp = depthCompareOp;
         this.recordsLayout = recordsSetLayout;
         this.colorAttachments = Math.max(1, colorAttachments);
@@ -100,7 +107,8 @@ public final class VulkanImmediateColourRecordsPipeline {
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
         return build(new VulkanImmediateColourRecordsPipeline(context, renderPass, colorBlend,
-                depthTest, depthWrite, cull, false, depthCompareOp, recordsSetLayout, colorAttachments));
+                depthTest, depthWrite, cull, false, false, depthCompareOp, recordsSetLayout,
+                colorAttachments));
     }
 
     /**
@@ -116,7 +124,25 @@ public final class VulkanImmediateColourRecordsPipeline {
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
         return build(new VulkanImmediateColourRecordsPipeline(context, renderPass, colorBlend,
-                depthTest, depthWrite, cull, true, depthCompareOp, recordsSetLayout, colorAttachments));
+                depthTest, depthWrite, cull, true, false, depthCompareOp, recordsSetLayout,
+                colorAttachments));
+    }
+
+    /**
+     * The point-list variant.
+     * <p>
+     * A {@code GL_POINTS} batch expanded to one vertex per point cannot be drawn by a triangle
+     * pipeline. The size is not a pipeline property here: the family's vertex shaders write
+     * {@code gl_PointSize = 1.0} as their default output, and the accept path counts the
+     * batches that asked OpenGL for another size (pointBatchesNarrowed), on the line width's
+     * terms.
+     */
+    public static VulkanImmediateColourRecordsPipeline createForPoints(VulkanContext context, long renderPass,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            int depthCompareOp, long recordsSetLayout, int colorAttachments) {
+        return build(new VulkanImmediateColourRecordsPipeline(context, renderPass, colorBlend,
+                depthTest, depthWrite, cull, false, true, depthCompareOp, recordsSetLayout,
+                colorAttachments));
     }
 
     private static VulkanImmediateColourRecordsPipeline build(VulkanImmediateColourRecordsPipeline result) {
@@ -220,6 +246,11 @@ public final class VulkanImmediateColourRecordsPipeline {
         return this.lines;
     }
 
+    /** {@return whether this is the point-list variant}. */
+    public boolean facet$points() {
+        return this.points;
+    }
+
     public int vertexBytes() {
         return VERTEX_BYTES;
     }
@@ -309,7 +340,8 @@ public final class VulkanImmediateColourRecordsPipeline {
 
                 VkPipelineInputAssemblyStateCreateInfo assembly =
                         VkPipelineInputAssemblyStateCreateInfo.calloc(stack).sType$Default()
-                                .topology(this.lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                                .topology(this.points ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                                        : this.lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
                                         : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
                 VkPipelineViewportStateCreateInfo viewport =
                         VkPipelineViewportStateCreateInfo.calloc(stack).sType$Default()

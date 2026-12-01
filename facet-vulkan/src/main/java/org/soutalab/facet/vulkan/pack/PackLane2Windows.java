@@ -6,6 +6,7 @@ package org.soutalab.facet.vulkan.pack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.PackMatrixMath;
+import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.PackVertexRepack;
 
 import java.lang.foreign.MemorySegment;
@@ -17,11 +18,13 @@ import java.util.List;
  * (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29, candidate A variant). The world
  * pass ran once in the game's own order; its main-target draw inputs were captured
  * at their submit seats into a {@link Lane2CaptureSession} instead of drawn. The
- * pack frame's windows - shadow, sky, entities, the translucent tail - consume the
- * capture here, each input exactly once, each outcome recorded against its input
- * id in the session's ledger, so capture and drawing are counted as separate units
- * and an input that reaches no window stays visible as unconsumed instead of
- * vanishing.
+ * pack frame's windows - shadow, sky, entities, the translucent tail, the hand -
+ * consume the capture here, each input exactly once, each outcome recorded against
+ * its input id in the session's ledger, so capture and drawing are counted as
+ * separate units and an input that reaches no window stays visible as unconsumed
+ * instead of vanishing. The hand is its own window, seated after the
+ * {@code depthtex2} snapshot: the rest of the tail is part of the snapshotted
+ * scene, the hand is not (EXE-04).
  *
  * <p>Every window draw is per draw end to end (the ruling's prerequisite): the
  * captured vertices are repacked against the program's reflected vertex ABI, staged
@@ -37,6 +40,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private PackFrameExecutor executor;
     private int slot;
     private PackFrameEnvironment env;
+    /** The bound frame's shadow content policy (the pack's own directives). */
+    private boolean shadowRenderEntities = true;
+    private boolean shadowRenderBlockEntities = true;
 
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
@@ -48,10 +54,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /** Binds the executor recording this frame (called by the executor itself). */
-    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env) {
+    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
+              boolean shadowRenderEntities, boolean shadowRenderBlockEntities) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
+        this.shadowRenderEntities = shadowRenderEntities;
+        this.shadowRenderBlockEntities = shadowRenderBlockEntities;
     }
 
     /** Releases the frame binding at the end of the recording. */
@@ -65,7 +74,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     @Override
     public void drawShadow(VkCommandBuffer cmd,
                            org.soutalab.facet.core.shader.NonTerrainPackTarget target,
-                           List<PackFrameEnvironment.ShadowBlockEntity> blockEntities) {
+                           List<PackFrameEnvironment.ShadowBlockEntity> blockEntities,
+                           boolean translucentPhase) {
         // The executor gathered the shadow window's block entities from the world as
         // today (their batches are viewpoint products - the ruling's one permitted
         // extra processing); they are censused as gathered, beside the capture. The
@@ -76,13 +86,35 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // gathered count and the drawn block-entity caster count as a pair, so
         // the shadow block entities are accounted for as drawn, not only as
         // gathered (T1-1 (1f)).
-        session.noteShadowGatheredBlockEntities(blockEntities.size());
+        // The window runs in two phases around the executor's shadowtex1
+        // snapshot (BH10-3): this phase draws only the casters of its own
+        // translucency, and the gathered census is reported once, on the
+        // opaque phase's call.
+        if (!translucentPhase) {
+            session.noteShadowGatheredBlockEntities(blockEntities.size());
+        }
         if (executor == null) {
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (input.castsShadow()) {
-                emit(input, input.shadowProgramName(), true, cmd, target);
+            if (input.castsShadow() && input.translucent() == translucentPhase) {
+                // The pack's content directives gate the caster kinds: a kind
+                // the pack turned off is consumed as skipped under its own
+                // reason, never drawn and never lost. Water casters carry no
+                // directive and always cast. The phase filter above runs
+                // first, so a disabled caster is consumed exactly once - in
+                // its own phase's call (BH10-3).
+                boolean disabled = switch (input.kind()) {
+                    case ENTITY, MODEL -> !shadowRenderEntities;
+                    case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
+                    default -> false;
+                };
+                if (disabled) {
+                    session.ledger().consumeSkippedShadow(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.shadowProgramName(), true, cmd, target);
+                }
             }
         }
     }
@@ -126,12 +158,45 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            boolean tail = input.window() == Lane2CaptureLedger.Window.TRANSLUCENT_TAIL
-                    || (input.window() == Lane2CaptureLedger.Window.ENTITIES && input.translucent());
-            if (tail) {
+            if (isTailInput(input)) {
                 emit(input, input.programName(), false, cmd, target);
             }
         }
+    }
+
+    // ------------------------------------------------------------------ hand
+
+    @Override
+    public void drawMainHand(VkCommandBuffer cmd,
+                             org.soutalab.facet.core.shader.NonTerrainPackTarget target) {
+        if (executor == null) {
+            return;
+        }
+        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
+            if (isHandInput(input)) {
+                emit(input, input.programName(), false, cmd, target);
+            }
+        }
+    }
+
+    /**
+     * Whether an input belongs to the translucent tail window: the tail-window kinds
+     * and the translucent entity-window inputs, minus the hand. The tail is the part
+     * of the post-translucent scene the {@code depthtex2} snapshot includes; the
+     * hand is excluded and consumed by {@link #drawMainHand} after the snapshot
+     * (EXE-04), so the two predicates partition the tail family with no overlap and
+     * no gap.
+     */
+    static boolean isTailInput(Lane2CaptureLedger.Input input) {
+        return !isHandInput(input)
+                && (input.window() == Lane2CaptureLedger.Window.TRANSLUCENT_TAIL
+                        || (input.window() == Lane2CaptureLedger.Window.ENTITIES
+                                && input.translucent()));
+    }
+
+    /** Whether an input is a hand draw, consumed by the hand window after the snapshot. */
+    static boolean isHandInput(Lane2CaptureLedger.Input input) {
+        return input.kind() == Lane2CaptureLedger.InputKind.HAND;
     }
 
     // ------------------------------------------------------------------ emit
@@ -191,7 +256,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         PackFrameExecutor.WindowVertices staged =
                 executor.stageWindowVertices(slot, repacked.vertices());
-        PackFrameExecutor.WindowUbo ubo = executor.nextWindowUbo(slot);
+        PackFrameExecutor.WindowUbo ubo = executor.nextWindowUbo(slot,
+                shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER);
         if (staged == null || ubo == null) {
             return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
         }
@@ -219,15 +285,23 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
-     * Patches one draw's uniform slice with its captured transforms. The main
-     * windows take the draw's own model view and its captured projection. The
-     * shadow window recomposes the draw's model view into the shadow viewpoint -
-     * {@code shadowView * inverse(frameView) * captured} - so a caster captured in
-     * the world pass lands where the shadow camera sees it, without re-running its
-     * renderer; the recomposed view is written to both model-view seats the shadow
-     * programs read.
+     * Patches one draw's uniform slice with its captured transforms.
      *
-     * <p>The same composed values also fill the {@code iris_*} transform seats
+     * <p>The named frame uniforms are never patched (hunt L-E O-4): the slice
+     * arrives holding the frame supply's values for {@code gbufferModelView},
+     * {@code gbufferProjection}, {@code shadowModelView} and their inverses,
+     * and those keep their global, per-slice meaning for every draw - that is
+     * the {@link PackStageSlice} contract the frame supply implements. The
+     * pre-fix form overwrote them with the draw's own matrices, so a program
+     * reading a named uniform saw one draw's transform where the pack expects
+     * the frame's. Per-draw values go only to the {@code iris_*} alias seats.
+     *
+     * <p>The main windows' model view is the draw's captured one. The shadow
+     * window recomposes it into the shadow viewpoint -
+     * {@code shadowView * inverse(frameView) * captured}, both factors read
+     * back from the slice the frame supply filled - so a caster captured in
+     * the world pass lands where the shadow camera sees it, without re-running
+     * its renderer. The composed values fill the {@code iris_*} transform seats
      * (diagnosis T1-1 (1b)): a converted program's vertex stage reads its
      * per-draw transform through them ({@code iris_ftransform} is
      * {@code iris_ProjectionMatrix * iris_ModelViewMatrix * iris_Vertex}), and
@@ -235,8 +309,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * this draw's - a Lane 2 draw left with those would be transformed by the
      * camera's own view a second time. The projection seat takes the draw's
      * captured projection in the main windows and the shadow camera's (read
-     * back from the slice the frame supply filled) in the shadow window; the
-     * normal matrix is the model view's, in the packer's own derivation.
+     * back from the slice) in the shadow window; the normal matrix is the
+     * model view's, in the packer's own derivation.
      */
     private void patchUniforms(MemorySegment slice, Lane2CaptureSession.Payload payload,
                                Lane2CaptureLedger.Input input, boolean shadow) {
@@ -248,7 +322,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // modulator, for the draws whose colour arrives as fixed-function
         // state rather than as a vertex attribute. A draw that captured no
         // colour keeps the frame value (the state's, white by default).
-        writeInt(slice, "renderStage", renderStageOrdinal(input.kind(), input.translucent()));
+        writeInt(slice, "renderStage", renderStageOrdinal(input));
         float[] color = payload.constants() != null ? payload.constants().color() : null;
         if (color != null && color.length > 0) {
             writeVec4(slice, "iris_ColorModulator",
@@ -269,21 +343,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 float[] composed = new float[16];
                 PackMatrixMath.multiply(shadowView, frameInverse, composed);
                 PackMatrixMath.multiply(composed, payload.modelView(), modelView);
-            }
-            writeMatrix(slice, "shadowModelView", modelView);
-            if (PackMatrixMath.invert(modelView, inverse)) {
-                writeMatrix(slice, "shadowModelViewInverse", inverse);
-            }
-        }
-        writeMatrix(slice, "gbufferModelView", modelView);
-        if (PackMatrixMath.invert(modelView, inverse)) {
-            writeMatrix(slice, "gbufferModelViewInverse", inverse);
-        }
-        if (!shadow) {
-            writeMatrix(slice, "gbufferProjection", payload.projection());
-            float[] projectionInverse = new float[16];
-            if (PackMatrixMath.invert(payload.projection(), projectionInverse)) {
-                writeMatrix(slice, "gbufferProjectionInverse", projectionInverse);
             }
         }
         writeMatrix(slice, "iris_ModelViewMatrix", modelView);
@@ -368,21 +427,35 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
-     * The MC_RENDER_STAGE_* ordinal of a captured input's kind. The capture
-     * classifies whole draws, so the sky's sub-stages (SUN / MOON / STARS /
-     * SUNSET) are not distinguishable here and a sky draw reports SKY; a hand
-     * draw splits solid from translucent on the input's own flag.
+     * The MC_RENDER_STAGE_* ordinal of a captured input. A sky input reports
+     * the sub-stage the capture seat read for it (render-stage subdivision,
+     * EXE-08): the sunset glow fan, the sun and moon quads, the star field and
+     * the below-horizon void carry their own stages, and the dome and horizon
+     * plane - drawn outside every sub-section - report the plain SKY stage.
+     * A hand draw splits solid from translucent on the input's own flag. The
+     * numbers are the pack compiler's define table (FacetPackCompiler's
+     * {@code renderStages}); the render-stage contract test pins the two
+     * against each other.
      */
-    static int renderStageOrdinal(Lane2CaptureLedger.InputKind kind, boolean translucent) {
-        return switch (kind) {
-            case SKY -> 1;
+    static int renderStageOrdinal(Lane2CaptureLedger.Input input) {
+        return switch (input.kind()) {
+            case SKY -> switch (input.skySubStage()) {
+                case SUNSET -> 2;
+                case SUN -> 4;
+                case MOON -> 5;
+                case STARS -> 6;
+                case VOID -> 7;
+                case NONE -> 1;
+            };
             case ENTITY, MODEL -> 11;
             case BLOCK_ENTITY, TESR -> 12;
             case PARTICLE -> 19;
-            case HAND -> translucent ? 23 : 16;
+            case HAND -> input.translucent() ? 23 : 16;
             case WATER -> 17;
             case CLOUD -> 20;
             case WEATHER -> 21;
+            case DESTROY -> 13;
+            case WORLD_BORDER -> 22;
             case OTHER -> 0;
         };
     }
