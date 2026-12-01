@@ -19,6 +19,9 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	private final Map<String, Consumer<Vector2f>> vec2ConstVariables;
 	private final Map<String, Consumer<Vector3i>> ivec3ConstVariables;
 	private final Map<String, Consumer<Vector4f>> vec4ConstVariables;
+	private final Map<String, Consumer<String>> stringCommentVariables;
+	private final Map<String, IntConsumer> intCommentVariables;
+	private final Map<String, FloatConsumer> floatCommentVariables;
 
 	public DispatchingDirectiveHolder() {
 		booleanConstVariables = new HashMap<>();
@@ -28,6 +31,47 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		vec2ConstVariables = new HashMap<>();
 		ivec3ConstVariables = new HashMap<>();
 		vec4ConstVariables = new HashMap<>();
+		stringCommentVariables = new HashMap<>();
+		intCommentVariables = new HashMap<>();
+		floatCommentVariables = new HashMap<>();
+	}
+
+	/**
+	 * Feeds one shader source's comment directives ({@code /* KEY:value *}{@code /})
+	 * to the consumers registered for their keys. A key a source carries more
+	 * than once resolves to its last occurrence, the parser's own rule; a key
+	 * carried by several sources resolves to the last source fed, matching how
+	 * the const directives beside this call are processed. A value that does
+	 * not parse as its consumer's number type is logged and dropped, never
+	 * thrown into pack loading.
+	 */
+	public void processCommentDirectives(String source) {
+		for (Map.Entry<String, Consumer<String>> entry : stringCommentVariables.entrySet()) {
+			CommentDirectiveParser.findCommentValue(source, entry.getKey())
+					.ifPresent(entry.getValue());
+		}
+
+		for (Map.Entry<String, IntConsumer> entry : intCommentVariables.entrySet()) {
+			CommentDirectiveParser.findCommentValue(source, entry.getKey()).ifPresent(value -> {
+				try {
+					entry.getValue().accept(Integer.parseInt(value));
+				} catch (NumberFormatException e) {
+					ShaderLogger.LOGGER.error("Failed to process comment directive "
+							+ entry.getKey() + ": " + value + " is not a valid int value", e);
+				}
+			});
+		}
+
+		for (Map.Entry<String, FloatConsumer> entry : floatCommentVariables.entrySet()) {
+			CommentDirectiveParser.findCommentValue(source, entry.getKey()).ifPresent(value -> {
+				try {
+					entry.getValue().accept(Float.parseFloat(value));
+				} catch (NumberFormatException e) {
+					ShaderLogger.LOGGER.error("Failed to process comment directive "
+							+ entry.getKey() + ": " + value + " is not a valid float value", e);
+				}
+			});
+		}
 	}
 
 	public void processDirective(ConstDirectiveParser.ConstDirective directive) {
@@ -262,26 +306,17 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 	@Override
 	public void acceptCommentStringDirective(String name, Consumer<String> consumer) {
-		// TODO
-		if (ShaderLogger.ENABLE_DEBUG) {
-			ShaderLogger.LOGGER.warn("Not looking for a comment string directive with the name " + name + " since this type of directive is not currently supported.");
-		}
+		stringCommentVariables.put(name, consumer);
 	}
 
 	@Override
 	public void acceptCommentIntDirective(String name, IntConsumer consumer) {
-		// TODO
-		if (ShaderLogger.ENABLE_DEBUG) {
-			ShaderLogger.LOGGER.warn("Not looking for a comment int directive with the name " + name + " since this type of directive is not currently supported.");
-		}
+		intCommentVariables.put(name, consumer);
 	}
 
 	@Override
 	public void acceptCommentFloatDirective(String name, FloatConsumer consumer) {
-		// TODO
-		if (ShaderLogger.ENABLE_DEBUG) {
-			ShaderLogger.LOGGER.warn("Not looking for a comment float directive with the name " + name + " since this type of directive is not currently supported.");
-		}
+		floatCommentVariables.put(name, consumer);
 	}
 
 	@Override

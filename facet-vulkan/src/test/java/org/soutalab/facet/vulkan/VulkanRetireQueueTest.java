@@ -2,6 +2,8 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -112,6 +114,40 @@ class VulkanRetireQueueTest {
         } finally {
             VulkanRetireQueue.dropFor(0L);
             VulkanRetireQueue.dropFor(device);
+        }
+    }
+
+    @Test
+    void compactionKeepsTheDrainedAndSurvivingOrderOnABigInterleavedQueue() {
+        // R4-25: dropFor / drainMatching compact in one pass. On a long interleaved queue the
+        // drained device's entries must run in queue order, and the survivors must stay queued
+        // in their own queue order - the two properties the compaction has to preserve.
+        long first = handle(101);
+        long second = handle(102);
+        List<Integer> ran = new ArrayList<>();
+        try {
+            for (int i = 0; i < 300; i++) {
+                int index = i;
+                VulkanRetireQueue.retire(i % 2 == 0 ? first : second, () -> ran.add(index));
+            }
+            assertEquals(150, VulkanRetireQueue.flushFor(first));
+            assertEquals(150, VulkanRetireQueue.pendingFor(second));
+            List<Integer> expectedFirst = new ArrayList<>();
+            for (int i = 0; i < 300; i += 2) {
+                expectedFirst.add(i);
+            }
+            assertEquals(expectedFirst, ran, "the drained entries run in queue order");
+
+            assertEquals(150, VulkanRetireQueue.flush());
+            List<Integer> expectedAll = new ArrayList<>(expectedFirst);
+            for (int i = 1; i < 300; i += 2) {
+                expectedAll.add(i);
+            }
+            assertEquals(expectedAll, ran, "the survivors kept their queue order through the compaction");
+            assertEquals(0, VulkanRetireQueue.pending());
+        } finally {
+            VulkanRetireQueue.dropFor(first);
+            VulkanRetireQueue.dropFor(second);
         }
     }
 
