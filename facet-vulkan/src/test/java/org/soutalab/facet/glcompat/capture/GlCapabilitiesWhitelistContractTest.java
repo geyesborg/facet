@@ -101,7 +101,8 @@ class GlCapabilitiesWhitelistContractTest {
     @Test
     void nothingOutsideTheWhitelistAndTermsVersionsIsAdvertised() {
         Set<String> advertised = DirectGlCaptureEntry.advertisedExtensionNames();
-        Set<String> versions = GlContextTerms.current().versionPseudoExtensions();
+        Set<String> versions = new java.util.HashSet<>(
+                GlContextTerms.current().versionPseudoExtensions());
         assertTrue(advertised.containsAll(versions),
                 "the terms' version pseudo-extensions stay advertised");
         for (String name : advertised) {
