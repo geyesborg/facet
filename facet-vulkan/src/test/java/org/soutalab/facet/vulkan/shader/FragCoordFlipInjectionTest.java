@@ -121,8 +121,10 @@ class FragCoordFlipInjectionTest {
                 ModGlslTranslator.translatePackFinalPass(QUAD_VERTEX, fragment, null, null);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
         assertTrue(result.uniformsViaBuffer(), result.fragment());
-        assertTrue(result.fragment().contains(
-                "layout(set = 0, binding = 0, std140) uniform FacetModUniforms"), result.fragment());
+        // Buffer route: the block is a bound std140 buffer (its binding is the pack
+        // plan's to choose), and no push-routed FacetModUniforms remains - the flip
+        // block below is the stage's only push_constant block.
+        assertTrue(result.fragment().contains("std140) uniform FacetModUniforms {"), result.fragment());
         assertFalse(result.fragment().contains(
                 "layout(push_constant, std140) uniform FacetModUniforms"), result.fragment());
         assertTrue(result.fragment().contains("FacetFragCoordFlip"), result.fragment());
