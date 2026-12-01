@@ -1441,7 +1441,12 @@ public final class DirectGlExecutor {
 
     public void objectLabel(int identifier, int name, CharSequence label) {}
 
-    public void polygonOffsetClamp(float factor, float units, float clamp) { throw new UnsupportedOperationException(getName() + ": polygon offset clamp unsupported"); }
+    public void polygonOffsetClamp(float factor, float units, float clamp) {
+        // EXT_polygon_offset_clamp: the clamp is accepted and ignored (the tracked
+        // polygon offset itself is unaffected), counted instead of thrown (#439).
+        DirectGlRefusalCensus.note(DirectGlRefusalCensus.Reason.UNSUPPORTED_FEATURE,
+                "polygonOffsetClamp ignored (offset clamp is not served)");
+    }
 
     public void popDebugGroup() {}
 
