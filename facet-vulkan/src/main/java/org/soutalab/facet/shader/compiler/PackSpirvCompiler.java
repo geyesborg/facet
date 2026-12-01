@@ -204,14 +204,17 @@ public interface PackSpirvCompiler {
      * share one declaration, and an array size may be a number or a
      * symbolic constant. Block declarations never match (their type is a
      * user identifier), and neither do opaque types (samplers, images,
-     * textures). Types with no plan field type (doubles, non-square
-     * matrices) stay unmatched on purpose: the layout cannot carry them
-     * yet, and matching them here would only move their refusal from the
-     * per-program skip to the whole pack compile.
+     * textures). The type vocabulary is exactly the set the plan layout
+     * carries a field type for - the single-precision family, the double
+     * family, and the non-square matrices of both (R-261): a type with no
+     * plan field type stays unmatched on purpose, because matching it here
+     * would only move its refusal from the per-program skip to the whole
+     * pack compile.
      */
     java.util.regex.Pattern LOOSE_UNIFORM_PATTERN = java.util.regex.Pattern.compile(
             "(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
-                    + "(float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234])"
+                    + "(float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]"
+                    + "|mat[234](?:x[234])?|double|dvec[234]|dmat[234](?:x[234])?)"
                     + "\\s+([^;]+);");
 
     /** The compute module words of a program returned by {@link #compileCompute}. */
@@ -457,9 +460,28 @@ public interface PackSpirvCompiler {
                 case "ivec2", "uvec2", "bvec2" -> PackUniformLayout.UniformType.IVEC2;
                 case "ivec3", "uvec3", "bvec3" -> PackUniformLayout.UniformType.IVEC3;
                 case "ivec4", "uvec4", "bvec4" -> PackUniformLayout.UniformType.IVEC4;
-                case "mat2" -> PackUniformLayout.UniformType.MAT2;
-                case "mat3" -> PackUniformLayout.UniformType.MAT3;
-                case "mat4" -> PackUniformLayout.UniformType.MAT4;
+                case "mat2", "mat2x2" -> PackUniformLayout.UniformType.MAT2;
+                case "mat3", "mat3x3" -> PackUniformLayout.UniformType.MAT3;
+                case "mat4", "mat4x4" -> PackUniformLayout.UniformType.MAT4;
+                case "double" -> PackUniformLayout.UniformType.DOUBLE;
+                case "dvec2" -> PackUniformLayout.UniformType.DVEC2;
+                case "dvec3" -> PackUniformLayout.UniformType.DVEC3;
+                case "dvec4" -> PackUniformLayout.UniformType.DVEC4;
+                case "mat2x3" -> PackUniformLayout.UniformType.MAT2X3;
+                case "mat2x4" -> PackUniformLayout.UniformType.MAT2X4;
+                case "mat3x2" -> PackUniformLayout.UniformType.MAT3X2;
+                case "mat3x4" -> PackUniformLayout.UniformType.MAT3X4;
+                case "mat4x2" -> PackUniformLayout.UniformType.MAT4X2;
+                case "mat4x3" -> PackUniformLayout.UniformType.MAT4X3;
+                case "dmat2", "dmat2x2" -> PackUniformLayout.UniformType.DMAT2;
+                case "dmat3", "dmat3x3" -> PackUniformLayout.UniformType.DMAT3;
+                case "dmat4", "dmat4x4" -> PackUniformLayout.UniformType.DMAT4;
+                case "dmat2x3" -> PackUniformLayout.UniformType.DMAT2X3;
+                case "dmat2x4" -> PackUniformLayout.UniformType.DMAT2X4;
+                case "dmat3x2" -> PackUniformLayout.UniformType.DMAT3X2;
+                case "dmat3x4" -> PackUniformLayout.UniformType.DMAT3X4;
+                case "dmat4x2" -> PackUniformLayout.UniformType.DMAT4X2;
+                case "dmat4x3" -> PackUniformLayout.UniformType.DMAT4X3;
                 default -> null;
             };
         }
@@ -567,6 +589,25 @@ public interface PackSpirvCompiler {
                 case MAT2 -> "mat2";
                 case MAT3 -> "mat3";
                 case MAT4 -> "mat4";
+                case DOUBLE -> "double";
+                case DVEC2 -> "dvec2";
+                case DVEC3 -> "dvec3";
+                case DVEC4 -> "dvec4";
+                case MAT2X3 -> "mat2x3";
+                case MAT2X4 -> "mat2x4";
+                case MAT3X2 -> "mat3x2";
+                case MAT3X4 -> "mat3x4";
+                case MAT4X2 -> "mat4x2";
+                case MAT4X3 -> "mat4x3";
+                case DMAT2 -> "dmat2";
+                case DMAT3 -> "dmat3";
+                case DMAT4 -> "dmat4";
+                case DMAT2X3 -> "dmat2x3";
+                case DMAT2X4 -> "dmat2x4";
+                case DMAT3X2 -> "dmat3x2";
+                case DMAT3X4 -> "dmat3x4";
+                case DMAT4X2 -> "dmat4x2";
+                case DMAT4X3 -> "dmat4x3";
             };
         }
 

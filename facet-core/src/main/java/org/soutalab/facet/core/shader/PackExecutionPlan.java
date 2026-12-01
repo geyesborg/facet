@@ -318,7 +318,11 @@ public record PackExecutionPlan(
             FLOAT, INT, UINT,
             VEC2, VEC3, VEC4,
             IVEC2, IVEC3, IVEC4,
-            MAT2, MAT3, MAT4
+            MAT2, MAT3, MAT4,
+            DOUBLE, DVEC2, DVEC3, DVEC4,
+            MAT2X3, MAT2X4, MAT3X2, MAT3X4, MAT4X2, MAT4X3,
+            DMAT2, DMAT3, DMAT4,
+            DMAT2X3, DMAT2X4, DMAT3X2, DMAT3X4, DMAT4X2, DMAT4X3
         }
     }
 
