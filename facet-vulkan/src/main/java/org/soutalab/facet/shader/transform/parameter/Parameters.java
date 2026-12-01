@@ -1,6 +1,7 @@
 package org.soutalab.facet.shader.transform.parameter;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.soutalab.facet.shader.model.AlphaTest;
 import org.soutalab.facet.shader.model.ShaderType;
 import org.soutalab.facet.shader.model.TextureType;
@@ -12,7 +13,7 @@ public abstract class Parameters {
 	public final Patch patch;
 	private final Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap;
 	public ShaderType type;
-	// WARNING: adding new fields requires updating hashCode and equals methods!
+	// WARNING: adding new fields requires updating hashCode, equals and snapshot methods!
 
 	public Parameters(Patch patch, Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
 		this.patch = patch;
@@ -27,6 +28,25 @@ public abstract class Parameters {
 
 	public Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> getTextureMap() {
 		return textureMap;
+	}
+
+	/**
+	 * A frozen copy of this parameter set, for use as a hash key (the transform
+	 * cache's key): every field {@link #equals(Object)} and {@link #hashCode()}
+	 * read is carried over - the texture map defensively copied - so later
+	 * mutation of this instance cannot move the copy's hash or equality after
+	 * the copy has been stored. The mutation hazard is real: {@code type} is a
+	 * scratch field the transformer rewrites per stage while it works on the
+	 * caller's instance, and the texture map stays owned by the caller, who may
+	 * keep filling it. Implementations must return an instance of their own
+	 * class - equality is class-exact, so a snapshot of any other class would
+	 * silently separate (or join) the wrong keys.
+	 */
+	public abstract Parameters snapshot();
+
+	/** The texture map's defensive copy for {@link #snapshot()} (null stays null). */
+	protected final Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> copyTextureMap() {
+		return textureMap == null ? null : new Object2ObjectOpenHashMap<>(textureMap);
 	}
 
 	@Override

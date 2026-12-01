@@ -122,6 +122,25 @@ class AnimatedTextureActivityTest {
     }
 
     @Test
+    void countedSetSectionStoresOnlyTheLivePrefixOfTheScratch() {
+        // earlyS7: the driver hands its reusable scratch with a count; only the
+        // counted prefix is the section's set, and the ledger's single copy is
+        // insulated from later scratch reuse.
+        AnimatedTextureActivity activity = new AnimatedTextureActivity();
+        int[] scratch = {PORTAL, LAVA, WATER};
+        activity.setSection(SECTION_A, scratch, 2);
+        assertTrue(activity.isActive(PORTAL));
+        assertTrue(activity.isActive(LAVA));
+        assertFalse(activity.isActive(WATER), "entries past the count are not the set");
+        scratch[0] = WATER;
+        assertTrue(activity.isActive(PORTAL), "the ledger keeps its own copy");
+        assertFalse(activity.isActive(WATER));
+        activity.setSection(SECTION_A, scratch, 0);
+        assertEquals(0, activity.sectionCount(), "a zero count retires the entry");
+        assertFalse(activity.isActive(PORTAL));
+    }
+
+    @Test
     void largeTextureIndicesAreTracked() {
         AnimatedTextureActivity activity = new AnimatedTextureActivity();
         int big = 5000;

@@ -80,7 +80,10 @@ class StoneWallAxisYContractTest {
                         out.generalPositions(2)},
                 new int[][]{out.generalMeta(0), out.generalMeta(1), out.generalMeta(2)},
                 new int[]{out.generalCount(0), out.generalCount(1), out.generalCount(2)},
-                out.cornerLightColumn()), out);
+                new int[][]{out.axisLightArray(0), out.axisLightArray(1),
+                        out.axisLightArray(2)},
+                new int[][]{out.generalLightArray(0), out.generalLightArray(1),
+                        out.generalLightArray(2)}), out);
     }
 
     /**

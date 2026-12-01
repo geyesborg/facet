@@ -145,6 +145,15 @@ public final class VulkanImmediateTextureRecordsPipeline {
     private long arrayLayout = VK_NULL_HANDLE;
     /** Whether this variant's fragment stage samples {@code u_Textures[]} and its vertex stage publishes the index. */
     private boolean arrayRecords;
+    /**
+     * Whether this variant is the lit form of a normal-carrying layout (BH-29): set 0 carries the light map at
+     * binding 1 beside the texture, the pools hold two descriptors per set, and the vertex stage is the layout's
+     * lit records shader, which evaluates fixed-function lighting from the vertex normal against the lit record
+     * block. Only the four normal-carrying factories build this form, and only for a state whose lighting bit is
+     * set - the recorder attaches the lighting payload to exactly those states, so a lit pipeline is never asked
+     * to read a record that lacks one, nor an unlit one a record that carries one.
+     */
+    private boolean lit;
 
     /**
      * Every descriptor pool this pipeline has allocated sets from, oldest first, all destroyed in {@link #delete()}.
@@ -166,6 +175,9 @@ public final class VulkanImmediateTextureRecordsPipeline {
     private long lastDescriptorKey = -1L;
     private long lastDescriptorSet;
     private long descriptorSlotHits;
+    /** The lit form's own last-lookup slot, keyed by the texture/light-map pair (BH-29), beside the plain one. */
+    private long lastLitDescriptorKey = -1L;
+    private long lastLitDescriptorSet;
 
     private final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap setsByTextureView =
             new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
@@ -282,7 +294,9 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * instead of one texture's set). This is the form the batch capture resolves: the prepared
      * pipeline of a group is the exact state authority, including when it is the prewarm's
      * standard substitute, so the twin is derived from the instance rather than rebuilt from
-     * a state tuple that would have to be threaded to the capture.
+     * a state tuple that would have to be threaded to the capture. A lit pipeline is never
+     * passed here: {@link #facet$bindlessArrayEligible} refuses it - the array pair has no
+     * lit vertex stage, and a lit record drawn through it would lose its lighting silently.
      */
     public static VulkanImmediateTextureRecordsPipeline createArrayLike(
             VulkanImmediateTextureRecordsPipeline like, long arraySetLayout) {
@@ -304,7 +318,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * before resolving its array twin.
      */
     public boolean facet$bindlessArrayEligible() {
-        return !this.arrayRecords && !this.texGen && !this.combine4 && !this.positionOnly
+        return !this.arrayRecords && !this.lit && !this.texGen && !this.combine4 && !this.positionOnly
                 && !this.positionNoTexture && this.extraTrailingElementBytes == 0
                 && this.explicitStride == 0;
     }
@@ -445,19 +459,33 @@ public final class VulkanImmediateTextureRecordsPipeline {
     public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
+        return createForPositionNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+                depthCompareOp, recordsSetLayout, colorAttachments, false);
+    }
+
+    /**
+     * The lit form (BH-29): the layout carries a normal, so a batch offered with lighting on is drawn by the
+     * lit records vertex against the position fragment instead of the unlit pair - the box shades by its faces
+     * the way the fixed pipeline shades it, rather than at the flat current colour.
+     */
+    public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, long renderPass,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
         VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
         pipeline.positionNoTexture = true;
         pipeline.explicitStride = POSITION_NORMAL_BYTES;
+        pipeline.lit = lit;
         return pipeline.build();
     }
 
     /**
      * Creates the {@code POSITION_TEX_COLOR_NORMAL} variant: the same shaders and attribute offsets as the textured pipeline,
-     * with the stride the extra normal element needs. The normal is not read - none of these shaders light anything - but the
-     * layout has to be declared honestly or the pipeline reads the next vertex's bytes as this one's colour.
+     * with the stride the extra normal element needs. The unlit form does not read the normal, but the layout has to be
+     * declared honestly or the pipeline reads the next vertex's bytes as this one's colour; the lit form (BH-29) reads
+     * it and lights from it.
      */
     public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
@@ -470,17 +498,29 @@ public final class VulkanImmediateTextureRecordsPipeline {
     public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
+        return createForPositionTexColorNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+                depthCompareOp, recordsSetLayout, colorAttachments, false);
+    }
+
+    /**
+     * The lit form (BH-29): the normal element stops being stride-only - the vertex stage is the lit records
+     * shader, which lights the vertex colour from it, against this family's own fragment stage.
+     */
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, long renderPass,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
         VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.extraTrailingElementBytes = POSITION_TEX_COLOR_NORMAL_BYTES;
+        pipeline.lit = lit;
         return pipeline.build();
     }
 
     /**
-     * The 32-byte mod layout's stride ({@code pos3f + uv2f + normal3f}). The normal is not read - no immediate shader
-     * lights anything - so the variant is {@code POSITION_TEX} at this stride, which is the whole of what the geometry
-     * needed to stop being refused.
+     * The 32-byte mod layout's stride ({@code pos3f + uv2f + normal3f}). The unlit variant is {@code POSITION_TEX}
+     * at this stride, which is the whole of what the geometry needed to stop being refused; the lit form (BH-29)
+     * reads the normal as a float attribute and lights from it.
      */
     public static final int POSITION_TEX_NORMAL_FLOAT_BYTES = 32;
 
@@ -501,11 +541,20 @@ public final class VulkanImmediateTextureRecordsPipeline {
     public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
+        return createForPositionTexNormalFloat(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+                depthCompareOp, recordsSetLayout, colorAttachments, false);
+    }
+
+    /** The lit form (BH-29): the float normal is read as an attribute and lit, like the byte-normal layout's. */
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, long renderPass,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
         VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
         pipeline.extraTrailingElementBytes = POSITION_TEX_NORMAL_FLOAT_BYTES;
+        pipeline.lit = lit;
         return pipeline.build();
     }
 
@@ -521,11 +570,20 @@ public final class VulkanImmediateTextureRecordsPipeline {
     public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
+        return createForPositionTexNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+                depthCompareOp, recordsSetLayout, colorAttachments, false);
+    }
+
+    /** The lit form (BH-29): paintings and fireballs shade by their normals instead of at full brightness. */
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, long renderPass,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
         VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
         pipeline.extraTrailingElementBytes = POSITION_TEX_NORMAL_BYTES;
+        pipeline.lit = lit;
         return pipeline.build();
     }
 
@@ -598,6 +656,11 @@ public final class VulkanImmediateTextureRecordsPipeline {
     public static long MESH_BIND_NANOS;
     public static long PIPELINE_BIND_NANOS;
     public static long DESCRIPTOR_BIND_NANOS;
+
+    /** {@return whether this is the lit variant of a normal-carrying layout} (BH-29). */
+    public boolean lit() {
+        return this.lit;
+    }
 
     /** {@return whether this is the colourless position-only variant}, whose block and shader differ. */
     public boolean facet$positionOnly() {
@@ -932,6 +995,119 @@ public final class VulkanImmediateTextureRecordsPipeline {
     }
 
     /**
+     * {@return the descriptor set binding {@code texture} at binding 0 and {@code lightmap} at binding 1} -
+     * the lit form's set (BH-29), the ITEM lit family's pair discipline on this family's cache: the pair key
+     * {@code texture.key() * 31 + lightmap.key()}, its own last-lookup slot, and the same ring eviction, with
+     * the lit slot cleared when its set is the one retired. A set written for one light map is never handed
+     * to a draw lit by another: the light map is part of the key, not an afterthought write.
+     */
+    public long descriptorSetFor(VulkanGlTexture texture, VulkanGlTexture lightmap) {
+        if (this.descriptorPools.isEmpty() || texture == null || lightmap == null) {
+            return 0L;
+        }
+        if (texture.view() == 0L || lightmap.view() == 0L) {
+            // The plain form's zero-view rule, for both images of the pair: binding a released view is a
+            // destroyed-imageView report and, on RADV, a dead device - a counted refusal is the honest outcome.
+            ZERO_VIEW_REFUSALS++;
+            if (ZERO_VIEW_REFUSALS <= 4) {
+                System.out.println("[Facet] FACET_ZERO_VIEW_REFUSAL key=0x" + Long.toHexString(texture.key())
+                        + " lightmapKey=0x" + Long.toHexString(lightmap.key())
+                        + " (a wrapper's view has been released; the lit batch is refused rather than binding"
+                        + " a zero view)");
+            }
+            return 0L;
+        }
+        long key = texture.key() * 31L + lightmap.key();
+        if (key == this.lastLitDescriptorKey && this.lastLitDescriptorSet != 0L) {
+            DESCRIPTOR_HITS++;
+            this.descriptorSetTextureKeys.put(this.lastLitDescriptorSet, key);
+            return this.lastLitDescriptorSet;
+        }
+        long cachedSet = this.setsByTextureView.get(key);
+        if (cachedSet != 0L) {
+            DESCRIPTOR_HITS++;
+            this.lastLitDescriptorKey = key;
+            this.lastLitDescriptorSet = cachedSet;
+            this.descriptorSetTextureKeys.put(cachedSet, key);
+            return cachedSet;
+        }
+        censusTexture(texture);
+        // The plain form's eviction, with the lit slot cleared beside the plain one when its set retires.
+        while (this.setsByTextureView.size() >= DESCRIPTOR_CACHE_LIMIT && this.insertionOrderCount > 0) {
+            long eldest = this.insertionOrderRing[this.insertionOrderHead];
+            this.insertionOrderHead = (this.insertionOrderHead + 1) % this.insertionOrderRing.length;
+            this.insertionOrderCount--;
+            long removed = this.setsByTextureView.remove(eldest);
+            if (removed != 0L) {
+                this.descriptorSetsRetired++;
+                if (removed == this.lastDescriptorSet) {
+                    this.lastDescriptorKey = -1L;
+                    this.lastDescriptorSet = 0L;
+                }
+                if (removed == this.lastLitDescriptorSet) {
+                    this.lastLitDescriptorKey = -1L;
+                    this.lastLitDescriptorSet = 0L;
+                }
+                long pool = this.poolByDescriptorSet.remove(removed);
+                if (pool != 0L) {
+                    this.retiredSets.add(pool, removed);
+                    if (this.retiredSets.size() >= RETIRED_FREE_BATCH) {
+                        this.facet$handOffRetiredSets();
+                    }
+                }
+            }
+        }
+        DESCRIPTOR_MISSES++;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            long set = allocateDescriptorSet(stack);
+            if (set == 0L) {
+                return 0L;
+            }
+            VkDescriptorImageInfo.Buffer textureImage = VkDescriptorImageInfo.calloc(1, stack);
+            textureImage.get(0).imageLayout(texture.samplingLayout())
+                    .imageView(texture.view())
+                    .sampler(texture.sampler());
+            VkDescriptorImageInfo.Buffer lightmapImage = VkDescriptorImageInfo.calloc(1, stack);
+            lightmapImage.get(0).imageLayout(lightmap.samplingLayout())
+                    .imageView(lightmap.view())
+                    .sampler(lightmap.sampler());
+            org.lwjgl.vulkan.VkWriteDescriptorSet.Buffer writes =
+                    org.lwjgl.vulkan.VkWriteDescriptorSet.calloc(2, stack);
+            writes.get(0).sType$Default()
+                    .dstSet(set)
+                    .dstBinding(0)
+                    .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .pImageInfo(textureImage);
+            writes.get(1).sType$Default()
+                    .dstSet(set)
+                    .dstBinding(1)
+                    .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(1)
+                    .pImageInfo(lightmapImage);
+            facet$noteDescWrite(writes);
+            vkUpdateDescriptorSets(this.context.device(), writes, null);
+            this.setsByTextureView.put(key, set);
+            this.descriptorSetTextureKeys.put(set, key);
+            this.poolByDescriptorSet.put(set, this.lastAllocationPool);
+            if (this.insertionOrderCount < this.insertionOrderRing.length) {
+                this.insertionOrderRing[this.insertionOrderTail] = key;
+                this.insertionOrderTail = (this.insertionOrderTail + 1) % this.insertionOrderRing.length;
+                this.insertionOrderCount++;
+            }
+            this.lastLitDescriptorKey = key;
+            this.lastLitDescriptorSet = set;
+            DESCRIPTOR_KEYS_CACHED.incrementAndGet();
+            return set;
+        } catch (RuntimeException | LinkageError error) {
+            if (this.context.facet$isDeviceLost()) {
+                throw error;
+            }
+            return 0L;
+        }
+    }
+
+    /**
      * {@return whether {@code set} is still the descriptor set the cache holds for {@code key}}.
      * <p>
      * A queued group's key can stand still while its set dies: a run of misses on other textures evicts the
@@ -1000,7 +1176,9 @@ public final class VulkanImmediateTextureRecordsPipeline {
             org.lwjgl.vulkan.VkDescriptorPoolSize.Buffer poolSize =
                     org.lwjgl.vulkan.VkDescriptorPoolSize.calloc(1, stack);
             poolSize.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(DESCRIPTOR_SETS_PER_POOL);
+                    // The lit form's sets carry two samplers (texture and light map), so a pool of the same
+                    // set count holds twice the descriptors (BH-29) - the ITEM lit family's own sizing.
+                    .descriptorCount(DESCRIPTOR_SETS_PER_POOL * (this.lit ? 2 : 1));
             org.lwjgl.vulkan.VkDescriptorPoolCreateInfo poolInfo =
                     org.lwjgl.vulkan.VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
                             // FREE so a retired set can be handed back individually once its last use has
@@ -1244,11 +1422,21 @@ public final class VulkanImmediateTextureRecordsPipeline {
     private void createPipelineLayout() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.Buffer binding =
-                    org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(1, stack);
+                    org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(this.lit ? 2 : 1, stack);
             binding.get(0).binding(0)
                     .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .descriptorCount(1)
-                    .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
+                    .stageFlags(this.lit
+                            ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                            : VK_SHADER_STAGE_FRAGMENT_BIT);
+            if (this.lit) {
+                // BH-29: the light map the lit vertex stage samples, at the ITEM lit family's seat - set 0
+                // binding 1, vertex stage only. The sets are written by descriptorSetFor(texture, lightmap).
+                binding.get(1).binding(1)
+                        .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                        .descriptorCount(1)
+                        .stageFlags(VK_SHADER_STAGE_VERTEX_BIT);
+            }
             org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo layoutInfo =
                     org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default()
                             .pBindings(binding);
@@ -1336,6 +1524,13 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_VERTEX
                     : this.arrayRecords ? (arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX
                             : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_VERTEX)
+                    // BH-29: the lit form swaps only the vertex stage - each layout keeps its own fragment
+                    // stage and varying contract, and gains the lighting its normal element carries.
+                    : this.lit ? (this.positionNoTexture
+                            ? SpirvShaders.IMMEDIATE_POSITION_NORMAL_LIT_RECORDS_VERTEX
+                            : this.positionOnly
+                            ? SpirvShaders.IMMEDIATE_POSITION_TEX_NORMAL_LIT_RECORDS_VERTEX
+                            : SpirvShaders.IMMEDIATE_TEX_COLOR_NORMAL_LIT_RECORDS_VERTEX)
                     : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_VERTEX
                     : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_VERTEX
                     : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_VERTEX);
@@ -1369,7 +1564,9 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 VkVertexInputBindingDescription.Buffer binding = VkVertexInputBindingDescription.calloc(1, stack);
                 binding.get(0).binding(0).stride(vertexStride()).inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
                 VkVertexInputAttributeDescription.Buffer attributes = VkVertexInputAttributeDescription.calloc(
-                        this.combine4 ? 4 : this.texGen ? 2 : this.positionNoTexture ? 1 : this.positionOnly ? 2 : 3, stack);
+                        this.combine4 ? 4 : this.texGen ? 2
+                                : this.lit ? (this.positionNoTexture ? 2 : this.positionOnly ? 3 : 4)
+                                : this.positionNoTexture ? 1 : this.positionOnly ? 2 : 3, stack);
                 attributes.get(0).location(0).binding(0).format(VK_FORMAT_R32G32B32_SFLOAT).offset(0);
                 if (this.combine4) {
                     // Units 0, 2 and 3's coordinates at 12, 28 and 36; unit 1's at 20 is not read.
@@ -1388,6 +1585,22 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     // The colourless format has nothing at offset 20 - describing an attribute there would read past
                     // the end of every vertex.
                     attributes.get(2).location(2).binding(0).format(VK_FORMAT_R8G8B8A8_UNORM).offset(20);
+                }
+                if (this.lit) {
+                    // BH-29: the normal attribute, at the offset each layout's element list puts it and in the
+                    // type the layout carries it - bytes for the three vanilla layouts, floats for the mod one.
+                    // The lit vertex shaders declare it at the location the layout's own order gives it: after
+                    // the colour in POSITION_TEX_COLOR_NORMAL, after the texture coordinate in the colourless
+                    // pair, directly after the position in POSITION_NORMAL.
+                    if (this.positionNoTexture) {
+                        attributes.get(1).location(1).binding(0).format(VK_FORMAT_R8G8B8_SNORM).offset(12);
+                    } else if (this.positionOnly) {
+                        attributes.get(2).location(2).binding(0).format(
+                                this.extraTrailingElementBytes == POSITION_TEX_NORMAL_FLOAT_BYTES
+                                        ? VK_FORMAT_R32G32B32_SFLOAT : VK_FORMAT_R8G8B8_SNORM).offset(20);
+                    } else {
+                        attributes.get(3).location(3).binding(0).format(VK_FORMAT_R8G8B8_SNORM).offset(24);
+                    }
                 }
                 VkPipelineVertexInputStateCreateInfo vertexInput =
                         VkPipelineVertexInputStateCreateInfo.calloc(stack).sType$Default()
