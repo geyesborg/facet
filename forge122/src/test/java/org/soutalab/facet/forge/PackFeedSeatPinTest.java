@@ -49,7 +49,7 @@ class PackFeedSeatPinTest {
                         + "matrices are still the previous frame's GUI state (T0-4a)");
         assertTrue(head.contains("passFeedPending = true"),
                 "the head no longer arms the deferred feed");
-        assertTrue(head.contains("state.sunPathRotation") && head.contains("state.shadowDistance"),
+        assertTrue(head.contains("refreshShadowConstants("),
                 "the head no longer refreshes the pack's shadow constants on the frame state");
     }
 
@@ -57,7 +57,7 @@ class PackFeedSeatPinTest {
     void theCameraSetupHookRunsTheFeed() throws Exception {
         String access = source(ACCESS);
         String hook = bodyBetween(access,
-                "public static void onCameraSetupComplete", "private static float[] packShadowConstants");
+                "public static void onCameraSetupComplete", "private static void refreshShadowConstants");
         assertTrue(hook.contains("ShaderFrameStateFeeder.fill("),
                 "the camera-setup hook does not run the frame-state feed");
         assertTrue(hook.contains("passFeedPending"),

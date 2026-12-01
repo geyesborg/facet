@@ -325,22 +325,22 @@ class FacetTerrainTransformerTest {
                 "the axis UV divides V by the atlas height in cells");
         assertFalse(axis.contains("cellsAcross"),
                 "the single-divisor form is gone");
-        assertTrue(axis.contains("facet_Color = vec4(tint * shade * aoFactor, 1.0);"),
-                "the default form bakes AO into the colour product");
-        assertTrue(general.contains("facet_Color = vec4(tint * aoFactor * shade, 1.0);"),
-                "the default general form bakes AO into the colour product");
+        assertTrue(axis.contains("facet_Color = vec4(tint * shade * aoFactor, alpha);"),
+                "the default form bakes AO into the colour product and carries the baked alpha");
+        assertTrue(general.contains("facet_Color = vec4(tint * aoFactor * shade, alpha);"),
+                "the default general form bakes AO into the colour product and carries the baked alpha");
 
         String axisSeparate = org.soutalab.facet.shader.transform.FacetTerrainFetch
                 .headerGlsl(false, true);
         assertTrue(axisSeparate.contains("facet_Color = vec4(tint * shade, aoFactor);"),
                 "separate AO carries the factor in the alpha channel (axis)");
-        assertFalse(axisSeparate.contains("aoFactor, 1.0"),
+        assertFalse(axisSeparate.contains("aoFactor, alpha"),
                 "the baked form is replaced, not duplicated (axis)");
         String generalSeparate = org.soutalab.facet.shader.transform.FacetTerrainFetch
                 .headerGlsl(true, true);
         assertTrue(generalSeparate.contains("facet_Color = vec4(tint * shade, aoFactor);"),
                 "separate AO carries the factor in the alpha channel (general)");
-        assertFalse(generalSeparate.contains("aoFactor * shade, 1.0"),
+        assertFalse(generalSeparate.contains("aoFactor * shade, alpha"),
                 "the baked form is replaced, not duplicated (general)");
     }
 

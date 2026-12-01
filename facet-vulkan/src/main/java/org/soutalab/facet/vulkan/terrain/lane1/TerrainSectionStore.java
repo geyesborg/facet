@@ -210,7 +210,7 @@ public final class TerrainSectionStore {
      * resolved here from the same table the frontend last pushed ({@code rectSnapshot},
      * four floats per index): the rect index follows the vertex stage's own rule
      * (index 0 is the fallback for any index outside the table), and the cell is the
-     * rect's uvMin scaled by {@code cellsAcross} and floored, the same reverse
+     * rect's uvMin scaled by the corresponding atlas cell count and floored, the same reverse
      * derivation the sampling capture's general variant applies to the composed UV.
      * A path-census build whose general quads never reached residency - or a residency
      * whose generation moved past the build's - shows up as a divergence between this
@@ -220,7 +220,7 @@ public final class TerrainSectionStore {
      * resident.
      */
     public synchronized boolean capturePresentedGeneralSlab(int sectionX, int sectionY, int sectionZ,
-                                                            float[] rectSnapshot, float cellsAcross) {
+                                                            float[] rectSnapshot, float atlasCellsU, float atlasCellsV) {
         Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));
         if (resident == null || resident.desc == null) {
             return false;
@@ -241,8 +241,8 @@ public final class TerrainSectionStore {
                 int cellV = 0;
                 if (rectCount > 0) {
                     int rectIndex = textureIndex > 0 && textureIndex < rectCount ? textureIndex : 0;
-                    cellU = Math.max(0, (int) Math.floor(rectSnapshot[rectIndex * 4] * cellsAcross));
-                    cellV = Math.max(0, (int) Math.floor(rectSnapshot[rectIndex * 4 + 1] * cellsAcross));
+                    cellU = Math.max(0, (int) Math.floor(rectSnapshot[rectIndex * 4] * atlasCellsU));
+                    cellV = Math.max(0, (int) Math.floor(rectSnapshot[rectIndex * 4 + 1] * atlasCellsV));
                 }
                 aggregation.merge(SectionQuadCensus.aggKey(textureIndex, cellU, cellV),
                         1, Integer::sum);

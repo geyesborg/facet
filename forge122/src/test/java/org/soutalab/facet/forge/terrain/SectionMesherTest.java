@@ -44,6 +44,7 @@ class SectionMesherTest {
             int liquidGroup = 0;
             int layer = TerrainLayer.SOLID.ordinal();
             int texture = 10;
+            int alpha = 255;
             int topTintIndex = -1;
             boolean leaves = false;
             boolean liquid = false;
@@ -156,6 +157,11 @@ class SectionMesherTest {
         @Override
         public int faceCell(int state, int dir) {
             return 0;
+        }
+
+        @Override
+        public int faceAlpha(int state, int dir) {
+            return rows[state].alpha;
         }
 
         /** Sprite rectangles by texture index, for the mesher's mid-texcoord computation. */
@@ -342,6 +348,45 @@ class SectionMesherTest {
         assertEquals(1, tops.size());
         assertEquals(16, tops.get(0).extentU());
         assertEquals(16, tops.get(0).extentV());
+    }
+
+    @Test
+    void axisQuadsCarryTheFaceAlpha() {
+        // WATER-02: the baked alpha of the face's representative quad reaches the
+        // axis record instead of the vertex colour's alpha being fixed downstream.
+        Stub stub = new Stub();
+        stub.rows[STONE].alpha = 128;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 4, 4, 4, STONE);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, out.axisCount(TerrainLayer.SOLID.ordinal()));
+        for (int i = 0; i < out.axisCount(0); i++) {
+            assertEquals(128, out.axisQuad(0, i).alpha());
+        }
+    }
+
+    @Test
+    void greedyMergeStopsAtAnAlphaBoundary() {
+        // Two coplanar top faces with the same texture, light and tint but different
+        // baked alphas must not merge: the merged quad could only carry one alpha.
+        Stub stub = new Stub();
+        stub.rows[STONE2].texture = stub.rows[STONE].texture;
+        stub.rows[STONE2].ao = stub.rows[STONE].ao;
+        stub.rows[STONE2].alpha = 128;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 4, 0, 4, STONE);
+        set(snap, 5, 0, 4, STONE2);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        List<PackedAxisQuad> tops = new ArrayList<>();
+        for (int i = 0; i < out.axisCount(0); i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            if (q.axis() == 1 && !q.negativeFacing()) {
+                tops.add(q);
+            }
+        }
+        assertEquals(2, tops.size());
+        assertTrue(tops.stream().anyMatch(q -> q.alpha() == 255 && q.extentU() == 1));
+        assertTrue(tops.stream().anyMatch(q -> q.alpha() == 128 && q.extentU() == 1));
     }
 
     @Test

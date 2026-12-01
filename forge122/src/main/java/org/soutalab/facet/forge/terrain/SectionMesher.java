@@ -485,7 +485,6 @@ public final class SectionMesher {
                 int block = snapshot.faceBlockLight(i, dir);
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
                 long keyA = (texture & 0xFFFFFL)
-                        | ((long) (cellKey & 0xFFFF) << 20)
                         | ((long) sky << 36)
                         | ((long) block << 40)
                         | ((tint != WorldSectionSnapshot.NO_TINT ? 1L : 0L) << 44);
@@ -493,14 +492,20 @@ public final class SectionMesher {
                     keyA |= (long) (data.mcEntityId(state) & 0xFFFF) << 45;
                 }
                 gridKeyA[g] = keyA;
-                long keyB = tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL);
+                // The cell key rides in keyB above the tint RGB and the baked alpha
+                // above the cell key: faces that merge must agree on all three exactly
+                // (the alpha counts whether or not the face is tinted - WATER-02).
+                long keyB = ((long) cellKey << 24)
+                        | (tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL))
+                        | ((long) data.faceAlpha(state, dir) << 48);
                 if (options.requirements().midBlock()) {
                     // at_midBlock.w is the block's own light emission, one value per
                     // logical quad: while the column is being built, merged rectangles
                     // must be emission-homogeneous or that one value could not be the
                     // corner blocks' own - the same discipline the mc_Entity key fold
-                    // above applies to the entity id.
-                    keyB |= (long) (data.lightValue(state) & 0xF) << 24;
+                    // in keyA applies to the entity id. The emission nibble rides at
+                    // bit 56: bits 24..47 carry the cell key and 48..55 the alpha.
+                    keyB |= (long) (data.lightValue(state) & 0xF) << 56;
                 }
                 gridKeyB[g] = keyB;
             }
@@ -535,13 +540,14 @@ public final class SectionMesher {
                 axis, TerrainDirs.NEGATIVE[dir],
                 extentU, extentV,
                 data.faceTexture(state, dir),
-                cellKey & 0xFF, (cellKey >>> 8) & 0xFF,
+                PackedAxisQuad.cellU(cellKey), PackedAxisQuad.cellV(cellKey),
                 snapshot.faceSkyLight(snapIndex, dir), snapshot.faceBlockLight(snapIndex, dir),
                 TerrainDirs.SHADE[dir],
                 tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 16) & 0xFF : 0,
                 tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0,
                 tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0,
-                flags);
+                flags,
+                data.faceAlpha(state, dir));
         short aux = options.requirements().mcEntity() ? data.mcEntityId(state) : 0;
         // mc_midTexCoord (Q8): an axis face is a canonical full-sprite face (anything else
         // escapes to the general pool), so the centre of the original face's UVs is the
@@ -931,7 +937,7 @@ public final class SectionMesher {
                         }
                         out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
                                 lightWord, quadView.normalPacked, flags, quadView.uvPacked,
-                                quadView.shade,
+                                quadView.shade, quadView.alpha,
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16), midU, midV,
                                 aux, midBlockFields);
