@@ -10951,10 +10951,24 @@ public final class Lane2ImmediateRecorder {
                 // branch, so the answer is the same object. It was one lookup per opened group (~112 a frame) out of
                 // the 462-569 the registry serves a frame (leg r35b-memo).
                 boolean publishedHere = false;
-                if (boundTexture != 0 && this.presentSwapchain.publishedFrameImages.get(boundTexture) == 0L
-                        && facet$framebufferIdentityForColorTexture(boundTexture) != Long.MIN_VALUE) {
-                    facet$publishFramebufferColorTexture(boundTexture);
-                    publishedHere = true;
+                boolean unknownIdentityHere = false;
+                if (boundTexture != 0
+                        && this.presentSwapchain.publishedFrameImages.get(boundTexture) == 0L) {
+                    long boundIdentity = facet$framebufferIdentityForColorTexture(boundTexture);
+                    if (boundIdentity != Long.MIN_VALUE) {
+                        facet$publishFramebufferColorTexture(boundTexture);
+                        publishedHere = true;
+                    } else if (facet$unknownIdentityMirror(0L, boundIdentity,
+                            FramebufferAttachmentTable.current()
+                                    .framebufferForColorTexture(boundTexture))) {
+                        // The prepare gate in this same offer already gave the adoption its chance to
+                        // record this name's framebuffer, and it found nothing: the group will sample
+                        // the name's own mirror although the name is a framebuffer's colour attachment.
+                        // The fallback stands (see facet$noteUnknownIdentityMirrorFallback), but from
+                        // here it is counted and named instead of silent. The published image is the
+                        // 0L the enclosing condition just read.
+                        unknownIdentityHere = true;
+                    }
                 }
                 // The wrapper this offer already resolved is the answer unless something between that lookup and here
                 // could have replaced it: the supply (only when the mirror was incomplete) and the publish above (a
@@ -10962,6 +10976,9 @@ public final class Lane2ImmediateRecorder {
                 this.currentGroupTextureImage = (wrapperMayHaveMoved || publishedHere)
                         ? this.owner.facet$registry().get(boundTexture)
                         : liveTextureImage;
+                if (unknownIdentityHere && this.currentGroupTextureImage != null) {
+                    facet$noteUnknownIdentityMirrorFallback(boundTexture, "group-open");
+                }
                 // The group's own freshness stamp, taken at the same point as its mirror: the fast merge compares this
                 // against the live serial instead of refusing on any write anywhere (see the field's javadoc).
                 this.currentGroupTextureSerial = boundTexture == 0 ? Long.MIN_VALUE
