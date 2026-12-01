@@ -445,10 +445,21 @@ public record PackExecutionPlan(
          * for the stage's Lane 2 window, whose casters are captured draws the plan cannot
          * enumerate - a caster kind the pack turned off is consumed as skipped under
          * {@code DISABLED_BY_DIRECTIVE} instead of drawn.
+         * <p>
+         * The last three components carry the pack's shadow distance multipliers
+         * ({@code shadowDistanceRenderMul} / {@code entityShadowDistanceMul}, issue #442):
+         * the raw retained values, resolved against the frame's base shadow distance by
+         * {@link #terrainCullDistance(float)} and {@link #entityCullDistance(float)} at the
+         * consumption seats. The terrain multiplier's undeclared state is the directives'
+         * own sentinel ({@code distanceRenderMulExplicit == false}, value -1): no distance
+         * culling at all - which is NOT the same state as a declared 1.0 (cull at exactly
+         * the base distance). The entity multiplier's undeclared state is its neutral 1.0.
          */
         record ShadowPass(String name, List<TerrainPassKind> terrainKinds, List<String> inputTargets,
                           List<String> outputTargets, BarrierSpec barrier,
-                          boolean renderEntities, boolean renderBlockEntities) implements OrderedPass {
+                          boolean renderEntities, boolean renderBlockEntities,
+                          float distanceRenderMul, boolean distanceRenderMulExplicit,
+                          float entityShadowDistanceMul) implements OrderedPass {
             public ShadowPass {
                 name = requireName(name);
                 terrainKinds = List.copyOf(terrainKinds);
@@ -457,11 +468,47 @@ public record PackExecutionPlan(
                 Objects.requireNonNull(barrier, "barrier");
             }
 
-            /** The pre-directive shape: every caster kind renders. */
+            /** The pre-directive shape: every caster kind renders, no distance culling. */
             public ShadowPass(String name, List<TerrainPassKind> terrainKinds,
                               List<String> inputTargets, List<String> outputTargets,
                               BarrierSpec barrier) {
-                this(name, terrainKinds, inputTargets, outputTargets, barrier, true, true);
+                this(name, terrainKinds, inputTargets, outputTargets, barrier, true, true,
+                        -1.0f, false, 1.0f);
+            }
+
+            /** The directive shape without distance multipliers: no distance culling. */
+            public ShadowPass(String name, List<TerrainPassKind> terrainKinds,
+                              List<String> inputTargets, List<String> outputTargets,
+                              BarrierSpec barrier, boolean renderEntities,
+                              boolean renderBlockEntities) {
+                this(name, terrainKinds, inputTargets, outputTargets, barrier,
+                        renderEntities, renderBlockEntities, -1.0f, false, 1.0f);
+            }
+
+            /**
+             * The terrain shadow cull distance for one frame: the base shadow distance
+             * scaled by {@code shadowDistanceRenderMul}, or a negative value when the
+             * gate is off. The gate is on only when the pack declared the multiplier
+             * with a positive value (the directives' own rule: a nonzero value enables
+             * distance culling; undeclared is the -1 sentinel and culls nothing).
+             */
+            public float terrainCullDistance(float baseDistance) {
+                return distanceRenderMulExplicit && distanceRenderMul > 0.0f
+                        ? baseDistance * distanceRenderMul
+                        : -1.0f;
+            }
+
+            /**
+             * The entity shadow cull distance for one frame: the base shadow distance
+             * scaled by {@code entityShadowDistanceMul}, or a negative value when the
+             * gate is off. The multiplier's neutral value (1.0, declared or not) is
+             * the off state, so an undeclared pack keeps the pre-directive behaviour
+             * of no entity distance culling at all.
+             */
+            public float entityCullDistance(float baseDistance) {
+                return entityShadowDistanceMul != 1.0f
+                        ? baseDistance * entityShadowDistanceMul
+                        : -1.0f;
             }
 
             @Override

@@ -66,6 +66,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private CameraPose cachedPose;
     private boolean cachedShadow;
     private long cachedGeneration = -1L;
+    private float cachedShadowGate = -1.0f;
+
+    // The shadow distance gate (issue #442): the pack's shadowDistanceRenderMul
+    // resolved against the frame's base shadow distance, installed by the pack
+    // executor after each prepareShadowView. Negative = off (the undeclared
+    // state: no distance culling at all). prepareShadowView resets it, so a
+    // frame that prepares a shadow view without the executor's install - the
+    // built-in path - never inherits a stale gate.
+    private float shadowGateDistance = -1.0f;
     private SectionDesc[] cacheDescs = new SectionDesc[0];
     private TerrainSectionStore.LayerRange[][] cacheRanges = new TerrainSectionStore.LayerRange[0][];
     private float[][] cacheCentroids = new float[0][];
@@ -231,6 +240,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     public void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum,
                                   float shadowDistance, long frameId) {
         world.setShadowView(shadowCam, shadowFrustum, shadowDistance, frameId);
+        shadowGateDistance = -1.0f;
+    }
+
+    @Override
+    public void prepareShadowDistanceGate(float maxDistance) {
+        shadowGateDistance = maxDistance;
     }
 
     @Override
@@ -249,8 +264,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // The pose is part of the cache key: a reused FrustumPlanes instance must not pin a
         // stale visible set after the camera moves.
         CameraPose pose = kind.isShadow() ? world.shadowPose() : world.mainPose();
+        float gate = kind.isShadow() ? shadowGateDistance : -1.0f;
         if (cachedFrustum != frustum || cachedShadow != kind.isShadow()
-                || cachedGeneration != generation || !java.util.Objects.equals(pose, cachedPose)) {
+                || cachedGeneration != generation || cachedShadowGate != gate
+                || !java.util.Objects.equals(pose, cachedPose)) {
             List<SectionDesc> descriptors = store.descriptors();
             if (descriptors.size() > cacheSlots.length) {
                 int capacity = Math.max(descriptors.size(), Math.max(16, cacheSlots.length * 2));
@@ -264,6 +281,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             for (int slot = 0; slot < descriptors.size(); slot++) {
                 SectionDesc desc = descriptors.get(slot);
                 if (!TerrainCullStage.sectionVisible(frustum, pose, desc)) {
+                    continue;
+                }
+                if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
                     continue;
                 }
                 TerrainSectionStore.LayerRange[] layerRanges = store.layerRangesRef(
@@ -287,6 +307,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedPose = pose;
             cachedShadow = kind.isShadow();
             cachedGeneration = generation;
+            cachedShadowGate = gate;
             cacheStamp++;
         }
         // Opaque passes group streams to limit pipeline switches. Translucent passes emit

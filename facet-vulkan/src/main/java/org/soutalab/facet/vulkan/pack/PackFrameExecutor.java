@@ -564,13 +564,20 @@ public final class PackFrameExecutor implements AutoCloseable {
             // without directives) leaves every caster kind on.
             boolean shadowEntities = true;
             boolean shadowBlockEntities = true;
+            float shadowEntityCullDistance = -1.0f;
             for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
                 if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
                     shadowEntities = shadowPass.renderEntities();
                     shadowBlockEntities = shadowPass.renderBlockEntities();
+                    // The entity shadow distance (issue #442): the plan's
+                    // multiplier resolved against the frame's base shadow
+                    // distance; negative leaves every caster ungated.
+                    shadowEntityCullDistance =
+                            shadowPass.entityCullDistance(env.shadowDistance());
                 }
             }
-            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities);
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,
+                    shadowEntityCullDistance);
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
@@ -596,6 +603,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
+            // The pack's shadowDistanceRenderMul (issue #442), resolved against
+            // this frame's base shadow distance - the environment's distance is
+            // the directives' own distance. A negative result is the undeclared
+            // state: the gate installs disabled and nothing is culled by distance.
+            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
+                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                    terrainDriver.prepareShadowDistanceGate(
+                            shadowPass.terrainCullDistance(env.shadowDistance()));
+                }
+            }
         }
 
         // The executor census' started half (diagnosis section 7.3): past the

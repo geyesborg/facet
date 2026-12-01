@@ -26,6 +26,19 @@ public interface PackTerrainDriver {
     /** Makes the shadow view the culling input for the shadow stage. The pose supplies the frustum origin. */
     void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum, float shadowDistance, long frameId);
 
+    /**
+     * Installs the shadow stage's terrain distance gate for this frame (issue #442):
+     * the pack's {@code shadowDistanceRenderMul} resolved against the frame's base
+     * shadow distance by the executor. Shadow sections whose centre lies beyond
+     * {@code maxDistance} from the shadow view's origin are culled from the shadow
+     * passes; a negative value disables the gate (the undeclared state - no distance
+     * culling at all). The executor calls this once per frame, after {@link
+     * #prepareShadowView}; drivers that record no CPU visible set leave the default
+     * no-op.
+     */
+    default void prepareShadowDistanceGate(float maxDistance) {
+    }
+
     /** Records one terrain pass: binds the program and draws the culled sections for {@code kind}. */
     void recordTerrainPass(VulkanCommandStream cmd, TerrainPassKind kind,
                            TerrainStageProgram program, ActiveRenderTargets targets);

@@ -767,6 +767,62 @@ class FacetPackCompilerTest {
     }
 
     @Test
+    void shadowDistanceMultipliersReachTheShadowPass(@TempDir Path tempDir) throws IOException {
+        // Issue #442: the two shadow distance multipliers were parsed into the
+        // directives and never consumed. They ride on the pass in raw form -
+        // the terrain multiplier with its explicit flag (undeclared is the -1
+        // sentinel, NOT a declared 1.0) and the entity multiplier beside it -
+        // and resolve against the pack's own base shadow distance.
+        String shadowFsh = """
+                #version 120
+                /*
+                const float shadowDistance = 200.0;
+                const float shadowDistanceRenderMul = 0.5;
+                const float entityShadowDistanceMul = 0.25;
+                */
+                #include "/common.glsl"
+                uniform sampler2D gtexture;
+                uniform float myDayFactor;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = boostColor(texture2D(gtexture, texcoord) * tint) * myDayFactor;
+                }
+                """;
+        Path shaders = writeShadowPack(tempDir, shadowFsh);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertEquals(0.5f, shadow.distanceRenderMul());
+            assertTrue(shadow.distanceRenderMulExplicit());
+            assertEquals(0.25f, shadow.entityShadowDistanceMul());
+            assertEquals(100.0f, shadow.terrainCullDistance(200.0f));
+            assertEquals(50.0f, shadow.entityCullDistance(200.0f));
+        }
+    }
+
+    @Test
+    void undeclaredShadowDistanceMultipliersGateNothing(@TempDir Path tempDir) throws IOException {
+        // Issue #442: a pack declaring neither multiplier keeps the
+        // pre-directive behaviour exactly - the sentinel state on the pass and
+        // no distance gate at either consumption seat.
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertEquals(-1.0f, shadow.distanceRenderMul());
+            assertFalse(shadow.distanceRenderMulExplicit());
+            assertEquals(1.0f, shadow.entityShadowDistanceMul());
+            assertEquals(-1.0f, shadow.terrainCullDistance(160.0f));
+            assertEquals(-1.0f, shadow.entityCullDistance(160.0f));
+        }
+    }
+
+    @Test
     void shadowTerrainFalseEmptiesTheShadowKinds(@TempDir Path tempDir) throws IOException {
         // EXE-07: shadowTerrain = false leaves the stage standing (its Lane 2
         // casters still draw) but empties the terrain kind list; the caster
