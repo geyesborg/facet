@@ -569,6 +569,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                                 registry == null || this.funnel.atlasGlId <= 0 ? null
                                         : registry.existing(this.funnel.atlasGlId));
                     }
+                    // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
+                    // The frontend derives atlasCellsU from this width and atlasCellsV
+                    // from this height, and each packed cell component is produced and
+                    // consumed on its own axis' basis (the driver seeds AtlasSpriteIndex
+                    // with the real width and height). Do not move any one seat to a
+                    // different basis alone; pinned by AtlasPerAxisBasisPinTest.
                     frontend.recordPass(
                             kind,
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
