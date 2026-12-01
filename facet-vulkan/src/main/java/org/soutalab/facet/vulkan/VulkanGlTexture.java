@@ -2318,18 +2318,20 @@ public final class VulkanGlTexture {
      * Regenerates this image's mip chain from its level 0, on the guest's
      * glGenerateMipmap (BH11-5).
      * <p>
-     * {@link #recordMipChain} cannot serve here: it is recorded inside a whole
-     * upload, where level 0 is known to sit in TRANSFER_DST_OPTIMAL and the
-     * levels above it are the upload's own business. A guest's generate call
-     * arrives between draws, with every level in whatever layout the last
-     * operation left it - so this recording takes each level from its recorded
-     * layout, blits down the chain, and returns the whole chain to the
-     * sampling layout in one range barrier, the shape
-     * {@link #copyMipLevelToImage} keeps for a single level. The generated
-     * chain keeps this class's generated-chain sampler policy (the reach a
-     * whole-image write leaves), which {@link #setSamplerReach}'s contract
-     * already states; what changes is that the levels now hold content derived
-     * from the current level 0 instead of whatever they were left with.
+     * The blit loop itself is {@link #recordMipChain} - the one blit-chain seat
+     * this class keeps - but that recording is made inside a whole upload,
+     * under an entry contract this call cannot assume: every level in
+     * TRANSFER_DST_OPTIMAL, as a fresh image under its first copy has them. A
+     * guest's generate call arrives between draws, with each level in whatever
+     * layout the last operation left it, so this method first brings every
+     * level to the contract's layout from its recorded one, runs the shared
+     * chain, and then returns the whole chain - which recordMipChain leaves in
+     * TRANSFER_SRC - to the sampling layout in one range barrier. The
+     * generated chain keeps
+     * this class's generated-chain sampler policy (the reach a whole-image
+     * write leaves), which {@link #setSamplerReach}'s contract already states;
+     * what changes is that the levels now hold content derived from the
+     * current level 0 instead of whatever they were left with.
      */
     public void generateMipChainFromLevel0() {
         requireOwned("a mip chain generation");
@@ -2345,49 +2347,19 @@ public final class VulkanGlTexture {
         if (this.deferredCount > 0) {
             submitPatchBatch(); // a deferred animation copy must not land after this generation
         }
-        journalNote("blitChain", 0, 0, this.width, this.height, this.mipLevels);
         VkCommandBuffer commandBuffer = context.beginCommands();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
-            recordGuestLevelBarrier(barrier, 0, levelLayout(0), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_ACCESS_TRANSFER_READ_BIT);
-            vkCmdPipelineBarrier(commandBuffer, SAMPLING_STAGES | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
-            setLevelLayout(0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-            int levelWidth = this.width;
-            int levelHeight = this.height;
-            for (int level = 1; level < this.mipLevels; level++) {
-                int nextWidth = Math.max(1, levelWidth / 2);
-                int nextHeight = Math.max(1, levelHeight / 2);
+            for (int level = 0; level < this.mipLevels; level++) {
                 recordGuestLevelBarrier(barrier, level, levelLayout(level),
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT);
                 vkCmdPipelineBarrier(commandBuffer, SAMPLING_STAGES | VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
                 setLevelLayout(level, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-
-                VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
-                blit.get(0).srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(level - 1)
-                        .baseArrayLayer(0).layerCount(1);
-                blit.get(0).srcOffsets().get(0).set(0, 0, 0);
-                blit.get(0).srcOffsets().get(1).set(levelWidth, levelHeight, 1);
-                blit.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(level)
-                        .baseArrayLayer(0).layerCount(1);
-                blit.get(0).dstOffsets().get(0).set(0, 0, 0);
-                blit.get(0).dstOffsets().get(1).set(nextWidth, nextHeight, 1);
-                vkCmdBlitImage(commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_LINEAR);
-
-                recordGuestLevelBarrier(barrier, level, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT);
-                vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
-                setLevelLayout(level, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                levelWidth = nextWidth;
-                levelHeight = nextHeight;
             }
-            // Every level now sits in TRANSFER_SRC_OPTIMAL, so one range barrier
-            // returns the chain to the sampling layout - the ending recordMipChain
-            // relies on, reached here from arbitrary starting layouts.
+            recordMipChain(commandBuffer, this.width, this.height, stack);
+            // recordMipChain leaves every level in TRANSFER_SRC_OPTIMAL, so one
+            // range barrier returns the chain to the sampling layout.
             barrier.get(0).sType$Default()
                     .srcAccessMask(VK_ACCESS_TRANSFER_READ_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
