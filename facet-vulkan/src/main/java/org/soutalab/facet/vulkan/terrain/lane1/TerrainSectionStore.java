@@ -916,7 +916,6 @@ public final class TerrainSectionStore {
     public synchronized LayerRange[] layerRangesRef(long key) {
         int index = Arrays.binarySearch(sortedKeys, 0, sortedCount, key);
         return index >= 0 ? sortedResidents[index].layers : null;
->>>>>>> 24b90f3d6
     }
 
     public long axisUsedBytes() {
