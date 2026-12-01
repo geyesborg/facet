@@ -142,12 +142,23 @@ public final class FacetFontGlyphCapture {
      * its own pending font run ({@code facet$flushPendingFontBatch}) - a strikethrough quad inside a string is
      * submitted after the glyphs that came before it and before the ones that come after, exactly as per-glyph
      * submission ordered it.
+     * <p>
+     * The segment is also keyed by the texture its quads were written for ({@link #bufferedTexture}): unlike the
+     * colour, which rides in the vertex bytes themselves, a quad's texture lives only in the run key the backend
+     * reads from live state at append time, so a segment handed over after the unit was rebound would be drawn
+     * sampling the new texture with the old texture's UVs (BH21-1: a sheet glyph and a unicode page-0 glyph of one
+     * string, reachable for sub-U+0100 chars absent from the font-page table - ©, ¢, µ, Ð, Þ, ð, þ - while the font
+     * atlas is inactive). The mixin's rebind seats flush through {@link #flushBeforeFontTextureRebind} before the
+     * bind is issued, while the segment's texture is still the bound one; the key check in {@link #bufferQuad} and
+     * in {@link #submit}'s buffered branch is the safety net for any bind that reaches the segment by another route.
      */
     private static ByteBuffer bufferedQuads;
     private static long bufferedQuadsBase;
     private static int bufferedVertexCount;
     private static int bufferedQuadCount;
     private static int bufferedColour = -1;
+    /** The GL texture name the open segment's quads were buffered under; -1 while no segment is open. */
+    private static int bufferedTexture = -1;
     private static boolean bufferedOpen;
     /** The window's family: unicode glyphs always take the per-glyph path, since their texture differs from the
      * default page's and the buffer must not fold them into the ASCII segment. */
@@ -476,6 +487,27 @@ public final class FacetFontGlyphCapture {
     }
 
     /**
+     * {@return the GL texture name currently bound on the font's unit}, read from the same register the mixin's own
+     * bind checks read ({@code Lane2StateMirror}'s bound-texture witness, published by the bind hooks on every
+     * bind). This is the value the backend's run key will carry for a segment appended right now.
+     */
+    private static int boundTextureName() {
+        return org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId();
+    }
+
+    /**
+     * Flushes the buffered segment ahead of a font texture rebind. Called from {@code FontRendererMixin}'s three
+     * rebind seats (sheet, unicode page 0, atlas) <em>before</em> the bind is issued: the segment's quads were
+     * written for the texture the unit still holds at this moment, and the append in {@link #flushBufferedQuads}
+     * keys them by the bound texture, so the flush is only texture-correct while that is still true. A colour
+     * change may safely flush after the fact - the colour rides in the vertex bytes - but a texture change may
+     * not (BH21-1).
+     */
+    public static void flushBeforeFontTextureRebind() {
+        flushBufferedQuads(null);
+    }
+
+    /**
      * Draws one default-page glyph without vanilla's body, and hands it to the same submit the capture window uses.
      * <p>
      * The geometry, the texture coordinates, the colour and the advance are copied from {@code renderDefaultChar}
@@ -561,6 +593,15 @@ public final class FacetFontGlyphCapture {
     private static boolean bufferQuad(FacetBackend backend, int packed,
             float x0, float y0, float u0, float v0, float x1, float y1, float u1, float v1,
             float x2, float y2, float u2, float v2, float x3, float y3, float u3, float v3) {
+        // The texture key, the colour key's twin: a quad written for another texture must not join this segment.
+        // The mixin's rebind seats flush before binding (flushBeforeFontTextureRebind), so an open segment here
+        // normally already matches; this check is the net for a bind that arrived by any other route. It fires
+        // after that bind, so it cannot rescue the earlier quads' keying - it keeps this quad out of their segment
+        // and starts a correctly-keyed one.
+        int texture = boundTextureName();
+        if (bufferedOpen && texture != bufferedTexture) {
+            flushBufferedQuads(backend);
+        }
         int needed = (bufferedQuadCount == 0 ? MAX_VERTICES : MAX_VERTICES + 2) * STRIDE;
         if (!ensureBufferedCapacity(bufferedVertexCount * STRIDE + needed)) {
             return false;
@@ -584,6 +625,7 @@ public final class FacetFontGlyphCapture {
         bufferedQuadCount++;
         bufferedOpen = true;
         bufferedColour = packed;
+        bufferedTexture = texture;
         registerBufferedHook(backend);
         return true;
     }
@@ -908,6 +950,7 @@ public final class FacetFontGlyphCapture {
             bufferedVertexCount = 0;
             bufferedQuadCount = 0;
             bufferedColour = -1;
+            bufferedTexture = -1;
         }
     }
 
@@ -1175,7 +1218,10 @@ public final class FacetFontGlyphCapture {
                 && mode == GL_TRIANGLE_STRIP) {
             // The buffered path: write the quad - and the strip separator the run inserts between successive glyphs -
             // into the per-string buffer and return. The submission happens once per segment in flushBufferedQuads.
-            if (bufferedOpen && packed != bufferedColour) {
+            // The texture key rides beside the colour key (see bufferQuad): this glyph's own body bound its texture
+            // before drawing, so the name read here is the one its UVs were computed for.
+            int texture = boundTextureName();
+            if (bufferedOpen && (packed != bufferedColour || texture != bufferedTexture)) {
                 flushBufferedQuads(backend);
             }
             int quads = bufferedQuadCount;
@@ -1210,6 +1256,7 @@ public final class FacetFontGlyphCapture {
                 bufferedQuadCount++;
                 bufferedOpen = true;
                 bufferedColour = packed;
+                bufferedTexture = texture;
                 registerBufferedHook(backend);
                 submitted++;
                 MODE_COUNTS[GL_TRIANGLE_STRIP]++;

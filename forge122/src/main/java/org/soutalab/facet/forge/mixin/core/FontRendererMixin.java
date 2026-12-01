@@ -94,6 +94,10 @@ public abstract class FontRendererMixin {
             return false;
         }
         if (facet$atlasTextureName == 0 || facet$boundTexture2D() != facet$atlasTextureName) {
+            // Before the bind, not after: the capture's open segment was written for the texture the unit still
+            // holds, and its append keys by the bound texture - flushing after the bind would hand the earlier
+            // glyphs over under the atlas (BH21-1).
+            FacetFontGlyphCapture.flushBeforeFontTextureRebind();
             bindTexture(org.soutalab.facet.impl.font.FacetFontAtlas.location());
             facet$atlasTextureName = facet$boundTexture2D();
             FacetFontGlyphCapture.noteFontTextureRebind();
@@ -135,6 +139,9 @@ public abstract class FontRendererMixin {
         }
         if (FacetFontGlyphCapture.fastPathAvailable()) {
             if (facet$fontTextureName == 0 || facet$boundTexture2D() != facet$fontTextureName) {
+                // Flush before the bind, as in facet$bindAtlas: the open segment belongs to the texture the unit
+                // still holds (BH21-1).
+                FacetFontGlyphCapture.flushBeforeFontTextureRebind();
                 bindTexture(this.locationFontTexture);
                 facet$fontTextureName = facet$boundTexture2D();
                 FacetFontGlyphCapture.noteFontTextureRebind();
@@ -168,6 +175,9 @@ public abstract class FontRendererMixin {
         if (FacetFontGlyphCapture.fastPathAvailable() && ch < 256) {
             // unicodeFlag sends every ASCII char through here too; page 0 is the sheet the fast path needs.
             if (facet$unicodeTextureName == 0 || facet$boundTexture2D() != facet$unicodeTextureName) {
+                // Flush before the bind, as in facet$bindAtlas: the open segment belongs to the texture the unit
+                // still holds (BH21-1).
+                FacetFontGlyphCapture.flushBeforeFontTextureRebind();
                 bindTexture(getUnicodePageLocation(0));
                 facet$unicodeTextureName = facet$boundTexture2D();
                 FacetFontGlyphCapture.noteFontTextureRebind();
