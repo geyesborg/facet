@@ -242,8 +242,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtSsboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
             builtTextures = new PackTextures(context, submitter, this.framesInFlight);
             builtCustomImages = new PackCustomImages(context, plan.customImages());
-            builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
             builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);
+            builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
             // Stage-scoped custom textures load into their stage's own table (hunt
             // H3-05 evidence 3): flattening them into one map made same-named
             // declarations collide across stages and left a stage's override of a
@@ -256,7 +256,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtTextures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
                     pack.noiseTextureResolution());
         } catch (RuntimeException | Error failure) {
-            closePartlyBuilt(failure, builtAttachmentReadback, builtCenterDepthSampler,
+            closePartlyBuilt(failure, builtCenterDepthSampler, builtAttachmentReadback,
                     builtCustomImages, builtTextures,
                     builtSsboArena, builtPipelines, builtDescriptors, builtAttachments,
                     builtUniforms);
