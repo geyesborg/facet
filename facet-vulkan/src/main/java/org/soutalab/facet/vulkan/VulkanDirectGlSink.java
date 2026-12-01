@@ -1009,6 +1009,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         VK10.vkCmdSetBlendConstants(cmd, stack.floats(
                 state.blendConstantR(), state.blendConstantG(),
                 state.blendConstantB(), state.blendConstantA()));
+        // The tracked line width rides the dynamic state too (VK_DYNAMIC_STATE_LINE_WIDTH
+        // is in the pipeline's dynamic list): the snapshot carries GL's unclamped width,
+        // and the clamp into the device's effective range happens only here, at the issue
+        // seat, so the stored width glGetFloatv answers is never rewritten by the range
+        // (and a device without wideLines always receives exactly 1.0, VUID-00788).
+        VK10.vkCmdSetLineWidth(cmd, GlDeviceLimits.clampLineWidth(state.lineWidth()));
     }
 
     static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
@@ -1127,8 +1133,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .polygonMode(polygonOf(key.polygonMode()))
                     .cullMode(cullOf(key.cullMode()))
                     .frontFace(frontFaceOf(ext.frontFaceCcw()))
-                    // The device leaves wideLines disabled (VUID-00788).
-                    .lineWidth(1.0f)
                     .depthBiasEnable(useFillDepthBias(ext, key, state.topology()))
                     .depthBiasConstantFactor(ext.polygonOffsetUnits())
                     .depthBiasSlopeFactor(ext.polygonOffsetFactor());
@@ -1185,7 +1189,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType$Default().pDynamicStates(stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS));
+                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                            VK10.VK_DYNAMIC_STATE_LINE_WIDTH));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
                     .colorAttachmentCount(colorFormats.size())

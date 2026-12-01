@@ -5205,7 +5205,10 @@ public final class VulkanContext {
                     deviceProperties.limits().maxViewportDimensions(1),
                     deviceProperties.limits().maxVertexInputAttributes(),
                     deviceProperties.limits().maxPerStageDescriptorSampledImages(),
-                    this.pointSizeRangeMin, this.pointSizeRangeMax, this.pointSizeGranularity);
+                    this.pointSizeRangeMin, this.pointSizeRangeMax, this.pointSizeGranularity,
+                    deviceProperties.limits().lineWidthRange(0),
+                    deviceProperties.limits().lineWidthRange(1),
+                    this.wideLinesSupported);
             // The anisotropy cap GL queries give (GlAnisotropyCap): the same limits read,
             // published once for the same routers. The feature bit is the ENABLED one - the
             // device as created, not as reported - so the answer states what this device

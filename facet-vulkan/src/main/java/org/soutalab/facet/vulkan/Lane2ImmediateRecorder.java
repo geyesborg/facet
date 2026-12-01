@@ -5037,9 +5037,14 @@ public final class Lane2ImmediateRecorder {
      * devices whose range is wider and enabled its geometry-shader wide-line emulation - a stage the
      * mod-program lowering does not carry - and the first wide FFP line draw failed its link and GLSM
      * threw (demonica-gui-3, finding (c)).
+     * <p>
+     * The answer is gated on the wideLines feature the device was created with: while it is
+     * disabled, the only width any draw may use is 1.0 (the DirectGl sink's dynamic line
+     * width is clamped to exactly that), so the advertised range collapses to [1, 1] and the
+     * emulation decision reads the same effective range the sink can actually issue.
      */
     public float facet$lineWidthRangeMax() {
-        return facet$maxLineWidth();
+        return this.context.wideLinesEnabled() ? facet$maxLineWidth() : 1.0f;
     }
 
 
