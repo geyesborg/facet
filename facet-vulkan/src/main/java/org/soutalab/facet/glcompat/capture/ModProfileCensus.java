@@ -1,6 +1,8 @@
 package org.soutalab.facet.glcompat.capture;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import org.soutalab.facet.glcompat.GlCompatLog;
 
@@ -24,6 +26,7 @@ import org.soutalab.facet.glcompat.GlCompatLog;
  */
 public final class ModProfileCensus {
     private static final Set<String> FIRED = new LinkedHashSet<>();
+    private static final Map<String, Long> BREACHES_BY_DETAIL = new LinkedHashMap<>();
     private static long firings;
     private static long breaches;
 
@@ -68,6 +71,7 @@ public final class ModProfileCensus {
                 return;
             }
             count = ++breaches;
+            BREACHES_BY_DETAIL.merge(detail, 1L, Long::sum);
         }
         if (count <= 16) {
             GlCompatLog.LOGGER.warn("Mod GL profile breach {}: {}", count, detail);
@@ -86,7 +90,14 @@ public final class ModProfileCensus {
         }
     }
 
-    /** The verify-summary fragment: fired profile ids, firing total, and the Breach total. */
+    /**
+     * The verify-summary fragment: fired profile ids, firing total, the Breach total,
+     * and the Breach breakdown by detail (the {@code noteBreach} key - for drops that
+     * is {@code "drop <reason>"}). The total alone could not say WHICH contract the
+     * run broke; fp2 rerun #11 charged 281,750 Breaches whose split (280,700 zero-count
+     * no-op commands vs 1,050 repack failures) had to be reconstructed from a second
+     * census, so the breakdown now prints beside the total it sums to.
+     */
     public static String profileSummary() {
         synchronized (FIRED) {
             StringBuilder ids = new StringBuilder();
@@ -96,8 +107,16 @@ public final class ModProfileCensus {
                 }
                 ids.append(id);
             }
+            StringBuilder byDetail = new StringBuilder();
+            for (Map.Entry<String, Long> entry : BREACHES_BY_DETAIL.entrySet()) {
+                if (!byDetail.isEmpty()) {
+                    byDetail.append(' ');
+                }
+                byDetail.append(entry.getKey()).append('=').append(entry.getValue());
+            }
             return "modProfiles=[" + ids + "] modProfileFirings=" + firings
-                    + " modProfileBreaches=" + breaches;
+                    + " modProfileBreaches=" + breaches
+                    + " modProfileBreachesByReason=[" + byDetail + "]";
         }
     }
 
@@ -105,6 +124,7 @@ public final class ModProfileCensus {
     public static void resetForTest() {
         synchronized (FIRED) {
             FIRED.clear();
+            BREACHES_BY_DETAIL.clear();
             firings = 0;
             breaches = 0;
         }

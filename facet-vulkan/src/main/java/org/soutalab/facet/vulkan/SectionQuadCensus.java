@@ -168,7 +168,7 @@ public final class SectionQuadCensus {
 
     /** The aggregation key for one quad: texture in the high bits, then the packed cell. */
     public static long aggKey(int texture, int cellU, int cellV) {
-        return ((long) texture << 16) | (long) ((cellU & 0xFF) | ((cellV & 0xFF) << 8));
+        return ((long) texture << 32) | ((long) (cellV & 0xFFFF) << 16) | (cellU & 0xFFFFL);
     }
 
     /** Records the slab aggregation the store read back from one upload of a watched section. */
@@ -510,11 +510,11 @@ public final class SectionQuadCensus {
                 out.append(' ');
             }
             long agg = entries.get(i).getKey();
-            int texture = (int) (agg >> 16);
-            int cell = (int) (agg & 0xFFFF);
+            int texture = (int) (agg >> 32);
+            int cell = (int) agg;
             out.append("tex=").append(texture)
-                    .append("/cell=(").append(cell & 0xFF).append(',')
-                    .append((cell >>> 8) & 0xFF).append("):")
+                    .append("/cell=(").append(cell & 0xFFFF).append(',')
+                    .append(cell >>> 16).append("):")
                     .append(entries.get(i).getValue());
         }
         out.append("]]");

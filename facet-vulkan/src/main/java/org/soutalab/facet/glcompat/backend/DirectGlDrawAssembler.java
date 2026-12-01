@@ -105,6 +105,25 @@ final class DirectGlDrawAssembler {
     }
 
     /**
+     * An indirect-originated draw the repack's bounds check refused on extent: the
+     * draw is still dropped (it submits nothing) and still counts in the dropped
+     * total, but the census records it as an indirect extent skip - no profile
+     * Breach - because the command's range past the shadow's current extent is a
+     * not-yet-baked slot the guest's GPU culling pass gates off in real GL
+     * (FP2-MIRROR-LAG-DERIVATION-2026-12-01 §5.1). The extent fields ride along
+     * exactly as a repack_failed note's do, so the skip stays attributable.
+     */
+    private void noteIndirectExtentSkip() {
+        this.droppedDraws++;
+        DirectGlDropCensus.noteIndirectExtentSkip(this.boundVertexArray,
+                this.shell.programStore.currentProgram,
+                this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
+                this.lastRepackOffset, this.lastRepackStride,
+                this.lastRepackShadowCapacity, this.lastRepackRangeStart,
+                this.lastRepackRangeCount);
+    }
+
+    /**
      * Counts a draw the executor's own entry refused outright - an entry this backend
      * does not serve at all (instanced arrays draws, indirect-count draws). The refusal
      * lands in the same total and reason census as every assembler drop, with this
@@ -354,14 +373,207 @@ final class DirectGlDrawAssembler {
      * resolved attribute, in the same ascending-location order the canonical and repack
      * arrangements pack the attributes in, so cumulative real byte sizes are the offsets.
      */
-    private static DirectGlVulkanSink.AttribDesc[] layoutOf(java.util.List<ResolvedAttrib> attribs) {
+    private static DirectGlVulkanSink.AttribDesc[] layoutOf(java.util.List<ResolvedAttrib> attribs,
+            java.util.Map<Integer, String> declaredTypes) {
         DirectGlVulkanSink.AttribDesc[] layout = new DirectGlVulkanSink.AttribDesc[attribs.size()];
         for (int i = 0; i < attribs.size(); i++) {
             ResolvedAttrib attrib = attribs.get(i);
             layout[i] = new DirectGlVulkanSink.AttribDesc(attrib.index(),
-                    vkFormatForAttrib(attrib.size(), attrib.type(), attrib.normalized(), attrib.integer()));
+                    reconcileWithDeclaredInput(
+                            vkFormatForAttrib(attrib.size(), attrib.type(), attrib.normalized(),
+                                    attrib.integer()),
+                            declaredTypes.get(attrib.index())));
         }
         return layout;
+    }
+
+    // -- declared-input reconciliation (fp2 rerun #11, VUID Input-08733) ------
+    //
+    // The table above describes the data: component count, scalar width and
+    // byte size are the guest's, and the sink derives its offsets from them.
+    // But a Vulkan pipeline's vertex input format must also carry the same
+    // numeric type as the shader's declared input at that location - GL
+    // resolves the same mismatch by its pointer conversion rules and never
+    // asks. The fp2 acceptance run measured the unreconciled shape as
+    // VUID-VkGraphicsPipelineCreateInfo-Input-08733: an unsigned-int
+    // attribute feeding a declared int input (location 1), and a packed
+    // ubyte4 feeding a declared vec3 (location 4). The reconciliation
+    // therefore splits the format's two halves: the data keeps the width and
+    // the count, the declaration takes the numeric class - an integer tag
+    // flips signedness (the guest's bits are delivered unchanged, exactly
+    // GL's integer-pointer delivery), and integral data feeding a float
+    // input takes the SCALED form, which is GL's pointer conversion (the
+    // integer value delivered as a float) in Vulkan's vocabulary. Normalized
+    // data already converts (UNORM/SNORM are float-class) and float data
+    // already matches a float input, so both pass through. Two shapes have
+    // no vertex format and stay as the data table made them, named here
+    // rather than silently converted: 32-bit integral data feeding a float
+    // input (no R32 SCALED form exists), and float data feeding an integer
+    // input (no format converts float to int).
+
+    private static final int DECLARED_FLOAT = 0;
+    private static final int DECLARED_SINT = 1;
+    private static final int DECLARED_UINT = 2;
+    private static final int DECLARED_OTHER = 3;
+
+    /** The numeric class a declared GLSL input type demands of its format. */
+    private static int declaredClassOf(String glslType) {
+        if (glslType == null) {
+            return DECLARED_OTHER;
+        }
+        return switch (glslType) {
+            case "float", "vec2", "vec3", "vec4", "double", "dvec2", "dvec3", "dvec4",
+                    "mat2", "mat3", "mat4", "dmat2", "dmat3", "dmat4" -> DECLARED_FLOAT;
+            case "int", "ivec2", "ivec3", "ivec4" -> DECLARED_SINT;
+            case "uint", "uvec2", "uvec3", "uvec4" -> DECLARED_UINT;
+            default -> DECLARED_OTHER;
+        };
+    }
+
+    /** The declared input types of the draw's program, by location. */
+    private static java.util.Map<Integer, String> declaredTypesOf(DirectGlRecords.Program program) {
+        if (program == null || program.compiled == null) {
+            return java.util.Map.of();
+        }
+        java.util.Map<Integer, String> out = new java.util.HashMap<>();
+        for (var attribute : program.compiled.attributes()) {
+            out.put(attribute.location(), attribute.type());
+        }
+        return out;
+    }
+
+    /**
+     * The data format reconciled with the declared input at its location, per
+     * the split above: same byte size in every case, so neither arrangement's
+     * offsets move.
+     */
+    static int reconcileWithDeclaredInput(int dataFormat, String declaredType) {
+        int declared = declaredClassOf(declaredType);
+        if (declared == DECLARED_OTHER || declared == formatClassOf(dataFormat)) {
+            return dataFormat;
+        }
+        if (declared == DECLARED_FLOAT) {
+            int scaled = scaledCounterpart(dataFormat);
+            return scaled != 0 ? scaled : dataFormat;
+        }
+        int flipped = declared == DECLARED_SINT
+                ? sintCounterpart(dataFormat) : uintCounterpart(dataFormat);
+        return flipped != 0 ? flipped : dataFormat;
+    }
+
+    /** DECLARED_* for a format the data table can produce; OTHER for the rest. */
+    private static int formatClassOf(int vkFormat) {
+        return switch (vkFormat) {
+            case VK10.VK_FORMAT_R8_UNORM, VK10.VK_FORMAT_R8G8_UNORM, VK10.VK_FORMAT_R8G8B8_UNORM,
+                    VK10.VK_FORMAT_R8G8B8A8_UNORM, VK10.VK_FORMAT_R8_SNORM, VK10.VK_FORMAT_R8G8_SNORM,
+                    VK10.VK_FORMAT_R8G8B8_SNORM, VK10.VK_FORMAT_R8G8B8A8_SNORM,
+                    VK10.VK_FORMAT_R16_UNORM, VK10.VK_FORMAT_R16G16_UNORM,
+                    VK10.VK_FORMAT_R16G16B16_UNORM, VK10.VK_FORMAT_R16G16B16A16_UNORM,
+                    VK10.VK_FORMAT_R16_SNORM, VK10.VK_FORMAT_R16G16_SNORM,
+                    VK10.VK_FORMAT_R16G16B16_SNORM, VK10.VK_FORMAT_R16G16B16A16_SNORM,
+                    VK10.VK_FORMAT_R16_SFLOAT, VK10.VK_FORMAT_R16G16_SFLOAT,
+                    VK10.VK_FORMAT_R16G16B16_SFLOAT, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK10.VK_FORMAT_R32_SFLOAT, VK10.VK_FORMAT_R32G32_SFLOAT,
+                    VK10.VK_FORMAT_R32G32B32_SFLOAT, VK10.VK_FORMAT_R32G32B32A32_SFLOAT,
+                    VK10.VK_FORMAT_R64_SFLOAT, VK10.VK_FORMAT_R64G64_SFLOAT,
+                    VK10.VK_FORMAT_R64G64B64_SFLOAT, VK10.VK_FORMAT_R64G64B64A64_SFLOAT -> DECLARED_FLOAT;
+            case VK10.VK_FORMAT_R8_SINT, VK10.VK_FORMAT_R8G8_SINT, VK10.VK_FORMAT_R8G8B8_SINT,
+                    VK10.VK_FORMAT_R8G8B8A8_SINT, VK10.VK_FORMAT_R16_SINT, VK10.VK_FORMAT_R16G16_SINT,
+                    VK10.VK_FORMAT_R16G16B16_SINT, VK10.VK_FORMAT_R16G16B16A16_SINT,
+                    VK10.VK_FORMAT_R32_SINT, VK10.VK_FORMAT_R32G32_SINT,
+                    VK10.VK_FORMAT_R32G32B32_SINT, VK10.VK_FORMAT_R32G32B32A32_SINT,
+                    VK10.VK_FORMAT_R8_SSCALED, VK10.VK_FORMAT_R8G8_SSCALED,
+                    VK10.VK_FORMAT_R8G8B8_SSCALED, VK10.VK_FORMAT_R8G8B8A8_SSCALED,
+                    VK10.VK_FORMAT_R16_SSCALED, VK10.VK_FORMAT_R16G16_SSCALED,
+                    VK10.VK_FORMAT_R16G16B16_SSCALED, VK10.VK_FORMAT_R16G16B16A16_SSCALED -> DECLARED_SINT;
+            case VK10.VK_FORMAT_R8_UINT, VK10.VK_FORMAT_R8G8_UINT, VK10.VK_FORMAT_R8G8B8_UINT,
+                    VK10.VK_FORMAT_R8G8B8A8_UINT, VK10.VK_FORMAT_R16_UINT, VK10.VK_FORMAT_R16G16_UINT,
+                    VK10.VK_FORMAT_R16G16B16_UINT, VK10.VK_FORMAT_R16G16B16A16_UINT,
+                    VK10.VK_FORMAT_R32_UINT, VK10.VK_FORMAT_R32G32_UINT,
+                    VK10.VK_FORMAT_R32G32B32_UINT, VK10.VK_FORMAT_R32G32B32A32_UINT,
+                    VK10.VK_FORMAT_R8_USCALED, VK10.VK_FORMAT_R8G8_USCALED,
+                    VK10.VK_FORMAT_R8G8B8_USCALED, VK10.VK_FORMAT_R8G8B8A8_USCALED,
+                    VK10.VK_FORMAT_R16_USCALED, VK10.VK_FORMAT_R16G16_USCALED,
+                    VK10.VK_FORMAT_R16G16B16_USCALED, VK10.VK_FORMAT_R16G16B16A16_USCALED -> DECLARED_UINT;
+            default -> DECLARED_OTHER;
+        };
+    }
+
+    /** The SINT form of an unsigned integer format (same width and count), or 0. */
+    private static int sintCounterpart(int vkFormat) {
+        return switch (vkFormat) {
+            case VK10.VK_FORMAT_R8_UINT -> VK10.VK_FORMAT_R8_SINT;
+            case VK10.VK_FORMAT_R8G8_UINT -> VK10.VK_FORMAT_R8G8_SINT;
+            case VK10.VK_FORMAT_R8G8B8_UINT -> VK10.VK_FORMAT_R8G8B8_SINT;
+            case VK10.VK_FORMAT_R8G8B8A8_UINT -> VK10.VK_FORMAT_R8G8B8A8_SINT;
+            case VK10.VK_FORMAT_R16_UINT -> VK10.VK_FORMAT_R16_SINT;
+            case VK10.VK_FORMAT_R16G16_UINT -> VK10.VK_FORMAT_R16G16_SINT;
+            case VK10.VK_FORMAT_R16G16B16_UINT -> VK10.VK_FORMAT_R16G16B16_SINT;
+            case VK10.VK_FORMAT_R16G16B16A16_UINT -> VK10.VK_FORMAT_R16G16B16A16_SINT;
+            case VK10.VK_FORMAT_R32_UINT -> VK10.VK_FORMAT_R32_SINT;
+            case VK10.VK_FORMAT_R32G32_UINT -> VK10.VK_FORMAT_R32G32_SINT;
+            case VK10.VK_FORMAT_R32G32B32_UINT -> VK10.VK_FORMAT_R32G32B32_SINT;
+            case VK10.VK_FORMAT_R32G32B32A32_UINT -> VK10.VK_FORMAT_R32G32B32A32_SINT;
+            case VK10.VK_FORMAT_R8_USCALED -> VK10.VK_FORMAT_R8_SSCALED;
+            case VK10.VK_FORMAT_R8G8_USCALED -> VK10.VK_FORMAT_R8G8_SSCALED;
+            case VK10.VK_FORMAT_R8G8B8_USCALED -> VK10.VK_FORMAT_R8G8B8_SSCALED;
+            case VK10.VK_FORMAT_R8G8B8A8_USCALED -> VK10.VK_FORMAT_R8G8B8A8_SSCALED;
+            case VK10.VK_FORMAT_R16_USCALED -> VK10.VK_FORMAT_R16_SSCALED;
+            case VK10.VK_FORMAT_R16G16_USCALED -> VK10.VK_FORMAT_R16G16_SSCALED;
+            case VK10.VK_FORMAT_R16G16B16_USCALED -> VK10.VK_FORMAT_R16G16B16_SSCALED;
+            case VK10.VK_FORMAT_R16G16B16A16_USCALED -> VK10.VK_FORMAT_R16G16B16A16_SSCALED;
+            default -> 0;
+        };
+    }
+
+    /** The UINT form of a signed integer format (same width and count), or 0. */
+    private static int uintCounterpart(int vkFormat) {
+        return switch (vkFormat) {
+            case VK10.VK_FORMAT_R8_SINT -> VK10.VK_FORMAT_R8_UINT;
+            case VK10.VK_FORMAT_R8G8_SINT -> VK10.VK_FORMAT_R8G8_UINT;
+            case VK10.VK_FORMAT_R8G8B8_SINT -> VK10.VK_FORMAT_R8G8B8_UINT;
+            case VK10.VK_FORMAT_R8G8B8A8_SINT -> VK10.VK_FORMAT_R8G8B8A8_UINT;
+            case VK10.VK_FORMAT_R16_SINT -> VK10.VK_FORMAT_R16_UINT;
+            case VK10.VK_FORMAT_R16G16_SINT -> VK10.VK_FORMAT_R16G16_UINT;
+            case VK10.VK_FORMAT_R16G16B16_SINT -> VK10.VK_FORMAT_R16G16B16_UINT;
+            case VK10.VK_FORMAT_R16G16B16A16_SINT -> VK10.VK_FORMAT_R16G16B16A16_UINT;
+            case VK10.VK_FORMAT_R32_SINT -> VK10.VK_FORMAT_R32_UINT;
+            case VK10.VK_FORMAT_R32G32_SINT -> VK10.VK_FORMAT_R32G32_UINT;
+            case VK10.VK_FORMAT_R32G32B32_SINT -> VK10.VK_FORMAT_R32G32B32_UINT;
+            case VK10.VK_FORMAT_R32G32B32A32_SINT -> VK10.VK_FORMAT_R32G32B32A32_UINT;
+            case VK10.VK_FORMAT_R8_SSCALED -> VK10.VK_FORMAT_R8_USCALED;
+            case VK10.VK_FORMAT_R8G8_SSCALED -> VK10.VK_FORMAT_R8G8_USCALED;
+            case VK10.VK_FORMAT_R8G8B8_SSCALED -> VK10.VK_FORMAT_R8G8B8_USCALED;
+            case VK10.VK_FORMAT_R8G8B8A8_SSCALED -> VK10.VK_FORMAT_R8G8B8A8_USCALED;
+            case VK10.VK_FORMAT_R16_SSCALED -> VK10.VK_FORMAT_R16_USCALED;
+            case VK10.VK_FORMAT_R16G16_SSCALED -> VK10.VK_FORMAT_R16G16_USCALED;
+            case VK10.VK_FORMAT_R16G16B16_SSCALED -> VK10.VK_FORMAT_R16G16B16_USCALED;
+            case VK10.VK_FORMAT_R16G16B16A16_SSCALED -> VK10.VK_FORMAT_R16G16B16A16_USCALED;
+            default -> 0;
+        };
+    }
+
+    /** The SCALED form of an 8/16-bit integer format, or 0 where none exists. */
+    private static int scaledCounterpart(int vkFormat) {
+        return switch (vkFormat) {
+            case VK10.VK_FORMAT_R8_UINT -> VK10.VK_FORMAT_R8_USCALED;
+            case VK10.VK_FORMAT_R8G8_UINT -> VK10.VK_FORMAT_R8G8_USCALED;
+            case VK10.VK_FORMAT_R8G8B8_UINT -> VK10.VK_FORMAT_R8G8B8_USCALED;
+            case VK10.VK_FORMAT_R8G8B8A8_UINT -> VK10.VK_FORMAT_R8G8B8A8_USCALED;
+            case VK10.VK_FORMAT_R16_UINT -> VK10.VK_FORMAT_R16_USCALED;
+            case VK10.VK_FORMAT_R16G16_UINT -> VK10.VK_FORMAT_R16G16_USCALED;
+            case VK10.VK_FORMAT_R16G16B16_UINT -> VK10.VK_FORMAT_R16G16B16_USCALED;
+            case VK10.VK_FORMAT_R16G16B16A16_UINT -> VK10.VK_FORMAT_R16G16B16A16_USCALED;
+            case VK10.VK_FORMAT_R8_SINT -> VK10.VK_FORMAT_R8_SSCALED;
+            case VK10.VK_FORMAT_R8G8_SINT -> VK10.VK_FORMAT_R8G8_SSCALED;
+            case VK10.VK_FORMAT_R8G8B8_SINT -> VK10.VK_FORMAT_R8G8B8_SSCALED;
+            case VK10.VK_FORMAT_R8G8B8A8_SINT -> VK10.VK_FORMAT_R8G8B8A8_SSCALED;
+            case VK10.VK_FORMAT_R16_SINT -> VK10.VK_FORMAT_R16_SSCALED;
+            case VK10.VK_FORMAT_R16G16_SINT -> VK10.VK_FORMAT_R16G16_SSCALED;
+            case VK10.VK_FORMAT_R16G16B16_SINT -> VK10.VK_FORMAT_R16G16B16_SSCALED;
+            case VK10.VK_FORMAT_R16G16B16A16_SINT -> VK10.VK_FORMAT_R16G16B16A16_SSCALED;
+            default -> 0;
+        };
     }
 
     /**
@@ -392,13 +604,16 @@ final class DirectGlDrawAssembler {
      * slot the writer packed. The canonical arrangement keeps the tight
      * {@link #layoutOf} - it describes the guest's own bytes, which are not padded.
      */
-    private static DirectGlVulkanSink.AttribDesc[] paddedLayoutOf(java.util.List<ResolvedAttrib> attribs) {
+    private static DirectGlVulkanSink.AttribDesc[] paddedLayoutOf(java.util.List<ResolvedAttrib> attribs,
+            java.util.Map<Integer, String> declaredTypes) {
         DirectGlVulkanSink.AttribDesc[] layout = new DirectGlVulkanSink.AttribDesc[attribs.size()];
         for (int i = 0; i < attribs.size(); i++) {
             ResolvedAttrib attrib = attribs.get(i);
             layout[i] = new DirectGlVulkanSink.AttribDesc(attrib.index(),
-                    vkFormatForComponents(slotBytes(attrib) / typeSize(attrib.type()),
-                            attrib.type(), attrib.normalized(), attrib.integer()));
+                    reconcileWithDeclaredInput(
+                            vkFormatForComponents(slotBytes(attrib) / typeSize(attrib.type()),
+                                    attrib.type(), attrib.normalized(), attrib.integer()),
+                            declaredTypes.get(attrib.index())));
         }
         return layout;
     }
@@ -426,6 +641,16 @@ final class DirectGlDrawAssembler {
         }
     }
 
+    /** Whether the bound vertex array carries an enabled instanced (divisor &gt; 0) attribute. */
+    private boolean hasDivisorAttrib() {
+        for (DirectGlRecords.Attrib attrib : currentVertexArray().attribs.values()) {
+            if (attrib.enabled && attrib.divisor > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private java.util.List<ResolvedAttrib> resolvedAttribs() {
         DirectGlRecords.VertexArray vao = currentVertexArray();
         java.util.List<ResolvedAttrib> out = new java.util.ArrayList<>();
@@ -434,7 +659,8 @@ final class DirectGlDrawAssembler {
         for (int index : indices) {
             DirectGlRecords.Attrib attrib = vao.attribs.get(index);
             if (!attrib.enabled || attrib.divisor > 0) {
-                continue; // instanced attributes are a recorded limitation (class doc)
+                continue; // divisor attributes fall out of the layout; an instanced draw
+                // carrying one is refused at the head gate in assembleDraw
             }
             int buffer = attrib.buffer;
             long offset = attrib.offset;
@@ -559,10 +785,21 @@ final class DirectGlDrawAssembler {
                 break;
             }
             int count = buffer.shadow.getInt((int) at);
+            if (count == 0) {
+                // A zero-count indirect command is a defined no-op, not a failed draw:
+                // sparse command arrays are the indirect idiom (the guest sizes the
+                // drawcount to the array's capacity and leaves unoccupied slots at
+                // zero - fp2's multipass slot array is the proven shape, rerun #11:
+                // 280,700 of 281,750 drops were these slots). Skipping silently keeps
+                // the drop census and the profile Breach count for commands that were
+                // actually attempted. A negative read is an unsigned count above
+                // 2^31 - corrupt data, not a no-op - and still drops in assembleDraw.
+                continue;
+            }
             int instances = buffer.shadow.getInt((int) at + 4);
             int first = buffer.shadow.getInt((int) at + 8);
             int firstInstance = buffer.shadow.getInt((int) at + 12);
-            assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance);
+            assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance, true);
         }
     }
 
@@ -580,12 +817,17 @@ final class DirectGlDrawAssembler {
                 break;
             }
             int count = buffer.shadow.getInt((int) at);
+            if (count == 0) {
+                // Zero-count command: a defined no-op in a sparse indirect array,
+                // skipped without a drop or a Breach (see multiDrawArraysIndirect).
+                continue;
+            }
             int instances = buffer.shadow.getInt((int) at + 4);
             int firstIndex = buffer.shadow.getInt((int) at + 8);
             int baseVertex = buffer.shadow.getInt((int) at + 12);
             int firstInstance = buffer.shadow.getInt((int) at + 16);
             assembleDraw(mode, 0, count, true, type,
-                    (long) firstIndex * typeSize(type), null, instances, baseVertex, firstInstance);
+                    (long) firstIndex * typeSize(type), null, instances, baseVertex, firstInstance, true);
         }
     }
 
@@ -631,10 +873,27 @@ final class DirectGlDrawAssembler {
     /**
      * The one draw path every draw variant funnels into: resolve the program, the canonical
      * vertex span (direct or re-packed), the index span, the render target, and submit.
+     * Direct entry points arrive here; only the two indirect decoders pass
+     * {@code indirectOriginated} through the overload below.
      */
     private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
                               long indexOffset, ByteBuffer clientIndices, int instanceCount,
                               int baseVertex, int firstInstance) {
+        assembleDraw(mode, first, count, indexed, indexType, indexOffset, clientIndices,
+                instanceCount, baseVertex, firstInstance, false);
+    }
+
+    /**
+     * {@code indirectOriginated} marks a draw decoded from an indirect command buffer
+     * (the two {@code multiDraw*Indirect} decoders). It changes exactly one verdict:
+     * a repack bounds-check refusal on extent is an indirect extent skip, not a
+     * {@code repack_failed} Breach - the command names a not-yet-baked arena slot
+     * that real GL's GPU culling gates off (see {@link #noteIndirectExtentSkip()}).
+     * Every other refusal keeps its reason regardless of origin.
+     */
+    private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
+                              long indexOffset, ByteBuffer clientIndices, int instanceCount,
+                              int baseVertex, int firstInstance, boolean indirectOriginated) {
         this.pendingDrawUvLine = null;
         DirectGlRecords.Program program = this.shell.programStore.programs.get(this.shell.programStore.currentProgram);
         // The head gate, one check per drop reason: this is the seat a draw reaches when
@@ -663,6 +922,17 @@ final class DirectGlDrawAssembler {
         }
         if (count <= 0) {
             noteDrop(DirectGlDropCensus.Reason.NONPOSITIVE_COUNT);
+            return;
+        }
+        if (instanceCount > 1 && hasDivisorAttrib()) {
+            // The sink's vertex input is per-vertex only, so an enabled divisor
+            // attribute falls out of the layout resolvedAttribs builds and the shader
+            // would read an undefined value for it on every instance - silent
+            // corruption, not a degraded draw. The arrays side refuses instanced
+            // draws wholesale for the same root cause (DirectGlExecutor); here the
+            // servable subset (no divisor attributes) still draws, and only the
+            // corrupting shape is refused - counted under the same reason.
+            noteDrop(DirectGlDropCensus.Reason.INSTANCED_DRAW_REFUSED);
             return;
         }
         java.util.List<ResolvedAttrib> attribs = resolvedAttribs();
@@ -707,7 +977,8 @@ final class DirectGlDrawAssembler {
         }
         // The layout both arrangements below produce, handed to the sink with the span so
         // the pipeline's vertex input describes the data, not the shader's declarations.
-        DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs);
+        java.util.Map<Integer, String> declaredTypes = declaredTypesOf(program);
+        DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs, declaredTypes);
 
         // The vertex range the draw touches.
         int rangeStart;
@@ -749,17 +1020,37 @@ final class DirectGlDrawAssembler {
             drawFirstVertex = indexed ? 0 : first;
             drawVertexOffset = baseVertex;
         } else {
-            span = repack(attribs, rangeStart, rangeCount);
+            // The repack copies - and bounds-checks - the source range the draw
+            // actually reads: for an indexed draw that is the index span shifted by
+            // baseVertex, [baseVertex + rangeStart, baseVertex + rangeStart +
+            // rangeCount). The streamed indices are rebased by rangeStart, so the
+            // span position of source vertex (baseVertex + index) is (index -
+            // rangeStart) and the draw's vertex offset is 0. The old form copied
+            // [rangeStart, rangeStart + rangeCount) and compensated with a vertex
+            // offset of (baseVertex - rangeStart): the rebase was subtracted twice,
+            // the bounds check validated a range the draw never read, and for any
+            // baseVertex != 0 draw (every live fp2 indirect command carries its
+            // slot's vertex base) the GPU addressed span positions the copy had
+            // never written. Unindexed draws have baseVertex 0 and are unchanged.
+            span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes);
             if (span == null) {
-                noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
-                        this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
-                        this.lastRepackOffset, this.lastRepackStride,
-                        this.lastRepackShadowCapacity, this.lastRepackRangeStart,
-                        this.lastRepackRangeCount);
+                if (indirectOriginated) {
+                    // The bounds check itself is unchanged - the range is still
+                    // refused, never read. Only the classification differs: an
+                    // indirect command past the shadow's extent is a pending
+                    // arena slot, not a guest defect (derivation §5.1).
+                    noteIndirectExtentSkip();
+                } else {
+                    noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
+                            this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
+                            this.lastRepackOffset, this.lastRepackStride,
+                            this.lastRepackShadowCapacity, this.lastRepackRangeStart,
+                            this.lastRepackRangeCount);
+                }
                 return;
             }
             drawFirstVertex = 0;
-            drawVertexOffset = baseVertex - rangeStart;
+            drawVertexOffset = 0;
         }
         if (GlProbeDrawUvLog.enabled()) {
             this.pendingDrawUvLine = describeDrawUv(attribs, rangeStart, rangeCount);
@@ -779,10 +1070,13 @@ final class DirectGlDrawAssembler {
                 submit(program, PrimitiveTopology.TRIANGLES, span, indexSpan, command);
                 return;
             }
-            if (!canonical || clientIndices != null) {
+            if (!canonical || clientIndices != null || indexType == GL_UNSIGNED_BYTE) {
                 // On the repack path the indices are rebased (range start folded in); on the
                 // canonical path client indices upload as they are. Either way they ride the
-                // streaming index buffer.
+                // streaming index buffer. A UBYTE element buffer takes this path too: the
+                // span has no 8-bit index type, so riding the element buffer as-is would
+                // make the sink read the byte indices back as uint16 pairs - the widened
+                // stream keeps the values exact (a byte index always fits uint16).
                 indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
             } else {
                 // No record pre-check here: ensureBufferInSink itself materialises the
@@ -990,7 +1284,8 @@ final class DirectGlDrawAssembler {
      * the tight byte sum (a 27-byte fixed-function vertex) is not.
      */
     private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs,
-                                     int rangeStart, int rangeCount) {
+                                     int rangeStart, int rangeCount,
+                                     java.util.Map<Integer, String> declaredTypes) {
         this.lastRepackAttribIndex = -1;
         this.lastRepackAttribBuffer = -1;
         this.lastRepackOffset = -1L;
@@ -1015,7 +1310,10 @@ final class DirectGlDrawAssembler {
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
                 ByteBuffer shadow = buffer.shadow.duplicate();
                 long src = attrib.offset() + (long) srcVertex * attrib.effectiveStride();
-                if (src + attrib.byteSize() > shadow.capacity()) {
+                // src < 0 is the same refusal as an overrun: the range start now
+                // carries baseVertex, which a guest may legally make negative
+                // (indices compensating), and a negative source is never readable.
+                if (src < 0 || src + attrib.byteSize() > shadow.capacity()) {
                     this.lastRepackAttribIndex = attrib.index();
                     this.lastRepackAttribBuffer = attrib.buffer();
                     this.lastRepackOffset = attrib.offset();
@@ -1039,7 +1337,7 @@ final class DirectGlDrawAssembler {
         this.shell.sink().bufferOps().writeBuffer(slice.bufferId(), slice.offsetBytes(),
                 MemorySegment.ofBuffer(stream).asSlice(0L, needed));
         return new VertexBindingSpan(slice.bufferId(), slice.offsetBytes(), packedStride,
-                rangeCount, paddedLayoutOf(attribs));
+                rangeCount, paddedLayoutOf(attribs, declaredTypes));
     }
 
     /** One claimed region of a stream ring: the sink buffer and the offset the upload lands at. */

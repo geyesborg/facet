@@ -27,6 +27,13 @@ public class FacetTerrainParameters extends Parameters {
 
     private final Stream stream;
 
+    /**
+     * The pack directives' separate-AO form: the fetch header then emits
+     * {@code facet_Color = vec4(tint * shade, aoFactor)} (the AO factor in the alpha
+     * channel, Iris semantics) instead of baking AO into the rgb product.
+     */
+    private final boolean separateAo;
+
     public FacetTerrainParameters(Patch patch) {
         this(patch, null, Stream.AXIS);
     }
@@ -38,8 +45,16 @@ public class FacetTerrainParameters extends Parameters {
     public FacetTerrainParameters(Patch patch,
                                     Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
                                     Stream stream) {
+        this(patch, textureMap, stream, false);
+    }
+
+    public FacetTerrainParameters(Patch patch,
+                                    Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+                                    Stream stream,
+                                    boolean separateAo) {
         super(patch, textureMap);
         this.stream = stream == null ? Stream.AXIS : stream;
+        this.separateAo = separateAo;
     }
 
     /** The quad stream the vertex transformation targets. */
@@ -47,13 +62,26 @@ public class FacetTerrainParameters extends Parameters {
         return stream;
     }
 
+    @Override
+    public Parameters snapshot() {
+        FacetTerrainParameters copy = new FacetTerrainParameters(patch, copyTextureMap(), stream, separateAo);
+        copy.type = type;
+        return copy;
+    }
+
+    /** Whether the fetch header takes the separate-AO colour form. */
+    public boolean separateAo() {
+        return separateAo;
+    }
+
     // The transform cache keys on the parameters (Parameters' own warning: new
     // fields must join equals/hashCode) - without the stream, the axis and general
     // transforms of one source would collide and the second would silently reuse
-    // the first's output.
+    // the first's output. The separate-AO flag shapes the header the same way, so
+    // it joins the key too.
     @Override
     public int hashCode() {
-        return 31 * super.hashCode() + stream.hashCode();
+        return 31 * (31 * super.hashCode() + stream.hashCode()) + Boolean.hashCode(separateAo);
     }
 
     @Override
@@ -64,7 +92,7 @@ public class FacetTerrainParameters extends Parameters {
         if (!super.equals(obj) || !(obj instanceof FacetTerrainParameters other)) {
             return false;
         }
-        return stream == other.stream;
+        return stream == other.stream && separateAo == other.separateAo;
     }
 
     @Override

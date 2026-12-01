@@ -15,6 +15,7 @@ import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.model.UniformHolder;
 import org.soutalab.facet.shader.parsing.IrisFunctions;
 import org.soutalab.facet.shader.parsing.IrisOptions;
+import org.soutalab.facet.shader.parsing.MatrixType;
 import org.soutalab.facet.shader.parsing.VectorType;
 import org.soutalab.facet.shader.stareval.element.ExpressionElement;
 import org.soutalab.facet.shader.stareval.expression.Expression;
@@ -213,6 +214,12 @@ public class CustomUniforms implements FunctionContext {
                 case "vec2" -> VectorType.VEC2;
                 case "vec3" -> VectorType.VEC3;
                 case "vec4" -> VectorType.VEC4;
+                case "ivec2" -> VectorType.I_VEC2;
+                case "ivec3" -> VectorType.I_VEC3;
+                case "ivec4" -> VectorType.I_VEC4;
+                case "mat2" -> MatrixType.MAT2;
+                case "mat3" -> MatrixType.MAT3;
+                case "mat4" -> MatrixType.MAT4;
                 default -> null;
             };
         }
