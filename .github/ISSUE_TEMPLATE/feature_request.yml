@@ -1,26 +1,40 @@
 name: Feature Request
-description: "For requesting new features or improvements"
+description: "Request a feature or improvement for Facet"
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
-      value: >- 
-        This form is for requesting new features or improvements, and should not be used for bug reports or other issues.
-  - type: markdown
+      value: >-
+        This form is for feature requests and improvements, not bug reports. Please search the
+        existing issues first — if a similar request was already closed, do not open a duplicate.
+  - type: dropdown
+    id: category
     attributes:
-      value: >- 
-        _Keep in mind that development is focused on improving performance and fixing graphical bugs, rather than
-        implementing new features (such as resource pack features, additional graphical settings, etc.) We believe that these
-        kinds of features or enhancements are out-of-scope for Embeddium, and should be left to other standalone mods._
-  - type: markdown
-    attributes:
-      value: >- 
-        Make sure you have used the [search tool](https://github.com/embeddedt/embeddium/issues) to see if a similar
-        request already exists. If we have previously closed a feature request, then please do not create another request.
+      label: Category
+      options:
+        - Mod compatibility
+        - Shader packs
+        - Performance
+        - Settings UI
+        - Other
+    validations:
+      required: true
   - type: textarea
-    id: description
+    id: problem
     attributes:
-      label: Request Description
-      description: >-
-        Use this section to describe the feature or improvement that you are looking for. The description should explain
-        what problem you are trying to solve, what alternatives you have tried, and a clear and concise description
-        of what you would like changed.
+      label: Problem
+      description: What problem are you trying to solve? Describe the situation where Facet falls short today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What would you like Facet to do? Be as concrete as you can about the behavior you want.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other mods, settings, or workarounds you have tried, and why they are not enough.

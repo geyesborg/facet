@@ -2083,6 +2083,52 @@ public final class Lane2ImmediateRecorder {
         return this.entityIds.current();
     }
 
+    /**
+     * The player bracket, opened beside the entity-id bracket while the local
+     * player's own render call runs: the capture stamps its draws as the
+     * player's, so the shadow window can apply the pack's {@code shadowPlayer}
+     * directive - a fact the pack-space {@code mc_Entity} id cannot carry (the
+     * player has no id-map entry of its own; an unmapped entity reads -1 like
+     * any other). Pushes and pops pair per render call, so a depth count is
+     * the whole state.
+     */
+    private int playerBracketDepth;
+
+    /** Opens a player bracket: draws captured until the matching pop are the player's. */
+    void pushCurrentEntityPlayer() {
+        this.playerBracketDepth++;
+    }
+
+    /** Closes the innermost player bracket; an unbalanced pop leaves the empty reading. */
+    void popCurrentEntityPlayer() {
+        if (this.playerBracketDepth > 0) {
+            this.playerBracketDepth--;
+        }
+    }
+
+    /** Whether a player bracket is open at this capture point. */
+    boolean facet$currentEntityIsPlayer() {
+        return this.playerBracketDepth > 0;
+    }
+
+    /** The rendered-item bracket stack behind {@code currentRenderedItemId} (the entity stack's shape). */
+    private final EntityIdStack renderedItemIds = new EntityIdStack();
+
+    /** Opens a rendered-item bracket (the forge side, around one first-person item render call). */
+    void pushCurrentRenderedItemId(int itemId) {
+        this.renderedItemIds.push(itemId);
+    }
+
+    /** Closes the innermost rendered-item bracket. */
+    void popCurrentRenderedItemId() {
+        this.renderedItemIds.pop();
+    }
+
+    /** The innermost open rendered-item bracket's id, or -1 (none) when no bracket is open. */
+    int facet$currentRenderedItemId() {
+        return this.renderedItemIds.current();
+    }
+
     /** Light maps taken again on demand inside the reallocation window, and the last failure doing so. */
     int lightmapSuppliedOnDemand;
 
@@ -3090,13 +3136,15 @@ public final class Lane2ImmediateRecorder {
     int batchNextPipelineKey = 1;
 
     /** What each interned pipeline key binds: the twin's handles and family. */
-    final java.util.HashMap<Integer, BatchTwinBinding> batchTwinBindings = new java.util.HashMap<>();
+    final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<BatchTwinBinding> batchTwinBindings =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     /** The state tuples interned in the open segment; the list index is the state key (DrawSortKey packs 8 bits). */
     final java.util.ArrayList<ImmediateGroup> batchStateDonors = new java.util.ArrayList<>();
 
     /** The per-texture bindings captured in the open segment, by GL texture name. */
-    final java.util.HashMap<Integer, BatchTextureBinding> batchTextureBindings = new java.util.HashMap<>();
+    final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<BatchTextureBinding> batchTextureBindings =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     /**
      * Groups captured into batch segments; of those, the ones captured in the bindless array
@@ -10834,13 +10882,19 @@ public final class Lane2ImmediateRecorder {
                 // BH-05: the lighting belongs to the batch that opened the group, so it is read from the state saved
                 // two lines above while that state is still the live one. Reading it at close time instead let a later
                 // light change shade vertices that had already been accepted.
-                // Only the ITEM family reads the lit layout. Every other family reads its fog block at 128..207,
-                // the region the lighting payload occupies, so a payload on, say, the sky dome (POSITION, format 7)
+                // The payload attaches to exactly the layouts that carry a normal (carriesNormal): ITEM, whose
+                // family has the lit pipeline, and the four textured-family normal layouts, which have lit
+                // variants of their own (BH-29). Every other family reads its fog block at 128..207, the region
+                // the lighting payload occupies, so a payload on, say, the sky dome (POSITION, format 7)
                 // overwrote its fog selector and drew it unfogged: lighting left on by a mod toast's
                 // enableGUIStandardItemLighting (Matter Overdrive's "Recipe Calculation") turned SkyFactory 4's sky
                 // into a flat saturated band with a hard edge (legs sf4-intel/sf5-intel, 2026-11-06). Those families
-                // evaluate no fixed-function lighting, so dropping the payload there changes nothing else.
-                this.currentGroupLightParams = formatId == VulkanImmediateFormats.ITEM
+                // evaluate no fixed-function lighting, so dropping the payload there changes nothing else - and
+                // the rule's shape is what keeps the two sides in agreement: facet$lightParams returns null
+                // unless the batch's own state carries the lighting bit, and pipeline creation selects the lit
+                // form on that same bit, so a group carries the payload exactly when its pipeline reads the lit
+                // record layout, and never otherwise.
+                this.currentGroupLightParams = VulkanImmediateFormats.carriesNormal(formatId)
                         ? this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView) : null;
                 // The lighting generation captured with the payload: the enable bit is already in the state key, but a
                 // light whose direction or colour changed without a toggle must close the group as well, or the batches
@@ -11497,7 +11551,8 @@ this.frame.frameBufferOpen = false;
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),
-                        textureView, textureSampler, facet$currentEntityId(), constants));
+                        textureView, textureSampler, facet$currentEntityId(), constants,
+                        facet$currentEntityIsPlayer(), facet$currentRenderedItemId()));
     }
 
     /**
@@ -13452,11 +13507,14 @@ this.frame.frameBufferOpen = false;
     /**
      * {@return the prepared key of the family's standard state} - the legacy alpha blend with
      * depth testing on and depth writes off that the family's own default factory builds, and
-     * the state the warm set guarantees is cached for every branch. The item family keys its
-     * descriptor layout on the lit bit, so its standard follows the batch's own.
+     * the state the warm set guarantees is cached for every branch. The families with a lit
+     * form key their pipeline on the lit bit, so their standard follows the batch's own: a
+     * payload-carrying batch must be served by the lit standard while its exact pipeline
+     * compiles, never by the unlit one - the unlit shader would read the record's lighting
+     * block as fog, the flat-sky failure in miniature (BH-29).
      */
     long facet$immediateStandardKey(int format, long key, int[] state) {
-        boolean lit = format == VulkanImmediateFormats.ITEM && state.length > 8 && state[8] != 0;
+        boolean lit = VulkanImmediateFormats.carriesNormal(format) && state.length > 8 && state[8] != 0;
         long standard = facet$stateKey(format, facet$immediateStandardState(1, true, false, false, lit));
         return standard | (key & TOPOLOGY_KEY_BITS);
     }
@@ -15437,7 +15495,13 @@ this.frame.frameBufferOpen = false;
         } else if (format >= 2) {
             VulkanImmediateTextureRecordsPipeline value = (VulkanImmediateTextureRecordsPipeline)
                     facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
-            descriptor = facet$descriptorSet(value.descriptorSetFor(texture), "prepare"); pipeline = value;
+            // BH-29: the lit variants declare the light map at binding 1, so their set is the pair set, as the
+            // ITEM family's is. A lit batch whose pair cannot be built gets descriptor 0 and is refused by name
+            // below rather than drawn sampling a zero view - POSITION_NORMAL is the one lit format the
+            // samplesTexture check does not cover, so the refusal names the lit form explicitly there.
+            descriptor = facet$descriptorSet(value.lit()
+                    ? value.descriptorSetFor(texture, this.lightmapTexture)
+                    : value.descriptorSetFor(texture), "prepare"); pipeline = value;
         } else {
             boolean lineBatch = (key & LINE_KEY_BIT) != 0;
             // No computeIfAbsent on the resolution either: it boxed the state key and allocated a capturing lambda
@@ -15448,7 +15512,9 @@ this.frame.frameBufferOpen = false;
             }
         }
         if (BATCH_TIMINGS) this.immediateStatistics.addPrepBranchNanos(System.nanoTime() - prepBranchStart);
-        if (VulkanImmediateFormats.samplesTexture(format) && descriptor == 0) {
+        boolean litTexturePipeline = pipeline instanceof VulkanImmediateTextureRecordsPipeline
+                && ((VulkanImmediateTextureRecordsPipeline) pipeline).lit();
+        if ((VulkanImmediateFormats.samplesTexture(format) || litTexturePipeline) && descriptor == 0) {
             // "pipeline or descriptor preflight failed" merged three different causes into one line and a decision could
             // not be made from it: no mirror, a mirror that never received its full content, or a descriptor that could
             // not be built for an image that does exist. The three are told apart here because the fix differs.
@@ -20145,6 +20211,11 @@ this.frame.frameBufferOpen = false;
         return this.owner.copyReadSide.facet$readPixels(readFbo, x, y, width, height, format, type, address);
     }
 
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
+        return this.owner.copyReadSide.facet$readPixels(readFbo, x, y, width, height, format, type, address, capacity);
+    }
+
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address) {
         return this.owner.copyReadSide.facet$getTexImage(textureName, level, format, type, address);
     }
@@ -20756,7 +20827,7 @@ this.frame.frameBufferOpen = false;
         if (keyBoxed == null) {
             pipelineKey = this.batchNextPipelineKey++;
             this.batchPipelineKeys.put(captureTwin, Integer.valueOf(pipelineKey));
-            this.batchTwinBindings.put(Integer.valueOf(pipelineKey),
+            this.batchTwinBindings.put(pipelineKey,
                     textureInRecord
                             ? new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
                                     true, arraySet)
@@ -20765,9 +20836,11 @@ this.frame.frameBufferOpen = false;
             pipelineKey = keyBoxed.intValue();
         }
         if (!colour && !textureInRecord) {
-            this.batchTextureBindings.putIfAbsent(Integer.valueOf(textureSlot),
-                    new BatchTextureBinding(prepared.descriptor,
-                            facet$batchTextureCacheKey(twin, prepared, textureSlot), twin));
+            if (!this.batchTextureBindings.containsKey(textureSlot)) {
+                this.batchTextureBindings.put(textureSlot,
+                        new BatchTextureBinding(prepared.descriptor,
+                                facet$batchTextureCacheKey(twin, prepared, textureSlot), twin));
+            }
         }
         int stride = mesh.layout().stride;
         java.nio.ByteBuffer vertices = org.lwjgl.system.MemoryUtil.memByteBuffer(
@@ -21197,7 +21270,7 @@ this.frame.frameBufferOpen = false;
 
         @Override
         public void bindPipeline(int pipelineKey) {
-            this.twin = batchTwinBindings.get(Integer.valueOf(pipelineKey));
+            this.twin = batchTwinBindings.get(pipelineKey);
             vkCmdBindPipeline(Lane2ImmediateRecorder.this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, this.twin.pipeline);
             // The records set is bound with the pipeline, at the family's own index: set 1 for the
             // texture, item, block and particle families (set 0 is the per-texture pair), set 0 for
@@ -21253,7 +21326,7 @@ this.frame.frameBufferOpen = false;
 
         private void bindTextureSet(int textureSlot) {
             this.arraySetBound = false;
-            BatchTextureBinding binding = batchTextureBindings.get(Integer.valueOf(textureSlot));
+            BatchTextureBinding binding = batchTextureBindings.get(textureSlot);
             long descriptor = binding.descriptor;
             boolean stillCached = binding.facet$setStillCached();
             if (!stillCached) {

@@ -69,6 +69,23 @@ final class DirectGlRecords {
          * copy stale, the mirror-side counterpart of {@link #nativeStale}.
          */
         int mirrorGeneration = -1;
+        /**
+         * The capture-mirror respec generation this record's shadow was adopted at,
+         * beside {@link #mirrorGeneration}: a content generation that advanced while
+         * this stood still is a same-size rewrite, repairable by copying the dirty
+         * range; a mismatch here means the mirror redefined the buffer and the
+         * adoption is owed in full (shadow-diff-sync ruling, 2026-12-01).
+         */
+        int mirrorRespecGeneration = -1;
+        /** The mirror's logical size at adoption; the differential repair requires it unchanged. */
+        int mirrorSize;
+        /**
+         * The capacity of this record's most recent sink allocation, kept across a
+         * retire: the growth path sizes its replacement geometrically from it
+         * ({@code DirectGlResourceStore.sinkAllocationSize}), so the figure must
+         * survive the old buffer's destruction rather than reset with it.
+         */
+        long sinkCapacity;
     }
 
     static final class Sampler {
@@ -156,5 +173,7 @@ final class DirectGlRecords {
         final Map<Integer, Attrib> attribs = new HashMap<>();
         final Map<Integer, Binding> bindings = new HashMap<>();
         int elementBuffer;
+        /** Bumped by the assembler on every attribute/binding mutation; keys its resolved-layout cache. */
+        long attribsVersion;
     }
 }

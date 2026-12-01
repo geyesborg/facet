@@ -6,6 +6,7 @@ package org.soutalab.facet.vulkan.pack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.PackMatrixMath;
+import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.PackVertexRepack;
 
@@ -43,6 +44,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     /** The bound frame's shadow content policy (the pack's own directives). */
     private boolean shadowRenderEntities = true;
     private boolean shadowRenderBlockEntities = true;
+    /** The bound frame's shadowPlayer policy: the grammar's default is off. */
+    private boolean shadowRenderPlayer;
+    /** The bound frame's clouds policy: true when the pack declared clouds=off. */
+    private boolean cloudsOff;
+    /** The bound frame's particle ordering (the pack's particles.ordering). */
+    private org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering =
+            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED;
+    /** The bound frame's sky and weather display policy (the pack's own directives). */
+    private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
 
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
@@ -55,12 +65,20 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
 
     /** Binds the executor recording this frame (called by the executor itself). */
     void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
-              boolean shadowRenderEntities, boolean shadowRenderBlockEntities) {
+              boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
+              boolean shadowRenderPlayer, boolean cloudsOff,
+              org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering,
+              PackSkyWeatherDirectives skyWeatherDirectives) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
         this.shadowRenderEntities = shadowRenderEntities;
         this.shadowRenderBlockEntities = shadowRenderBlockEntities;
+        this.shadowRenderPlayer = shadowRenderPlayer;
+        this.cloudsOff = cloudsOff;
+        this.particleOrdering = particleOrdering;
+        this.skyWeatherDirectives = skyWeatherDirectives == null
+                ? PackSkyWeatherDirectives.DEFAULTS : skyWeatherDirectives;
     }
 
     /** Releases the frame binding at the end of the recording. */
@@ -103,9 +121,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 // reason, never drawn and never lost. Water casters carry no
                 // directive and always cast. The phase filter above runs
                 // first, so a disabled caster is consumed exactly once - in
-                // its own phase's call (BH10-3).
+                // its own phase's call (BH10-3). The player rides the entity
+                // gate with its own directive on top: the capture stamps the
+                // player's draws (the pack-space entity id cannot name the
+                // player), and shadowPlayer - whose grammar default is off -
+                // decides whether they cast.
                 boolean disabled = switch (input.kind()) {
-                    case ENTITY, MODEL -> !shadowRenderEntities;
+                    case ENTITY, MODEL -> !shadowRenderEntities
+                            || (isPlayerCaster(input) && !shadowRenderPlayer);
                     case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
                     default -> false;
                 };
@@ -129,9 +152,36 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.window() == Lane2CaptureLedger.Window.SKY) {
-                emit(input, input.programName(), false, cmd, target);
+                // The pack's sky display directives gate the feature parts: an
+                // input whose feature the pack turned off is consumed as
+                // skipped under its own reason, never drawn and never lost -
+                // the same consumption shape as the shadow window's casters.
+                if (skyInputDisabled(skyWeatherDirectives, input)) {
+                    session.ledger().consumeSkippedMain(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.programName(), false, cmd, target);
+                }
             }
         }
+    }
+
+    /**
+     * Whether a sky input's feature is turned off by the frame's sky/weather
+     * directives: the input's sub-stage names the feature - the sun, moon and
+     * star quads carry their own sub-stages, and the disc parts (the dome and
+     * horizon plane at {@code NONE}, the sunset glow fan, the below-horizon
+     * void) follow the sky disc toggle, being the disc itself rather than a
+     * body on it.
+     */
+    static boolean skyInputDisabled(PackSkyWeatherDirectives directives,
+                                    Lane2CaptureLedger.Input input) {
+        return switch (input.skySubStage()) {
+            case SUN -> !directives.renderSun();
+            case MOON -> !directives.renderMoon();
+            case STARS -> !directives.renderStars();
+            case NONE, SUNSET, VOID -> !directives.renderSkyDisc();
+        };
     }
 
     // ------------------------------------------------------------------ entities
@@ -144,6 +194,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.window() == Lane2CaptureLedger.Window.ENTITIES && !input.translucent()) {
+                emit(input, input.programName(), false, cmd, target);
+            } else if (particleOrdering
+                    == org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.BEFORE
+                    && input.kind() == Lane2CaptureLedger.InputKind.PARTICLE) {
+                // particles.ordering=before: the particles are consumed here,
+                // in the entity window's seat ahead of the translucent terrain,
+                // in capture order among this window's inputs - the tail
+                // window's predicate excludes them for this ordering, so each
+                // particle is still consumed exactly once.
                 emit(input, input.programName(), false, cmd, target);
             }
         }
@@ -158,10 +217,37 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isTailInput(input)) {
-                emit(input, input.programName(), false, cmd, target);
+            if (isTailInput(input, particleOrdering)) {
+                // The pack's directives gate two tail families: the weather
+                // directive gates the weather inputs, and clouds=off gates
+                // the captured vanilla clouds. A turned-off input is consumed
+                // as skipped under its own reason, never drawn and never
+                // lost - the pack's own cloud work, if any, is its
+                // programs', not this captured geometry's.
+                if (tailInputDisabled(skyWeatherDirectives, input)
+                        || (cloudsOff && input.kind() == Lane2CaptureLedger.InputKind.CLOUD)) {
+                    session.ledger().consumeSkippedMain(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.programName(), false, cmd, target);
+                }
             }
         }
+    }
+
+    /**
+     * Whether a tail input is turned off by the frame's sky/weather
+     * directives: only the weather inputs (the rain and snow streaks of the
+     * weather phase) carry a directive in this window. Every other tail kind
+     * keeps drawing - in particular the particles are not the weather
+     * toggle's seat: the weather particles ride inside the shared particle
+     * draws with no per-particle provenance (the named remainder on
+     * {@link PackSkyWeatherDirectives}).
+     */
+    static boolean tailInputDisabled(PackSkyWeatherDirectives directives,
+                                     Lane2CaptureLedger.Input input) {
+        return input.kind() == Lane2CaptureLedger.InputKind.WEATHER
+                && !directives.renderWeather();
     }
 
     // ------------------------------------------------------------------ hand
@@ -188,10 +274,39 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * no gap.
      */
     static boolean isTailInput(Lane2CaptureLedger.Input input) {
+        return isTailInput(input,
+                org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED);
+    }
+
+    /**
+     * The tail predicate under a particle ordering: with {@code particles.ordering}
+     * at BEFORE, particle inputs leave the tail - the entity window consumes them
+     * ahead of the translucent terrain - and every other ordering (AFTER, and MIXED
+     * as the mixed form this window's capture-order emission is) keeps them here.
+     * The two windows' predicates stay complementary under every ordering, so a
+     * particle is consumed exactly once either way.
+     */
+    static boolean isTailInput(Lane2CaptureLedger.Input input,
+            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings ordering) {
+        if (ordering == org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.BEFORE
+                && input.kind() == Lane2CaptureLedger.InputKind.PARTICLE) {
+            return false;
+        }
         return !isHandInput(input)
                 && (input.window() == Lane2CaptureLedger.Window.TRANSLUCENT_TAIL
                         || (input.window() == Lane2CaptureLedger.Window.ENTITIES
                                 && input.translucent()));
+    }
+
+    /**
+     * Whether a shadow caster input is the local player's draw, read off the
+     * capture's own stamp: the render seat marked the player's draws as they
+     * were submitted, since the payload's pack-space entity id cannot name the
+     * player. A caster without a payload reads as not the player.
+     */
+    boolean isPlayerCaster(Lane2CaptureLedger.Input input) {
+        Lane2CaptureSession.Payload payload = session.payload(input.id());
+        return payload != null && payload.player();
     }
 
     /** Whether an input is a hand draw, consumed by the hand window after the snapshot. */
@@ -323,6 +438,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // state rather than as a vertex attribute. A draw that captured no
         // colour keeps the frame value (the state's, white by default).
         writeInt(slice, "renderStage", renderStageOrdinal(input));
+        // The item this draw belongs to, captured inside the rendered-item
+        // bracket around the first-person item render call: the frame block
+        // carries the -1 "no item" value, and only the draw captured while
+        // the item was being rendered may name it - the same per-draw shape
+        // as renderStage above.
+        writeInt(slice, "currentRenderedItemId", payload.renderedItemId());
         float[] color = payload.constants() != null ? payload.constants().color() : null;
         if (color != null && color.length > 0) {
             writeVec4(slice, "iris_ColorModulator",
