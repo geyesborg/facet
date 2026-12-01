@@ -11,6 +11,7 @@ import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.joml.Matrix4f;
@@ -125,6 +126,7 @@ final class DirectGlFramebufferController {
         if (fbo != null) {
             fbo.drawBuffers.clear();
             fbo.drawBuffers.add(mode);
+            pushDrawRouting(fbo);
         }
     }
 
@@ -140,6 +142,7 @@ final class DirectGlFramebufferController {
             while (view.hasRemaining()) {
                 fbo.drawBuffers.add(view.get());
             }
+            pushDrawRouting(fbo);
         }
         if (bufs.hasRemaining()) {
             this.drawBufferMode = bufs.get(bufs.position());
@@ -153,6 +156,7 @@ final class DirectGlFramebufferController {
             for (int buf : bufs) {
                 fbo.drawBuffers.add(buf);
             }
+            pushDrawRouting(fbo);
         }
         if (bufs.length > 0) {
             this.drawBufferMode = bufs[0];
@@ -394,6 +398,7 @@ final class DirectGlFramebufferController {
             while (view.hasRemaining()) {
                 rec.drawBuffers.add(view.get());
             }
+            pushDrawRouting(rec);
         }
     }
 
@@ -497,14 +502,29 @@ final class DirectGlFramebufferController {
         if (rec.sinkCreated) {
             return rec.sinkId;
         }
-        long colorSinkId = 0L;
+        // The sink framebuffer carries every colour attachment point, in point order:
+        // the array is sized by the highest point the guest attached to, and a point
+        // whose texture has no sink image yet (or was never attached) stays 0 - the
+        // sink reads that as a point with no image, refused only if a routing names it.
+        int highestPoint = -1;
+        for (int attachment : rec.textureAttachments.keySet()) {
+            if (attachment >= GL_COLOR_ATTACHMENT0) {
+                highestPoint = Math.max(highestPoint, attachment - GL_COLOR_ATTACHMENT0);
+            }
+        }
+        for (int attachment : rec.renderbufferAttachments.keySet()) {
+            if (attachment >= GL_COLOR_ATTACHMENT0) {
+                highestPoint = Math.max(highestPoint, attachment - GL_COLOR_ATTACHMENT0);
+            }
+        }
+        long[] colorSinkIds = new long[highestPoint + 1];
         long depthSinkId = 0L;
         for (Map.Entry<Integer, Integer> entry : rec.textureAttachments.entrySet()) {
             long sinkId = sinkTextureId(entry.getValue());
             if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
                 depthSinkId = sinkId;
-            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0 && colorSinkId == 0L) {
-                colorSinkId = sinkId;
+            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0) {
+                colorSinkIds[entry.getKey() - GL_COLOR_ATTACHMENT0] = sinkId;
             }
         }
         for (Map.Entry<Integer, Integer> entry : rec.renderbufferAttachments.entrySet()) {
@@ -514,8 +534,8 @@ final class DirectGlFramebufferController {
             }
             if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
                 depthSinkId = rb.sinkTextureId;
-            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0 && colorSinkId == 0L) {
-                colorSinkId = rb.sinkTextureId;
+            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0) {
+                colorSinkIds[entry.getKey() - GL_COLOR_ATTACHMENT0] = rb.sinkTextureId;
             }
         }
         updateFramebufferExtent(rec);
@@ -523,10 +543,38 @@ final class DirectGlFramebufferController {
             return 0L;
         }
         rec.sinkId = this.shell.sink().framebufferOps().createFramebuffer(
-                colorSinkId == 0L ? new long[0] : new long[] {colorSinkId},
-                depthSinkId, rec.width, rec.height);
+                colorSinkIds, depthSinkId, rec.width, rec.height);
         rec.sinkCreated = rec.sinkId != 0L;
+        if (rec.sinkCreated) {
+            pushDrawRouting(rec);
+        }
         return rec.sinkId;
+    }
+
+    /**
+     * The framebuffer's draw buffers resolved to the sink's routing form: entry i is
+     * the attachment point fragment output location i lands on, or -1 where the draw
+     * buffer is GL_NONE (or names no colour point - a value GL itself rejects, answered
+     * here as a discard rather than a reroute). A framebuffer whose draw buffers were
+     * never set routes by GL's default: the single entry for colour attachment 0.
+     */
+    private static int[] drawRoutingOf(DirectGlRecords.Framebuffer rec) {
+        List<Integer> buffers = rec.drawBuffers.isEmpty()
+                ? List.of(GL_COLOR_ATTACHMENT0) : rec.drawBuffers;
+        int[] routing = new int[buffers.size()];
+        for (int i = 0; i < routing.length; i++) {
+            int buffer = buffers.get(i);
+            routing[i] = buffer >= GL_COLOR_ATTACHMENT0 && buffer < GL_COLOR_ATTACHMENT0 + 32
+                    ? buffer - GL_COLOR_ATTACHMENT0 : -1;
+        }
+        return routing;
+    }
+
+    /** Pushes the framebuffer's current draw routing to its sink framebuffer, once it exists. */
+    private void pushDrawRouting(DirectGlRecords.Framebuffer rec) {
+        if (rec.sinkCreated && this.shell.sink() != null) {
+            this.shell.sink().framebufferOps().setDrawBuffers(rec.sinkId, drawRoutingOf(rec));
+        }
     }
 
     /** The sink texture id for a GL texture name, creating the sink texture if it has storage. */
