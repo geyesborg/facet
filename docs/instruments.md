@@ -819,7 +819,7 @@
 | `FACET_FRAME_RELEASE` | [FacetFrameRelease.java:176](<../forge122/src/main/java/org/soutalab/facet/impl/FacetFrameRelease.java#L176>) |
 | `FACET_FRAME_STATS` | [FrameStatsReport.java:215](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameStatsReport.java#L215>) |
 | `FACET_FRAME_TAIL` | [GameLoopTiming.java:154](<../forge122/src/main/java/org/soutalab/facet/impl/profile/GameLoopTiming.java#L154>) |
-| `FACET_FRAME_TARGET_DEFERRED` | [CopyReadSide.java:1083](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CopyReadSide.java#L1083>) |
+| `FACET_FRAME_TARGET_DEFERRED` | [CopyReadSide.java:1086](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CopyReadSide.java#L1086>) |
 | `FACET_FRAME_TICK_CONSTANTS` | [FramePassTimings.java:540](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramePassTimings.java#L540>) |
 | `FACET_FRAME_TICK_PASSES` | [FramePassTimings.java:623](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramePassTimings.java#L623>) |
 | `FACET_FRAME_TICK_PERCENTILES` | [FramePassTimings.java:530](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramePassTimings.java#L530>) |
@@ -1142,7 +1142,7 @@
 | `FACET_TERRAIN_LAYOUT` | [VulkanTerrainPipeline.java:1776](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTerrainPipeline.java#L1776>) |
 | `FACET_TERRAIN_STATS` | [TerrainStatisticsReport.java:170](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/TerrainStatisticsReport.java#L170>) |
 | `FACET_TEXTURE_DELETED` | [CaptureUploadContext.java:224](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CaptureUploadContext.java#L224>) |
-| `FACET_TEXTURE_DIAG` | [CopyReadSide.java:1295](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CopyReadSide.java#L1295>) |
+| `FACET_TEXTURE_DIAG` | [CopyReadSide.java:1298](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CopyReadSide.java#L1298>) |
 | `FACET_TEXTURE_FAULT` | [VulkanTextureFault.java:98](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureFault.java#L98>) |
 | `FACET_TEXTURE_IMAGE` | [BackendDiagnostics.java:1174](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/BackendDiagnostics.java#L1174>) |
 | `FACET_TEXTURE_RESPECIFIED` | [CaptureUploadContext.java:116](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CaptureUploadContext.java#L116>) |

@@ -690,6 +690,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             DirectGlRefusalCensus.note(NO_FRAME, "memory barrier outside a frame recording");
             return;
         }
+        // Close-first, like every other non-main entrance (the fp2 rerun #11
+        // vkCmdPipelineBarrier2 09553 family): a barrier recorded inside the
+        // held main instance is invalid, and this entrance was the one barrier
+        // entrance the coalescing census missed - it arrived with the compute
+        // bundle after the census was written and, until the surface routing
+        // landed, no guest call reached it. The guest's barrier orders work
+        // that includes the draws the held instance holds, so ending the
+        // instance (its STORE) ahead of the barrier keeps the guest's
+        // ordering intact and puts the barrier outside any instance; the
+        // next main entrance reopens through the resume construction.
+        closeOpenMainRendering(cmd);
         long[] masks = DirectGlBarrierMapping.map(barrierBits);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkMemoryBarrier2.Buffer barriers = VkMemoryBarrier2.calloc(1, stack);
@@ -717,9 +728,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     // a different target, closed before the new instance opens.
     //
     // Every other recording entrance closes the held instance before it
-    // records: a side draw, a side clear, a framebuffer blit and a compute
-    // dispatch all call closeOpenMainRendering first, so no recording of
-    // another kind ever lands inside the held instance, and no other-kind
+    // records: a side draw, a side clear, a framebuffer blit, a compute
+    // dispatch and a guest memory barrier all call closeOpenMainRendering
+    // first, so no recording of another kind ever lands inside the held
+    // instance, and no other-kind
     // entrance ever finds one open. The side bracket itself stays paired
     // (begin/end around its own recording) exactly as before; what changed is
     // that finishing a side recording no longer resumes the main instance -
@@ -764,6 +776,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         beginMainRendering(cmd, stack, main);
         this.openMainCmd = cmd;
         this.openMainTarget = main;
+    }
+
+    /**
+     * Closes the held main instance in {@code cmd} for a foreign recording
+     * boundary - the frame machinery's pass begins, reached through
+     * {@link DirectGlFrameBridge#closeConverterRendering}. The held state is
+     * keyed by buffer, so a buffer the instance was not opened on is
+     * untouched; the close is the same end the other-kind entrances record,
+     * and the next main entrance reopens through the resume construction.
+     */
+    public void closeHeldMainRendering(VkCommandBuffer cmd) {
+        if (cmd != null) {
+            closeOpenMainRendering(cmd);
+        }
     }
 
     /**
@@ -1269,27 +1295,36 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static int attribByteSize(int vkFormat) {
         return switch (vkFormat) {
             case VK10.VK_FORMAT_R8_UNORM, VK10.VK_FORMAT_R8_SNORM,
-                 VK10.VK_FORMAT_R8_UINT, VK10.VK_FORMAT_R8_SINT -> 1;
+                 VK10.VK_FORMAT_R8_UINT, VK10.VK_FORMAT_R8_SINT,
+                 VK10.VK_FORMAT_R8_USCALED, VK10.VK_FORMAT_R8_SSCALED -> 1;
             case VK10.VK_FORMAT_R8G8_UNORM, VK10.VK_FORMAT_R8G8_SNORM,
                  VK10.VK_FORMAT_R8G8_UINT, VK10.VK_FORMAT_R8G8_SINT,
+                 VK10.VK_FORMAT_R8G8_USCALED, VK10.VK_FORMAT_R8G8_SSCALED,
                  VK10.VK_FORMAT_R16_UNORM, VK10.VK_FORMAT_R16_SNORM,
                  VK10.VK_FORMAT_R16_UINT, VK10.VK_FORMAT_R16_SINT,
+                 VK10.VK_FORMAT_R16_USCALED, VK10.VK_FORMAT_R16_SSCALED,
                  VK10.VK_FORMAT_R16_SFLOAT -> 2;
             case VK10.VK_FORMAT_R8G8B8_UNORM, VK10.VK_FORMAT_R8G8B8_SNORM,
-                 VK10.VK_FORMAT_R8G8B8_UINT, VK10.VK_FORMAT_R8G8B8_SINT -> 3;
+                 VK10.VK_FORMAT_R8G8B8_UINT, VK10.VK_FORMAT_R8G8B8_SINT,
+                 VK10.VK_FORMAT_R8G8B8_USCALED, VK10.VK_FORMAT_R8G8B8_SSCALED -> 3;
             case VK10.VK_FORMAT_R8G8B8A8_UNORM,
                  VK10.VK_FORMAT_R8G8B8A8_SNORM,
                  VK10.VK_FORMAT_R8G8B8A8_UINT,
                  VK10.VK_FORMAT_R8G8B8A8_SINT,
+                 VK10.VK_FORMAT_R8G8B8A8_USCALED,
+                 VK10.VK_FORMAT_R8G8B8A8_SSCALED,
                  VK10.VK_FORMAT_R16G16_UNORM, VK10.VK_FORMAT_R16G16_SNORM,
                  VK10.VK_FORMAT_R16G16_UINT, VK10.VK_FORMAT_R16G16_SINT,
+                 VK10.VK_FORMAT_R16G16_USCALED, VK10.VK_FORMAT_R16G16_SSCALED,
                  VK10.VK_FORMAT_R16G16_SFLOAT,
                  VK10.VK_FORMAT_R32_SFLOAT, VK10.VK_FORMAT_R32_UINT, VK10.VK_FORMAT_R32_SINT -> 4;
             case VK10.VK_FORMAT_R16G16B16_UNORM, VK10.VK_FORMAT_R16G16B16_SNORM,
                  VK10.VK_FORMAT_R16G16B16_UINT, VK10.VK_FORMAT_R16G16B16_SINT,
+                 VK10.VK_FORMAT_R16G16B16_USCALED, VK10.VK_FORMAT_R16G16B16_SSCALED,
                  VK10.VK_FORMAT_R16G16B16_SFLOAT -> 6;
             case VK10.VK_FORMAT_R16G16B16A16_UNORM, VK10.VK_FORMAT_R16G16B16A16_SNORM,
                  VK10.VK_FORMAT_R16G16B16A16_UINT, VK10.VK_FORMAT_R16G16B16A16_SINT,
+                 VK10.VK_FORMAT_R16G16B16A16_USCALED, VK10.VK_FORMAT_R16G16B16A16_SSCALED,
                  VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
                  VK10.VK_FORMAT_R32G32_SFLOAT,
                  VK10.VK_FORMAT_R32G32_UINT, VK10.VK_FORMAT_R32G32_SINT,
