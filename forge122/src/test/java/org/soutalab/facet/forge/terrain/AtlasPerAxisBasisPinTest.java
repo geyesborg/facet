@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.terrain;
 
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -140,8 +141,8 @@ class AtlasPerAxisBasisPinTest {
      * square atlas both bases agree and nothing is pinned). Seeded the way the
      * driver seeds it - real width and height - the packed cell divided by each
      * axis' own cells returns the sprite's own UV origin exactly. Values stay
-     * inside the 256-cell grid so this pins the basis alone, not the BH14-1
-     * wrap (which has its own pins).
+     * inside the packed form's cell grid so this pins the basis alone, not the
+     * BH14-1 escape (which has its own pins).
      */
     @Test
     void thePerAxisBasisCancelsOutAtTheConsumer() {
@@ -153,9 +154,9 @@ class AtlasPerAxisBasisPinTest {
         AtlasSpriteIndex index = new AtlasSpriteIndex();
         index.setAtlasSize(widthPx, heightPx);
         int packed = index.cellFor(sprite(minU, minV));
-        assertEquals(minU, (packed & 0xFF) / (widthPx / 16.0f), 0.0f,
+        assertEquals(minU, PackedAxisQuad.cellU(packed) / (widthPx / 16.0f), 0.0f,
                 "U does not round-trip at " + widthPx + "x" + heightPx);
-        assertEquals(minV, ((packed >> 8) & 0xFF) / (heightPx / 16.0f), 0.0f,
+        assertEquals(minV, PackedAxisQuad.cellV(packed) / (heightPx / 16.0f), 0.0f,
                 "V does not round-trip at " + widthPx + "x" + heightPx
                         + ": the producer/consumer per-axis basis no longer cancels");
     }

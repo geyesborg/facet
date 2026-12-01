@@ -62,28 +62,32 @@ class AtlasSpriteIndexTest {
 
     /**
      * The BH14-1 grid bound: {@code cellOutOfGrid} judges the sprite's ORIGIN cell -
-     * the only value the packed axis form carries - against the 256x256 grid. The
-     * atlas here is 8192px (512 cells across), the shape a large modpack atlas takes.
-     * A sprite whose origin sits at cell 255 stays on the axis path even though a
-     * multi-cell sprite starting there spans past cell 256: both axis consumers
-     * sample from the origin in float (the built-in form tiles within the origin
-     * cell via fract, the pack form adds the quad's block extents unmasked), so the
-     * span never wraps - only the origin can.
+     * the only value the packed axis form carries - against the packed form's own
+     * grid (PackedAxisQuad.CELL_BITS = 12, so 4096x4096; the bound is read off
+     * CELL_MASK in the implementation and moves with the form - this test was
+     * re-pinned at the landing, where the form had widened from the 8-bit field
+     * BH14-1 was written against). Reaching the bound takes an atlas past
+     * 65536px on an axis, so the atlas here is 131072px (8192 cells across).
+     * A sprite whose origin sits at the last representable cell stays on the axis
+     * path even though a multi-cell sprite starting there spans past the grid:
+     * both axis consumers sample from the origin in float (the built-in form
+     * tiles within the origin cell via fract, the pack form adds the quad's
+     * block extents unmasked), so the span never wraps - only the origin can.
      */
     @Test
     void cellOutOfGridJudgesTheOriginCell() {
         AtlasSpriteIndex index = new AtlasSpriteIndex();
-        index.setAtlasSize(8192, 8192);
+        index.setAtlasSize(131072, 131072);
         // Fully in-grid.
-        assertFalse(index.cellOutOfGrid(sprite("minecraft:blocks/in", 48f / 8192f, 80f / 8192f)));
-        // Origin exactly at the last representable cell, 255, on either axis.
-        assertFalse(index.cellOutOfGrid(sprite("minecraft:blocks/edge-u", 4080f / 8192f, 0.0f)));
-        assertFalse(index.cellOutOfGrid(sprite("minecraft:blocks/edge-v", 0.0f, 4080f / 8192f)));
-        // Origin at the first unrepresentable cell, 256: cellFor would wrap it to 0.
-        assertTrue(index.cellOutOfGrid(sprite("minecraft:blocks/wrap-u", 4096f / 8192f, 0.0f)));
-        assertTrue(index.cellOutOfGrid(sprite("minecraft:blocks/wrap-v", 0.0f, 4096f / 8192f)));
+        assertFalse(index.cellOutOfGrid(sprite("minecraft:blocks/in", 48f / 131072f, 80f / 131072f)));
+        // Origin exactly at the last representable cell, 4095, on either axis.
+        assertFalse(index.cellOutOfGrid(sprite("minecraft:blocks/edge-u", 65520f / 131072f, 0.0f)));
+        assertFalse(index.cellOutOfGrid(sprite("minecraft:blocks/edge-v", 0.0f, 65520f / 131072f)));
+        // Origin at the first unrepresentable cell, 4096.
+        assertTrue(index.cellOutOfGrid(sprite("minecraft:blocks/wrap-u", 65536f / 131072f, 0.0f)));
+        assertTrue(index.cellOutOfGrid(sprite("minecraft:blocks/wrap-v", 0.0f, 65536f / 131072f)));
         // Fully out of grid on both axes.
-        assertTrue(index.cellOutOfGrid(sprite("minecraft:blocks/out", 4800f / 8192f, 6400f / 8192f)));
+        assertTrue(index.cellOutOfGrid(sprite("minecraft:blocks/out", 0.75f, 0.75f)));
     }
 
     @Test

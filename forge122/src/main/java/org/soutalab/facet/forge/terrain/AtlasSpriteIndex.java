@@ -89,10 +89,15 @@ public final class AtlasSpriteIndex {
     }
 
     /**
-     * Whether the sprite's cell origin lies outside the 256x256 cell grid the packed
-     * axis form can address (BH14-1). {@link #cellFor} masks each component to 8 bits,
-     * so an origin at cell 256 or beyond silently wraps onto a cell 256 columns/rows
-     * away and the axis consumers sample a different sprite with no signal anywhere.
+     * Whether the sprite's cell origin lies outside the cell grid the packed
+     * axis form can address (BH14-1). {@link #cellFor} packs each component into
+     * {@link PackedAxisQuad}'s {@code CELL_BITS}-bit field, so an origin past
+     * {@code CELL_MASK} is unrepresentable there - on the 8-bit form this fix was
+     * written against it silently wrapped onto a cell a full grid away and the
+     * axis consumers sampled a different sprite with no signal anywhere; the
+     * current form rejects it instead. Either way such a sprite must never reach
+     * {@code cellFor}, and the bound below is read off the packed form itself so
+     * it moves if the form's field ever widens or narrows again.
      * The judgment is on the ORIGIN - the only value the packed field carries: both
      * axis consumers (the built-in Lane1 shaders and the pack fetch header) read the
      * packed cell as the sampling origin and compute everything past it in float from
@@ -111,7 +116,7 @@ public final class AtlasSpriteIndex {
         }
         int cellU = Math.round(sprite.getMinU() * atlasWidthPx / 16.0f);
         int cellV = Math.round(sprite.getMinV() * atlasHeightPx / 16.0f);
-        return cellU >= 256 || cellV >= 256;
+        return cellU > PackedAxisQuad.CELL_MASK || cellV > PackedAxisQuad.CELL_MASK;
     }
 
     /** The sprite's atlas cell, packed {@link PackedAxisQuad#packCell}; 0 when unknown. */

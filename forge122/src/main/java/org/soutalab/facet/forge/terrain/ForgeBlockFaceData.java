@@ -540,9 +540,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     // ------------------------------------------------------------------
     // FACET_AXIS_CELL_ESCAPE_CENSUS: the BH14-1 escape count. Before the
-    // fix, a sprite whose cell origin lay beyond the 256-cell grid wrapped
-    // silently in cellFor's 8-bit mask and the axis path sampled a sprite
-    // 256 cells away - no counter, no log, nothing to find in a leg. The
+    // fix, a sprite whose cell origin lay beyond the packed form's cell
+    // grid was unrepresentable in cellFor's cell field - on the 8-bit form
+    // of the day it wrapped silently and the axis path sampled a sprite a
+    // full grid away - no counter, no log, nothing to find in a leg. The
     // census makes the escape loud: each build prints how many faces the
     // grid bound turned away from the axis path, with the first few sprite
     // names, so an atlas large enough to reach the bound is visible in the
@@ -1052,9 +1053,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     /**
      * The fillRow axis gate with the BH14-1 grid bound: a face that passes
      * {@link #faceRoutesToAxis} still escapes to the general pool when its sprite's
-     * cell origin lies outside the 256x256 grid the packed axis form addresses -
-     * {@link AtlasSpriteIndex#cellFor} masks the origin to 8 bits per component, so
-     * recording it would silently sample the sprite 256 cells away instead. The
+     * cell origin lies outside the grid the packed axis form addresses -
+     * {@link AtlasSpriteIndex#cellFor} cannot represent such an origin in its
+     * per-component cell field, so recording it would break the packed form
+     * instead of sampling the sprite. The
      * general pool is immune (it restores UVs from the sprite's float rectangle), so
      * the escape costs the packed form, never correctness. Only faces turned away
      * HERE are counted by the escape census: faces the plain gate rejects are the
