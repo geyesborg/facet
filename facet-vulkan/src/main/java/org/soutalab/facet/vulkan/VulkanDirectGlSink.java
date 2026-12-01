@@ -272,7 +272,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
                 samplerSet = samplers == null ? VK_NULL_HANDLE : allocateSamplerSet(stack, samplers);
             } catch (RuntimeException | LinkageError failure) {
-                refuseDraw(DESCRIPTOR_EXHAUSTED, failure.toString());
+                refuseDraw(descriptorStageReason(failure), failure.toString());
                 return;
             }
             if (mainTarget && FrameCoordinator.captureActiveAny()) {
@@ -618,7 +618,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
                 samplerSet = samplers == null ? VK_NULL_HANDLE : allocateSamplerSet(stack, samplers);
             } catch (RuntimeException | LinkageError failure) {
-                DirectGlRefusalCensus.note(DESCRIPTOR_EXHAUSTED, failure.toString());
+                DirectGlRefusalCensus.note(descriptorStageReason(failure), failure.toString());
                 return;
             }
             VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, rec.computePipeline);
@@ -1378,14 +1378,43 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return bytes > maxUniformRange;
     }
 
+    /** The program's packed uniform block is larger than the device's maxUniformBufferRange. */
+    static final class UniformRangeExceededException extends IllegalStateException {
+        UniformRangeExceededException() {
+            super("uniform block exceeds maxUniformBufferRange");
+        }
+    }
+
+    /** The frame's uniform snapshot ring could not fit this draw's snapshot. */
+    static final class FrameRingExhaustedException extends IllegalStateException {
+        FrameRingExhaustedException() {
+            super("frame uniform ring exhausted");
+        }
+    }
+
+    /**
+     * The refusal reason for a failure out of the per-draw descriptor stage (the snapshot
+     * plus the descriptor allocations serving one draw or dispatch). The stage's snapshot
+     * failures are not descriptor failures and keep their own names: a full frame ring is
+     * FRAME_RING_EXHAUSTED (R-279: fp2 rerun #12 counted 3 ring failures as
+     * descriptor_exhausted) and an oversized uniform block is TARGET_INCOMPATIBLE, the
+     * program-vs-device bucket. Only a failure of the Vulkan descriptor allocations
+     * themselves (pool creation, set allocation) is DESCRIPTOR_EXHAUSTED.
+     */
+    static DirectGlRefusalCensus.Reason descriptorStageReason(Throwable failure) {
+        if (failure instanceof FrameRingExhaustedException) return FRAME_RING_EXHAUSTED;
+        if (failure instanceof UniformRangeExceededException) return TARGET_INCOMPATIBLE;
+        return DESCRIPTOR_EXHAUSTED;
+    }
+
     /** Writes this frame's snapshot of the program's packed uniforms into the frame ring. */
     private UniformSnapshot snapshotUniformBytes(ProgramRec program, int slot) {
         if (program.uniforms == null) return null;
         int bytes = program.uniforms.length;
-        if (uniformBlockExceedsRange(bytes, this.maxUniformRange)) throw new IllegalStateException("uniform block exceeds maxUniformBufferRange");
+        if (uniformBlockExceedsRange(bytes, this.maxUniformRange)) throw new UniformRangeExceededException();
         FrameLinearRing ring = this.context.facet$frameLinearRing();
         long offset = writeUniformSnapshot(ring, slot, this.uniformAlignment, MemorySegment.ofArray(program.uniforms));
-        if (offset < 0) throw new IllegalStateException("frame uniform ring exhausted");
+        if (offset < 0) throw new FrameRingExhaustedException();
         return new UniformSnapshot(ring.buffer(slot), Math.toIntExact(offset), bytes);
     }
 
