@@ -505,6 +505,18 @@ public record PackExecutionPlan(
                         false, ShadowCulling.DEFAULTS);
             }
 
+            /** The distance shape without the player gate: multipliers as given, culling at its defaults. */
+            public ShadowPass(String name, List<TerrainPassKind> terrainKinds,
+                              List<String> inputTargets, List<String> outputTargets,
+                              BarrierSpec barrier, boolean renderEntities,
+                              boolean renderBlockEntities, float distanceRenderMul,
+                              boolean distanceRenderMulExplicit, float entityShadowDistanceMul) {
+                this(name, terrainKinds, inputTargets, outputTargets, barrier,
+                        renderEntities, renderBlockEntities, distanceRenderMul,
+                        distanceRenderMulExplicit, entityShadowDistanceMul,
+                        false, ShadowCulling.DEFAULTS);
+            }
+
             /**
              * The terrain shadow cull distance for one frame: the base shadow distance
              * scaled by {@code shadowDistanceRenderMul}, or a negative value when the
