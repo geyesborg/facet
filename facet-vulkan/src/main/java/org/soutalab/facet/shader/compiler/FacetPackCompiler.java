@@ -675,6 +675,16 @@ public final class FacetPackCompiler {
                 // every frame to white), so an undeclared buffer is unchanged.
                 var setting = i < depthSettings.size() ? depthSettings.get(i) : null;
                 var depthClear = setting != null ? setting.getClearColor() : null;
+                // The hardware filtering form, resolved here: the settings'
+                // own false is both "declared false" and "never declared",
+                // and only the declared false disables filtering - an
+                // undeclared pack keeps the filtered default the executor
+                // has always bound (both yardstick packs declare true, which
+                // lands on the same form). The *Nearest flag stays the
+                // separate, stronger word at the sampler seat.
+                boolean hardwareFiltering = setting == null
+                        || !setting.isHardwareFilteringSpecified()
+                        || setting.getHardwareFiltering();
                 specs.add(new RenderTargetSpec(
                         "shadowtex" + i, RenderTargetSpec.Kind.SHADOW_MAP, DEPTH_VK_FORMAT,
                         1.0f, false,
@@ -685,7 +695,8 @@ public final class FacetPackCompiler {
                         setting != null && setting.getMipmap(),
                         1.0f, 0, 0,
                         false,
-                        setting != null && setting.getNearest()));
+                        setting != null && setting.getNearest(),
+                        hardwareFiltering));
             }
             var buffers = shadowDir.getColorSamplingSettings();
             for (int i = 0; i < buffers.size(); i++) {
@@ -703,7 +714,8 @@ public final class FacetPackCompiler {
                         setting.getMipmap(),
                         1.0f, 0, 0,
                         false,
-                        setting.getNearest()));
+                        setting.getNearest(),
+                        true));
             }
         }
 
@@ -784,7 +796,8 @@ public final class FacetPackCompiler {
                     fixedWidth,
                     fixedHeight,
                     clearFromFog,
-                    false));
+                    false,
+                    true));
         }
 
         return specs;
