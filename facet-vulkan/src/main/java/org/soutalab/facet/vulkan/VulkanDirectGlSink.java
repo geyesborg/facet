@@ -1220,7 +1220,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     static boolean useFillDepthBias(ExtendedFixedState state, RenderStateKey key, PrimitiveTopology topology) {
         return state.polygonOffsetFillEnabled() && key.polygonMode() == RenderStateKey.POLYGON_FILL
                 && switch (topology) {
-                    case TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN -> true;
+                    case TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN,
+                            TRIANGLES_ADJACENCY, TRIANGLE_STRIP_ADJACENCY -> true;
                     default -> false;
                 };
     }
@@ -1233,6 +1234,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             case TRIANGLES -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
             case TRIANGLE_STRIP -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
             case TRIANGLE_FAN -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+            case LINES_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY;
+            case LINE_STRIP_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY;
+            case TRIANGLES_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY;
+            case TRIANGLE_STRIP_ADJACENCY -> VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY;
         };
     }
 
