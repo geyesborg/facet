@@ -26,6 +26,7 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
+import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.*;
 
@@ -272,6 +273,44 @@ final class DirectGlFramebufferController {
         updateFramebufferExtent(rec);
     }
 
+    /**
+     * Invalidates every framebuffer attaching the texture: a realized sink
+     * framebuffer names the texture's sink image, which a re-specification just
+     * replaced, so the realization must be rebuilt against the new image (BH4-1).
+     */
+    void invalidateFramebuffersAttachingTexture(int textureId) {
+        for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
+            if (fbo.textureAttachments.containsValue(textureId)) {
+                invalidateFramebuffer(fbo);
+            }
+        }
+    }
+
+    /**
+     * Detaches the texture from every framebuffer that attaches it, invalidating
+     * each: GL's deletion semantics, so a deleted texture never leaves a realized
+     * framebuffer holding its destroyed sink image (BH4-2).
+     */
+    void detachTextureFromFramebuffers(int textureId) {
+        for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
+            if (fbo.textureAttachments.values().removeIf(id -> id == textureId)) {
+                invalidateFramebuffer(fbo);
+            }
+        }
+    }
+
+    /**
+     * Forgets every sink framebuffer identity (BH4-5): the ids belong to the
+     * outgoing sink, and realizations are rebuilt by ensureSinkFramebuffer against
+     * the incoming one.
+     */
+    void forgetSinkIdentities() {
+        for (DirectGlRecords.Framebuffer rec : this.framebuffers.values()) {
+            rec.sinkCreated = false;
+            rec.sinkId = 0L;
+        }
+    }
+
     private void updateFramebufferExtent(DirectGlRecords.Framebuffer rec) {
         int width = Integer.MAX_VALUE, height = Integer.MAX_VALUE;
         for (int textureId : rec.textureAttachments.values()) {
@@ -422,6 +461,101 @@ final class DirectGlFramebufferController {
 
     public void readPixels(int x, int y, int width, int height, int format, int type,
                            long pixelBufferOffset) {
+        // With a pixel pack buffer bound, the offset addresses the bound buffer's shadow, not
+        // memory: the readback this face produces (the ByteBuffer form's answer, which is the
+        // documented zero answer for content only the GPU holds) is written there, bounded by
+        // the shadow's recorded end. No bound buffer, no shadow, an unmeasurable format/type,
+        // or a range past the end is a counted refusal instead of the silent no-op this was.
+        Integer bufferId = this.shell.resourceStore.boundBuffers.get(GL_PIXEL_PACK_BUFFER);
+        DirectGlRecords.Buffer rec = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        long bytes = readPixelsTransferBytes(width, height, format, type);
+        if (rec == null || rec.shadow == null || bytes < 0L
+                || BufferStorageRecord.mapRangeOffset(pixelBufferOffset, bytes, rec.shadow.capacity()) < 0L) {
+            DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE,
+                    "glReadPixels into pixel pack buffer " + bufferId + " at offset " + pixelBufferOffset
+                            + " is not servable (bound buffer, shadow or range missing)");
+            return;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        view.position((int) pixelBufferOffset);
+        view.limit((int) (pixelBufferOffset + bytes));
+        this.shell.resourceStore.getTexImage(GL_TEXTURE_2D, 0, format, type, view.slice());
+    }
+
+    private static final int GL_PIXEL_PACK_BUFFER = 0x88EB;
+
+    /**
+     * {@return the bytes a {@code glReadPixels} transfer occupies} under the default pixel-store
+     * state (row length = width, alignment divides every served row), or -1 for a format/type
+     * whose size this face does not measure. Packed types carry one pixel per word or short;
+     * the rest are component count times the component size.
+     */
+    static long readPixelsTransferBytes(int width, int height, int format, int type) {
+        if (width <= 0 || height <= 0) {
+            return -1L;
+        }
+        long bytesPerPixel;
+        switch (type) {
+            case 0x8033: // GL_UNSIGNED_SHORT_4_4_4_4
+            case 0x8034: // GL_UNSIGNED_SHORT_5_5_5_1
+            case 0x8D99: // GL_UNSIGNED_SHORT_5_6_5
+                bytesPerPixel = 2L;
+                break;
+            case 0x8035: // GL_UNSIGNED_INT_8_8_8_8
+            case 0x8367: // GL_UNSIGNED_INT_8_8_8_8_REV
+            case 0x8368: // GL_UNSIGNED_INT_10_10_10_2
+            case 0x8D9F: // GL_UNSIGNED_INT_2_10_10_10_REV
+                bytesPerPixel = 4L;
+                break;
+            default:
+                int components;
+                switch (format) {
+                    case 0x1906: // GL_ALPHA
+                    case 0x1902: // GL_DEPTH_COMPONENT
+                    case 0x1802: // GL_STENCIL_INDEX
+                    case 0x8D94: // GL_RED
+                    case 0x8227: // GL_RG_INTEGER (component count only; the integer formats share it)
+                        components = 1;
+                        break;
+                    case 0x8228: // GL_RG
+                    case 0x1901: // GL_LUMINANCE_ALPHA
+                    case 0x84F9: // GL_DEPTH_STENCIL
+                        components = 2;
+                        break;
+                    case 0x1907: // GL_RGB
+                    case 0x80E0: // GL_BGR
+                        components = 3;
+                        break;
+                    case 0x1908: // GL_RGBA
+                    case 0x80E1: // GL_BGRA
+                        components = 4;
+                        break;
+                    default:
+                        return -1L;
+                }
+                long componentBytes;
+                switch (type) {
+                    case 0x1400: // GL_BYTE
+                    case 0x1401: // GL_UNSIGNED_BYTE
+                        componentBytes = 1L;
+                        break;
+                    case 0x1402: // GL_SHORT
+                    case 0x1403: // GL_UNSIGNED_SHORT
+                    case 0x140B: // GL_HALF_FLOAT
+                        componentBytes = 2L;
+                        break;
+                    case 0x1404: // GL_INT
+                    case 0x1405: // GL_UNSIGNED_INT
+                    case 0x1406: // GL_FLOAT
+                        componentBytes = 4L;
+                        break;
+                    default:
+                        return -1L;
+                }
+                bytesPerPixel = components * componentBytes;
+                break;
+        }
+        return (long) width * (long) height * bytesPerPixel;
     }
 
     public int genRenderbuffers() {
@@ -513,9 +647,9 @@ final class DirectGlFramebufferController {
                 continue;
             }
             if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
-                depthSinkId = rb.sinkTextureId;
+                depthSinkId = sinkRenderbufferTextureId(rb);
             } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0 && colorSinkId == 0L) {
-                colorSinkId = rb.sinkTextureId;
+                colorSinkId = sinkRenderbufferTextureId(rb);
             }
         }
         updateFramebufferExtent(rec);
@@ -529,16 +663,31 @@ final class DirectGlFramebufferController {
         return rec.sinkId;
     }
 
+    /**
+     * The renderbuffer's sink texture id, re-created at its recorded shape when the
+     * record holds none - after a sink swap forgot the outgoing sink's id, the
+     * realization must not read a permanent 0 (BH4-5). The caller guarantees a sink
+     * is connected (ensureSinkFramebuffer returns early without one).
+     */
+    private long sinkRenderbufferTextureId(DirectGlRecords.Renderbuffer rb) {
+        if (rb.sinkTextureId == 0L && rb.width > 0 && rb.height > 0) {
+            rb.sinkTextureId = this.shell.sink().textureOps()
+                    .createTexture2D(rb.width, rb.height, rb.internalFormat, 1);
+        }
+        return rb.sinkTextureId;
+    }
+
     /** The sink texture id for a GL texture name, creating the sink texture if it has storage. */
     long sinkTextureId(int textureId) {
         DirectGlRecords.Texture rec = this.shell.resourceStore.textures.get(textureId);
         if (rec == null) {
             return 0L;
         }
-        if (!rec.sinkCreated && this.shell.sink() != null && rec.width > 0) {
-            rec.sinkId = this.shell.sink().textureOps().createTexture2D(rec.width, rec.height,
-                    rec.internalFormat, 1);
-            rec.sinkCreated = true;
+        if (this.shell.sink() != null && rec.width > 0) {
+            // The store owns the shape discipline: a texture re-specified since its
+            // sink texture was created is re-created here too, not only at the
+            // specification seats (BH4-1).
+            this.shell.resourceStore.ensureSinkTextureShape(textureId, rec);
         }
         return rec.sinkCreated ? rec.sinkId : 0L;
     }

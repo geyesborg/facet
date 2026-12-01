@@ -19,6 +19,7 @@ import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
+import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
 import org.soutalab.facet.shader.shaderpack.discovery.ShaderpackDirectoryManager;
 import org.soutalab.facet.shader.shaderpack.option.menu.OptionMenuContainer;
 import org.soutalab.facet.vulkan.VulkanContext;
@@ -489,6 +490,11 @@ public final class ShaderPackRuntime {
                 // split by why - an environment-owned name supplied nothing
                 // (nullSupply) is the terrain gtexture's live hypothesis - and
                 // the first frame that fell.
+                // The PBR companion supply: which atlas the stitch-time offer
+                // belongs to and how many sprites carried each companion kind -
+                // the reading that separates "the pack declares PBR" from "the
+                // renderer actually has the atlas's _n/_s data".
+                + " packPbrCompanions=" + AtlasPbrCompanionSource.supplySummary()
                 + " packFallbacks=" + PackTextures.fallbackTotal()
                 + " packFallbackNullSupply=" + PackTextures.fallbackNullSupply()
                 + " packFallbackNameUnresolved=" + PackTextures.fallbackNameUnresolved()
