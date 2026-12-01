@@ -1,6 +1,8 @@
 package org.soutalab.facet.core.shader;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -50,6 +52,31 @@ class PackMatrixMathTest {
                 0, 1, 0,
                 -1, 0, 0,
                 0, 0, 1}, out, 1.0e-6f);
+    }
+
+    @Test
+    void invertWithCallerWorkspaceIsBitIdenticalToTheAllocatingForm() {
+        // The scratch overload exists so per-draw callers pay no allocation
+        // (#445); its only licence is that the arithmetic is the allocating
+        // form's, operation for operation, so the two must agree bit for bit
+        // on every input shape - a rotation with translation, a non-uniform
+        // scale, and a singular matrix (whose false return and identity
+        // output are part of the result).
+        float[][] cases = {
+                {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1},
+                {2, 0, 0, 0, 0, 4, 0, 0, 0, 0, 8, 0, 0, 0, 0, 1},
+                {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+                new float[16],
+        };
+        float[] workspace = new float[16];
+        for (float[] m : cases) {
+            float[] expected = new float[16];
+            float[] actual = new float[16];
+            boolean expectedOk = PackMatrixMath.invert(m, expected);
+            boolean actualOk = PackMatrixMath.invert(m, actual, workspace);
+            assertEquals(expectedOk, actualOk);
+            assertArrayEquals(expected, actual, 0.0f);
+        }
     }
 
     @Test
