@@ -202,4 +202,25 @@ class Lane2CaptureSessionTest {
         assertEquals(2L, session.shadowBlockEntityCastersDrawn());
         assertEquals(0L, session.ledger().counters().drawnShadow());
     }
+
+    @Test
+    void shadowSweepCensusCountsHitsSplitByDriverAndFailuresApart() {
+        // R-176 Slice 2: the sweep's census lives beside the gather pair -
+        // frustum hits split into the ones the main pass already drove and
+        // the ones the sweep supplied, failures apart from both, and none of
+        // it inside the ledger's own counters.
+        Lane2CaptureSession session = new Lane2CaptureSession(9L);
+        session.noteShadowSweepFrustumHit();
+        session.noteShadowSweepFrustumHit();
+        session.noteShadowSweepFrustumHit();
+        session.noteShadowSweepMainDriven();
+        session.noteShadowSweepDriven();
+        session.noteShadowSweepDriven();
+        session.noteShadowSweepFailure();
+        assertEquals(3L, session.shadowSweepFrustumHits());
+        assertEquals(1L, session.shadowSweepMainDriven());
+        assertEquals(2L, session.shadowSweepDriven());
+        assertEquals(1L, session.shadowSweepFailures());
+        assertEquals(0L, session.ledger().counters().captured());
+    }
 }

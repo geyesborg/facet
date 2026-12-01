@@ -695,6 +695,13 @@ final class BackendDiagnostics {
                 // drawn, beside the capture ledger it was settled with.
                 + " shadowBeGathered=" + frame.lastCaptureShadowBeGathered()
                 + " shadowBeDrawn=" + frame.lastCaptureShadowBeDrawn()
+                // The last settled session's shadow supply sweep census
+                // (R-176 Slice 2): frustum hits split into the ones the main
+                // pass already drove and the ones the sweep supplied itself.
+                + " shadowSweepHits=" + frame.lastCaptureShadowSweepHits()
+                + " shadowSweepMainDriven=" + frame.lastCaptureShadowSweepMainDriven()
+                + " shadowSweepDriven=" + frame.lastCaptureShadowSweepDriven()
+                + " shadowSweepFailures=" + frame.lastCaptureShadowSweepFailures()
                 // The last successfully settled session's pair of readings (hunt
                 // Q-4): a failed final frame overwrites the last-settled capture
                 // above, so the last good frame's breakdown is printed separately

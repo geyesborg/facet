@@ -432,6 +432,49 @@ public final class ShaderPackAccess {
     }
 
     /**
+     * The shadow supply sweep's gate and camera (R-176 ruling (a)): the sweep
+     * at the end of the world pass' block-entity drive runs only when the
+     * frame's state has actually been fed (the camera-setup hook consumed the
+     * pending feed - a pass whose camera setup never ran keeps the previous
+     * frame's shadow volume, and sweeping against it would supply casters for
+     * a volume the shaders are not using) and the active pack's plan carries
+     * a shadow pass that asks for entity or block-entity casters. The capture
+     * side of the gate (an open Lane 2 capture) is the caller's own read.
+     *
+     * @return the shadow viewpoint as a culling camera over the fed state, or
+     *         null when the sweep must not run this pass
+     */
+    public static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull() {
+        if (passFeedPending) {
+            return null;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+            if (!rt.packActive()) {
+                return null;
+            }
+        }
+        org.soutalab.facet.shader.compiler.CompiledShaderPack pack = rt.compiledPack();
+        if (pack == null) {
+            return null;
+        }
+        boolean due = false;
+        for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
+                : pack.executionPlan().passes()) {
+            if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
+                    && (shadow.renderBlockEntities() || shadow.renderEntities())) {
+                due = true;
+                break;
+            }
+        }
+        if (!due) {
+            return null;
+        }
+        return org.soutalab.facet.forge.ShadowFrustumCamera.of(pack.frameState());
+    }
+
+    /**
      * The fog setup's return (hunt H1-09): the camera-setup feed above ran
      * before the host set this frame's fog (in the world pass, the fog colour
      * update and the fog setup follow the camera transform), so the fog facts
