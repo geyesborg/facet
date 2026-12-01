@@ -165,8 +165,15 @@ public record PackExecutionPlan(
      * the pack's compute and graphics programs address by {@code name} (their sampler /
      * image uniform name is {@code samplerName}). Extents are absolute pixels, or scaled
      * by the view extent when the matching {@code relative*} component is positive.
-     * {@code depth} above 1 makes the image three-dimensional. {@code clear} asks for a
-     * zero clear when the image is (re)created.
+     * {@code dimensionality} is the directive's declared target: a one-extent directive
+     * is a 1D image even though its height and depth are both 1, and a three-extent
+     * directive is a 3D image whose {@code depth} is its third extent. {@code clear}
+     * asks for a zero clear when the image is (re)created.
+     * <p>
+     * {@code samplerName} may be {@code null}: the directive grammar spells an
+     * unaddressable image's sampler as {@code none} / {@code null}, and the parser
+     * normalises those spellings to null. Such an image is still a declared resource
+     * (the executor creates it), but no program can address it by name.
      */
     public record CustomImageSpec(
             String name,
@@ -177,11 +184,19 @@ public record PackExecutionPlan(
             int depth,
             boolean clear,
             float relativeWidth,
-            float relativeHeight) {
+            float relativeHeight,
+            Dimensionality dimensionality) {
+
+        /** The directive's declared image target. */
+        public enum Dimensionality {
+            ONE,
+            TWO,
+            THREE
+        }
 
         public CustomImageSpec {
             Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(samplerName, "samplerName");
+            Objects.requireNonNull(dimensionality, "dimensionality");
             if (relativeWidth < 0.0f || relativeHeight < 0.0f) {
                 throw new IllegalArgumentException("relative extent must not be negative: "
                         + relativeWidth + "x" + relativeHeight);
@@ -196,6 +211,21 @@ public record PackExecutionPlan(
                         + width + "x" + height + "x" + depth
                         + " (relative " + relativeWidth + "x" + relativeHeight + ")");
             }
+            if (dimensionality == Dimensionality.ONE && depth != 1) {
+                throw new IllegalArgumentException("a 1D custom image has depth 1: " + depth);
+            }
+            if (dimensionality == Dimensionality.TWO && depth != 1) {
+                throw new IllegalArgumentException("a 2D custom image has depth 1: " + depth);
+            }
+        }
+
+        /** The pre-dimensionality shape: the target inferred from the depth alone. */
+        public CustomImageSpec(
+                String name, String samplerName, int format, int width, int height,
+                int depth, boolean clear, float relativeWidth, float relativeHeight) {
+            this(name, samplerName, format, width, height, depth, clear,
+                    relativeWidth, relativeHeight,
+                    depth > 1 ? Dimensionality.THREE : Dimensionality.TWO);
         }
     }
 
