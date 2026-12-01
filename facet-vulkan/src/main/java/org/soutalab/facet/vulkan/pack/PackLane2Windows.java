@@ -135,9 +135,34 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.window() == Lane2CaptureLedger.Window.SKY) {
-                emit(input, input.programName(), false, cmd, target);
+                // The pack's sky display directives gate the feature parts: an
+                // input whose feature the pack turned off is consumed as
+                // skipped under its own reason, never drawn and never lost -
+                // the same consumption shape as the shadow window's casters.
+                if (skyInputDisabled(skyWeatherDirectives, input)) {
+                    session.ledger().consumeSkippedMain(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.programName(), false, cmd, target);
+                }
             }
         }
+    }
+
+    /**
+     * Whether a sky input's feature is turned off by the frame's sky/weather
+     * directives: the input's sub-stage names the feature - the sun, moon and
+     * star quads carry their own sub-stages, and the disc parts (the dome and
+     * horizon plane at {@code NONE}, the sunset glow fan, the below-horizon
+     * void) follow the sky disc toggle, being the disc itself rather than a
+     * body on it.
+     */
+    static boolean skyInputDisabled(PackSkyWeatherDirectives directives,
+                                    Lane2CaptureLedger.Input input) {
+        return switch (input.skySubStage()) {
+            case SUN -> !directives.renderSun();
+            default -> false;
+        };
     }
 
     // ------------------------------------------------------------------ entities
