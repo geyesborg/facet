@@ -8,7 +8,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -172,8 +171,20 @@ public class FacetConfig {
          */
         public String shaderPack = "";
 
-        /** The user's option-menu choices for the selected pack, as compile overrides. */
-        public java.util.Map<String, String> shaderPackOptionOverrides = new java.util.LinkedHashMap<>();
+        /**
+         * The user's option-menu choices, as compile overrides, keyed by pack name.
+         * Overrides belong to the pack they were made under: a single global map
+         * silently carried one pack's values into every other pack that happens to
+         * share an option name (BH8-2).
+         */
+        public java.util.Map<String, java.util.Map<String, String>> shaderPackOptionOverrides =
+                new java.util.LinkedHashMap<>();
+
+        /** The saved option overrides of one pack, created empty when the pack has none. */
+        public java.util.Map<String, String> optionOverridesFor(String packName) {
+            return shaderPackOptionOverrides.computeIfAbsent(packName,
+                    name -> new java.util.LinkedHashMap<>());
+        }
     }
 
     public enum GraphicsQuality {
@@ -328,6 +339,8 @@ public class FacetConfig {
         if (config.shaders.shaderPackOptionOverrides == null) {
             config.shaders.shaderPackOptionOverrides = new java.util.LinkedHashMap<>();
         }
+        config.shaders.shaderPackOptionOverrides.replaceAll((pack, overrides) ->
+                overrides != null ? overrides : new java.util.LinkedHashMap<>());
     }
 
     private static int clamp(int value, int min, int max) {
@@ -347,8 +360,9 @@ public class FacetConfig {
         boolean resaveConfig = true;
 
         if (Files.exists(path)) {
-            try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-                config = GSON.fromJson(reader, FacetConfig.class);
+            try {
+                String text = Files.readString(path, StandardCharsets.UTF_8);
+                config = GSON.fromJson(migrateLegacyOptionOverrides(text), FacetConfig.class);
             } catch (IOException e) {
                 throw new RuntimeException("Could not read Facet config: " + path, e);
             } catch (JsonSyntaxException e) {
@@ -378,6 +392,61 @@ public class FacetConfig {
         }
 
         return config;
+    }
+
+    /**
+     * Rewrites the pre-per-pack form of {@code shader_pack_option_overrides} - a flat
+     * option-name-to-value map - into the per-pack form before Gson sees it, so a
+     * config written by an older build keeps its values instead of failing the
+     * whole parse and resetting every section. The flat values are attributed to
+     * the pack the file has selected, the only attribution the old form supports;
+     * with no pack selected they cannot be attributed to any pack and are dropped
+     * with a warning rather than left to leak into whichever pack comes next.
+     * Anything that is not recognizably the flat form is returned unchanged and
+     * judged by the normal parse.
+     */
+    private static String migrateLegacyOptionOverrides(String json) {
+        com.google.gson.JsonElement root;
+        try {
+            root = new com.google.gson.JsonParser().parse(json);
+        } catch (JsonSyntaxException e) {
+            return json;
+        }
+        if (!root.isJsonObject()) {
+            return json;
+        }
+        com.google.gson.JsonElement shadersElement = root.getAsJsonObject().get("shaders");
+        if (shadersElement == null || !shadersElement.isJsonObject()) {
+            return json;
+        }
+        com.google.gson.JsonObject shaders = shadersElement.getAsJsonObject();
+        com.google.gson.JsonElement overridesElement = shaders.get("shader_pack_option_overrides");
+        if (overridesElement == null || !overridesElement.isJsonObject()) {
+            return json;
+        }
+        com.google.gson.JsonObject overrides = overridesElement.getAsJsonObject();
+        for (java.util.Map.Entry<String, com.google.gson.JsonElement> entry : overrides.entrySet()) {
+            if (!entry.getValue().isJsonPrimitive()
+                    || !entry.getValue().getAsJsonPrimitive().isString()) {
+                return json; // Already the per-pack form (or something else entirely).
+            }
+        }
+        if (overrides.size() == 0) {
+            return json;
+        }
+        com.google.gson.JsonElement packElement = shaders.get("shader_pack");
+        String pack = packElement != null && packElement.isJsonPrimitive()
+                ? packElement.getAsString() : "";
+        if (pack.isEmpty()) {
+            LOGGER.warn("Dropping shader pack option overrides saved without a selected pack:"
+                    + " they cannot be attributed to a pack");
+            shaders.add("shader_pack_option_overrides", new com.google.gson.JsonObject());
+        } else {
+            com.google.gson.JsonObject wrapped = new com.google.gson.JsonObject();
+            wrapped.add(pack, overrides);
+            shaders.add("shader_pack_option_overrides", wrapped);
+        }
+        return GSON.toJson(root);
     }
 
     private static Path getConfigPath(String name) {
