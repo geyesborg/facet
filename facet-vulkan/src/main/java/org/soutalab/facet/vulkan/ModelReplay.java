@@ -419,7 +419,7 @@ final class ModelReplay {
                         // an entity's draw, and the pre-fix 0 named a real id.
                         // The player flag rides the same bracket pair.
                         textureView, textureSampler, b.facet$currentEntityId(), constants,
-                        b.facet$currentEntityIsPlayer()));
+                        b.facet$currentEntityIsPlayer(), -1));
     }
     boolean facet$enqueueModelMesh(VulkanDynamicMesh mesh, int texture, int[] state, long key,
             float[] projection, float[] modelView, int quads, float[] combineColor, float[] lightCoord) {
