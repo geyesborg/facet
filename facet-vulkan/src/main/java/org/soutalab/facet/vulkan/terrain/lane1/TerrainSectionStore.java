@@ -95,8 +95,16 @@ public final class TerrainSectionStore {
 
     /** Bumped on every residency change; the frontend gates its descriptor rewrite on it. */
     private long generation;
+    /**
+     * Bumped only when an upload or removal touches a section that carries translucent
+     * quads before or after the change (W2): the draw stage's translucent re-sort keys
+     * on it, so opaque-only churn no longer forces a re-sort.
+     */
+    private long translucentGeneration;
     /** Cached key-ordered descriptor snapshot, rebuilt lazily after a residency change. */
     private List<SectionDesc> cachedDescriptors;
+    /** Cached immutable resident snapshot for the draw stage, rebuilt lazily (W2). */
+    private ResidentSnapshot cachedSnapshot;
     /**
      * The resident keys and descriptors in key order, maintained incrementally: uploads and
      * removals insert/delete at the binary-searched position (one memmove per change)
@@ -117,9 +125,12 @@ public final class TerrainSectionStore {
         float[] midTexCoords; // retained so a later requirements change can materialize the column (Q8)
         int[] midBlock; // retained so a later requirements change can materialize the column
         // Section-local centroids of the translucent quads (3 floats per quad, axis quads
-        // first in slab order, then general quads), computed at upload from the written
-        // slab words; the draw stage's in-section translucent ordering reads them (BH-02).
+        // first in slab order, then general quads), computed at upload from the upload's
+        // own CPU-side arrays; the draw stage's in-section translucent ordering reads
+        // them (BH-02). Beside them, whether every translucent quad of the section lies
+        // on one shared plane (W2): coplanar sections need no in-section sort at all.
         float[] translucentCentroids;
+        boolean translucentCoplanar;
         long axisBytes;
         long generalBytes;
         long auxBytes;
@@ -321,6 +332,13 @@ public final class TerrainSectionStore {
                                     (long) (quadCursor + i) * GeneralQuad.BYTE_SIZE);
                         }
                     }
+
+                    @Override
+                    public TranslucentMeta translucentMeta() {
+                        return TerrainSectionStore.translucentMeta(
+                                geometry.axisLayer(LAYER_TRANSLUCENT),
+                                geometry.generalLayer(LAYER_TRANSLUCENT));
+                    }
                 }, timelineValue);
     }
 
@@ -390,6 +408,15 @@ public final class TerrainSectionStore {
                                     offset + 48L, 9);
                         }
                     }
+
+                    @Override
+                    public TranslucentMeta translucentMeta() {
+                        return TerrainSectionStore.translucentMeta(
+                                raw.axisWords()[LAYER_TRANSLUCENT],
+                                raw.axisCounts()[LAYER_TRANSLUCENT],
+                                raw.generalPositions()[LAYER_TRANSLUCENT],
+                                raw.generalCounts()[LAYER_TRANSLUCENT]);
+                    }
                 }, timelineValue);
     }
 
@@ -398,6 +425,13 @@ public final class TerrainSectionStore {
         void writeAxis(MemorySegment segment, int layer, int quadCursor, int count);
 
         void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count);
+
+        /**
+         * The upload's translucent ordering data (BH-02 centroids plus the W2 coplanar
+         * flag), reduced from the upload's own CPU-side arrays - never read back out of
+         * the slab, whose write-combining host memory makes reads uncached round trips.
+         */
+        TranslucentMeta translucentMeta();
     }
 
     /** How one upload writes its per-corner light column into the light segment. */
@@ -521,12 +555,16 @@ public final class TerrainSectionStore {
         } finally {
             FramePassTimings.end("stSlabWrite");
         }
-        // BH-02: reduce the just-written translucent ranges to per-quad centroids while
-        // the segments are at hand. Reading the stored words - not the upload's inputs -
-        // keeps the two upload forms (object and raw) on one derivation, the same reason
-        // the watched census below reads the slab back.
-        resident.translucentCentroids = translucentCentroids(axisSegment, generalSegment,
-                resident.layers[LAYER_TRANSLUCENT]);
+        // BH-02 + W2: reduce the upload's translucent layer to per-quad centroids and
+        // the coplanar flag, from the upload's own CPU-side arrays. The previous form
+        // read the just-written slab words back for one shared derivation; the words
+        // are the inputs verbatim, so the values are unchanged, but on the frontend's
+        // write-combining host slabs every read-back quad was an uncached round trip
+        // (warmrise seat 2). The watched census below still reads the slab - it is an
+        // instrument over watched sections only, not the per-upload path.
+        TranslucentMeta translucentMeta = writer.translucentMeta();
+        resident.translucentCentroids = translucentMeta.centroids();
+        resident.translucentCoplanar = translucentMeta.coplanar();
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 instrument 2: read the just-written axis slab back and aggregate it by
             // (cellU, cellV, texture). Reading the stored words - not the upload's inputs -
@@ -590,7 +628,15 @@ public final class TerrainSectionStore {
             SectionQuadCensus.noteSlabGeneration(sectionX, sectionY, sectionZ, generation);
         }
         cachedDescriptors = null;
+        cachedSnapshot = null;
         Resident previous = sections.put(key, resident);
+        int previousTranslucent = previous == null ? 0
+                : previous.layers[LAYER_TRANSLUCENT].axisQuadCount()
+                        + previous.layers[LAYER_TRANSLUCENT].generalQuadCount();
+        if (previousTranslucent > 0
+                || axisCounts[LAYER_TRANSLUCENT] + generalCounts[LAYER_TRANSLUCENT] > 0) {
+            translucentGeneration++;
+        }
         FramePassTimings.begin("stSortedPut");
         try {
             sortedPut(resident);
@@ -610,10 +656,15 @@ public final class TerrainSectionStore {
         SectionQuadCensus.clearSection(sectionX, sectionY, sectionZ);
         generation++;
         cachedDescriptors = null;
+        cachedSnapshot = null;
         long key = sectionKey(sectionX, sectionY, sectionZ);
         Resident previous = sections.remove(key);
         if (previous == null) {
             return false;
+        }
+        LayerRange removedTranslucent = previous.layers[LAYER_TRANSLUCENT];
+        if (removedTranslucent.axisQuadCount() + removedTranslucent.generalQuadCount() > 0) {
+            translucentGeneration++;
         }
         sortedRemove(key);
         releaseRanges(previous, timelineValue);
@@ -641,6 +692,9 @@ public final class TerrainSectionStore {
         if (wasAux == wantsAux && wasMid == wantsMid && wasMidBlock == wantsMidBlock) {
             return;
         }
+        // Descriptors are rewritten in place below without a generation bump, so the
+        // cached snapshot (which carries them) must not survive the switch.
+        cachedSnapshot = null;
         for (Resident resident : sections.values()) {
             if (wasAux != wantsAux) {
                 if (wantsAux) {
@@ -766,6 +820,49 @@ public final class TerrainSectionStore {
         return cachedDescriptors;
     }
 
+    /**
+     * One immutable residency view for the draw stage (W2): the key-ordered descriptors
+     * with their layer ranges, translucent centroids and coplanar flags as parallel
+     * arrays, all consistent under one generation. The arrays are freshly built per
+     * snapshot and never mutated afterwards (a re-upload replaces the resident, not its
+     * arrays), so the reader may retain the snapshot for a whole pass.
+     */
+    public record ResidentSnapshot(long generation, long translucentGeneration,
+                                   SectionDesc[] descs, LayerRange[][] layers,
+                                   float[][] translucentCentroids,
+                                   boolean[] translucentCoplanar) {
+    }
+
+    /**
+     * The current resident snapshot, rebuilt lazily after a residency change (or a
+     * requirements change, which rewrites descriptors in place) and shared until the
+     * next one: the per-frame reader takes this one synchronized call instead of one
+     * lookup per visible section.
+     */
+    public synchronized ResidentSnapshot snapshot() {
+        if (cachedSnapshot == null || cachedSnapshot.generation() != generation) {
+            SectionDesc[] descs = new SectionDesc[sortedCount];
+            LayerRange[][] layers = new LayerRange[sortedCount][];
+            float[][] centroids = new float[sortedCount][];
+            boolean[] coplanar = new boolean[sortedCount];
+            for (int i = 0; i < sortedCount; i++) {
+                Resident resident = sortedResidents[i];
+                descs[i] = resident.desc;
+                layers[i] = resident.layers;
+                centroids[i] = resident.translucentCentroids;
+                coplanar[i] = resident.translucentCoplanar;
+            }
+            cachedSnapshot = new ResidentSnapshot(generation, translucentGeneration,
+                    descs, layers, centroids, coplanar);
+        }
+        return cachedSnapshot;
+    }
+
+    /** Bumped only when an upload or removal touches a section carrying translucent quads. */
+    public synchronized long translucentGeneration() {
+        return translucentGeneration;
+    }
+
     /** Inserts or replaces one resident in the key-ordered parallel arrays. */
     private void sortedPut(Resident resident) {
         long key = resident.key;
@@ -848,64 +945,194 @@ public final class TerrainSectionStore {
     }
 
     /**
-     * Reduces one section's written translucent ranges to per-quad section-local centroids
-     * (axis quads first, then general quads, each in slab order). The axis form follows the
-     * vertex shader's parametrization exactly: the quad lies in the plane at its min corner
-     * along its axis, and spans {@code extentU} / {@code extentV} along the other two axes
-     * (axis 0: U is Z and V is Y; axis 1: U is X and V is Z; axis 2: U is X and V is Y), so
-     * the centre is the min corner plus half-extents off the plane. The general form is the
-     * mean of the four corner positions.
+     * The translucent ordering data of one upload: the BH-02 per-quad centroids plus
+     * the W2 coplanar flag, reduced from the upload's own CPU-side arrays.
      */
-    private static float[] translucentCentroids(MemorySegment axisSegment,
-                                                MemorySegment generalSegment,
-                                                LayerRange range) {
-        int axisCount = range.axisQuadCount();
-        int generalCount = range.generalQuadCount();
+    private record TranslucentMeta(float[] centroids, boolean coplanar) {
+        private static final TranslucentMeta EMPTY = new TranslucentMeta(new float[0], true);
+    }
+
+    /** Plane-agreement tolerance for a general quad's corners (W2 design). */
+    private static final float COPLANAR_EPSILON = 1.0e-3f;
+
+    /** Object-form reduction: the geometry's translucent layer lists, in slab order. */
+    private static TranslucentMeta translucentMeta(List<PackedAxisQuad> axisQuads,
+                                                   List<GeneralQuad> generalQuads) {
+        int axisCount = axisQuads.size();
+        int generalCount = generalQuads.size();
         if (axisCount + generalCount == 0) {
-            return new float[0];
+            return TranslucentMeta.EMPTY;
         }
         float[] centroids = new float[(axisCount + generalCount) * 3];
+        PlaneTracker plane = new PlaneTracker();
         for (int i = 0; i < axisCount; i++) {
-            PackedAxisQuad quad = PackedAxisQuad.readFrom(axisSegment,
-                    (long) (range.axisQuadOffset() + i) * PackedAxisQuad.BYTE_SIZE);
-            int base = i * 3;
-            double halfU = quad.extentU() / 2.0;
-            double halfV = quad.extentV() / 2.0;
-            switch (quad.axis()) {
-                case 0 -> {
-                    centroids[base] = quad.minX();
-                    centroids[base + 1] = (float) (quad.minY() + halfV);
-                    centroids[base + 2] = (float) (quad.minZ() + halfU);
-                }
-                case 1 -> {
-                    centroids[base] = (float) (quad.minX() + halfU);
-                    centroids[base + 1] = quad.minY();
-                    centroids[base + 2] = (float) (quad.minZ() + halfV);
-                }
-                default -> {
-                    centroids[base] = (float) (quad.minX() + halfU);
-                    centroids[base + 1] = (float) (quad.minY() + halfV);
-                    centroids[base + 2] = quad.minZ();
-                }
+            axisCentroid(axisQuads.get(i), centroids, i * 3, plane);
+        }
+        for (int i = 0; i < generalCount; i++) {
+            GeneralQuad quad = generalQuads.get(i);
+            generalCentroid(quad.cornerX(0), quad.cornerY(0), quad.cornerZ(0),
+                    quad.cornerX(1), quad.cornerY(1), quad.cornerZ(1),
+                    quad.cornerX(2), quad.cornerY(2), quad.cornerZ(2),
+                    quad.cornerX(3), quad.cornerY(3), quad.cornerZ(3),
+                    centroids, (axisCount + i) * 3, plane);
+        }
+        return new TranslucentMeta(centroids, plane.coplanar());
+    }
+
+    /**
+     * Raw-form reduction: the carrier's translucent words (four ints per axis quad) and
+     * corner positions (twelve floats per general quad), both plain Java arrays.
+     */
+    private static TranslucentMeta translucentMeta(int[] axisWords, int axisCount,
+                                                   float[] generalPositions, int generalCount) {
+        if (axisCount + generalCount == 0) {
+            return TranslucentMeta.EMPTY;
+        }
+        float[] centroids = new float[(axisCount + generalCount) * 3];
+        PlaneTracker plane = new PlaneTracker();
+        if (axisCount > 0) {
+            MemorySegment words = MemorySegment.ofArray(axisWords);
+            for (int i = 0; i < axisCount; i++) {
+                axisCentroid(PackedAxisQuad.readFrom(words,
+                        (long) i * PackedAxisQuad.BYTE_SIZE), centroids, i * 3, plane);
             }
         }
         for (int i = 0; i < generalCount; i++) {
-            // Float index of this quad's first corner component: 21 floats per record.
-            long firstFloat = (long) (range.generalQuadOffset() + i) * 21L;
-            double cx = 0.0;
-            double cy = 0.0;
-            double cz = 0.0;
-            for (int corner = 0; corner < 4; corner++) {
-                cx += generalSegment.getAtIndex(ValueLayout.JAVA_FLOAT, firstFloat + corner * 3L);
-                cy += generalSegment.getAtIndex(ValueLayout.JAVA_FLOAT, firstFloat + corner * 3L + 1L);
-                cz += generalSegment.getAtIndex(ValueLayout.JAVA_FLOAT, firstFloat + corner * 3L + 2L);
-            }
-            int base = (axisCount + i) * 3;
-            centroids[base] = (float) (cx / 4.0);
-            centroids[base + 1] = (float) (cy / 4.0);
-            centroids[base + 2] = (float) (cz / 4.0);
+            int base = i * 12;
+            generalCentroid(generalPositions[base], generalPositions[base + 1],
+                    generalPositions[base + 2], generalPositions[base + 3],
+                    generalPositions[base + 4], generalPositions[base + 5],
+                    generalPositions[base + 6], generalPositions[base + 7],
+                    generalPositions[base + 8], generalPositions[base + 9],
+                    generalPositions[base + 10], generalPositions[base + 11],
+                    centroids, (axisCount + i) * 3, plane);
         }
-        return centroids;
+        return new TranslucentMeta(centroids, plane.coplanar());
+    }
+
+    /**
+     * One axis quad's centroid, following the vertex shader's parametrization exactly
+     * (the derivation the deleted slab read-back used, value for value): the quad lies
+     * in the plane at its min corner along its axis, and spans {@code extentU} /
+     * {@code extentV} along the other two axes (axis 0: U is Z and V is Y; axis 1: U is
+     * X and V is Z; axis 2: U is X and V is Y), so the centre is the min corner plus
+     * half-extents off the plane. The quad's plane also joins the coplanar test.
+     */
+    private static void axisCentroid(PackedAxisQuad quad, float[] centroids, int base,
+                                     PlaneTracker plane) {
+        double halfU = quad.extentU() / 2.0;
+        double halfV = quad.extentV() / 2.0;
+        switch (quad.axis()) {
+            case 0 -> {
+                centroids[base] = quad.minX();
+                centroids[base + 1] = (float) (quad.minY() + halfV);
+                centroids[base + 2] = (float) (quad.minZ() + halfU);
+            }
+            case 1 -> {
+                centroids[base] = (float) (quad.minX() + halfU);
+                centroids[base + 1] = quad.minY();
+                centroids[base + 2] = (float) (quad.minZ() + halfV);
+            }
+            default -> {
+                centroids[base] = (float) (quad.minX() + halfU);
+                centroids[base + 1] = (float) (quad.minY() + halfV);
+                centroids[base + 2] = quad.minZ();
+            }
+        }
+        plane.add(quad.axis(),
+                quad.axis() == 0 ? quad.minX() : quad.axis() == 1 ? quad.minY() : quad.minZ(),
+                true);
+    }
+
+    /** One general quad's centroid: the mean of the four corners, accumulated in double as before. */
+    private static void generalCentroid(float x0, float y0, float z0,
+                                        float x1, float y1, float z1,
+                                        float x2, float y2, float z2,
+                                        float x3, float y3, float z3,
+                                        float[] centroids, int base, PlaneTracker plane) {
+        double cx = 0.0;
+        double cy = 0.0;
+        double cz = 0.0;
+        cx += x0;
+        cy += y0;
+        cz += z0;
+        cx += x1;
+        cy += y1;
+        cz += z1;
+        cx += x2;
+        cy += y2;
+        cz += z2;
+        cx += x3;
+        cy += y3;
+        cz += z3;
+        centroids[base] = (float) (cx / 4.0);
+        centroids[base + 1] = (float) (cy / 4.0);
+        centroids[base + 2] = (float) (cz / 4.0);
+        plane.addGeneral(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3);
+    }
+
+    /**
+     * The one plane a translucent layer's quads must share for the layer to count as
+     * coplanar (W2): the first quad fixes the plane (axis + coordinate) and every
+     * later quad must lie on it. Axis-quad plane coordinates compare exactly - they
+     * come out of the same mesher arithmetic - while a comparison involving a general
+     * quad allows the corner tolerance. A layer of at most one quad is trivially
+     * coplanar. Every doubt resolves to not coplanar: a false verdict only costs the
+     * per-quad sort, while a wrong coplanar verdict would skip a sort that mattered.
+     */
+    private static final class PlaneTracker {
+        private int axis = -1;
+        private float coord;
+        private boolean exact;
+        private boolean coplanar = true;
+
+        void add(int quadAxis, float planeCoord, boolean planeExact) {
+            if (!coplanar) {
+                return;
+            }
+            if (axis < 0) {
+                axis = quadAxis;
+                coord = planeCoord;
+                exact = planeExact;
+                return;
+            }
+            if (quadAxis != axis) {
+                coplanar = false;
+            } else if (exact && planeExact) {
+                if (planeCoord != coord) {
+                    coplanar = false;
+                }
+            } else if (Math.abs(planeCoord - coord) > COPLANAR_EPSILON) {
+                coplanar = false;
+            }
+        }
+
+        /** A general quad's plane is the axis its four corners share, if they share one. */
+        void addGeneral(float x0, float y0, float z0,
+                        float x1, float y1, float z1,
+                        float x2, float y2, float z2,
+                        float x3, float y3, float z3) {
+            if (!coplanar) {
+                return;
+            }
+            if (within(x0, x1) && within(x0, x2) && within(x0, x3)) {
+                add(0, x0, false);
+            } else if (within(y0, y1) && within(y0, y2) && within(y0, y3)) {
+                add(1, y0, false);
+            } else if (within(z0, z1) && within(z0, z2) && within(z0, z3)) {
+                add(2, z0, false);
+            } else {
+                coplanar = false;
+            }
+        }
+
+        private static boolean within(float a, float b) {
+            return Math.abs(a - b) <= COPLANAR_EPSILON;
+        }
+
+        boolean coplanar() {
+            return coplanar;
+        }
     }
 
     /**
