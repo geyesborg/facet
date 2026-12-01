@@ -2272,8 +2272,6 @@ public final class Lane2ImmediateRecorder {
             new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
 
 
-    /** Flush entries whose target was not the bound one. Zero while the drain is reverted (BH-14/15/16). */
-
     /** Per target: batches dropped at a frame boundary because no pass ran for that identity (BH-15). */
     final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap unflushedTargetDroppedBatchesByTarget =
             new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
@@ -2341,6 +2339,85 @@ public final class Lane2ImmediateRecorder {
         }
         facet$discardImmediateGroups();
         this.pendingImmediateIndices = 0;
+    }
+
+
+    /**
+     * Serves the queued groups of every target other than the bound one, each through a pass of its own, before
+     * the boundary drop counts what is left (BH-15, the drain half of BH-14/15/16).
+     * <p>
+     * The first drain (e87aa0ec1) swapped the current-target fields and re-ran the single-target window body
+     * under the swapped values: the body records its acquire/release barriers and opens its pass for the identity
+     * it believes bound, while the frame's command buffer and the rest of its recorded state belong to the target
+     * actually bound, and the next submit or wait answered VK_ERROR_DEVICE_LOST (reverted in e30a23cd6; the
+     * incident record is docs/history/2026-10-11-drain-reverted-device-lost.md). The window body still reads
+     * everything from the bound target - the registry identity its filter matches, the identity-keyed pair
+     * framebuffer the pass opens against, the frame image's acquire/release decision - so a retarget is only
+     * safe through the seat the game's own binds take: {@link RenderTargetRegistry#noteBind} moves the registry,
+     * and the same guarded flush the bound target's serve uses then opens the newly bound target's own pass,
+     * against its own framebuffer and its own acquire/release pair. The bind the frame was left with is restored
+     * afterwards, so the next real bind sees the state it would have seen without the drain.
+     * <p>
+     * The drain adds no draw path of its own: the capture hold, the pack window's suppression and the
+     * replacement drop inside the flush keep their say for every target served here, and whatever a target's
+     * flush still cannot draw stays queued for the boundary drop's per-target counting, exactly as before. A
+     * target whose queued groups the flush consumed counts one drained pass ({@code drainedOtherTargetPasses},
+     * the counter the reverted drain's unit left behind, zero while the drain was reverted).
+     */
+    void facet$drainUnflushedTargetGroups() {
+        if (this.immediateWindowBusy || this.immediateGroups.isEmpty()) {
+            return;
+        }
+        long boundIdentity = this.targetRegistry.currentIdentity();
+        boolean boundIsMain = this.targetRegistry.currentIsMain();
+        java.util.LinkedHashSet<Long> targets = new java.util.LinkedHashSet<Long>();
+        for (ImmediateGroup group : this.immediateGroups) {
+            if (group.target != boundIdentity) {
+                targets.add(Long.valueOf(group.target));
+            }
+        }
+        for (Long target : targets) {
+            if (this.immediateGroups.isEmpty() || this.immediateWindowBusy) {
+                break;
+            }
+            long identity = target.longValue();
+            boolean isMain = identity == this.targetRegistry.mainIdentity()
+                    || this.framebufferIdentityIsMain.get(identity);
+            facet$serveQueuedTarget(identity, isMain, boundIdentity, boundIsMain);
+        }
+    }
+
+
+    /**
+     * Serves one queued target's groups through a pass of its own: the registry is moved to the target through
+     * {@link RenderTargetRegistry#noteBind}, the guarded flush opens its window, and the bind the frame was left
+     * with is restored - in a {@code finally}, because a flush that throws has still spent the bind, and leaving
+     * the registry on the drained target would hand the next real bind a predecessor it never had.
+     *
+     * @return whether the flush consumed any of the target's queued groups
+     */
+    boolean facet$serveQueuedTarget(long identity, boolean isMain, long boundIdentity, boolean boundIsMain) {
+        if (this.immediateWindowBusy) {
+            return false;
+        }
+        int before = countGroupsForTarget(identity);
+        if (before == 0) {
+            return false;
+        }
+        this.targetRegistry.noteBind(identity, isMain,
+                GllessFrameTarget.routeLabelForBinding(identity, isMain));
+        this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
+        try {
+            flushPendingBeforeGlDraw();
+        } finally {
+            this.targetRegistry.noteBind(boundIdentity, boundIsMain,
+                    GllessFrameTarget.routeLabelForBinding(boundIdentity, boundIsMain));
+        }
+        boolean served = countGroupsForTarget(identity) < before;
+        if (served) {
+            this.targetStatistics.noteDrainedOtherTargetPasses();
+        }
+        return served;
     }
 
 
@@ -8942,6 +9019,9 @@ public final class Lane2ImmediateRecorder {
             this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
             flushPendingBeforeGlDraw();
         }
+        // BH-15's drain: the serve above draws the bound target's groups; the groups of every other target
+        // still queued get a pass of their own here, and only what no pass could draw reaches the drop.
+        facet$drainUnflushedTargetGroups();
         facet$dropUnflushedTargetGroups("menu frame boundary");
         // The run the replay appends to may be in the dropped set; the replay's extend check already rejects a group
         // that is not the last live one, but dropping the reference keeps the field from pinning a recycled object.
@@ -9058,8 +9138,10 @@ public final class Lane2ImmediateRecorder {
         // would sit in this queue for the rest of the session and the image it was meant for would stay empty - which
         // is what the menu panorama and the loading screen's white window are. Such a group is dropped here, at the
         // frame boundary it was accepted in, and counted per identity, rather than left queued or silently re-routed
-        // into another target's pass. The drain that would have drawn them per target was reverted (e30a23cd6)
-        // because retargeting the same command buffer lost the device; drawing them needs a pass of its own.
+        // into another target's pass. The drain that draws them per target runs first
+        // (`facet$drainUnflushedTargetGroups`, through the registry's bind seat - the field-swapping form was
+        // reverted in e30a23cd6 because retargeting the same command buffer lost the device); the drop below
+        // counts only what no target's pass could draw.
         // An open group is not in immediateGroups, so the drop below never sees it. Close it first: a group left open
         // at the boundary carried its mesh into the next frame, whose first batch could then merge into last frame's
         // vertices and draw them again (the ghost/flicker shape). A closed group joins the queue and is dropped with
@@ -9067,6 +9149,7 @@ public final class Lane2ImmediateRecorder {
         if (this.currentImmediateMesh != null) {
             closeCurrentImmediateGroup();
         }
+        facet$drainUnflushedTargetGroups();
         if (!this.immediateGroups.isEmpty()) {
             facet$dropUnflushedTargetGroups("world frame boundary");
         }
