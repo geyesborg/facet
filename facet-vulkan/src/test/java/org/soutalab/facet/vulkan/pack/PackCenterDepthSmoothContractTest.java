@@ -190,10 +190,11 @@ class PackCenterDepthSmoothContractTest {
         assertTrue(attachments.contains("copyReadCenterTexelToBuffer"),
                 "the attachments expose the centre-texel copy");
         assertTrue(attachments.contains("vkCmdCopyImageToBuffer"),
-                "the copy is a single-texel image-to-buffer transfer");
-        assertTrue(attachments.contains(".x(Math.max(0, target.width / 2))")
-                        && attachments.contains(".y(Math.max(0, target.height / 2))"),
-                "the copied texel is the image centre");
+                "the copy is an image-to-buffer transfer");
+        assertTrue(attachments.contains("copyReadRegionToBuffer(cmd, target,")
+                        && attachments.contains("Math.max(0, target.width / 2)")
+                        && attachments.contains("Math.max(0, target.height / 2)"),
+                "the centre-texel copy delegates to the region copy at the image centre");
 
         String buffer = source("org/soutalab/facet/vulkan/pack/PackGpuBuffer.java");
         assertTrue(buffer.contains("USAGE_TRANSFER_DST = 0x00000002"),
