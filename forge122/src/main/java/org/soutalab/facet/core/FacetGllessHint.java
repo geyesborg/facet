@@ -1785,6 +1785,95 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.multiDrawElementsRoute(mode, counts, type, indices, drawcount);
     }
 
+    // The execution families the fp2 acceptance leg's surface census named as absorbed
+    // (rerun 10: glDispatchCompute / glMemoryBarrier / glBindBufferBase /
+    // nglMultiDrawElementsIndirect / glClipControl, all counted unrouted while the
+    // converter's seats for them already existed). Each entry forwards to the capture
+    // route of the same name, like the draw entries above.
+
+    public static void glDispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.dispatchComputeRoute(numGroupsX, numGroupsY,
+                numGroupsZ);
+    }
+
+    public static void glDispatchComputeIndirect(long indirect) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.dispatchComputeIndirectRoute(indirect);
+    }
+
+    public static void glMemoryBarrier(int barriers) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.memoryBarrierRoute(barriers);
+    }
+
+    /** The ByRegion form keeps the full barrier: the region only ever permits ordering less. */
+    public static void glMemoryBarrierByRegion(int barriers) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.memoryBarrierRoute(barriers);
+    }
+
+    /**
+     * The texture barrier keeps its own door: the call is by definition the
+     * ordering of texture fetches against prior writes, and the capture route
+     * delivers it under GL's texture-fetch barrier bit, the bit that names
+     * exactly that ordering in glMemoryBarrier.
+     */
+    public static void glTextureBarrier() {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.textureBarrierRoute();
+    }
+
+    public static void glBindBufferBase(int target, int index, int buffer) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bindBufferBaseRoute(target, index, buffer);
+    }
+
+    public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bindBufferRangeRoute(target, index, buffer,
+                offset, size);
+    }
+
+    public static void glBindBuffersBase(int target, int first, int count, long buffers) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bindBuffersBaseRoute(target, first, count,
+                buffers);
+    }
+
+    public static void glBindBuffersRange(int target, int first, int count, long buffers, long offsets,
+            long sizes) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bindBuffersRangeRoute(target, first, count,
+                buffers, offsets, sizes);
+    }
+
+    public static void glDrawArraysIndirect(int mode, long indirect) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.drawArraysIndirectRoute(mode, indirect);
+    }
+
+    public static void glDrawElementsIndirect(int mode, int type, long indirect) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.drawElementsIndirectRoute(mode, type, indirect);
+    }
+
+    public static void glMultiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.multiDrawArraysIndirectRoute(mode, indirect,
+                drawcount, stride);
+    }
+
+    public static void glMultiDrawElementsIndirect(int mode, int type, long indirect, int drawcount,
+            int stride) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.multiDrawElementsIndirectRoute(mode, type,
+                indirect, drawcount, stride);
+    }
+
+    public static void glMultiDrawArraysIndirectCount(int mode, long indirect, long drawcount, int maxdrawcount,
+            int stride) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.multiDrawArraysIndirectCountRoute(mode,
+                indirect, drawcount, maxdrawcount, stride);
+    }
+
+    public static void glMultiDrawElementsIndirectCount(int mode, int type, long indirect, long drawcount,
+            int maxdrawcount, int stride) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.multiDrawElementsIndirectCountRoute(mode,
+                type, indirect, drawcount, maxdrawcount, stride);
+    }
+
+    public static void glClipControl(int origin, int depthMode) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.clipControlRoute(origin, depthMode);
+    }
+
     public static void glDrawElementsInstanced(int mode, int count, int type, long indices, int instanceCount) {
         if (instanceCount != 0) {
             org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.drawElementsInstancedRoute(mode, count, type, indices, instanceCount);

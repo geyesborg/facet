@@ -15,6 +15,15 @@ package org.soutalab.facet.forge.util;
  * per-sample {@code floorMod} form is pinned by unit tests.
  */
 public final class CloudCellIndex {
+    /**
+     * CloudRenderer wraps the render offset by the uploaded dimension, then translates
+     * its texture matrix in units of 1/256. Supply the difference to the mask's offset
+     * in its own texel units. Both offsets use signed remainders and repeat on sampling.
+     */
+    public static float textureOffsetCorrection(int offset, int maskSize, int forgeSize) {
+        return (offset % maskSize) / (float) maskSize - (offset % forgeSize) / 256.0F;
+    }
+
     private CloudCellIndex() {
     }
 

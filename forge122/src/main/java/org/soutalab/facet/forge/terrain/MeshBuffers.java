@@ -152,6 +152,24 @@ public final class MeshBuffers {
     public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
                                int normalPacked, int flags, int[] uvPacked, int shade,
                                int cornerLight0, int cornerLight1, float midU, float midV) {
+        addGeneralQuad(layer, positions, textureIndex, lightWord, normalPacked, flags, uvPacked,
+                shade, GeneralQuad.NO_ALPHA, cornerLight0, cornerLight1, midU, midV);
+    }
+
+    /**
+     * Adds one general quad with an explicit baked vertex-colour alpha byte (0..255), packed
+     * into the shade meta word's second byte - the same packing {@link GeneralQuad} writes
+     * into its shade word. Callers building geometry without a baked quad (fluids, the crack
+     * overlay) use the plainer form and stay opaque, matching vanilla's own alpha for that
+     * geometry.
+     */
+    public void addGeneralQuad(int layer, float[] positions, int textureIndex, int lightWord,
+                               int normalPacked, int flags, int[] uvPacked, int shade, int alpha,
+                               int cornerLight0, int cornerLight1, float midU, float midV) {
+        if (shade < 0 || shade > 255 || alpha < 0 || alpha > 255) {
+            throw new IllegalArgumentException(
+                    "shade and alpha must be byte values 0..255: " + shade + ", " + alpha);
+        }
         int count = generalCounts[layer];
         if ((count + 1) * 12 > generalPositions[layer].length) {
             generalPositions[layer] = Arrays.copyOf(generalPositions[layer], generalPositions[layer].length * 2);
@@ -166,7 +184,7 @@ public final class MeshBuffers {
         generalMeta[layer][meta + 2] = normalPacked;
         generalMeta[layer][meta + 3] = flags;
         System.arraycopy(uvPacked, 0, generalMeta[layer], meta + 4, 4);
-        generalMeta[layer][meta + 8] = shade;
+        generalMeta[layer][meta + 8] = shade | (alpha << 8);
         generalLight[layer][count * 2] = cornerLight0;
         generalLight[layer][count * 2 + 1] = cornerLight1;
         generalMid[layer][count * 2] = midU;
@@ -253,8 +271,9 @@ public final class MeshBuffers {
         int[] m = generalMeta[layer];
         int[] uvPacked = new int[4];
         System.arraycopy(m, meta + 4, uvPacked, 0, 4);
+        int shadeWord = m[meta + 8];
         return new GeneralQuad(positions, m[meta], m[meta + 1], m[meta + 2], m[meta + 3], uvPacked,
-                m[meta + 8]);
+                shadeWord & 0xFF, (shadeWord >>> 8) & 0xFF);
     }
 
     /** One layer's axis quads as a list, in emission order - the store's input shape. */
