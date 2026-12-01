@@ -81,9 +81,25 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // by its storage-image spelling (colorimg<N>) is registered
                 // under the canonical target name, so resolution, input
                 // transitions and storage-write notes all see the target the
-                // frame actually owns (shadow hunt H2-04).
-                nameByBinding.put(binding,
-                        org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+                // frame actually owns (shadow hunt H2-04). A sampled binding
+                // addressed by a hardware-sampler spelling (shadowtex0HW /
+                // shadowtex1HW) is registered under the depth target it
+                // samples the same way: under the raw spelling the name
+                // matched no attachment and the binding fell to the 1x1 white
+                // fallback - under a comparison sampler every sample read
+                // "fully lit" and the pack's shadows vanished whole (ledger
+                // R-208, Complementary audit C4-03). The comparison follows
+                // the declaration, recorded in shadowByBinding, never the
+                // name. Storage bindings keep the canonical name only: an HW
+                // spelling is never a write target.
+                String resolved =
+                        org.soutalab.facet.core.shader.PackImageNames.canonical(name);
+                if (kind == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                        || kind == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                    resolved = org.soutalab.facet.core.shader.PackImageNames
+                            .hardwareSamplerTarget(resolved);
+                }
+                nameByBinding.put(binding, resolved);
             }
             if (declaredType != null) {
                 imageTypeByBinding.put(binding, declaredType);

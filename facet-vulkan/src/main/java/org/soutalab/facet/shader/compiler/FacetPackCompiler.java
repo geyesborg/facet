@@ -1353,6 +1353,16 @@ public final class FacetPackCompiler {
                         String targetName =
                                 org.soutalab.facet.core.shader.PackImageNames.canonical(
                                         binding.name());
+                        if (binding.kind()
+                                == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                                || binding.kind()
+                                == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                            // A hardware-sampler spelling is a sampled edge
+                            // on the depth target it samples, never a stored
+                            // one (ledger R-208).
+                            targetName = org.soutalab.facet.core.shader.PackImageNames
+                                    .hardwareSamplerTarget(targetName);
+                        }
                         if (!renderTargetNames.contains(targetName)) {
                             continue;
                         }
@@ -2270,6 +2280,17 @@ public final class FacetPackCompiler {
             }
             String targetName = org.soutalab.facet.core.shader.PackImageNames.canonical(
                     binding.name());
+            if (binding.kind()
+                    != org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                // A hardware-sampler spelling (shadowtex0HW / shadowtex1HW)
+                // samples the depth target, so the target is an input of the
+                // pass: under the raw spelling it matched no render target
+                // and the pass input lists - the executor's only source of
+                // read-side layout transitions - silently omitted the shadow
+                // map the program samples (ledger R-208).
+                targetName = org.soutalab.facet.core.shader.PackImageNames
+                        .hardwareSamplerTarget(targetName);
+            }
             if (renderTargetNames.contains(targetName) && !into.contains(targetName)) {
                 into.add(targetName);
             }
