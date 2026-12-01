@@ -482,7 +482,8 @@ public final class FacetPackCompiler {
                 pack,
                 namedBindings,
                 computeModules,
-                computeIndirectPointers);
+                computeIndirectPointers,
+                dimensionName);
     }
 
     public static List<StringPair> defaultEnvironmentDefines(PackCompilerCapabilities caps) {

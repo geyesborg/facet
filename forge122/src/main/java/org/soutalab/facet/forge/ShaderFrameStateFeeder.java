@@ -60,6 +60,19 @@ public final class ShaderFrameStateFeeder {
     private ShaderFrameStateFeeder() {
     }
 
+    /**
+     * The canonical shader-pack dimension key for a world: the provider type's
+     * name canonicalized against the numeric id, the exact form
+     * {@code ShaderPack.getProgramSet} resolves folders by. The world pass head
+     * supplies it to the runtime so an active pack follows dimension changes
+     * instead of staying compiled for the overworld (R-203).
+     */
+    public static String dimensionNameOf(World world) {
+        String providerName = world.provider.getDimensionType().getName();
+        return org.soutalab.facet.shader.shaderpack.DimensionId.canonicalize(
+                providerName, world.provider.getDimension());
+    }
+
     public static void fill(Minecraft mc, ShaderFrameState state, float partialTicks,
                             float wetnessHalfLife, float drynessHalfLife, float eyeBrightnessHalfLife) {
         World world = mc.world;
