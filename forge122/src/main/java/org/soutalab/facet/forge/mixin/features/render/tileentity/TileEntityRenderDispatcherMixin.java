@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityPiston;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -34,13 +35,74 @@ public class TileEntityRenderDispatcherMixin {
     private void facet$blockEntitiesBegin(TileEntity tileEntity, float partialTicks,
             int destroyStage, CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("blockEntities");
+        facet$pushBlockEntityId(tileEntity);
     }
 
     @Inject(method = {"render(Lnet/minecraft/tileentity/TileEntity;FI)V",
             "func_180546_a(Lnet/minecraft/tileentity/TileEntity;FI)V"}, at = @At("RETURN"), require = 0)
     private void facet$blockEntitiesEnd(TileEntity tileEntity, float partialTicks,
             int destroyStage, CallbackInfo info) {
+        facet$popBlockEntityId();
         org.soutalab.facet.vulkan.FramePassTimings.end("blockEntities");
+    }
+
+    /**
+     * The entity-id bracket for one block entity's draws (hunt L-E D-5): the
+     * pack's {@code mc_Entity} seat for a TESR draw is the block id the active
+     * pack's block.properties assigns to the tile entity's block at its
+     * metadata, resolved through the same settings seat the face table reads.
+     * No pack, no registry name or an unmapped block resolves to -1, the
+     * repack's "no entity" value. A failure is swallowed like every other
+     * capture in this package: the bracket degrades to "no id", never to a
+     * broken frame.
+     */
+    @Unique
+    private static void facet$pushBlockEntityId(TileEntity tileEntity) {
+        try {
+            org.soutalab.facet.vulkan.FacetBackend backend =
+                    org.soutalab.facet.vulkan.FacetBackends.current();
+            if (backend != null) {
+                backend.pushCurrentEntityId(facet$resolveBlockEntityId(tileEntity));
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // A capture must never break the frame the game is drawing.
+        }
+    }
+
+    @Unique
+    private static void facet$popBlockEntityId() {
+        try {
+            org.soutalab.facet.vulkan.FacetBackend backend =
+                    org.soutalab.facet.vulkan.FacetBackends.current();
+            if (backend != null) {
+                backend.popCurrentEntityId();
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // A capture must never break the frame the game is drawing.
+        }
+    }
+
+    @Unique
+    private static int facet$resolveBlockEntityId(TileEntity tileEntity) {
+        try {
+            org.soutalab.facet.shader.block_rendering.BlockRenderingSettings settings =
+                    org.soutalab.facet.forge.terrain.FacetTerrainDriver.packBlockSettings();
+            if (settings == null || tileEntity == null) {
+                return -1;
+            }
+            net.minecraft.block.Block block = tileEntity.getBlockType();
+            net.minecraft.util.ResourceLocation name =
+                    block != null ? block.getRegistryName() : null;
+            if (name == null) {
+                return -1;
+            }
+            return settings.resolveBlockId(
+                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                            name.getNamespace(), name.getPath()),
+                    tileEntity.getBlockMetadata());
+        } catch (RuntimeException | LinkageError ignored) {
+            return -1;
+        }
     }
 
     @Inject(method = "drawBatch(I)V", at = @At("HEAD"), require = 0)

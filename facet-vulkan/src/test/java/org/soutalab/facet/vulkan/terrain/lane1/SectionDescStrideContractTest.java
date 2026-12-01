@@ -33,9 +33,11 @@ class SectionDescStrideContractTest {
      * Member offsets of the GLSL {@code SectionDesc} in declaration order. They mirror
      * the Java {@code writeTo} field offsets: the {@code ivec3} head is one member at 0
      * (covering sectionX/Y/Z at 0/4/8), then flags at 12, the two slab offsets at 16
-     * and 24, and the five trailing ints at 32..48.
+     * and 24, and the six trailing ints at 32..52 (the midBlockBase of the at_midBlock
+     * supply occupies four of the record's former padding bytes, so the stride is
+     * unchanged).
      */
-    private static final int[] EXPECTED_MEMBER_OFFSETS = {0, 12, 16, 24, 32, 36, 40, 44, 48};
+    private static final int[] EXPECTED_MEMBER_OFFSETS = {0, 12, 16, 24, 32, 36, 40, 44, 48, 52};
 
     private static final int OP_TYPE_RUNTIME_ARRAY = 29;
     private static final int OP_TYPE_STRUCT = 30;
