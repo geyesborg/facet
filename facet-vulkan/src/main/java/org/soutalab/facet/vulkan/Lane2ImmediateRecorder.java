@@ -16215,7 +16215,7 @@ this.frame.frameBufferOpen = false;
                                         RenderTargetRegistry.ImageSlot.CHAIN_PAIR,
                                         (latchedMask & 0x4000) != 0, true);
                                 offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
-                                        latchedMask, latchedColour, latchedDepth);
+                                        latchedMask, latchedColour, latchedDepth, latched.channelMask);
                             } else if (offTarget.deferChainPairClear(chainIdentityValue, this.frame.commandBuffer)) {
                                 // The clear is recorded inside the pass below, as one vkCmdClearAttachments: the two
                                 // barriers and the two vkCmdClear*Image calls it replaces are the window's largest named
@@ -17797,15 +17797,21 @@ this.frame.frameBufferOpen = false;
         } else {
             float[] colour;
             double depth;
+            int channelMask;
             if (latched) {
                 colour = new float[] {pending.red, pending.green, pending.blue, pending.alpha};
                 depth = pending.depth;
+                channelMask = pending.channelMask;
             } else {
                 colour = new float[4];
                 FramebufferClearState.current().clearColor(colour);
                 depth = FramebufferClearState.current().depth();
+                // The ordinary arm reads its values live; the channel mask follows the same
+                // rule (this clear is Facet's own once-per-frame form, not an issued clear).
+                channelMask = NativeRasterState.current().colorMask();
             }
-            applied = owner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, colour, depth);
+            applied = owner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, colour, depth,
+                    channelMask);
         }
         if (!applied) {
             // The pair went away between the decision and the clear; nothing was recorded and nothing is recorded as
@@ -18403,7 +18409,8 @@ this.frame.frameBufferOpen = false;
                     this.frame.beginFrame(false);
                     // Outside a render pass by construction: vkCmdClearColorImage/vkCmdClearDepthStencilImage plus
                     // the pair's own acquire/clear-attachment barriers.
-                    if (pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth)) {
+                    if (pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth,
+                            channelMask)) {
                         // A mid-frame ordering point: the recording is accepted and stays open until the
                         // frame boundary submits it, exactly as submitOpenFrameBuffer's rule says.
                         this.frame.submitCommands();
