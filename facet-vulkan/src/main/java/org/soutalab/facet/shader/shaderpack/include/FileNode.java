@@ -2,22 +2,31 @@ package org.soutalab.facet.shader.shaderpack.include;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.transform.line.LineTransform;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class FileNode {
+	private static final String INCLUDE_DIRECTIVE = "#include";
+
+	/** Total malformed #include lines rejected across all parsed files (issue #433). */
+	private static final AtomicLong MALFORMED_INCLUDE_LINES = new AtomicLong();
+
 	private final AbsolutePackPath path;
 	private final ImmutableList<String> lines;
 	private final ImmutableMap<Integer, AbsolutePackPath> includes;
+	private final int malformedIncludeLines;
 
 	// NB: The caller is responsible for ensuring that the includes map
 	//     is in sync with the lines list.
 	private FileNode(AbsolutePackPath path, ImmutableList<String> lines,
-					 ImmutableMap<Integer, AbsolutePackPath> includes) {
+					 ImmutableMap<Integer, AbsolutePackPath> includes, int malformedIncludeLines) {
 		this.path = path;
 		this.lines = lines;
 		this.includes = includes;
+		this.malformedIncludeLines = malformedIncludeLines;
 	}
 
 	public FileNode(AbsolutePackPath path, ImmutableList<String> lines) {
@@ -27,7 +36,24 @@ public class FileNode {
 		AbsolutePackPath currentDirectory = path.parent().orElseThrow(
 				() -> new IllegalArgumentException("Not a valid shader file name: " + path));
 
-		this.includes = findIncludes(currentDirectory, lines);
+		IncludeParse parse = findIncludes(currentDirectory, lines);
+		this.includes = parse.includes();
+		this.malformedIncludeLines = parse.malformedLines();
+
+		if (this.malformedIncludeLines > 0) {
+			MALFORMED_INCLUDE_LINES.addAndGet(this.malformedIncludeLines);
+			ShaderLogger.LOGGER.warn("shader pack file {} has {} malformed #include line(s); "
+					+ "those directives were dropped", path.getPathString(), this.malformedIncludeLines);
+		}
+	}
+
+	public static long malformedIncludeLineCount() {
+		return MALFORMED_INCLUDE_LINES.get();
+	}
+
+	/** Malformed #include lines dropped while parsing this file (counted, never thrown). */
+	public int getMalformedIncludeLines() {
+		return malformedIncludeLines;
 	}
 
 	public AbsolutePackPath getPath() {
@@ -59,40 +85,69 @@ public class FileNode {
 			index += 1;
 		}
 
-		return new FileNode(path, newLines.build(), includes);
+		return new FileNode(path, newLines.build(), includes, malformedIncludeLines);
 	}
 
-	private static ImmutableMap<Integer, AbsolutePackPath> findIncludes(AbsolutePackPath currentDirectory,
-																		ImmutableList<String> lines) {
+	private record IncludeParse(ImmutableMap<Integer, AbsolutePackPath> includes, int malformedLines) {}
+
+	/**
+	 * Parses {@code #include} directives. The directive word must be followed by
+	 * whitespace, a quote, or end-of-line, so lookalike lines such as {@code #included}
+	 * are not includes at all. The quoted form ({@code #include "x"}, the no-space
+	 * {@code #include"x"}, and tab-separated forms) and the legacy bare form are
+	 * accepted; a lone directive, an empty target, or a one-sided quote is malformed:
+	 * the line is counted and dropped instead of throwing or resolving a corrupt path.
+	 */
+	private static IncludeParse findIncludes(AbsolutePackPath currentDirectory,
+											 ImmutableList<String> lines) {
 		ImmutableMap.Builder<Integer, AbsolutePackPath> foundIncludes = ImmutableMap.builder();
+		int malformed = 0;
 
 		for (int i = 0; i < lines.size(); i++) {
 			String line = lines.get(i).trim();
 
-			if (!line.startsWith("#include")) {
+			if (!line.startsWith(INCLUDE_DIRECTIVE)) {
 				continue;
 			}
 
-			// Remove the "#include " part so that we just have the file path
-			String target = line.substring("#include ".length()).trim();
+			if (line.length() > INCLUDE_DIRECTIVE.length()) {
+				char next = line.charAt(INCLUDE_DIRECTIVE.length());
 
-			// Remove quotes if they're present
-			// All include directives should have quotes, but I'm not sure whether they're required to.
-			// TODO: Check if quotes are required, and don't permit mismatched quotes
-			// TODO: This shouldn't be accepted:
-			//       #include "test.glsl
-			//       #include test.glsl"
-			if (target.startsWith("\"")) {
-				target = target.substring(1);
+				if (!Character.isWhitespace(next) && next != '"') {
+					// A different directive that merely starts with "#include".
+					continue;
+				}
 			}
 
-			if (target.endsWith("\"")) {
-				target = target.substring(0, target.length() - 1);
+			String target = line.substring(INCLUDE_DIRECTIVE.length()).trim();
+
+			if (target.isEmpty()) {
+				malformed++;
+				continue;
+			}
+
+			if (target.startsWith("\"")) {
+				if (target.length() < 2 || !target.endsWith("\"")) {
+					// Opening quote without its closing quote.
+					malformed++;
+					continue;
+				}
+
+				target = target.substring(1, target.length() - 1);
+			} else if (target.endsWith("\"")) {
+				// Closing quote without its opening quote.
+				malformed++;
+				continue;
+			}
+
+			if (target.isEmpty()) {
+				malformed++;
+				continue;
 			}
 
 			foundIncludes.put(i, currentDirectory.resolve(target));
 		}
 
-		return foundIncludes.build();
+		return new IncludeParse(foundIncludes.build(), malformed);
 	}
 }

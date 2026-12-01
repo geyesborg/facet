@@ -203,6 +203,9 @@ final class ImmediateRecordsPipelines {
         }
         if (format >= 2) {
             int compareOp = Lane2ImmediateRecorder.facet$vkCompareOp(state[7]);
+            // BH-29: the four normal-carrying formats select their lit factory form on the state's lighting
+            // bit (state[8]) - the same bit the recorder's payload attachment keys on, so the pipeline a state
+            // builds and the record that state writes always agree on the lit layout.
             // Experiment switch for the POSITION_NORMAL box: every one of its batches reaches this draw and the
             // box is absent from the full-mask picture (62 accepted, 62 drawn, no pixels), while the same group
             // drawn with format 10 alone lands exactly where GROUP_BOUNDS puts it. Turning its depth test off
@@ -218,17 +221,19 @@ final class ImmediateRecordsPipelines {
                     : format == VulkanImmediateFormats.POSITION_TEX_NORMAL_FLOAT
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionTexNormalFloat(b.context,
                     pass, colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout,
-                    targetColors)
+                    targetColors, state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_NORMAL
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionNormal(b.context, pass,
                     colorBlend, positionNormalDepthTest, state[4] != 0, state[5], compareOp, recordsLayout,
-                    targetColors)
+                    targetColors, state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_TEX_NORMAL
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionTexNormal(b.context, pass,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors)
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_TEX_COLOR_NORMAL
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionTexColorNormal(b.context, pass,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors)
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION
                     ? VulkanImmediateTextureRecordsPipeline.createForPosition(b.context, pass,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors)

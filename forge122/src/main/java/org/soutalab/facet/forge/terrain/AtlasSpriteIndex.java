@@ -88,6 +88,37 @@ public final class AtlasSpriteIndex {
         return table;
     }
 
+    /**
+     * Whether the sprite's cell origin lies outside the cell grid the packed
+     * axis form can address (BH14-1). {@link #cellFor} packs each component into
+     * {@link PackedAxisQuad}'s {@code CELL_BITS}-bit field, so an origin past
+     * {@code CELL_MASK} is unrepresentable there - on the 8-bit form this fix was
+     * written against it silently wrapped onto a cell a full grid away and the
+     * axis consumers sampled a different sprite with no signal anywhere; the
+     * current form rejects it instead. Either way such a sprite must never reach
+     * {@code cellFor}, and the bound below is read off the packed form itself so
+     * it moves if the form's field ever widens or narrows again.
+     * The judgment is on the ORIGIN - the only value the packed field carries: both
+     * axis consumers (the built-in Lane1 shaders and the pack fetch header) read the
+     * packed cell as the sampling origin and compute everything past it in float from
+     * the quad's block extents, so a sprite whose origin is inside the grid samples
+     * correctly however many cells it spans, and one whose origin is outside wraps no
+     * matter how small it is. The components are computed in exactly the units
+     * {@code cellFor} packs - per axis, U from the atlas width and V from the atlas
+     * height (the L-I per-axis basis, ruled canonical over BH14-2's width basis) -
+     * so this check mirrors {@code cellFor} and must move if its basis ever moves.
+     * False when the sprite is unknown or no atlas size has been set (the world
+     * where {@code cellFor} returns 0 and nothing wraps).
+     */
+    public synchronized boolean cellOutOfGrid(TextureAtlasSprite sprite) {
+        if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {
+            return false;
+        }
+        int cellU = Math.round(sprite.getMinU() * atlasWidthPx / 16.0f);
+        int cellV = Math.round(sprite.getMinV() * atlasHeightPx / 16.0f);
+        return cellU > PackedAxisQuad.CELL_MASK || cellV > PackedAxisQuad.CELL_MASK;
+    }
+
     /** The sprite's atlas cell, packed {@link PackedAxisQuad#packCell}; 0 when unknown. */
     public synchronized int cellFor(TextureAtlasSprite sprite) {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {

@@ -458,6 +458,7 @@ public class PackShadowDirectives {
 
 	public static class DepthSamplingSettings extends SamplingSettings {
 		private boolean hardwareFiltering;
+		private boolean hardwareFilteringSpecified;
 
 		public DepthSamplingSettings() {
 			hardwareFiltering = false;
@@ -465,10 +466,24 @@ public class PackShadowDirectives {
 
 		private void setHardwareFiltering(boolean hardwareFiltering) {
 			this.hardwareFiltering = hardwareFiltering;
+			this.hardwareFilteringSpecified = true;
 		}
 
 		public boolean getHardwareFiltering() {
 			return hardwareFiltering;
+		}
+
+		/**
+		 * Whether any {@code shadowHardwareFiltering*} directive actually named a
+		 * value. The field's own default (false) is the Iris parse shape, but it
+		 * cannot tell "the pack declared false" from "the pack never declared
+		 * it" - and the two read differently at the sampler seat: a declared
+		 * false disables hardware filtering, while an undeclared pack keeps the
+		 * engine's filtered default form. The compiler reads this flag to tell
+		 * them apart.
+		 */
+		public boolean isHardwareFilteringSpecified() {
+			return hardwareFilteringSpecified;
 		}
 
 		@Override

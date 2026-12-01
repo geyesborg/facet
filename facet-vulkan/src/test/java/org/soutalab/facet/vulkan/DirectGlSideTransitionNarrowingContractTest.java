@@ -70,7 +70,9 @@ class DirectGlSideTransitionNarrowingContractTest {
     void beginSideRenderingTransitionsSamplingToAttachment() throws IOException {
         String body = methodBody(sinkSource(), "private static void beginSideRendering(",
                 "private void finishSideRendering(");
-        int colorCall = body.indexOf("transition(cmd, stack, fbo.color");
+        assertTrue(body.contains("for (FramebufferImage color : fbo.colorImages)"),
+                "every colour point of the framebuffer transitions, not only point 0");
+        int colorCall = body.indexOf("transition(cmd, stack, color,");
         int colorArgs = body.indexOf("SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS,", colorCall);
         int colorDst = body.indexOf("SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS", colorCall);
         int depthCall = body.indexOf("transition(cmd, stack, fbo.depth");
@@ -88,7 +90,9 @@ class DirectGlSideTransitionNarrowingContractTest {
     void finishSideRenderingTransitionsAttachmentToSampling() throws IOException {
         String body = methodBody(sinkSource(), "private void finishSideRendering(",
                 "private static void transition(");
-        int colorCall = body.indexOf("transition(cmd, stack, fbo.color");
+        assertTrue(body.contains("for (FramebufferImage color : fbo.colorImages)"),
+                "every colour point of the framebuffer transitions back, not only point 0");
+        int colorCall = body.indexOf("transition(cmd, stack, color,");
         int colorArgs = body.indexOf("SIDE_COLOR_ATTACHMENT_STAGE, SIDE_COLOR_ATTACHMENT_ACCESS,", colorCall);
         int colorDst = body.indexOf("SIDE_SAMPLING_STAGE, SIDE_SAMPLING_ACCESS", colorCall);
         int depthCall = body.indexOf("transition(cmd, stack, fbo.depth");
