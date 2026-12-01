@@ -61,6 +61,8 @@ public final class PresentEngine {
     private long swapchain = VK_NULL_HANDLE;
     /** The adopted generation's image format; {@code VK_FORMAT_UNDEFINED} until one is adopted with it. */
     private int swapchainFormat = VK_FORMAT_UNDEFINED;
+    /** The adopted generation's image usage flags; 0 until one is adopted with them. */
+    private int swapchainUsage;
     private long[] swapchainImages = new long[0];
     private long[] swapchainViews = new long[0];
     /**
@@ -188,18 +190,31 @@ public final class PresentEngine {
      * {@link #formatAllowsBorrow}) - it can only be presented to, through the composed blit.
      */
     public void adoptSwapchain(long swapchain, long[] images, long[] views, int format) {
+        adoptSwapchain(swapchain, images, views, format, 0);
+    }
+
+    /**
+     * Adopts a swapchain generation together with its image format and creation usage flags.
+     */
+    public void adoptSwapchain(long swapchain, long[] images, long[] views, int format, int usage) {
         invalidateLiveHandles();
         this.generation++;
         this.swapchain = swapchain;
         this.swapchainImages = images == null ? new long[0] : images.clone();
         this.swapchainViews = views == null ? new long[0] : views.clone();
         this.swapchainFormat = format;
+        this.swapchainUsage = usage;
         this.presentedOnce = new boolean[this.swapchainImages.length];
     }
 
     /** {@return the adopted generation's image format, or {@code VK_FORMAT_UNDEFINED} when none is adopted}. */
     public int swapchainFormat() {
         return this.swapchain == VK_NULL_HANDLE ? VK_FORMAT_UNDEFINED : this.swapchainFormat;
+    }
+
+    /** {@return the adopted generation's image usage flags, or 0 when none is adopted}. */
+    public int swapchainUsage() {
+        return this.swapchain == VK_NULL_HANDLE ? 0 : this.swapchainUsage;
     }
 
     /**
@@ -224,6 +239,7 @@ public final class PresentEngine {
         this.generation++;
         this.swapchain = VK_NULL_HANDLE;
         this.swapchainFormat = VK_FORMAT_UNDEFINED;
+        this.swapchainUsage = 0;
         this.swapchainImages = new long[0];
         this.swapchainViews = new long[0];
         this.presentedOnce = new boolean[0];
