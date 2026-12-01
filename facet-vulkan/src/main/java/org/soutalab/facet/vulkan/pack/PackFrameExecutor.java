@@ -73,6 +73,14 @@ public final class PackFrameExecutor implements AutoCloseable {
          */
         org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage =
                 org.soutalab.facet.shader.shaderpack.texture.TextureStage.GBUFFERS_AND_SHADOW;
+        /**
+         * Whether this program's descriptor set has been written for each
+         * (frame slot, stage slice) of the frame in flight: the once-per-frame
+         * write guard {@code bindSet} consults, reset at the head of every
+         * {@code executeFrame}. Sized once after registration (DS PERF P-8:
+         * this replaces a per-call string key in a hash set).
+         */
+        boolean[] writtenBySlotSlice;
 
         void add(int binding, DescriptorBindingPlan.Kind kind, int stageMask, int count,
                  String name, String declaredType) {
@@ -125,8 +133,22 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final PackCenterDepthSampler centerDepthSampler;
 
     private final Map<String, ProgramInfo> programs = new LinkedHashMap<>();
-    private final Map<String, Long> nonTerrainPipelines = new HashMap<>();
-    private final Set<String> writtenSets = new java.util.HashSet<>();
+    private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
+            new HashMap<>();
+
+    // Frame-recording scratch (DS PERF P-8): lists and maps the frame path used
+    // to allocate per frame / per stage / per draw, held on the executor and
+    // cleared at each use. Every consumer reads its scratch synchronously
+    // before the next use (the correspondence note joins the stage names, the
+    // stage-target binder copies the handle map, descriptor writes are applied
+    // by writeSet on the spot), so no scratch content ever escapes its seat.
+    private static final int SLICE_COUNT = PackStageSlice.values().length;
+    private final List<String> stagesRanScratch = new ArrayList<>();
+    private final List<String> alternateOutputsScratch = new ArrayList<>();
+    private final List<PackFrameEnvironment.ShadowBlockEntity> shadowGatherScratch =
+            new ArrayList<>();
+    private final Map<String, Long> stageHandlesScratch = new LinkedHashMap<>();
+    private final ArrayList<PackDescriptorManager.Write> writesScratch = new ArrayList<>();
 
     // GPU stage timings: one timestamp pool, 2 queries per stage boundary per slot.
     private static final int MAX_STAGE_QUERIES = 32;
@@ -241,6 +263,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.centerDepthSampler = builtCenterDepthSampler;
         try {
             registerPrograms();
+            for (ProgramInfo info : programs.values()) {
+                info.writtenBySlotSlice = new boolean[this.framesInFlight * SLICE_COUNT];
+            }
             createTimestampPool();
         } catch (RuntimeException | Error failure) {
             // Every component field is assigned here, so the ordinary close is
@@ -547,7 +572,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // Reuse only the resources whose command-buffer slot the frame owner has waited.
         int slot = seatFrameSlot >= 0 ? java.util.Objects.checkIndex(seatFrameSlot, framesInFlight)
                 : Math.floorMod(ctx.frameId(), framesInFlight);
-        writtenSets.clear();
+        for (ProgramInfo info : programs.values()) {
+            java.util.Arrays.fill(info.writtenBySlotSlice, false);
+        }
         // The centre-depth value computation (ledger R-171): fold the sample
         // this slot's previous frame recorded into the frame state, under the
         // same slot discipline readBackTimings relies on - before the supply
@@ -675,7 +702,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 || lastViewWidth != setupExtentWidth
                 || lastViewHeight != setupExtentHeight;
         boolean setupRanThisFrame = false;
-        List<String> stagesRan = new ArrayList<>();
+        List<String> stagesRan = stagesRanScratch;
+        stagesRan.clear();
         int skippedFinalBefore = skippedFinalPasses;
         boolean finalDrawn = false;
         boolean centerDepthSampleRecorded = false;
@@ -979,7 +1007,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         // it belongs to the opaque phase's call alone - the window reads only
         // the gathered count, and reports it on that call (BH10-3) - and to a
         // shadow pass whose directives keep block entities on.
-        List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
+        List<PackFrameEnvironment.ShadowBlockEntity> entities = shadowGatherScratch;
+        entities.clear();
         if (!translucentPhase && pass.renderBlockEntities()) {
             // The gather walks the same culling the terrain seat applies: with
             // the pack's culling off (the frustum.culling switch or the
@@ -1019,10 +1048,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         // Gbuffers ordinarily write the current image. Isolate explicit feedback
         // from a sampler in this scope on the alternate image.
-        List<String> alternateOutputs = pass.outputTargets().stream()
-                .filter(attachments::pingPong)
-                .filter(pass.inputTargets()::contains)
-                .toList();
+        List<String> alternateOutputs = alternateOutputsOf(
+                pass.outputTargets(), pass.inputTargets());
         if (pass.translucent()) {
             // The translucent half composites over the deferred-lit opaque
             // scene, which lives on the read side: a feedback target's write
@@ -1112,10 +1139,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
         }
-        List<String> alternateOutputs = pass.outputTargets().stream()
-                .filter(attachments::pingPong)
-                .filter(pass.inputTargets()::contains)
-                .toList();
+        List<String> alternateOutputs = alternateOutputsOf(
+                pass.outputTargets(), pass.inputTargets());
         for (String output : pass.outputTargets()) {
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
@@ -1172,9 +1197,29 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
     }
 
+    /**
+     * The outputs of one stage that isolate on their alternate image: targets
+     * the stage both samples and writes on a ping-pong pair, in output order.
+     * The returned list is the executor's scratch, refilled per call; both
+     * stage seats consume it within their own recording, never across stages.
+     */
+    private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs) {
+        List<String> alternate = alternateOutputsScratch;
+        alternate.clear();
+        for (String output : outputs) {
+            if (attachments.pingPong(output) && inputs.contains(output)) {
+                alternate.add(output);
+            }
+        }
+        return alternate;
+    }
+
     /** The interface-2 target of a stage: stage pipelines + this frame's uniform block. */
     private NonTerrainPackTarget stageTarget(String stageName, ActiveRenderTargets targets, int slot) {
-        Map<String, Long> handles = new LinkedHashMap<>();
+        // The binder copies the handle map into the target it returns, so the
+        // executor's scratch map survives no longer than this call (DS PERF P-8).
+        Map<String, Long> handles = stageHandlesScratch;
+        handles.clear();
         for (String programName : pack.nonTerrainPrograms().programNames()) {
             boolean shadowProgram = programName.startsWith("shadow");
             if ("shadow".equals(stageName) != shadowProgram) {
@@ -1190,20 +1235,36 @@ public final class PackFrameExecutor implements AutoCloseable {
                 stageName, targets, uniforms.stageSegment(slot, slice), handles);
     }
 
+    /**
+     * The cache identity of one non-terrain target shape: exactly the fields
+     * the string cache key distinguished (extent, colour count, depth format),
+     * packed into a long so the per-window lookup builds no string (DS PERF
+     * P-8). Extents are masked at 20 bits - far beyond any real target.
+     */
+    static long shapeKeyOf(int width, int height, int colorCount, int depthFormat) {
+        return ((long) (width & 0xFFFFF) << 44) | ((long) (height & 0xFFFFF) << 24)
+                | ((long) (colorCount & 0xFF) << 16) | (depthFormat & 0xFFFFL);
+    }
+
     private long nonTerrainPipeline(String programName, ActiveRenderTargets targets) {
+        int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
+        long shapeKey = shapeKeyOf(targets.width(), targets.height(),
+                targets.colorAttachments().size(), depthFormat);
+        it.unimi.dsi.fastutil.longs.Long2LongMap byShape = nonTerrainPipelines.get(programName);
+        if (byShape != null) {
+            long existing = byShape.get(shapeKey);
+            if (existing != 0L) {
+                return existing;
+            }
+        }
         String cacheKey = programName + "@" + targets.width() + "x" + targets.height()
                 + "/" + targets.colorAttachments().size()
-                + "/" + (targets.depthAttachment() != null ? targets.depthAttachment().format() : 0);
-        Long existing = nonTerrainPipelines.get(cacheKey);
-        if (existing != null) {
-            return existing;
-        }
+                + "/" + depthFormat;
         var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
         List<Integer> colorFormats = new ArrayList<>();
         for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
             colorFormats.add(view.format());
         }
-        int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
                 spec.spirv().vertexWords(), spec.spirv().fragmentWords(), spec.spirv().geometryWords(),
@@ -1218,7 +1279,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
-        nonTerrainPipelines.put(cacheKey, pipeline);
+        if (byShape == null) {
+            byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+            nonTerrainPipelines.put(programName, byShape);
+        }
+        byShape.put(shapeKey, pipeline);
         return pipeline;
     }
 
@@ -1572,9 +1637,19 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private void bindSet(VkCommandBuffer cmd, int bindPoint, String programKey,
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
-        String writeKey = programKey + "@" + slot + "/" + slice;
         long set = descriptors.set(programKey, slot);
-        if (writtenSets.add(writeKey)) {
+        // The once-per-(program, slot, slice) write guard (DS PERF P-8): a flag
+        // on the program's registration instead of a string key built per call.
+        // An unregistered key resolves to no writes, exactly as before, so it
+        // simply takes the write path every time and writes nothing.
+        ProgramInfo info = programs.get(programKey);
+        boolean firstWrite = true;
+        if (info != null && slot >= 0 && slot < framesInFlight) {
+            int flag = slot * SLICE_COUNT + slice.ordinal();
+            firstWrite = !info.writtenBySlotSlice[flag];
+            info.writtenBySlotSlice[flag] = true;
+        }
+        if (firstWrite) {
             descriptors.writeSet(set, resolveWrites(programKey, slot, env, null, slice));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1588,15 +1663,22 @@ public final class PackFrameExecutor implements AutoCloseable {
      * block, the plan's targets by name, pack custom textures, environment textures (atlas,
      * lightmap), and the SSBO arena for storage buffers - by the binding number the shader
      * itself declared, which is the pack's buffer-object index.
+     *
+     * <p>The returned list is the executor's scratch (DS PERF P-8): both call
+     * seats ({@code bindSet} and {@code windowDrawSet}) hand it straight to
+     * {@code writeSet}, which applies it synchronously before any other
+     * resolution can refill it, so the scratch never escapes its seat.
      */
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env,
             WindowDrawOverrides overrides, PackStageSlice slice) {
         ProgramInfo info = programs.get(programKey);
-        List<PackDescriptorManager.Write> writes = new ArrayList<>();
+        ArrayList<PackDescriptorManager.Write> writes = writesScratch;
+        writes.clear();
         if (info == null) {
             return writes;
         }
+        writes.ensureCapacity(info.layoutBindings.size());
         org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers = null;
         boolean fetchBuffersResolved = false;
         for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
