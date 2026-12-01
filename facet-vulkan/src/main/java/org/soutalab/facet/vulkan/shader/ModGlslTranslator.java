@@ -1373,6 +1373,15 @@ public final class ModGlslTranslator {
         fragment = lowerTextureCalls(lowerModernShadowFetches(
                 lowerShadowCalls(guardFractionalPow(fragment)), shadowSamplers));
 
+        // The converter's pipelines include a point-list form (a guest draw with GL_POINTS):
+        // Vulkan leaves the point size undefined when the vertex shader never writes
+        // gl_PointSize, where GL's own answer for a program that does not write it is the
+        // requested size - 1.0 unless glPointSize asked for more, a state this lane does not
+        // carry into the shader. On the direct route a guest that never mentions gl_PointSize
+        // therefore gets the default written after its main; a guest that writes (or reads) it
+        // keeps its own value, and the non-point topologies ignore the write either way.
+        boolean pointSizeDefault = direct && !vertex.contains("gl_PointSize");
+
         // The geometry stage, when the program declares one. Its interface is
         // not its own: an input is the vertex stage's output of the same name
         // (at the location the varying assignment above already fixed) read as
@@ -1492,6 +1501,7 @@ public final class ModGlslTranslator {
         vs.append(vertex).append("\nvoid main() {\n")
                 .append(glsmFragmentRegion ? "    facet_v_regionOffset = facet_regionOffset();\n" : "")
                 .append("    facet_user_main();\n")
+                .append(pointSizeDefault ? "    gl_PointSize = 1.0;\n" : "")
                 .append(synthesizedAssignments(synthesizedVaryings, vertexAttributes))
                 // GL's clip depth is [-1, 1], Vulkan's [0, 1]. y is not flipped: like every other pass here the image
                 // keeps GL's row order (Lane2ImmediateRecorder.remapClipDepth remaps depth only). With a

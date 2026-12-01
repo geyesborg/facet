@@ -178,8 +178,10 @@ class PackShadowSamplingContractTest {
                 "the attachments seat must resolve the target's spec from the plan");
         assertTrue(executor.contains("RenderTargetSpec::nearestFilter"),
                 "the filtering resolution must read the plan spec's nearestFilter");
-        assertTrue(executor.contains("TextureFilteringData(!nearest, true)"),
-                "the attachments seat must sample with the target's declared filtering");
+        assertTrue(executor.contains(
+                        "!nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name))"),
+                "the attachments seat must sample with the target's declared filtering,"
+                        + " forced to NEAREST for integer formats (shadow hunt C4-07)");
     }
 
     private static String source(String relative) throws IOException {
