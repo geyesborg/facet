@@ -376,6 +376,160 @@ public final class ModGlslTranslator {
         return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true);
     }
 
+    /**
+     * The converter's compute entry: lowers ONE compute stage under the direct route's
+     * conventions - the packed loose-uniform block at set 0, binding 0, samplers and images
+     * in set 1, and named blocks seated by {@link #assignBlockBindings} exactly as a graphics
+     * stage's blocks are (the spelled GL binding point survives as the block's declared
+     * point). The lowered source travels in {@link Result#vertex}; every graphics-only field
+     * of the result is empty. Never throws, like the pair entries.
+     * <p>
+     * The single-stage shape is deliberately narrower than the pair lowering. A compute
+     * stage has no attributes, no varyings and no fragment outputs, and its entry point
+     * needs no wrapper (there is no clip depth to remap), so the user's {@code main} stays
+     * the entry point and the {@code layout(local_size_...)} declaration - which matches
+     * none of the declaration patterns - stays in the body where it belongs. The
+     * fixed-function builtin lowering does not run: the legacy builtins it rewrites
+     * (gl_ModelViewMatrix and friends) are vertex-stage state a compute stage cannot read
+     * in GL either, so a source naming one is the compiler's own error, not a lowering.
+     * Shared variables match no declaration pattern either and stay in the body.
+     */
+    public static Result translateComputeDirect(String computeSource) {
+        try {
+            return translateComputeOrThrow(computeSource);
+        } catch (IllegalArgumentException outside) {
+            return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
+                    Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of(), null);
+        }
+    }
+
+    private static Result translateComputeOrThrow(String computeSource) {
+        if (computeSource == null) {
+            throw new IllegalArgumentException("a stage has no source");
+        }
+        computeSource = withoutNulTerminator(computeSource, "compute");
+        Matcher laidOutImage = LAID_OUT_IMAGE.matcher(strip(computeSource));
+        if (laidOutImage.find()) {
+            String qualifier = laidOutImage.group(1).trim();
+            String reason = qualifier.matches("(?:rgba|rg|r)[a-zA-Z0-9_]*")
+                    ? "has a format qualifier, which the storage-image descriptor path does not preserve"
+                    : "has a layout qualifier, which the storage-image descriptor path does not preserve";
+            throw new IllegalArgumentException("image uniform " + laidOutImage.group(2) + " " + reason);
+        }
+        String body = renameReserved(strip(computeSource), modernDialect(computeSource));
+        body = renameBuiltinCollidingFunctions(body, dialectVersion(computeSource));
+        List<Declaration> decls = new ArrayList<>();
+        body = removeDeclarations(body, decls, false);
+
+        Map<String, Declaration> uniforms = new LinkedHashMap<>();
+        for (Declaration d : decls) {
+            if (!"uniform".equals(d.qualifier)) {
+                continue;
+            }
+            Declaration seen = uniforms.putIfAbsent(d.name, d);
+            if (seen != null && (!seen.type.equals(d.type) || seen.arrayLength != d.arrayLength)) {
+                throw new IllegalArgumentException("uniform " + d.name + " is declared as " + seen.type + " and "
+                        + d.type);
+            }
+        }
+        // The packed block is emitted without an instance name, so its member names land
+        // in the stage's global scope: a uniform whose name the stage also uses for a
+        // non-uniform global would redefine that name, so it is emitted under an internal
+        // name instead - the same collision the pair lowering renames around.
+        java.util.Set<String> ioNames = new java.util.HashSet<>();
+        for (Declaration d : decls) {
+            if (!"uniform".equals(d.qualifier)) {
+                ioNames.add(d.name);
+            }
+        }
+        Map<String, String> uniformBlockRenames = new LinkedHashMap<>();
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type) || d.type.toLowerCase(java.util.Locale.ROOT).contains("image")
+                    || !ioNames.contains(d.name)) {
+                continue;
+            }
+            uniformBlockRenames.put(glName(d.name), "facet_u_" + d.name);
+        }
+        if (!uniformBlockRenames.isEmpty()) {
+            body = renameUniformReferences(body, decls, uniformBlockRenames);
+        }
+        List<UniformMember> members = new ArrayList<>();
+        Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
+        List<SamplerBinding> samplers = new ArrayList<>();
+        int offset = 0;
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type)) {
+                if (d.arrayLength != 0) {
+                    throw new IllegalArgumentException("sampler arrays are not lowered: " + d.name);
+                }
+                samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size()));
+                continue;
+            }
+            if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
+                if (!List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
+                    throw new IllegalArgumentException("image uniform " + d.name + " has unsupported image type "
+                            + d.type);
+                }
+                if (d.arrayLength != 0) {
+                    throw new IllegalArgumentException("image uniform arrays are not lowered: " + d.name);
+                }
+                continue;
+            }
+            int[] layout = std140(d.type, d.arrayLength);
+            offset = align(offset, layout[0]);
+            members.add(new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]));
+            if (d.initializer != null) {
+                uniformDefaults.put(glName(d.name), constantInitializer(d));
+            }
+            offset += layout[1];
+        }
+        int blockSize = align(offset, 16);
+        List<ImageBinding> images = new ArrayList<>();
+        for (Declaration d : uniforms.values()) {
+            if (List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
+                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size()));
+            }
+        }
+
+        List<BlockBinding> blocks = new ArrayList<>();
+        String[] blockStages = assignBlockBindings(body, "", true, samplers.size(), images.size(),
+                true, false, false, false, blocks);
+        body = blockStages[0];
+
+        java.util.Set<String> shadowSamplers = new java.util.HashSet<>();
+        for (Declaration d : uniforms.values()) {
+            if (isSamplerType(d.type) && d.type.contains("Shadow")) {
+                shadowSamplers.add(d.name);
+            }
+        }
+        body = lowerTextureCalls(lowerModernShadowFetches(
+                lowerShadowCalls(guardFractionalPow(body)), shadowSamplers));
+
+        StringBuilder common = new StringBuilder();
+        if (!members.isEmpty()) {
+            common.append("layout(set = 0, binding = 0, std140) uniform FacetModUniforms {\n");
+            for (UniformMember m : members) {
+                common.append("    ").append(m.type).append(' ')
+                        .append(uniformBlockRenames.getOrDefault(m.name(), glslName(m.name())))
+                        .append(m.arrayLength > 0 ? "[" + m.arrayLength + "]" : "").append(";\n");
+            }
+            common.append("};\n");
+        }
+        for (SamplerBinding s : samplers) {
+            common.append("layout(set = 1, binding = ").append(s.binding).append(") uniform ").append(s.type)
+                    .append(' ').append(glslName(s.name)).append(";\n");
+        }
+        for (ImageBinding image : images) {
+            common.append("layout(set = 1, binding = ").append(image.binding).append(") uniform ")
+                    .append(image.type).append(' ').append(glslName(image.name)).append(";\n");
+        }
+        String lowered = "#version 450\n" + common + body;
+        return new Result(lowered, null, List.of(), Collections.unmodifiableList(members), blockSize,
+                Collections.unmodifiableList(samplers), Collections.unmodifiableList(images),
+                List.of(), 0, true, Collections.unmodifiableMap(uniformDefaults), null, null,
+                List.of(), List.of(), Collections.unmodifiableList(blocks), null);
+    }
+
     private static Result translate(String vertexSource, String fragmentSource,
                                     @Nullable String geometrySource, boolean direct,
                                     boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {

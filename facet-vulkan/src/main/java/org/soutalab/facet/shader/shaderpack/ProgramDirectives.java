@@ -3,16 +3,19 @@ package org.soutalab.facet.shader.shaderpack;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.model.AlphaTestOverride;
 import org.soutalab.facet.shader.model.BlendModeOverride;
 import org.soutalab.facet.shader.model.BufferBlendInformation;
 import org.soutalab.facet.shader.model.ViewportData;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -69,15 +72,33 @@ public class ProgramDirectives {
 		});
 
 		if (properties != null) {
-			viewportScale = properties.getViewportScaleOverrides().getOrDefault(source.getName(), ViewportData.defaultValue());
-			alphaTestOverride = properties.getAlphaTestOverrides().get(source.getName());
+			// Per-program directives in shaders.properties may be keyed by the
+			// bare program name (composite) or by the dimension-qualified name
+			// (world0/composite). The qualified spelling is the more specific
+			// one, so it wins; the bare spelling is the fallback. Looking up
+			// only the bare name silently drops every qualified directive.
+			final String programName = source.getName();
+			final String qualifiedName = qualifiedProgramName(source);
 
-			final BlendModeOverride blendModeOverride = properties.getBlendModeOverrides().get(source.getName());
-			final List<BufferBlendInformation> bufferBlendInformations = properties.getBufferBlendOverrides().get(source.getName());
+			final ViewportData scaleOverride = lookupOverride(properties.getViewportScaleOverrides(), qualifiedName, programName);
+			viewportScale = scaleOverride != null ? scaleOverride : ViewportData.defaultValue();
+			alphaTestOverride = lookupOverride(properties.getAlphaTestOverrides(), qualifiedName, programName);
+
+			final BlendModeOverride blendModeOverride = lookupOverride(properties.getBlendModeOverrides(), qualifiedName, programName);
+			final List<BufferBlendInformation> bufferBlendInformations = lookupOverride(properties.getBufferBlendOverrides(), qualifiedName, programName);
 			this.blendModeOverride = Optional.ofNullable(blendModeOverride != null ? blendModeOverride : defaultBlendOverride);
 			this.bufferBlendInformations = bufferBlendInformations != null ? bufferBlendInformations : Collections.emptyList();
 
-			explicitFlips = source.getParent().getPackDirectives().getExplicitFlips(source.getName());
+			final PackDirectives packDirectives = source.getParent().getPackDirectives();
+			final ImmutableMap<Integer, Boolean> bareFlips = packDirectives.getExplicitFlips(programName);
+
+			if (qualifiedName.equals(programName)) {
+				explicitFlips = bareFlips;
+			} else {
+				final ImmutableMap<Integer, Boolean> qualifiedFlips = packDirectives.getExplicitFlips(qualifiedName);
+				explicitFlips = qualifiedFlips.isEmpty() ? bareFlips
+						: ImmutableMap.<Integer, Boolean>builder().putAll(bareFlips).putAll(qualifiedFlips).build();
+			}
 		} else {
 			viewportScale = ViewportData.defaultValue();
 			alphaTestOverride = null;
@@ -127,21 +148,75 @@ public class ProgramDirectives {
 		return stageSource.flatMap(fragment -> CommentDirectiveParser.findDirective(fragment, CommentDirective.Type.RENDERTARGETS));
 	}
 
-	private static int[] parseDigits(char[] directiveChars) {
+	/**
+	 * The dimension-qualified name of a program ({@code world0/composite}),
+	 * or its bare name when the owning set is the base folder. Directive keys
+	 * in shaders.properties keep the spelling the pack wrote, so lookups try
+	 * the qualified form first.
+	 */
+	private static String qualifiedProgramName(ProgramSource source) {
+		ProgramSet parent = source.getParent();
+		String folderName = parent != null ? parent.getFolderName() : null;
+
+		if (folderName == null || folderName.isEmpty()) {
+			return source.getName();
+		}
+
+		return folderName + "/" + source.getName();
+	}
+
+	/** The override keyed by the qualified name if present, else the bare-name one. */
+	private static <T> T lookupOverride(Map<String, T> overrides, String qualifiedName, String programName) {
+		T override = overrides.get(qualifiedName);
+		return override != null ? override : overrides.get(programName);
+	}
+
+	static int[] parseDigits(char[] directiveChars) {
 		int[] buffers = new int[directiveChars.length];
 		int index = 0;
 
 		for (char buffer : directiveChars) {
-			buffers[index++] = Character.digit(buffer, 10);
+			int digit = Character.digit(buffer, 10);
+
+			if (digit < 0) {
+				// Not a buffer index. Character.digit's -1 must never reach
+				// the draw buffer list: consumers name targets by index
+				// ("colortex" + index), so a leaked -1 becomes "colortex-1".
+				ShaderLogger.LOGGER.warn("Ignoring non-digit character '{}' in DRAWBUFFERS directive", buffer);
+				continue;
+			}
+
+			buffers[index++] = digit;
 		}
 
-		return buffers;
+		return Arrays.copyOf(buffers, index);
 	}
 
-	private static int[] parseDigitList(String digitListString) {
-		return Arrays.stream(digitListString.split(","))
-				.mapToInt(Integer::parseInt)
-				.toArray();
+	static int[] parseDigitList(String digitListString) {
+		List<Integer> buffers = new ArrayList<>();
+
+		for (String token : digitListString.split(",")) {
+			String trimmed = token.trim();
+
+			if (trimmed.isEmpty()) {
+				continue;
+			}
+
+			try {
+				int index = Integer.parseInt(trimmed);
+
+				if (index < 0) {
+					ShaderLogger.LOGGER.warn("Ignoring negative render target '{}' in RENDERTARGETS directive", trimmed);
+					continue;
+				}
+
+				buffers.add(index);
+			} catch (NumberFormatException e) {
+				ShaderLogger.LOGGER.warn("Ignoring unparseable render target '{}' in RENDERTARGETS directive", trimmed);
+			}
+		}
+
+		return buffers.stream().mapToInt(Integer::intValue).toArray();
 	}
 
 	private static Optional<CommentDirective> getAppliedDirective(Optional<CommentDirective> optionalDrawbuffersDirective, Optional<CommentDirective> optionalRendertargetsDirective) {
