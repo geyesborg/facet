@@ -3,9 +3,7 @@ package org.soutalab.facet.impl.render.producer;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiUtilRenderComponents;
 import net.minecraft.util.text.ITextComponent;
-import net.minecraft.util.text.Style;
 import net.minecraft.util.text.TextComponentString;
-import net.minecraft.util.text.TextFormatting;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import sun.misc.Unsafe;
@@ -15,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23,15 +22,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Contract for {@link SignTextCache#split}: a cached split is an answer for one exact set of inputs - the
  * component, the width, the font and the two flags {@code splitText} consumes - and must never be served for
  * another set (ledger R-244: the cache was keyed by the component alone, so the first width a sign's text was
- * split at was answered for every later width). Every assertion compares against the uncached oracle,
+ * split at was answered for every later width). The behavioural tests compare against the uncached oracle,
  * {@link GuiUtilRenderComponents#splitText} itself, with the cache primed under a different input first, so a
- * key missing any one input fails here.
+ * key missing the width, the font or {@code trimSpace} fails here; the {@code forceTextColor} dimension is
+ * pinned by the key test below, because it cannot be exercised behaviourally in this JVM (see below).
  * <p>
  * The measuring font is a {@link FontRenderer} whose {@code getCharWidth} answers a constant: {@code splitText}
  * measures only through {@code getStringWidth} / {@code trimStringToWidth}, and both read nothing but
  * {@code getCharWidth} (verified against the decompiled 1.12.2 classes). It is allocated without its
  * constructor, which cannot run headless - it binds a texture and reads {@code glyph_sizes.bin} through
- * {@code Minecraft.getMinecraft()}.
+ * {@code Minecraft.getMinecraft()}. For the same reason every behavioural call passes
+ * {@code forceTextColor=true}: with {@code false}, {@code splitText} first reads
+ * {@code Minecraft.getMinecraft().gameSettings.chatColours}, which no headless test JVM can answer.
  */
 class SignTextCacheTest {
 
@@ -45,12 +47,12 @@ class SignTextCacheTest {
         FontRenderer font = fixedWidthFont(6);
         ITextComponent component = new TextComponentString("aaaa bbbb cccc dddd");
 
-        List<ITextComponent> wide = SignTextCache.split(component, 1000, font, true, false);
-        List<ITextComponent> narrow = SignTextCache.split(component, 25, font, true, false);
+        List<ITextComponent> wide = SignTextCache.split(component, 1000, font, true, true);
+        List<ITextComponent> narrow = SignTextCache.split(component, 25, font, true, true);
 
-        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 1000, font, true, false)),
+        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 1000, font, true, true)),
                 lineTexts(wide));
-        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 25, font, true, false)),
+        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 25, font, true, true)),
                 lineTexts(narrow));
         // The fixture must actually discriminate, or the equality checks above prove nothing.
         assertEquals(1, wide.size());
@@ -63,11 +65,11 @@ class SignTextCacheTest {
         FontRenderer font = fixedWidthFont(6);
         ITextComponent component = new TextComponentString("aaaa bbbb cccc dddd");
 
-        List<ITextComponent> first = SignTextCache.split(component, 25, font, true, false);
-        List<ITextComponent> second = SignTextCache.split(component, 25, font, true, false);
+        List<ITextComponent> first = SignTextCache.split(component, 25, font, true, true);
+        List<ITextComponent> second = SignTextCache.split(component, 25, font, true, true);
 
         assertSame(first, second);
-        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 25, font, true, false)),
+        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 25, font, true, true)),
                 lineTexts(first));
     }
 
@@ -77,36 +79,52 @@ class SignTextCacheTest {
         FontRenderer wideFont = fixedWidthFont(60);
         ITextComponent component = new TextComponentString("aaaa bbbb cccc dddd");
 
-        List<ITextComponent> narrowChars = SignTextCache.split(component, 100, narrowFont, true, false);
-        List<ITextComponent> wideChars = SignTextCache.split(component, 100, wideFont, true, false);
+        List<ITextComponent> narrowChars = SignTextCache.split(component, 100, narrowFont, true, true);
+        List<ITextComponent> wideChars = SignTextCache.split(component, 100, wideFont, true, true);
 
-        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 100, narrowFont, true, false)),
+        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 100, narrowFont, true, true)),
                 lineTexts(narrowChars));
-        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 100, wideFont, true, false)),
+        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 100, wideFont, true, true)),
                 lineTexts(wideChars));
         assertNotSame(narrowChars, wideChars);
     }
 
     @Test
-    void flagsArePartOfTheKey() {
+    void trimSpaceIsPartOfTheKey() {
         FontRenderer font = fixedWidthFont(6);
         ITextComponent component = new TextComponentString("aaaa bbbb cccc");
-        component.setStyle(new Style().setColor(TextFormatting.RED));
 
-        List<ITextComponent> keepColor = SignTextCache.split(component, 40, font, true, false);
-        List<ITextComponent> forceColor = SignTextCache.split(component, 40, font, true, true);
-        List<ITextComponent> noTrim = SignTextCache.split(component, 40, font, false, false);
+        List<ITextComponent> trimmed = SignTextCache.split(component, 40, font, true, true);
+        List<ITextComponent> untrimmed = SignTextCache.split(component, 40, font, false, true);
 
-        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 40, font, true, false)),
-                lineTexts(keepColor));
         assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 40, font, true, true)),
-                lineTexts(forceColor));
-        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 40, font, false, false)),
-                lineTexts(noTrim));
-        // Even where two flag values wrap to the same lines, each must be its own computed answer:
-        // a key missing a flag would hand back the first call's list instance for the others.
-        assertNotSame(keepColor, forceColor);
-        assertNotSame(keepColor, noTrim);
+                lineTexts(trimmed));
+        assertEquals(lineTexts(GuiUtilRenderComponents.splitText(component, 40, font, false, true)),
+                lineTexts(untrimmed));
+        // Even where both values wrap to the same lines, each must be its own computed answer:
+        // a key missing the flag would hand back the first call's list instance for the second.
+        assertNotSame(trimmed, untrimmed);
+    }
+
+    @Test
+    void splitKeyCoversEveryInput() {
+        ITextComponent component = new TextComponentString("aaaa");
+        // Same text, different object: components enter the key by identity (they are replaced, not
+        // mutated, and value equality is unusable - Style.hashCode can throw), so this must not match.
+        ITextComponent sameTextOtherObject = new TextComponentString("aaaa");
+        FontRenderer font = fixedWidthFont(6);
+        FontRenderer otherFont = fixedWidthFont(6);
+
+        SignTextCache.SplitKey base = new SignTextCache.SplitKey(component, 40, font, true, false);
+        SignTextCache.SplitKey identical = new SignTextCache.SplitKey(component, 40, font, true, false);
+        assertEquals(base, identical);
+        assertEquals(base.hashCode(), identical.hashCode());
+
+        assertNotEquals(base, new SignTextCache.SplitKey(sameTextOtherObject, 40, font, true, false));
+        assertNotEquals(base, new SignTextCache.SplitKey(component, 41, font, true, false));
+        assertNotEquals(base, new SignTextCache.SplitKey(component, 40, otherFont, true, false));
+        assertNotEquals(base, new SignTextCache.SplitKey(component, 40, font, false, false));
+        assertNotEquals(base, new SignTextCache.SplitKey(component, 40, font, true, true));
     }
 
     private static List<String> lineTexts(List<ITextComponent> lines) {

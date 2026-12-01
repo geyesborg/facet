@@ -89,8 +89,9 @@ public final class SignTextCache {
     /**
      * Everything one cached split depends on. The component and the font compare by identity (see the class
      * comment); the width and the flags compare by value, as {@code splitText} consumes them.
+     * Package-private so the contract test can pin the key's coverage directly.
      */
-    private static final class SplitKey {
+    static final class SplitKey {
         private final ITextComponent component;
         private final int width;
         private final FontRenderer font;
