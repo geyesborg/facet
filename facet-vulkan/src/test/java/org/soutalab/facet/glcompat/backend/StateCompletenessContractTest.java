@@ -46,8 +46,13 @@ class StateCompletenessContractTest {
     private static final int GL_MAX_VIEWPORT_DIMS = 0x0D3A;
     private static final int GL_MAX_TEXTURE_IMAGE_UNITS = 0x8872;
     private static final int GL_MAX_VERTEX_ATTRIBS = 0x8869;
+    private static final int GL_MAX_ELEMENTS_VERTICES = 0x80E8;
+    private static final int GL_MAX_ELEMENTS_INDICES = 0x80E9;
     private static final int GL_LINE_WIDTH = 0x0B21;
     private static final int GL_POINT_SIZE = 0x0B1D;
+    private static final int GL_POINT_SIZE_RANGE = 0x0B12;
+    private static final int GL_POINT_SIZE_GRANULARITY = 0x0B13;
+    private static final int GL_ALIASED_POINT_SIZE_RANGE = 0x846D;
     private static final int GL_DEPTH_WRITEMASK = 0x0B72;
     private static final int GL_DEPTH_RANGE = 0x0B70;
     private static final int GL_BLEND_COLOR = 0x8005;
@@ -218,6 +223,20 @@ class StateCompletenessContractTest {
         assertTrue(this.mirror.register().key().stencilTestEnabled());
     }
 
+    // -- E-6 remainder (R-239): the draw-range element limits answer the recommended hint --
+
+    @Test
+    void elementLimitsAnswerTheRecommendedHint() {
+        DirectGlStateTracker tracker = new DirectGlRuntime().stateTracker;
+
+        // GL_MAX_ELEMENTS_VERTICES / GL_MAX_ELEMENTS_INDICES are recommended batch-size
+        // hints, not hard bounds: the draw assembler passes count through, so the tracker
+        // answers the same named 4096 the hint layer answers instead of collapsing to 0
+        // (a 0 answer breaks mods that size their batches by this value).
+        assertEquals(4096, tracker.getInteger(GL_MAX_ELEMENTS_VERTICES));
+        assertEquals(4096, tracker.getInteger(GL_MAX_ELEMENTS_INDICES));
+    }
+
     // -- D-1/D-2 + E-1/E-2: queries answer from the device limits and the tracker --
 
     @Test
@@ -230,8 +249,15 @@ class StateCompletenessContractTest {
         tracker.getInteger(GL_MAX_VIEWPORT_DIMS, dims);
         assertEquals(4096, dims.get(0));
         assertEquals(4096, dims.get(1));
+        // Unpublished, the point-size range is the collapsed [1.0, 1.0] with granularity 1.0:
+        // the only size a device that has not reported largePoints can be promised to serve.
+        FloatBuffer sizes = FloatBuffer.allocate(2);
+        tracker.getFloat(GL_POINT_SIZE_RANGE, sizes);
+        assertEquals(1.0f, sizes.get(0));
+        assertEquals(1.0f, sizes.get(1));
+        assertEquals(1.0f, tracker.getFloat(GL_POINT_SIZE_GRANULARITY));
 
-        GlDeviceLimits.publish(8192, 1000, 2000, 24, 48);
+        GlDeviceLimits.publish(8192, 1000, 2000, 24, 48, 1.0f, 255.875f, 0.125f, 1.0f, 1.0f, false);
         assertEquals(8192, tracker.getInteger(GL_MAX_TEXTURE_SIZE));
         assertEquals(48, tracker.getInteger(GL_MAX_TEXTURE_IMAGE_UNITS));
         assertEquals(24, tracker.getInteger(GL_MAX_VERTEX_ATTRIBS));
@@ -240,6 +266,18 @@ class StateCompletenessContractTest {
         tracker.getInteger(GL_MAX_VIEWPORT_DIMS, dims);
         assertEquals(1000, dims.get(0));
         assertEquals(2000, dims.get(1));
+
+        // The point-size family answers the published effective range in both spellings,
+        // as a two-component answer (the GLStateManager max-size cache reads index 1).
+        sizes.clear();
+        tracker.getFloat(GL_POINT_SIZE_RANGE, sizes);
+        assertEquals(1.0f, sizes.get(0));
+        assertEquals(255.875f, sizes.get(1));
+        sizes.clear();
+        tracker.getFloat(GL_ALIASED_POINT_SIZE_RANGE, sizes);
+        assertEquals(1.0f, sizes.get(0));
+        assertEquals(255.875f, sizes.get(1));
+        assertEquals(0.125f, tracker.getFloat(GL_POINT_SIZE_GRANULARITY));
 
         tracker.lineWidth(2.5f);
         tracker.pointSize(3.0f);

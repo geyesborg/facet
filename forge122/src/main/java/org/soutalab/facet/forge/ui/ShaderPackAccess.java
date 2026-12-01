@@ -157,8 +157,8 @@ public final class ShaderPackAccess {
      * columns stand down (T1-2). This is the clear side of the driver's seat
      * contract ("pushed when a pack activates, cleared when it deactivates") -
      * every path that leaves the runtime with no active pack comes through
-     * here: the explicit no-pack selection, a failed activation and a failed
-     * option recompile (BH13-1).
+     * here: the explicit no-pack selection, a failed activation, a failed
+     * option recompile (BH13-1) and a failed dimension recompile (R-203).
      */
     private static void clearTerrainPackSeats() {
         FacetTerrainDriver.setPackBlockSettings(null);
@@ -382,6 +382,18 @@ public final class ShaderPackAccess {
                         rt.compiledPack().terrainPrograms().vertexRequirements());
             }
             if (!rt.packActive()) {
+                // The dimension recompile failed: activate() deactivated the
+                // old dimension's pack first, so the runtime holds no pack -
+                // the terrain build contract falls back to the no-pack form
+                // exactly as on a failed activation (BH13-1's seat contract;
+                // this was the one deactivation path that did not come through
+                // the clear), and the failure's fingerprint is recorded so the
+                // T1-5g retry can release it when the pack's files change on
+                // disk, again exactly as syncSelection records it there.
+                clearTerrainPackSeats();
+                failedSelectionFingerprint =
+                        rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
+                                ? packFingerprint(syncedSelection) : null;
                 return;
             }
         }
@@ -429,6 +441,68 @@ public final class ShaderPackAccess {
         float[] halfLives = packSmoothingHalfLives(rt.compiledPack());
         ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks,
                 halfLives[0], halfLives[1], halfLives[2]);
+    }
+
+    /**
+     * The shadow supply sweep's gate and camera (R-176 ruling (a)): the sweep
+     * at the end of the world pass' block-entity drive runs only when the
+     * frame's state has actually been fed (the camera-setup hook consumed the
+     * pending feed - a pass whose camera setup never ran keeps the previous
+     * frame's shadow volume, and sweeping against it would supply casters for
+     * a volume the shaders are not using) and the active pack's plan carries
+     * a shadow pass that asks for entity or block-entity casters. The capture
+     * side of the gate (an open Lane 2 capture) is the caller's own read.
+     *
+     * @return the shadow viewpoint as a culling camera over the fed state, or
+     *         null when the sweep must not run this pass
+     */
+    public static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull() {
+        return shadowSupplyCameraOrNull(false);
+    }
+
+    /**
+     * The entity shadow supply sweep's gate and camera (R-176 Slice 3,
+     * ruling (f)): the block-entity sweep's gate with the plan condition
+     * narrowed to the shadow pass' entity directive - a pack that asks its
+     * shadow pass for block-entity casters only does not earn an entity
+     * sweep, and one that asks for entities only still does.
+     *
+     * @return the shadow viewpoint as a culling camera over the fed state, or
+     *         null when the entity sweep must not run this pass
+     */
+    public static net.minecraft.client.renderer.culling.ICamera shadowEntitySupplyCameraOrNull() {
+        return shadowSupplyCameraOrNull(true);
+    }
+
+    private static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull(boolean entitiesOnly) {
+        if (passFeedPending) {
+            return null;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+            if (!rt.packActive()) {
+                return null;
+            }
+        }
+        org.soutalab.facet.shader.compiler.CompiledShaderPack pack = rt.compiledPack();
+        if (pack == null) {
+            return null;
+        }
+        boolean due = false;
+        for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
+                : pack.executionPlan().passes()) {
+            if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
+                    && (entitiesOnly ? shadow.renderEntities()
+                            : shadow.renderBlockEntities() || shadow.renderEntities())) {
+                due = true;
+                break;
+            }
+        }
+        if (!due) {
+            return null;
+        }
+        return org.soutalab.facet.forge.ShadowFrustumCamera.of(pack.frameState());
     }
 
     /**
@@ -534,7 +608,8 @@ public final class ShaderPackAccess {
      * in seconds: the compiled dimension's program set directives, the same
      * source the runtime reads the shadow constants from. A pack whose
      * directives cannot be read falls back to the directive defaults (the
-     * PackDirectives constructor's 600 / 200 / 10).
+     * PackDirectives constructor's 600 / 200 / 10) - with the failure logged,
+     * not swallowed (Q-3).
      */
     private static float[] packSmoothingHalfLives(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
@@ -546,6 +621,8 @@ public final class ShaderPackAccess {
                     directives.getDrynessHalfLife(),
                     directives.getEyeBrightnessHalfLife()};
         } catch (RuntimeException e) {
+            LOGGER.warn("Failed to read smoothing half-lives for dimension '{}', "
+                    + "falling back to the directive defaults", compiled.dimensionName(), e);
             return new float[] {600.0f, 200.0f, 10.0f};
         }
     }

@@ -80,6 +80,73 @@ class DrawKeyRadixSortTest {
     }
 
     @Test
+    void distancedOrderedItemsRankBackToFront() {
+        long key = DrawSortKey.encode(1, 10, 0, 0, 0);
+        long near = DrawKeyRadixSort.primaryKey(key, true, 0);
+        long mid = DrawKeyRadixSort.primaryKey(key, true, 1000);
+        long far = DrawKeyRadixSort.primaryKey(key, true, 0xFFFF);
+        // The rank sorts ascending, so back-to-front means the farthest item ranks first.
+        assertTrue(Long.compareUnsigned(far, mid) < 0);
+        assertTrue(Long.compareUnsigned(mid, near) < 0);
+        // The distance field sits below the ordered bit: a distanced item still ranks
+        // after the pass's opaque items and inside its own pass.
+        long opaque = DrawKeyRadixSort.primaryKey(key, false);
+        assertTrue(Long.compareUnsigned(opaque, far) < 0);
+        long nextPass = DrawKeyRadixSort.primaryKey(DrawSortKey.encode(2, 10, 0, 0, 0), true, 0);
+        assertTrue(Long.compareUnsigned(near, nextPass) < 0);
+    }
+
+    @Test
+    void distancelessAndOpaqueRanksAreThePreStage3FormBitForBit() {
+        long key = DrawSortKey.encode(3, 0x1234, 0x56, 7, 99);
+        assertEquals(DrawKeyRadixSort.primaryKey(key, true),
+                DrawKeyRadixSort.primaryKey(key, true, DrawSortKey.NO_DISTANCE));
+        // A distance value on an opaque item is not part of its rank at all.
+        assertEquals(DrawKeyRadixSort.primaryKey(key, false),
+                DrawKeyRadixSort.primaryKey(key, false, 4242));
+    }
+
+    @Test
+    void distancedOrderMatchesTheReferenceRankOnRandomFrames() {
+        // The reference rank for a frame of distanced ordered items in one pass:
+        // quantized distance descending, capture sequence as the tiebreak - the
+        // (quantizedDistanceDesc, slot) order stage 1 established.
+        Random random = new Random(0x57A6_E3L);
+        for (int trial = 0; trial < 20; trial++) {
+            int size = 1 + random.nextInt(120);
+            DrawItemStore items = new DrawItemStore(size);
+            long[] primary = new long[size];
+            long[] secondary = new long[size];
+            int[] distances = new int[size];
+            for (int i = 0; i < size; i++) {
+                // Few distinct distances, so ties are common and the tiebreak is exercised.
+                distances[i] = random.nextInt(8) * 512;
+                long key = DrawSortKey.encode(1, random.nextInt(40), 0, 0, i);
+                items.append(key, 0, 6, 1, 0, 0, DrawItemStore.FLAG_ORDERED, distances[i]);
+                primary[i] = DrawKeyRadixSort.primaryKey(key, true, distances[i]);
+                secondary[i] = DrawKeyRadixSort.secondaryKey(key);
+            }
+            Integer[] reference = new Integer[size];
+            int[] order = new int[size];
+            for (int i = 0; i < size; i++) {
+                reference[i] = i;
+                order[i] = i;
+            }
+            Arrays.sort(reference, (a, b) -> {
+                int byDistance = Integer.compare(distances[b], distances[a]);
+                return byDistance != 0 ? byDistance : Integer.compare(a, b);
+            });
+            DrawKeyRadixSort.sort(order, primary, secondary, size,
+                    new int[size], new int[256]);
+            int[] expected = new int[size];
+            for (int i = 0; i < size; i++) {
+                expected[i] = reference[i];
+            }
+            assertArrayEquals(expected, order, "trial " + trial + " size " + size);
+        }
+    }
+
+    @Test
     void opaquePrimaryKeyKeepsPipelineStateLayerOrder() {
         long low = DrawKeyRadixSort.primaryKey(DrawSortKey.encode(1, 10, 0, 0, 0), false);
         long byPipeline = DrawKeyRadixSort.primaryKey(DrawSortKey.encode(1, 11, 0, 0, 0), false);

@@ -35,6 +35,28 @@ public final class ImmediateGroup {
      * they ever carry.
      */
     public int drawMode = org.lwjgl.opengl.GL11.GL_QUADS;
+    /**
+     * The point size this group's point batches were offered under (GL_POINT_SIZE when the group opened), or
+     * 1.0 for a group that carries no point batch. One group carries exactly one size for the same reason it
+     * carries exactly one {@link #drawMode}: the draw record the colour family's point pipeline reads holds
+     * one size per group (in the record pad's x), so the accept path's split predicate compares this too.
+     * The value is the raw GL value the game set; the clamp to the device's effective range happens at the
+     * one seat that writes the record, never here.
+     */
+    public float pointSize = 1.0f;
+
+    /**
+     * The width this group's line batches are drawn at (R-155): the width OpenGL was asked for, clamped to
+     * the device's line-width range when the device was created with {@code wideLines} enabled, and 1.0
+     * everywhere else - a device without the feature rasterizes lines one pixel wide whatever it is told,
+     * which is also the value a non-line group carries. One group carries exactly one width, for the same
+     * reason it carries one draw mode: the accept path's split predicate compares it, so two batches asking
+     * different widths never share a draw. Captured when the group opens, like the scissor and the fog -
+     * the live GL width at flush time is a later batch's, not this group's. Read only by the draw seats
+     * that issue {@code vkCmdSetLineWidth} for a line-pipeline group.
+     */
+    public float lineWidth = 1.0f;
+
     /** The GL texture id this group's draws sample; 0 when untextured. */
     public int texture;
 
@@ -385,6 +407,9 @@ public final class ImmediateGroup {
     /** Clears the fields the accept path may set after construction; {@link #reset} and {@link #recycle} share it. */
     private void clearForReuse() {
         this.drawMode = org.lwjgl.opengl.GL11.GL_QUADS;
+        this.pointSize = 1.0f;
+        this.lineWidth = 1.0f;
+
         this.modelRun = null;
         this.indexFlushExempt = false;
         this.color = null;
@@ -428,11 +453,23 @@ final class QueuedClear {
     final int mask;
     final float[] rgba;
     final double depth;
+    /**
+     * The glColorMask channel mask (R=1, G=2, B=4, A=8) the clear was issued under. It rides
+     * the clear itself - not the ClearState reservation, which is spent at record time while
+     * the group is still queued - so the discard rescue and the in-pass replay both still
+     * know it. The buffer mask cannot carry it: a partial mask still names the colour buffer.
+     */
+    final int channelMask;
 
     QueuedClear(int mask, float[] rgba, double depth) {
+        this(mask, rgba, depth, 0xF);
+    }
+
+    QueuedClear(int mask, float[] rgba, double depth, int channelMask) {
         this.mask = mask;
         this.rgba = rgba;
         this.depth = depth;
+        this.channelMask = channelMask;
     }
 }
 

@@ -379,7 +379,7 @@ final class VanillaPostExecutor {
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "vanilla post scratch");
                 slab = slabs.computeIfAbsent(type, index -> new TransientAttachmentSlab(device, index));
                 allocation = slab.acquire(requirements.size(), requirements.alignment());
-                check(vkBindImageMemory(device, image, slab.memoryHandle(), allocation.offset()), "bind scratch image");
+                check(vkBindImageMemory(device, image, allocation.memory(), allocation.offset()), "bind scratch image");
                 var viewInfo = VkImageViewCreateInfo.calloc(stack).sType$Default().image(image)
                         .viewType(VK_IMAGE_VIEW_TYPE_2D).format(format.vkFormat());
                 viewInfo.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);

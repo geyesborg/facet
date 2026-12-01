@@ -16,6 +16,10 @@ import java.util.Objects;
  * the {@link TerrainPackProgramSet}, the {@link NonTerrainProgramCatalog}, resolved
  * {@link BlockRenderingSettings}, the mutable {@link ShaderFrameState} fed each frame, and the
  * parsed {@link ShaderPack} metadata (option tree / profiles / language map).
+ * {@code unsuppliedUniformCount} is the compiled pack's diagnostic summary of its uniform
+ * supply gaps (R-218): how many harvested pack members no writer supplies, each reading the
+ * zero writer's defined zeros - the names themselves are on the packer's
+ * {@link org.soutalab.facet.shader.uniforms.Std140UniformPacker#unsuppliedUniforms()}.
  */
 public record CompiledShaderPack(
         PackExecutionPlan executionPlan,
@@ -28,7 +32,8 @@ public record CompiledShaderPack(
         java.util.Map<String, int[]> computeModules,
         java.util.Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
         int noiseTextureResolution,
-        String dimensionName)
+        String dimensionName,
+        int unsuppliedUniformCount)
         implements AutoCloseable {
 
     public CompiledShaderPack {

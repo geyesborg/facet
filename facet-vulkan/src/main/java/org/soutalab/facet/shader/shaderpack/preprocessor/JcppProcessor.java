@@ -87,6 +87,20 @@ public class JcppProcessor {
 			throw new RuntimeException("GLSL source pre-processing failed", e);
 		}
 
+		// BH20-C4, the GLSL side of the same defect the properties fix closed:
+		// jcpp 1.4.14 reports directive failures (#error, a bad #define, a
+		// missing #include, a broken #if) to the listener instead of throwing,
+		// and DefaultPreprocessorListener only counts them - so the token loop
+		// above completes "successfully" over a source whose failing lines were
+		// dropped, and the partial result used to be returned (and cached by
+		// the caller) as if nothing had happened. Fail on any counted error,
+		// naming the first one; the marker warnings GlslCollectingListener
+		// intercepts are warnings, never errors, so they cannot trip this.
+		if (listener.getErrors() > 0) {
+			throw new RuntimeException("GLSL source pre-processing failed: "
+					+ listener.getErrors() + " preprocessor error(s), first: " + listener.firstError());
+		}
+
 		builder.append("\n");
 
 		source = listener.collectLines() + builder;

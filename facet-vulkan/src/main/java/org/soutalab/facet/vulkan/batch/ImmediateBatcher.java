@@ -15,7 +15,9 @@ import org.soutalab.facet.core.shader.NonTerrainPackTarget;
  * are ranked by (pass, opaque-before-ordered, then key or capture sequence) - opaque items
  * sorted by key so same-pipeline draws become neighbours, ordered items (translucent, GUI -
  * anything whose blending depends on submission order) after the pass's opaque items, in
- * capture sequence.
+ * capture sequence, except that a world-space ordered item carrying a distance key ranks
+ * back-to-front by that key among its fellow ordered items (translucent sorting ruling,
+ * Candidate A stage 3).
  *
  * <p>Every captured draw owns the next slice of the shared quad index space
  * ({@link SharedQuadIndex}), so an item's draw arguments are
@@ -77,7 +79,21 @@ public final class ImmediateBatcher {
                                 int textureSlot, int instanceDataIndex, boolean ordered,
                                 ByteBuffer vertexData, int quadCount, int bytesPerVertex) {
         return captureQuads(passId, pipelineKey, stateKey, layer, textureSlot, false,
-                instanceDataIndex, ordered, vertexData, quadCount, bytesPerVertex);
+                instanceDataIndex, ordered, DrawSortKey.NO_DISTANCE,
+                vertexData, quadCount, bytesPerVertex);
+    }
+
+    /**
+     * Captures one quad draw with no distance key; see {@link #captureQuads(int, int, int,
+     * int, int, boolean, int, boolean, int, ByteBuffer, int, int)} for the distance form.
+     */
+    public boolean captureQuads(int passId, int pipelineKey, int stateKey, int layer,
+                                int textureSlot, boolean textureInRecord, int instanceDataIndex,
+                                boolean ordered,
+                                ByteBuffer vertexData, int quadCount, int bytesPerVertex) {
+        return captureQuads(passId, pipelineKey, stateKey, layer, textureSlot, textureInRecord,
+                instanceDataIndex, ordered, DrawSortKey.NO_DISTANCE,
+                vertexData, quadCount, bytesPerVertex);
     }
 
     /**
@@ -94,12 +110,21 @@ public final class ImmediateBatcher {
      *                          fuse adjacent captures of one record into a single draw
      * @param ordered true for draws whose order against other draws is observable (translucent,
      *                GUI); false for opaque draws, which may be reordered by sort key
+     * @param distanceKey the draw's 16-bit quantized camera distance
+     *                    ({@link DrawSortKey#quantizeDistanceSquared}), or
+     *                    {@link DrawSortKey#NO_DISTANCE} when the draw carries none. Only a
+     *                    world-space ordered draw carries one (translucent sorting ruling,
+     *                    Candidate A stage 3): such draws rank back-to-front among themselves
+     *                    in {@link #endFrame()}, while distanceless ordered draws keep pure
+     *                    capture order. One frame must not mix the two ordered populations -
+     *                    the caller closes the segment at the switch (see
+     *                    {@link DrawKeyRadixSort}).
      * @return false when the staging ring had no room - the draw is dropped and counted in
      * {@link #droppedCaptures()}, never partially captured
      */
     public boolean captureQuads(int passId, int pipelineKey, int stateKey, int layer,
                                 int textureSlot, boolean textureInRecord, int instanceDataIndex,
-                                boolean ordered,
+                                boolean ordered, int distanceKey,
                                 ByteBuffer vertexData, int quadCount, int bytesPerVertex) {
         if (this.ring == null) {
             throw new IllegalStateException("beginFrame was not called");
@@ -129,7 +154,8 @@ public final class ImmediateBatcher {
         this.store.append(sortKey, vertexOffset, firstQuad, quadCount,
                 instanceDataIndex, textureSlot,
                 (ordered ? DrawItemStore.FLAG_ORDERED : 0)
-                        | (textureInRecord ? DrawItemStore.FLAG_TEXTURE_IN_RECORD : 0));
+                        | (textureInRecord ? DrawItemStore.FLAG_TEXTURE_IN_RECORD : 0),
+                distanceKey);
         return true;
     }
 
@@ -185,14 +211,17 @@ public final class ImmediateBatcher {
         final DrawItemStore items = this.store;
         // One lexicographic rank per item: (pass, ordered-after-opaque, then key or sequence).
         // Within a pass the opaque items go first in key order - forward rendering draws opaque
-        // before translucent anyway - and the ordered items follow in capture sequence, which is
-        // the only order their blending may observe. Cross-pass order belongs to the frame graph,
-        // not to this sort. The rank is folded into the two radix keys (S3-a: the megabatch sort
-        // is a radix sort now, same order, no comparisons).
+        // before translucent anyway - and the ordered items follow: distanced ones (world-space
+        // translucent, stage 3 of the translucent sorting ruling) back-to-front by their
+        // quantized camera distance with the sequence as tiebreak, distanceless ones (GUI) in
+        // pure capture sequence, which is the only order their blending may observe. Cross-pass
+        // order belongs to the frame graph, not to this sort. The rank is folded into the two
+        // radix keys (S3-a: the megabatch sort is a radix sort now, same order, no comparisons).
         for (int i = 0; i < size; i++) {
             long sortKey = items.sortKey(i);
             boolean orderedItem = (items.flags(i) & DrawItemStore.FLAG_ORDERED) != 0;
-            this.rankPrimary[i] = DrawKeyRadixSort.primaryKey(sortKey, orderedItem);
+            this.rankPrimary[i] = DrawKeyRadixSort.primaryKey(sortKey, orderedItem,
+                    items.distanceKey(i));
             this.rankSecondary[i] = DrawKeyRadixSort.secondaryKey(sortKey);
         }
         DrawKeyRadixSort.sort(order, this.rankPrimary, this.rankSecondary, size,

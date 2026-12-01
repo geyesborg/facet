@@ -50,6 +50,14 @@ public final class Std140UniformPacker {
     private final PackUniformLayout layout;
     private final List<BoundField> boundFields;
     private final CustomUniforms customUniforms;
+    /**
+     * The harvested extra members no writer supplies (R-218): neither a
+     * builtin, nor a stareval custom, nor a pack-declared constant
+     * initializer - they carry the zero writer, and their names are retained
+     * here, in harvest order, so a pack compile can report exactly which
+     * declared members read defined zeros instead of supplied values.
+     */
+    private final List<String> unsuppliedUniforms;
     private final float[] matScratch = new float[16];
     /**
      * The frame the stareval custom uniforms were last evaluated for (hunt H1-07):
@@ -62,14 +70,30 @@ public final class Std140UniformPacker {
      */
     private long customUniformsFrameId = -1L;
 
-    private Std140UniformPacker(PackUniformLayout layout, List<BoundField> boundFields, CustomUniforms customUniforms) {
+    private Std140UniformPacker(PackUniformLayout layout, List<BoundField> boundFields,
+                                CustomUniforms customUniforms, List<String> unsuppliedUniforms) {
         this.layout = layout;
         this.boundFields = List.copyOf(boundFields);
         this.customUniforms = customUniforms;
+        this.unsuppliedUniforms = List.copyOf(unsuppliedUniforms);
     }
 
     public PackUniformLayout layout() {
         return layout;
+    }
+
+    /**
+     * The names of the harvested extra members that fell to the zero writer
+     * unsupplied (see the field's doc), in harvest order. Empty when every
+     * harvested member is supplied by a builtin, a custom or an initializer.
+     */
+    public List<String> unsuppliedUniforms() {
+        return unsuppliedUniforms;
+    }
+
+    /** The count of {@link #unsuppliedUniforms()}. */
+    public int unsuppliedUniformCount() {
+        return unsuppliedUniforms.size();
     }
 
     public CustomUniforms customUniforms() {
@@ -211,16 +235,26 @@ public final class Std140UniformPacker {
             }
         }
         if (extraUniforms != null) {
+            List<String> unsupplied = new ArrayList<>();
             for (ExtraUniform extra : extraUniforms) {
                 float[] declared = extra.defaultValue();
                 if (declared != null) {
                     b.addConstantSized(extra.name(), extra.type(), extra.alignmentBytes(),
                             extra.sizeBytes(), extra.arrayLength(), declared);
                 } else {
+                    // An extra whose name no builtin or custom registered
+                    // falls to the zero writer unsupplied (R-218): retain
+                    // the name so the compile can report it. An extra whose
+                    // name IS registered keeps the registered writer and is
+                    // supplied by definition.
+                    if (!b.hasField(extra.name())) {
+                        unsupplied.add(extra.name());
+                    }
                     b.addZeroSized(extra.name(), extra.type(), extra.alignmentBytes(),
                             extra.sizeBytes(), extra.arrayLength());
                 }
             }
+            b.unsuppliedUniforms(unsupplied);
         }
         return b.build(compiledCustom);
     }
@@ -569,6 +603,16 @@ public final class Std140UniformPacker {
         // was invisible until a pack actually struck lightning. Appended
         // last so every pre-existing field keeps its offset.
         b.addVec4("lightningBoltPosition", (c, s) -> s.lightningBoltPosition);
+        // The two yardstick members the R-218 ruling promoted from the
+        // harvest's zero writer to host supply: both have a true 1.12.2
+        // source the feeder fills every frame - the game settings' main
+        // hand and the player entity's own look vector (never the camera
+        // forward, which coincides only in first person). Declared as a
+        // GLSL bool by BSL, so isRightHanded lowers onto an INT field like
+        // the other player-state booleans. Appended last so every
+        // pre-existing field keeps its offset.
+        b.addInt("isRightHanded", (c, s) -> s.isRightHanded ? 1 : 0);
+        b.addVec3("playerLookVector", (c, s) -> s.playerLookVector);
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */
@@ -705,6 +749,17 @@ public final class Std140UniformPacker {
     public static final class Builder {
         private final Map<String, BoundField> fields = new LinkedHashMap<>();
         private int cursor = 0;
+        private List<String> unsuppliedUniforms = List.of();
+
+        /** Whether a writer is already registered under {@code name}. */
+        private boolean hasField(String name) {
+            return fields.containsKey(name);
+        }
+
+        /** The unsupplied extra names {@link #buildStandard} collected (R-218). */
+        private void unsuppliedUniforms(List<String> names) {
+            this.unsuppliedUniforms = List.copyOf(names);
+        }
 
         private void register(String name, UniformType type, FieldWriter writer) {
             registerSized(name, type, std140Alignment(type), std140Size(type), writer);
@@ -937,7 +992,8 @@ public final class Std140UniformPacker {
                 uniformFields.add(bf.field);
                 boundList.add(bf);
             }
-            return new Std140UniformPacker(new PackUniformLayout(uniformFields, totalBytes), boundList, customUniforms);
+            return new Std140UniformPacker(new PackUniformLayout(uniformFields, totalBytes),
+                    boundList, customUniforms, unsuppliedUniforms);
         }
     }
 }
