@@ -2289,25 +2289,43 @@ public final class Lane2ImmediateRecorder {
                 break;
             }
             long identity = target.longValue();
-            int before = countGroupsForTarget(identity);
-            if (before == 0) {
-                continue;
-            }
             boolean isMain = identity == this.targetRegistry.mainIdentity()
                     || this.framebufferIdentityIsMain.get(identity);
-            this.targetRegistry.noteBind(identity, isMain,
-                    GllessFrameTarget.routeLabelForBinding(identity, isMain));
-            this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
-            try {
-                flushPendingBeforeGlDraw();
-            } finally {
-                this.targetRegistry.noteBind(boundIdentity, boundIsMain,
-                        GllessFrameTarget.routeLabelForBinding(boundIdentity, boundIsMain));
-            }
-            if (countGroupsForTarget(identity) < before) {
-                this.targetStatistics.noteDrainedOtherTargetPasses();
-            }
+            facet$serveQueuedTarget(identity, isMain, boundIdentity, boundIsMain);
         }
+    }
+
+
+    /**
+     * Serves one queued target's groups through a pass of its own: the registry is moved to the target through
+     * {@link RenderTargetRegistry#noteBind}, the guarded flush opens its window, and the bind the frame was left
+     * with is restored - in a {@code finally}, because a flush that throws has still spent the bind, and leaving
+     * the registry on the drained target would hand the next real bind a predecessor it never had.
+     *
+     * @return whether the flush consumed any of the target's queued groups
+     */
+    boolean facet$serveQueuedTarget(long identity, boolean isMain, long boundIdentity, boolean boundIsMain) {
+        if (this.immediateWindowBusy) {
+            return false;
+        }
+        int before = countGroupsForTarget(identity);
+        if (before == 0) {
+            return false;
+        }
+        this.targetRegistry.noteBind(identity, isMain,
+                GllessFrameTarget.routeLabelForBinding(identity, isMain));
+        this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
+        try {
+            flushPendingBeforeGlDraw();
+        } finally {
+            this.targetRegistry.noteBind(boundIdentity, boundIsMain,
+                    GllessFrameTarget.routeLabelForBinding(boundIdentity, boundIsMain));
+        }
+        boolean served = countGroupsForTarget(identity) < before;
+        if (served) {
+            this.targetStatistics.noteDrainedOtherTargetPasses();
+        }
+        return served;
     }
 
 
