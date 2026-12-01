@@ -157,8 +157,8 @@ public final class ShaderPackAccess {
      * columns stand down (T1-2). This is the clear side of the driver's seat
      * contract ("pushed when a pack activates, cleared when it deactivates") -
      * every path that leaves the runtime with no active pack comes through
-     * here: the explicit no-pack selection, a failed activation and a failed
-     * option recompile (BH13-1).
+     * here: the explicit no-pack selection, a failed activation, a failed
+     * option recompile (BH13-1) and a failed dimension recompile (R-203).
      */
     private static void clearTerrainPackSeats() {
         FacetTerrainDriver.setPackBlockSettings(null);
@@ -382,6 +382,18 @@ public final class ShaderPackAccess {
                         rt.compiledPack().terrainPrograms().vertexRequirements());
             }
             if (!rt.packActive()) {
+                // The dimension recompile failed: activate() deactivated the
+                // old dimension's pack first, so the runtime holds no pack -
+                // the terrain build contract falls back to the no-pack form
+                // exactly as on a failed activation (BH13-1's seat contract;
+                // this was the one deactivation path that did not come through
+                // the clear), and the failure's fingerprint is recorded so the
+                // T1-5g retry can release it when the pack's files change on
+                // disk, again exactly as syncSelection records it there.
+                clearTerrainPackSeats();
+                failedSelectionFingerprint =
+                        rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
+                                ? packFingerprint(syncedSelection) : null;
                 return;
             }
         }
@@ -572,7 +584,8 @@ public final class ShaderPackAccess {
      * in seconds: the compiled dimension's program set directives, the same
      * source the runtime reads the shadow constants from. A pack whose
      * directives cannot be read falls back to the directive defaults (the
-     * PackDirectives constructor's 600 / 200 / 10).
+     * PackDirectives constructor's 600 / 200 / 10) - with the failure logged,
+     * not swallowed (Q-3).
      */
     private static float[] packSmoothingHalfLives(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
@@ -584,6 +597,8 @@ public final class ShaderPackAccess {
                     directives.getDrynessHalfLife(),
                     directives.getEyeBrightnessHalfLife()};
         } catch (RuntimeException e) {
+            LOGGER.warn("Failed to read smoothing half-lives for dimension '{}', "
+                    + "falling back to the directive defaults", compiled.dimensionName(), e);
             return new float[] {600.0f, 200.0f, 10.0f};
         }
     }
