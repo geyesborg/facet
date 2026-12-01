@@ -96,6 +96,7 @@ public final class TerrainCullStage {
         return dx * dx + dy * dy + dz * dz <= maxDistance * maxDistance;
     }
 
+    /**
      * The pack's shadow-pass culling decision for one section: the consumption seat of
      * the {@code shadow.culling} mode and the {@code frustum.culling} switch, over the
      * same descriptors the plain test reads. Culling is an optimisation only - the
