@@ -451,7 +451,7 @@ public final class FacetPackCompiler {
             // declared defaults are the only seat it can land in. A pack
             // declaration always wins over the built-in.
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), null,
+                    effectiveDrawBuffers(src.getDirectives()), defaultBlendOf(id),
                     id.getBlendModeOverride()).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride()
                     .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())))
@@ -463,9 +463,14 @@ public final class FacetPackCompiler {
             // face culling is on everywhere except the shadow stage, the
             // terrain rule. The executor's pipeline factory used to hardcode
             // both off, so entities, block entities and shadow casters wrote
-            // no depth and culled nothing.
+            // no depth and culled nothing. Two refinements on top of that
+            // rule (shadow hunt 2, O-5): the stages the game itself draws
+            // with culling disabled keep culling off here too
+            // (isCullFreeStage), and a program that declares no blend mode
+            // takes its stage's default blend (defaultBlendOf) instead of
+            // the catalog-wide opaque overwrite.
             boolean depthWrite = resolveDepthWrite(id);
-            boolean faceCull = !patch.shadow();
+            boolean faceCull = !patch.shadow() && !isCullFreeStage(id);
             DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
             nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
                     id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
@@ -1301,7 +1306,11 @@ public final class FacetPackCompiler {
      * whatever the pack's {@code blend.*} directives declared (audit EXE-03).
      */
     private static BlendStateSpec fullscreenBlendSpec(ProgramSource src) {
-        return buildBlendSpec(src.getDirectives(), effectiveDrawBuffers(src.getDirectives()), null);
+        // The null kind is the opaque default the fullscreen wiring was
+        // written against; the cast picks the kind overload over the
+        // caller-chosen-default overload the catalog path uses (O-5).
+        return buildBlendSpec(src.getDirectives(), effectiveDrawBuffers(src.getDirectives()),
+                (TerrainPassKind) null);
     }
 
     /** One fullscreen program's viewport inside its targets (its {@code scale.*} directive). */
@@ -2450,6 +2459,19 @@ public final class FacetPackCompiler {
         AttachmentBlendSpec defaultSpec = (kind == TerrainPassKind.MAIN_TRANSLUCENT || kind == TerrainPassKind.SHADOW_TRANSLUCENT)
                 ? AttachmentBlendSpec.alphaBlend()
                 : AttachmentBlendSpec.opaque();
+        return buildBlendSpec(directives, drawBuffers, defaultSpec, builtInDefault);
+    }
+
+    /**
+     * The blend-spec composition over a caller-chosen default: a declared
+     * program-wide override (shaders.properties, or the program's own
+     * built-in default) replaces the default, and per-buffer overrides
+     * replace individual slots of the result.
+     */
+    private static BlendStateSpec buildBlendSpec(
+            ProgramDirectives directives, int[] drawBuffers, AttachmentBlendSpec defaultSpec,
+            @Nullable BlendModeOverride builtInDefault) {
+        int count = Math.max(1, drawBuffers.length);
 
         if (builtInDefault != null) {
             defaultSpec = builtInDefault.toAttachmentBlendSpec();
@@ -2599,5 +2621,45 @@ public final class FacetPackCompiler {
                     Clouds, Weather -> true;
             default -> false;
         };
+    }
+
+    /**
+     * The stages whose draws the game itself issues with face culling
+     * disabled, so the pack pipelines must not cull them either (shadow
+     * hunt 2, O-5): the clouds ({@code RenderGlobal.renderClouds} and
+     * {@code renderCloudsFancy} both call {@code GlStateManager.disableCull})
+     * and the weather ({@code EntityRenderer.renderRainSnow} disables
+     * culling around the rain/snow draws). The sky joins them on the pack
+     * side: the dome, the void plane under the world and the sun/moon quads
+     * are inside-out geometry, and back-face culling eats the void plane
+     * and the far side of the celestial quads (hunt 3, section 1.3).
+     * Particles are deliberately NOT here: vanilla never disables culling
+     * for them - their quads are camera-facing by construction - so the
+     * hunt's prescription to free them as well does not match the vanilla
+     * original and is not taken.
+     */
+    private static boolean isCullFreeStage(ProgramId id) {
+        return switch (id) {
+            case SkyBasic, SkyTextured, Clouds, Weather -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * The catalog default blend for a program that declares none: the
+     * translucent stages blend by alpha, exactly as the translucent
+     * terrain kinds do, instead of overwriting opaquely (shadow hunt 2,
+     * O-5: rain, snow, particles, translucent entities and translucent
+     * blocks drew as opaque rectangles whenever a pack did not spell
+     * {@code blend.*}). SkyTextured joins them here - the sun and moon
+     * are alpha draws over the sky - though it is not a translucent stage
+     * for the depth-write derivation. A declared override
+     * (shaders.properties, or the program's built-in default) still wins
+     * over this default inside {@code buildBlendSpec}.
+     */
+    private static AttachmentBlendSpec defaultBlendOf(ProgramId id) {
+        return isTranslucentStage(id) || id == ProgramId.SkyTextured
+                ? AttachmentBlendSpec.alphaBlend()
+                : AttachmentBlendSpec.opaque();
     }
 }
