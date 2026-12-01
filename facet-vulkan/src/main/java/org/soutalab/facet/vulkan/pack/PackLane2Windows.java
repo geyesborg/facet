@@ -6,6 +6,7 @@ package org.soutalab.facet.vulkan.pack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.PackMatrixMath;
+import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.PackVertexRepack;
 
 import java.lang.foreign.MemorySegment;
@@ -246,7 +247,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         PackFrameExecutor.WindowVertices staged =
                 executor.stageWindowVertices(slot, repacked.vertices());
-        PackFrameExecutor.WindowUbo ubo = executor.nextWindowUbo(slot);
+        PackFrameExecutor.WindowUbo ubo = executor.nextWindowUbo(slot,
+                shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER);
         if (staged == null || ubo == null) {
             return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
         }
@@ -274,15 +276,23 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
-     * Patches one draw's uniform slice with its captured transforms. The main
-     * windows take the draw's own model view and its captured projection. The
-     * shadow window recomposes the draw's model view into the shadow viewpoint -
-     * {@code shadowView * inverse(frameView) * captured} - so a caster captured in
-     * the world pass lands where the shadow camera sees it, without re-running its
-     * renderer; the recomposed view is written to both model-view seats the shadow
-     * programs read.
+     * Patches one draw's uniform slice with its captured transforms.
      *
-     * <p>The same composed values also fill the {@code iris_*} transform seats
+     * <p>The named frame uniforms are never patched (hunt L-E O-4): the slice
+     * arrives holding the frame supply's values for {@code gbufferModelView},
+     * {@code gbufferProjection}, {@code shadowModelView} and their inverses,
+     * and those keep their global, per-slice meaning for every draw - that is
+     * the {@link PackStageSlice} contract the frame supply implements. The
+     * pre-fix form overwrote them with the draw's own matrices, so a program
+     * reading a named uniform saw one draw's transform where the pack expects
+     * the frame's. Per-draw values go only to the {@code iris_*} alias seats.
+     *
+     * <p>The main windows' model view is the draw's captured one. The shadow
+     * window recomposes it into the shadow viewpoint -
+     * {@code shadowView * inverse(frameView) * captured}, both factors read
+     * back from the slice the frame supply filled - so a caster captured in
+     * the world pass lands where the shadow camera sees it, without re-running
+     * its renderer. The composed values fill the {@code iris_*} transform seats
      * (diagnosis T1-1 (1b)): a converted program's vertex stage reads its
      * per-draw transform through them ({@code iris_ftransform} is
      * {@code iris_ProjectionMatrix * iris_ModelViewMatrix * iris_Vertex}), and
@@ -290,8 +300,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * this draw's - a Lane 2 draw left with those would be transformed by the
      * camera's own view a second time. The projection seat takes the draw's
      * captured projection in the main windows and the shadow camera's (read
-     * back from the slice the frame supply filled) in the shadow window; the
-     * normal matrix is the model view's, in the packer's own derivation.
+     * back from the slice) in the shadow window; the normal matrix is the
+     * model view's, in the packer's own derivation.
      */
     private void patchUniforms(MemorySegment slice, Lane2CaptureSession.Payload payload,
                                Lane2CaptureLedger.Input input, boolean shadow) {
@@ -324,21 +334,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 float[] composed = new float[16];
                 PackMatrixMath.multiply(shadowView, frameInverse, composed);
                 PackMatrixMath.multiply(composed, payload.modelView(), modelView);
-            }
-            writeMatrix(slice, "shadowModelView", modelView);
-            if (PackMatrixMath.invert(modelView, inverse)) {
-                writeMatrix(slice, "shadowModelViewInverse", inverse);
-            }
-        }
-        writeMatrix(slice, "gbufferModelView", modelView);
-        if (PackMatrixMath.invert(modelView, inverse)) {
-            writeMatrix(slice, "gbufferModelViewInverse", inverse);
-        }
-        if (!shadow) {
-            writeMatrix(slice, "gbufferProjection", payload.projection());
-            float[] projectionInverse = new float[16];
-            if (PackMatrixMath.invert(payload.projection(), projectionInverse)) {
-                writeMatrix(slice, "gbufferProjectionInverse", projectionInverse);
             }
         }
         writeMatrix(slice, "iris_ModelViewMatrix", modelView);

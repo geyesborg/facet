@@ -93,6 +93,16 @@ public final class FacetTerrainDriver {
         configuredPackBlockSettings = settings;
     }
 
+    /**
+     * The active pack's block rendering settings, or null when no pack is active: the
+     * read the entity-id brackets resolve against (hunt L-E D-5), beside the face
+     * table's own identity check on the same seat.
+     */
+    public static org.soutalab.facet.shader.block_rendering.BlockRenderingSettings
+            packBlockSettings() {
+        return configuredPackBlockSettings;
+    }
+
     // ---- the pack vertex-requirements seat (diagnosis T1-2) ------------------------------------
     // Pushed by ShaderPackAccess at the same three seats as the block settings:
     // the compiled pack's terrain vertex requirements. They steer both sides of

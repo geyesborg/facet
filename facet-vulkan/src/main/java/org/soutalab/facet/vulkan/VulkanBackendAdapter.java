@@ -1461,12 +1461,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.copyReadSide.setLightmapCoords(x, y);
     }
 
+    @Override
+    public void pushCurrentEntityId(int entityId) {
+        this.funnel.pushCurrentEntityId(entityId);
+    }
+
+    @Override
+    public void popCurrentEntityId() {
+        this.funnel.popCurrentEntityId();
+    }
+
     float[] lightmapCoords() {
         return this.copyReadSide.lightmapCoords();
     }
 
     float[] facet$lightmapForGroup() {
         return this.copyReadSide.facet$lightmapForGroup();
+    }
+
+    float[] facet$lightmapForCapture() {
+        return this.copyReadSide.facet$lightmapForCapture();
     }
 
     public boolean facet$ensureTargetForBoundFramebuffer() {
