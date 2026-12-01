@@ -494,6 +494,15 @@ public final class FacetPackCompiler {
                 terrainPrograms.size(),
                 nonTerrainSpecs.size(),
                 passes.size());
+        // The pack's unsupplied harvested members, once per compile (R-218):
+        // members no builtin, custom or declared initializer supplies read
+        // the zero writer's defined zeros, and the compile says which ones
+        // instead of letting them read 0 silently. Compile-time only - the
+        // per-frame cost is zero.
+        ShaderLogger.LOGGER.info(
+                "[Facet] FACET_PACK_UNSUPPLIED_UNIFORMS count={} names={}",
+                uniformPacker.unsuppliedUniformCount(),
+                uniformPacker.unsuppliedUniforms());
 
         return new CompiledShaderPack(
                 executionPlan,
@@ -506,7 +515,8 @@ public final class FacetPackCompiler {
                 computeModules,
                 computeIndirectPointers,
                 directives.getNoiseTextureResolution(),
-                dimensionName);
+                dimensionName,
+                uniformPacker.unsuppliedUniformCount());
     }
 
     public static List<StringPair> defaultEnvironmentDefines(PackCompilerCapabilities caps) {
