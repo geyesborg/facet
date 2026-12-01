@@ -331,9 +331,7 @@ public final class ShaderPackAccess {
         // compiled pack; the feeder consumes them when the feed runs.
         org.soutalab.facet.shader.uniforms.ShaderFrameState state =
                 rt.compiledPack().frameState();
-        float[] packConstants = packShadowConstants(rt.compiledPack());
-        state.sunPathRotation = packConstants[0];
-        state.shadowDistance = packConstants[1];
+        refreshShadowConstants(rt.compiledPack(), state);
         passFeedPending = true;
         // The native frame seat lives on ShaderPackRuntime (the forge module cannot name
         // LWJGL types); the frame owner opens it there for the duration of one frame.
@@ -373,21 +371,33 @@ public final class ShaderPackAccess {
     }
 
     /**
-     * The active pack's shadow constants, {sunPathRotation degrees, shadow distance}:
-     * the overworld program set's directives, the same source the runtime reads the
-     * shadow extent from. A pack whose directives cannot be read falls back to the
-     * directive defaults (no rotation, the pre-directive 160 extent).
+     * Refreshes the frame state's shadow constants from the active pack: the sun
+     * path rotation plus the shadow directives' camera shape (distance, fov, near
+     * and far planes, snapping interval) - the overworld program set's directives,
+     * the same source the runtime reads the shadow extent from. A pack whose
+     * directives cannot be read falls back to the directive defaults (no rotation,
+     * the pre-directive 160 extent, orthographic, 0.05 / 256 planes, interval 2).
      */
-    private static float[] packShadowConstants(
-            org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
+    private static void refreshShadowConstants(
+            org.soutalab.facet.shader.compiler.CompiledShaderPack compiled,
+            org.soutalab.facet.shader.uniforms.ShaderFrameState state) {
         try {
             var directives = compiled.sourcePack().getProgramSet("overworld")
                     .getPackDirectives();
-            return new float[] {
-                    directives.getSunPathRotation(),
-                    directives.getShadowDirectives().getDistance()};
+            var shadow = directives.getShadowDirectives();
+            state.sunPathRotation = directives.getSunPathRotation();
+            state.shadowDistance = shadow.getDistance();
+            state.shadowFov = shadow.getFov();
+            state.shadowNearPlane = shadow.getNearPlane();
+            state.shadowFarPlane = shadow.getFarPlane();
+            state.shadowIntervalSize = shadow.getIntervalSize();
         } catch (RuntimeException e) {
-            return new float[] {0.0f, 160.0f};
+            state.sunPathRotation = 0.0f;
+            state.shadowDistance = 160.0f;
+            state.shadowFov = null;
+            state.shadowNearPlane = 0.05f;
+            state.shadowFarPlane = 256.0f;
+            state.shadowIntervalSize = 2.0f;
         }
     }
 
