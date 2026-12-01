@@ -10,7 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * watched states' emissions by path - axis for the canonical cube, general for the model
  * state - and a build of an unwatched section counts nothing. Uses
  * {@link SectionMesherTest}'s stub table: STONE (1) is a full cube, MODEL (6) carries
- * one general quad and no axis faces.
+ * one general quad and no axis faces. The production default watch list is empty
+ * (opt-in), so both tests arm the exhibit section explicitly through
+ * {@code SectionQuadCensus.setWatchedForTest} and restore the default in a finally block.
  */
 class SectionMesherPathCensusTest {
 
@@ -31,6 +33,7 @@ class SectionMesherPathCensusTest {
 
     @Test
     void watchedSectionCountsAxisAndGeneralPerState() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         SectionQuadCensus.noteWatchedStates(new int[]{STONE, MODEL});
         try {
             WorldSectionSnapshot snap = snapshotAt(14, 3, 12);
@@ -44,11 +47,13 @@ class SectionMesherPathCensusTest {
         } finally {
             SectionQuadCensus.noteWatchedStates(new int[0]);
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 
     @Test
     void unwatchedSectionCountsNothing() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         SectionQuadCensus.noteWatchedStates(new int[]{STONE});
         try {
             WorldSectionSnapshot snap = snapshotAt(0, 0, 0);
@@ -62,6 +67,7 @@ class SectionMesherPathCensusTest {
         } finally {
             SectionQuadCensus.noteWatchedStates(new int[0]);
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 }
