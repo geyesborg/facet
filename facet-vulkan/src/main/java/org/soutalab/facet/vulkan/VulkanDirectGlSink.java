@@ -2482,7 +2482,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
                 VK10.vkGetImageMemoryRequirements(this.device, image, requirements);
                 allocation = this.attachmentSlab.acquire(requirements.size(), requirements.alignment());
-                check(VK10.vkBindImageMemory(this.device, image, this.attachmentSlab.memoryHandle(), allocation.offset()),
+                check(VK10.vkBindImageMemory(this.device, image, allocation.memory(), allocation.offset()),
                         "vkBindImageMemory(converter fbo)");
                 view = attachmentView(stack, image, format, aspects);
                 long sampleView = (aspects & VK10.VK_IMAGE_ASPECT_STENCIL_BIT) != 0

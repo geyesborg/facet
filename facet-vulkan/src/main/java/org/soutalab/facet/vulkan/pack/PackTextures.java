@@ -568,13 +568,15 @@ final class PackTextures implements AutoCloseable {
      * Claims one image's range in this class's slab and binds the image to it.
      * Acquisitions live until {@link #close()}: these are activation-scoped
      * resident images, so a live range is never aliased by another image. The
-     * slab's first backing allocation (32 MiB) covers a pack's texture set;
-     * growth beyond it follows the slab's own between-creations discipline,
-     * the same shape the direct-GL sink's framebuffer attachments accept.
+     * slab's first backing allocation (32 MiB) covers a typical pack's texture
+     * set; a set beyond it grows the slab by an appended segment (a live
+     * image's memory cannot move), so a texture set of any size is served -
+     * the earlier shape refused it with an exception once the first image was
+     * live (ledger R-247).
      */
     private void bindToSlab(VkDevice device, OwnedImage owned, VkMemoryRequirements requirements) {
         owned.allocation = slab.acquire(requirements.size(), requirements.alignment());
-        vkBindImageMemory(device, owned.image, slab.memoryHandle(), owned.allocation.offset());
+        vkBindImageMemory(device, owned.image, owned.allocation.memory(), owned.allocation.offset());
     }
 
     private TextureImage createStoragePlaceholder(PlaceholderShape shape) {
