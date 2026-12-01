@@ -1258,7 +1258,11 @@ public final class FacetPackCompiler {
      * whatever the pack's {@code blend.*} directives declared (audit EXE-03).
      */
     private static BlendStateSpec fullscreenBlendSpec(ProgramSource src) {
-        return buildBlendSpec(src.getDirectives(), effectiveDrawBuffers(src.getDirectives()), null);
+        // The null kind is the opaque default the fullscreen wiring was
+        // written against; the cast picks the kind overload over the
+        // caller-chosen-default overload the catalog path uses (O-5).
+        return buildBlendSpec(src.getDirectives(), effectiveDrawBuffers(src.getDirectives()),
+                (TerrainPassKind) null);
     }
 
     /** One fullscreen program's viewport inside its targets (its {@code scale.*} directive). */
