@@ -124,7 +124,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public static final int FRONT_FACE = VK10.VK_FRONT_FACE_CLOCKWISE;
     /** DrawPush byte offsets: mat4 0, camera section 64, grid origin 80, metadata 96, camera fraction 112. */
     private static final int PUSH_BYTES = 128;
-    /** FogBlock: vec4 fogColor (0) + vec3 camera (16) + start (28) + end (32) + density (36) + mode (40) + cutoff (44). */
+    /** FogBlock: vec4 fogColor (0) + vec3 camera (16) + start (28) + end (32) + density (36) + mode (40) + cutoff (44) + vec2 atlasCells (48). */
     private static final int FOG_BYTES = 64;
     /** Texture-cell table capacity: one uvec2 (cellU, cellV) per sprite texture index. */
     private static final int MAX_TEXTURE_CELLS = 8192;
@@ -292,7 +292,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private int gridOriginY;
     private int gridOriginZ;
     private int lightCount;
-    private float atlasCellsAcross = 64.0f;
+    private float atlasCellsU = 64.0f;
+    private float atlasCellsV = 64.0f;
     private int textureCellCount;
     /** CPU copy of the last pushed sprite-rectangle table, for the R-125 rect-hash census. */
     private volatile float[] textureRectSnapshot = new float[0];
@@ -478,15 +479,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /**
      * Replaces the texture-cell table the general stream's shaders read (binding 3): one
      * {@code (cellU, cellV)} pair per texture index, unpacked from the driver's
-     * {@code cellU | (cellV << 8)} packing. Indices past the table resolve to cell 0 in the shader.
+     * {@link org.soutalab.facet.core.geometry.PackedAxisQuad#packCell} packing. Indices past the table resolve to cell 0 in the shader.
      */
     public synchronized void setTextureCellTable(int[] packedCells) {
         int count = Math.min(packedCells.length, MAX_TEXTURE_CELLS);
         MemorySegment segment = MemorySegment.ofAddress(textureCellBuffer.mappedAddress())
                 .reinterpret(TEXTURE_CELL_BYTES);
         for (int i = 0; i < count; i++) {
-            segment.set(ValueLayout.JAVA_INT, (long) i * 8L, packedCells[i] & 0xFF);
-            segment.set(ValueLayout.JAVA_INT, (long) i * 8L + 4L, (packedCells[i] >> 8) & 0xFF);
+            segment.set(ValueLayout.JAVA_INT, (long) i * 8L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellU(packedCells[i]));
+            segment.set(ValueLayout.JAVA_INT, (long) i * 8L + 4L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellV(packedCells[i]));
         }
         this.textureCellCount = count;
     }
@@ -538,7 +539,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             float[] rects = textureRectTableSnapshot();
             for (int[] coords : org.soutalab.facet.vulkan.SectionQuadCensus.watchedSections()) {
                 current.capturePresentedGeneralSlab(coords[0], coords[1], coords[2],
-                        rects, atlasCellsAcross);
+                        rects, atlasCellsU, atlasCellsV);
             }
             org.soutalab.facet.vulkan.SectionQuadCensus.noteStoreReadings(
                     current.refusedAxis(), current.refusedGeneral(), current.refusedAux(),
@@ -589,7 +590,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 + " refusedGeneral=" + store.refusedGeneral()
                 + " refusedAux=" + store.refusedAux()
                 + " refusedCap=" + refusedCap
-                + " atlasCells=" + atlasCellsAcross
+                + " atlasCells=" + atlasCellsU + "x" + atlasCellsV
                 + " texCells=" + textureCellCount;
     }
 
@@ -711,7 +712,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             fog.set(ValueLayout.JAVA_FLOAT, 36L, fogDensity);
             fog.set(ValueLayout.JAVA_INT, 40L, fogMode);
             fog.set(ValueLayout.JAVA_FLOAT, 44L, alphaCutoff(kind));
-            fog.set(ValueLayout.JAVA_FLOAT, 48L, atlasCellsAcross);
+            fog.set(ValueLayout.JAVA_FLOAT, 48L, atlasCellsU);
+            fog.set(ValueLayout.JAVA_FLOAT, 52L, atlasCellsV);
         }
     }
 
@@ -730,10 +732,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public synchronized void recordPass(TerrainPassKind kind, VkCommandBuffer commandBuffer,
                                         long renderPass, int frameSlot, long atlasView, long lightmapView,
-                                        float atlasCellsAcross, int atlasMaxLod, long atlasKey) {
-        if (atlasCellsAcross > 0.0f) {
-            this.atlasCellsAcross = atlasCellsAcross;
-        }
+                                        int atlasWidth, int atlasHeight, int atlasMaxLod, long atlasKey) {
+        this.atlasCellsU = atlasWidth / 16.0f;
+        this.atlasCellsV = atlasHeight / 16.0f;
         // R-125 discriminator instrument 3: the (view, key) pair this pass was handed,
         // noted beside the bind record - the key is the texture's identity including its
         // generation, so a generation change is visible even when the view handle stands.
@@ -1625,7 +1626,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         ints.position(24);
         ints.put(lightCount);
         floats.position(25);
-        floats.put(atlasCellsAcross);
+        floats.put(0.0f);
         ints.position(26);
         ints.put(textureCellCount).put(0);
         floats.position(28);
