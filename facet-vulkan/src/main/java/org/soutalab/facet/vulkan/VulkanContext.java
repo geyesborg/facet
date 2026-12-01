@@ -4329,6 +4329,12 @@ public final class VulkanContext {
     private boolean shaderCullDistanceSupported;
     /** Whether geometryShader was reported by the device and therefore enabled at creation. */
     private boolean geometryShaderSupported;
+
+    /** {@return whether geometry shaders were reported by the device and enabled at creation}. */
+    public boolean geometryShaderSupported() {
+        return this.geometryShaderSupported;
+    }
+
     /** Whether independentBlend was reported by the device and therefore enabled at creation. */
     private boolean independentBlendSupported;
     /** Whether logicOp was reported by the device and therefore enabled at creation. */
