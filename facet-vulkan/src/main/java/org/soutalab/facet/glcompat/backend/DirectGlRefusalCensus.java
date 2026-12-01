@@ -11,7 +11,11 @@ import org.soutalab.facet.glcompat.GlCompatLog;
 public final class DirectGlRefusalCensus {
     public enum Reason {
         COMPILE_FAILED, UNSUPPORTED_STAGE, NO_FRAME, TARGET_INCOMPATIBLE,
-        FEEDBACK, SAMPLER_UNBOUND, DESCRIPTOR_EXHAUSTED, PIPELINE_FAILED;
+        FEEDBACK, SAMPLER_UNBOUND, DESCRIPTOR_EXHAUSTED, PIPELINE_FAILED,
+        // The frame's uniform snapshot ring could not fit a draw's snapshot. Kept apart
+        // from DESCRIPTOR_EXHAUSTED, which is only for a Vulkan descriptor allocation
+        // itself failing: the ring write involves no descriptor set (R-279).
+        FRAME_RING_EXHAUSTED;
 
         public String key() {
             return name().toLowerCase(Locale.ROOT);
