@@ -1068,6 +1068,31 @@ class SectionMesherTest {
     }
 
     @Test
+    void packOnEmitsAllAxisFacesAsUnitQuadsEvenWhenGreedyEnabled() {
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 5; x <= 10; x++) {
+            for (int z = 5; z <= 10; z++) {
+                set(snap, x, 8, z, STONE);
+            }
+        }
+        Stub stub = new Stub();
+        MeshBuffers packOff = mesh(snap, stub, MesherOptions.PACK_OFF);
+        MeshBuffers packOn = mesh(snap, stub, new MesherOptions(
+                NativeLeafCulling.Mode.DEFAULT, true, TerrainVertexRequirements.NONE, true));
+        assertEquals(unitFaces(packOff), unitFaces(packOn),
+                "pack-ON covers the exact same unit faces as pack-OFF greedy meshing");
+        assertTrue(packOn.axisTotal() > packOff.axisTotal(),
+                "pack-ON splits mergeable solid faces into unit quads");
+        for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+            for (int i = 0; i < packOn.axisCount(layer); i++) {
+                PackedAxisQuad q = packOn.axisQuad(layer, i);
+                assertEquals(1, q.extentU(), "pack-ON axis quad must not merge along U");
+                assertEquals(1, q.extentV(), "pack-ON axis quad must not merge along V");
+            }
+        }
+    }
+
+    @Test
     void greedyPropertySelectsTheOffArm() {
         String previous = System.getProperty("facet.terrain.greedy");
         try {

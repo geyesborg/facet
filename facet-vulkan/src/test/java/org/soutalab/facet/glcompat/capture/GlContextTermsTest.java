@@ -29,7 +29,8 @@ class GlContextTermsTest {
         assertEquals(3, terms.major());
         assertEquals(3, terms.minor());
         assertFalse(terms.coreProfile());
-        assertTrue(terms.profileMask() < 0, "default terms make no profile claim");
+        assertEquals(GlContextTerms.COMPATIBILITY_PROFILE_BIT, terms.profileMask(),
+                "3.3 compatibility terms claim the compatibility bit (issue #438)");
         assertFalse(GlContextTerms.latched());
     }
 
@@ -58,13 +59,14 @@ class GlContextTermsTest {
     @Test
     void coreRequestBelowTheCapKeepsTheFloor() {
         // This design claims exactly one core point; a 3.1/3.2 core request is not silently upgraded
-        // to a claim nobody enumerated - it earns the floor terms, which carry no profile claim.
+        // to a claim nobody enumerated - it earns the floor terms, whose profile claim is the
+        // compatibility bit, not the core bit.
         for (int[] request : new int[][] {{2, 1}, {3, 0}, {3, 1}, {3, 2}}) {
             Terms terms = GlContextTerms.resolve(request[0], request[1], false);
             assertEquals("3.3.0 Facet", terms.versionString(),
                     "request " + request[0] + "." + request[1]);
             assertFalse(terms.coreProfile());
-            assertTrue(terms.profileMask() < 0);
+            assertEquals(GlContextTerms.COMPATIBILITY_PROFILE_BIT, terms.profileMask());
         }
     }
 

@@ -27,8 +27,9 @@ import org.soutalab.facet.shader.features.PackCompilerCapabilities;
  * locations the transformers inject, completed by the lowering's pack-route
  * contract seats for the attributes packs declare themselves) - and the
  * repacked stream must carry the values the pack reads: the primary UV (the
- * {@code vaUV0} seat), the quad-centroid {@code mc_midTexCoord}, and the
- * normalised {@code iris_Entity} id.
+ * {@code vaUV0} seat), the quad-centroid {@code mc_midTexCoord}, the raw
+ * {@code mc_Entity} id at its pinned location 6, and the normalised
+ * {@code iris_Entity} id.
  */
 class PackAttributeSemanticsContractTest {
 
@@ -62,6 +63,7 @@ class PackAttributeSemanticsContractTest {
             uniform int entityId;
             attribute vec4 at_tangent;
             attribute vec4 mc_midTexCoord;
+            attribute vec4 mc_Entity;
             varying vec2 texcoord;
             varying vec2 lightcoord;
             varying vec4 tint;
@@ -69,6 +71,7 @@ class PackAttributeSemanticsContractTest {
             varying vec2 midcoord;
             varying float entityMark;
             varying float tangentMark;
+            varying float mcEntityMark;
             void main() {
                 texcoord = gl_MultiTexCoord0.xy;
                 lightcoord = gl_MultiTexCoord1.xy;
@@ -77,6 +80,7 @@ class PackAttributeSemanticsContractTest {
                 midcoord = mc_midTexCoord.xy;
                 entityMark = float(entityId);
                 tangentMark = at_tangent.x;
+                mcEntityMark = mc_Entity.x;
                 gl_Position = ftransform();
             }
             """;
@@ -91,10 +95,12 @@ class PackAttributeSemanticsContractTest {
             varying vec2 midcoord;
             varying float entityMark;
             varying float tangentMark;
+            varying float mcEntityMark;
             void main() {
                 vec4 c = texture2D(gtexture, texcoord) * tint;
                 c.rgb += (norm + vec3(lightcoord, 0.0) + vec3(midcoord, 0.0)) * 0.001
-                        + entityMark * 0.00001 + tangentMark * 0.000001;
+                        + entityMark * 0.00001 + tangentMark * 0.000001
+                        + mcEntityMark * 0.00000001;
                 gl_FragData[0] = c;
             }
             """;
@@ -282,6 +288,14 @@ class PackAttributeSemanticsContractTest {
             int entity = offsetOf(attributes, 10);
             assertTrue(entity >= 0, "entities declares the entity seat: " + attributes);
             assertEquals(100 / 65535.0f, out.getFloat(entity), 1.0e-9f);
+            // mc_Entity (location 6): the attribute the pack declares itself,
+            // pinned by the lowering's contract seat and resolved by the
+            // repack's location fallback - the raw per-draw id, not the
+            // normalised info vector. Before the fallback carried case 6 this
+            // attribute arrived as zeros and counted as unknown.
+            int mcEntity = offsetOf(attributes, 6);
+            assertTrue(mcEntity >= 0, "entities declares the mc_Entity seat: " + attributes);
+            assertEquals(100.0f, out.getFloat(mcEntity), 0.0f);
         }
     }
 }

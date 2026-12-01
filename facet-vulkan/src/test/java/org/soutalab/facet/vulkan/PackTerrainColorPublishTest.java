@@ -36,10 +36,14 @@ class PackTerrainColorPublishTest {
         assertEquals(terrainId, translucentId);
         assertTrue(RenderTargetRegistry.isRawColorDepthIdentity(terrainId));
 
-        // Depth-free composite FBO (fbo 193) attaching colortex0=128 without depth stays per-FBO.
+        // Depth-free composite FBO (fbo 193) attaching colortex0=128 without depth is keyed by its
+        // colour texture since the #440 fix - and stays out of the depth-attached family's canonical
+        // pair, which is the isolation this test exists for: same colour texture, different identity.
         long compositeId = RenderTargetRegistry.rawTargetIdentity(193, 128, 0);
         assertFalse(RenderTargetRegistry.isRawColorDepthIdentity(compositeId));
-        assertEquals(RenderTargetRegistry.rawFramebufferIdentity(193), compositeId);
+        assertEquals(RenderTargetRegistry.rawColorTextureIdentity(128), compositeId);
+        assertFalse(compositeId == terrainId,
+                "the depth-free composite must not collapse onto the G-buffer family's pair");
 
         // Shadow FBOs attaching (shadowcolor0=180, shadowtex0=178) share a distinct canonical pair.
         long shadowId = RenderTargetRegistry.rawTargetIdentity(632, 180, 178);

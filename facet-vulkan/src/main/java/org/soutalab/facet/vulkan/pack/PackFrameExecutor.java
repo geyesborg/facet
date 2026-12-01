@@ -20,7 +20,9 @@ import org.soutalab.facet.shader.compiler.NamedDescriptorBinding;
 import org.soutalab.facet.shader.compiler.NonTerrainProgramCatalog;
 import org.soutalab.facet.shader.shaderpack.FilledIndirectPointer;
 import org.soutalab.facet.shader.shaderpack.IndirectPointer;
+import org.soutalab.facet.vulkan.FrameCoordinator;
 import org.soutalab.facet.vulkan.GpuPassTimingReport;
+import org.soutalab.facet.vulkan.PresentFlip;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.soutalab.facet.vulkan.terrain.lane1.Lane1CommandStream;
@@ -81,9 +83,25 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // by its storage-image spelling (colorimg<N>) is registered
                 // under the canonical target name, so resolution, input
                 // transitions and storage-write notes all see the target the
-                // frame actually owns (shadow hunt H2-04).
-                nameByBinding.put(binding,
-                        org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+                // frame actually owns (shadow hunt H2-04). A sampled binding
+                // addressed by a hardware-sampler spelling (shadowtex0HW /
+                // shadowtex1HW) is registered under the depth target it
+                // samples the same way: under the raw spelling the name
+                // matched no attachment and the binding fell to the 1x1 white
+                // fallback - under a comparison sampler every sample read
+                // "fully lit" and the pack's shadows vanished whole (ledger
+                // R-208, Complementary audit C4-03). The comparison follows
+                // the declaration, recorded in shadowByBinding, never the
+                // name. Storage bindings keep the canonical name only: an HW
+                // spelling is never a write target.
+                String resolved =
+                        org.soutalab.facet.core.shader.PackImageNames.canonical(name);
+                if (kind == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                        || kind == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                    resolved = org.soutalab.facet.core.shader.PackImageNames
+                            .hardwareSamplerTarget(resolved);
+                }
+                nameByBinding.put(binding, resolved);
             }
             if (declaredType != null) {
                 imageTypeByBinding.put(binding, declaredType);
@@ -561,16 +579,40 @@ public final class PackFrameExecutor implements AutoCloseable {
             // The pack's shadow content directives ride on the plan's shadow
             // pass; the window consumes casters of a turned-off kind as
             // skipped instead of drawing them. No shadow pass (or a pack
-            // without directives) leaves every caster kind on.
+            // without directives) leaves every caster kind on - except the
+            // player, whose grammar default is off (shadowPlayer undeclared).
             boolean shadowEntities = true;
             boolean shadowBlockEntities = true;
+            float shadowEntityCullDistance = -1.0f;
+            boolean shadowPlayer = false;
+
             for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
                 if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
                     shadowEntities = shadowPass.renderEntities();
                     shadowBlockEntities = shadowPass.renderBlockEntities();
+                    // The entity shadow distance (issue #442): the plan's
+                    // multiplier resolved against the frame's base shadow
+                    // distance; negative leaves every caster ungated.
+                    shadowEntityCullDistance =
+                            shadowPass.entityCullDistance(env.shadowDistance());
+                    shadowPlayer = shadowPass.renderPlayer();
                 }
             }
-            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities);
+            // The main-window directives (clouds, particles.ordering) are read
+            // from the compiled pack's own directives: clouds=off suppresses
+            // the captured vanilla clouds in the tail window, and the particle
+            // ordering picks the window particles are consumed in. The sky /
+            // weather display policy rides on the plan itself.
+            org.soutalab.facet.shader.shaderpack.PackDirectives directives =
+                    pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities, shadowPlayer,
+                    directives.getCloudSetting()
+                            == org.soutalab.facet.shader.shaderpack.CloudSetting.OFF,
+                    directives.getParticleRenderingSettings().orElse(
+                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED),
+                    pack.executionPlan().skyWeatherDirectives());
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,
+                    shadowEntityCullDistance);
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
@@ -596,6 +638,20 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
+            // The pack's shadowDistanceRenderMul (issue #442), resolved against
+            // this frame's base shadow distance - the environment's distance is
+            // the directives' own distance. A negative result is the undeclared
+            // state: the gate installs disabled and nothing is culled by distance.
+            // The pack's shadow culling directives ride on the same plan pass:
+            // the terrain lane's culling seat consumes the mode when the shadow
+            // stage records.
+            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
+                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                    terrainDriver.prepareShadowDistanceGate(
+                            shadowPass.terrainCullDistance(env.shadowDistance()));
+                    terrainDriver.prepareShadowCulling(shadowPass.culling());
+                }
+            }
         }
 
         // The executor census' started half (diagnosis section 7.3): past the
@@ -925,7 +981,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         // shadow pass whose directives keep block entities on.
         List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
         if (!translucentPhase && pass.renderBlockEntities()) {
-            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
+            // The gather walks the same culling the terrain seat applies: with
+            // the pack's culling off (the frustum.culling switch or the
+            // shadow.culling DISTANCE mode) nothing inside the shadow distance
+            // is culled, so the walk takes the permissive frustum.
+            org.soutalab.facet.core.frame.FrustumPlanes gatherFrustum =
+                    pass.culling().cullingActive()
+                            ? env.shadowFrustum()
+                            : org.soutalab.facet.core.frame.FrustumPlanes.permissive();
+            terrainDriver.gatherShadowBlockEntities(gatherFrustum,
                     (x, y, z, typeId) -> entities.add(
                             new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         }
@@ -1023,9 +1087,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         alternateOutputs.forEach(attachments::flip);
 
-        // The depth snapshots (depthtex1 ahead of the deferred passes, depthtex2
-        // ahead of the hand pass) are plan records now (DepthCopyPass, T0-7):
-        // the executor runs them at their plan positions, not as this stage's tail.
+        // The depth snapshots (depthtex1 and depthtex2, both ahead of the
+        // deferred passes - the no-translucent snapshots of the OptiFine depth
+        // contract, depthtex2 additionally ahead of the hand pass) are plan
+        // records now (DepthCopyPass, T0-7): the executor runs them at their
+        // plan positions, not as this stage's tail.
     }
 
     /**
@@ -1150,7 +1216,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
                 colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
                 depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
         nonTerrainPipelines.put(cacheKey, pipeline);
         return pipeline;
@@ -1201,7 +1267,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
         String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                + "/" + program.depthWrite() + "/" + program.faceCullEnabled();
+                + "/" + program.depthWrite() + "/" + program.faceCullEnabled()
+                + "/" + program.depthCompareOp();
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
                 program.spirv().vertexWords(), program.spirv().fragmentWords(),
@@ -1209,7 +1276,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.pipelineLayout(key),
                 colorFormats, depthFormat, program.blendSpec(),
                 depthFormat != 0, program.depthWrite(), program.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
@@ -1287,9 +1354,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // declares pads with no-write instead of reading past the spec.
                 // Before this the request hardwired null - the factory's opaque
                 // default - and every fullscreen draw overwrote opaquely.
+                // EST-02 (c): the depth comparison is spec-carried; this seat
+                // resolves no program value, so it passes DEFAULT.
                 colorFormats, depthFormat,
                 blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
-                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
         long pipeline = pipelines.graphicsPipeline(request);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             if (swapchain != null) {
@@ -1303,18 +1373,29 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             try {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
+                float vpX = 0f;
+                float vpY = 0f;
+                float vpW = targets.width();
+                float vpH = targets.height();
                 if (viewport != null && !viewport.isFull()) {
                     // The pass' scale.* directive: the draw covers only the
                     // scaled sub-rectangle of its targets.
+                    vpX = viewport.offsetX() * targets.width();
+                    vpY = viewport.offsetY() * targets.height();
+                    vpW = viewport.scale() * targets.width();
+                    vpH = viewport.scale() * targets.height();
                     org.lwjgl.vulkan.VkViewport.Buffer scaled =
                             org.lwjgl.vulkan.VkViewport.calloc(1, stack);
                     scaled.get(0)
-                            .x(viewport.offsetX() * targets.width())
-                            .y(viewport.offsetY() * targets.height())
-                            .width(viewport.scale() * targets.width())
-                            .height(viewport.scale() * targets.height())
+                            .x(vpX)
+                            .y(vpY)
+                            .width(vpW)
+                            .height(vpH)
                             .minDepth(0f).maxDepth(1f);
                     vkCmdSetViewport(cmd, 0, scaled);
+                }
+                if (swapchain != null) {
+                    applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
                 }
                 vkCmdBindVertexBuffers(cmd, 0,
                         stack.longs(pipelines.quadBuffer()), stack.longs(0L));
@@ -1327,6 +1408,40 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         flipTargets.forEach(attachments::flip);
         return true;
+    }
+
+    /**
+     * The final pass' present form (P21): the pack pipelines declare
+     * VK_DYNAMIC_STATE_FRONT_FACE, so the final's front face is issued at every final
+     * draw - the factory's baked base, inverted while the swapchain target is the
+     * borrowed present image - and the {@code facet_fragCoordY} push constant is always
+     * written, {@code (-1, height)} borrowed and {@code (+1, 0)} owned, so a final whose
+     * fragment took the flip injection never reads an unwritten push. Borrowed, the
+     * viewport is also re-issued flipped (negative height at the converted origin of
+     * the pass' effective rectangle); the full-target scissor bindGraphics set is its
+     * own flip and stands. No other pass reaches this seat: mid passes render into
+     * owned attachments and keep the positive viewport, no front-face call and no push.
+     */
+    private void applyFinalPresentFlip(VkCommandBuffer cmd, MemoryStack stack, String key,
+                                       ActiveRenderTargets targets,
+                                       float vpX, float vpY, float vpW, float vpH) {
+        boolean borrowed = FrameCoordinator.mainTargetBorrowedAny();
+        int height = targets.height();
+        if (borrowed) {
+            org.lwjgl.vulkan.VkViewport.Buffer flipped =
+                    org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+            flipped.get(0)
+                    .x(vpX)
+                    .y(height - (vpY + vpH))
+                    .width(vpW)
+                    .height(-vpH)
+                    .minDepth(0f).maxDepth(1f);
+            vkCmdSetViewport(cmd, 0, flipped);
+        }
+        vkCmdSetFrontFace(cmd, PresentFlip.frontFace(PackPipelineFactory.FRONT_FACE, borrowed));
+        vkCmdPushConstants(cmd, descriptors.pipelineLayout(key), VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                stack.floats(PresentFlip.fragCoordScale(borrowed),
+                        PresentFlip.fragCoordBias(borrowed, height)));
     }
 
     private float[][] clearColorsOf(List<String> outputs) {
@@ -1538,7 +1653,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 case SAMPLER -> writes.add(PackDescriptorManager.Write.samplerOnly(
                         binding.binding(),
-                        textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true), false)));
+                        textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true), false,
+                                samplerMipChain(name, info.textureStage))));
                 case COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE ->
                         writes.add(imageWrite(binding, name,
                                 info.shadowByBinding.getOrDefault(binding.binding(), false),
@@ -1563,6 +1679,31 @@ public final class PackFrameExecutor implements AutoCloseable {
             return buffers.auxColumn();
         }
         return buffers.textureRects();
+    }
+
+    /**
+     * Whether the supply answering {@code name} carries a mip chain - the
+     * input of the sampler LOD pin (issue #429 section 8-4) at the seats that
+     * resolve a sampler without resolving its image in the same write (the
+     * standalone SAMPLER bindings). A render target answers with its own
+     * chain state; a custom image and a custom texture are single-level by
+     * construction, so their samplers pin to level 0. A name none of these
+     * answer keeps the full reach: the environment's supplies carry their own
+     * sampler semantics, and what a separate sampler is paired with inside
+     * the shader is not visible at this seat.
+     */
+    private boolean samplerMipChain(String name,
+            org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
+        if (name == null) {
+            return true;
+        }
+        if (attachments.has(name)) {
+            return attachments.hasMipChain(name);
+        }
+        if (customImages.has(name)) {
+            return false;
+        }
+        return textures.customForStage(textureStage, name) == null;
     }
 
     /**
@@ -1716,11 +1857,27 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean nearest = pack.executionPlan().targetNamed(name)
                     .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
                     .orElse(false);
+            // The shadow depth targets' hardware filtering form (the pack's
+            // shadowHardwareFiltering directive, resolved into the spec at
+            // compile time): a comparison sampler for a target whose pack
+            // disabled hardware filtering takes a single nearest comparison
+            // instead of the hardware-filtered (linear) form, so a pack doing
+            // its own manual PCF is not filtered twice. The *Nearest word
+            // above already forces the same form and keeps precedence; a
+            // plain (non-shadow) read of the depth target is not a comparison
+            // and keeps the plan's filtering.
+            if (shadowSampler && !nearest && pack.executionPlan().targetNamed(name)
+                    .map(spec -> spec.kind()
+                                    == org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
+                            && !spec.hardwareFiltering())
+                    .orElse(false)) {
+                nearest = true;
+            }
             long sampler = textures.sampler(
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
                             !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
                             true),
-                    shadowSampler);
+                    shadowSampler, attachments.hasMipChain(name));
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
                     attachments.readView(name), sampler);
         }
@@ -1728,7 +1885,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             long sampler = textures.sampler(
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
                             !PackCustomImages.isIntegerFormat(customImages.formatOf(name)), true),
-                    shadowSampler);
+                    shadowSampler, false);
             return PackDescriptorManager.Write.combinedImageGeneral(binding.binding(),
                     customImages.view(name), sampler);
         }
@@ -1757,7 +1914,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // A shadow-declared binding that still reaches the fallback keeps a
         // comparison sampler: the shader's sampling form requires one at the draw.
         long fallbackSampler = shadowSampler
-                ? textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(false, true), true)
+                ? textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(false, true), true, false)
                 : fallback.sampler();
         return PackDescriptorManager.Write.combinedImage(binding.binding(),
                 fallback.imageView(), fallbackSampler);
@@ -1817,9 +1974,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     // with a managed lifetime instead of riding the passes' one-write program@slot
     // sets: descriptor sets come from the descriptor manager's per-slot window pool
     // (reset when the slot records again), uniform slices from a per-slot ring of
-    // frame-block copies, and vertex bytes from a per-slot staging ring. A draw that
-    // finds a ring full is a counted staging skip in the capture ledger, never a
-    // reuse of a live allocation.
+    // frame-block copies, and vertex bytes from a per-slot staging chain. Every
+    // window capacity is sized to the frame's own demand - the pool and the
+    // uniform ring to its counted draws (BH10-4), the staging chain by appending
+    // buffers to its bytes - so no fixed budget remains that a dense frame can
+    // exhaust (R-213): a draw is skipped only under a named, counted reason in
+    // the capture ledger, never dropped for size, and never drawn with a live
+    // allocation's values.
 
     /**
      * Window draws per frame slot the uniform ring holds slices for, as a
@@ -1831,8 +1992,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     /** Vertex staging bytes per frame slot. */
     private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
 
-    private PackGpuBuffer[] windowStaging;
-    private long[] windowStagingCursors;
+    private WindowStaging[] windowStaging;
     private PackGpuBuffer windowUboRing;
     private long windowUboStride;
     private int windowUboCursor;
@@ -1855,6 +2015,51 @@ public final class PackFrameExecutor implements AutoCloseable {
     record WindowVertices(long buffer, long offset) {
     }
 
+    /** One frame slot's vertex staging chain, with its pure placement state. */
+    private static final class WindowStaging {
+        final List<PackGpuBuffer> buffers = new ArrayList<>();
+        final List<Long> sizes = new ArrayList<>();
+        int current;
+        long cursor;
+    }
+
+    /** Where one draw's vertex bytes land in a slot's staging chain. */
+    record StagingPlacement(int bufferIndex, long offset, long appendSize,
+                            int nextCurrent, long nextCursor) {
+    }
+
+    /**
+     * The placement of one draw's vertex bytes in a slot's staging chain: the
+     * current buffer's aligned tail when the bytes fit there, the first later
+     * buffer that holds them when the tail is full, or a buffer appended for
+     * the frame (sized to the draw when the draw alone outgrows the standard
+     * buffer). Pure, so the chain's growth is testable without a device;
+     * {@code appendSize} is 0 when an existing buffer serves. A draw is never
+     * refused for staging size (R-213): the chain grows to the frame's own
+     * bytes the way the uniform ring grows to the frame's counted draws, and
+     * a buffer already bound by an earlier draw of the frame is never resized
+     * or reused.
+     */
+    static StagingPlacement placeWindowStaging(List<Long> bufferSizes, int current,
+                                               long cursor, long dataLength) {
+        if (bufferSizes.isEmpty()) {
+            return new StagingPlacement(0, 0L,
+                    Math.max(WINDOW_STAGING_BYTES, dataLength), 0, dataLength);
+        }
+        long aligned = (cursor + 15L) & ~15L;
+        if (aligned + dataLength <= bufferSizes.get(current)) {
+            return new StagingPlacement(current, aligned, 0L, current, aligned + dataLength);
+        }
+        for (int candidate = current + 1; candidate < bufferSizes.size(); candidate++) {
+            if (dataLength <= bufferSizes.get(candidate)) {
+                return new StagingPlacement(candidate, 0L, 0L, candidate, dataLength);
+            }
+        }
+        int appended = bufferSizes.size();
+        return new StagingPlacement(appended, 0L,
+                Math.max(WINDOW_STAGING_BYTES, dataLength), appended, dataLength);
+    }
+
     /**
      * Resets the window rings of one slot at the head of its frame recording.
      * {@code windowDrawDemand} is this frame's exact window-draw count, read
@@ -1870,9 +2075,11 @@ public final class PackFrameExecutor implements AutoCloseable {
      * already relies on.
      */
     private void beginWindowFrame(int slot, int windowDrawDemand) {
-        descriptors.beginWindowFrame(slot);
-        if (windowStagingCursors != null) {
-            windowStagingCursors[Math.floorMod(slot, framesInFlight)] = 0L;
+        descriptors.beginWindowFrame(slot, windowDrawDemand);
+        if (windowStaging != null) {
+            WindowStaging staging = windowStaging[Math.floorMod(slot, framesInFlight)];
+            staging.current = 0;
+            staging.cursor = 0L;
         }
         windowUboCursor = 0;
         windowFrameSerial++;
@@ -1986,28 +2193,34 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * Stages one window draw's repacked vertex bytes in the slot's ring. Null when
-     * the ring cannot hold them this frame (a counted staging skip).
+     * Stages one window draw's repacked vertex bytes in the slot's staging
+     * chain, appending a buffer when the chain's tail cannot hold them: the
+     * chain grows to the frame's own bytes, so staging size never refuses a
+     * draw (R-213).
      */
     WindowVertices stageWindowVertices(int slot, byte[] data) {
         int index = Math.floorMod(slot, framesInFlight);
         if (windowStaging == null) {
-            windowStaging = new PackGpuBuffer[framesInFlight];
-            windowStagingCursors = new long[framesInFlight];
+            windowStaging = new WindowStaging[framesInFlight];
+            for (int i = 0; i < framesInFlight; i++) {
+                windowStaging[i] = new WindowStaging();
+            }
         }
-        if (windowStaging[index] == null) {
-            windowStaging[index] = new PackGpuBuffer(context.physicalDevice(), context.device(),
-                    WINDOW_STAGING_BYTES, PackGpuBuffer.USAGE_VERTEX);
+        WindowStaging staging = windowStaging[index];
+        StagingPlacement placement = placeWindowStaging(
+                staging.sizes, staging.current, staging.cursor, data.length);
+        if (placement.appendSize() > 0L) {
+            staging.buffers.add(new PackGpuBuffer(context.physicalDevice(), context.device(),
+                    placement.appendSize(), PackGpuBuffer.USAGE_VERTEX));
+            staging.sizes.add(placement.appendSize());
         }
-        long cursor = (windowStagingCursors[index] + 15L) & ~15L;
-        if (cursor + data.length > WINDOW_STAGING_BYTES) {
-            return null;
-        }
+        staging.current = placement.nextCurrent();
+        staging.cursor = placement.nextCursor();
+        PackGpuBuffer buffer = staging.buffers.get(placement.bufferIndex());
         java.lang.foreign.MemorySegment.copy(
                 java.lang.foreign.MemorySegment.ofArray(data), 0L,
-                windowStaging[index].mapped(), cursor, data.length);
-        windowStagingCursors[index] = cursor + data.length;
-        return new WindowVertices(windowStaging[index].bufferHandle(), cursor);
+                buffer.mapped(), placement.offset(), data.length);
+        return new WindowVertices(buffer.bufferHandle(), placement.offset());
     }
 
     /**
@@ -2154,9 +2367,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             dummyStorageBuffer = null;
         }
         if (windowStaging != null) {
-            for (PackGpuBuffer staging : windowStaging) {
-                if (staging != null) {
-                    staging.close();
+            for (WindowStaging staging : windowStaging) {
+                for (PackGpuBuffer buffer : staging.buffers) {
+                    buffer.close();
                 }
             }
             windowStaging = null;

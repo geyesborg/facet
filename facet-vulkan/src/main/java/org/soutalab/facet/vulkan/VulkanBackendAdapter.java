@@ -145,6 +145,22 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     VulkanGlTexture atlasTexture;
 
+    /**
+     * The atlas's PBR companions (the pack environment's {@code normals} / {@code specular}
+     * answers), uploaded from the stitch-time offer in
+     * {@link org.soutalab.facet.shader.texture.AtlasPbrCompanionSource} at
+     * the atlas mirror's establishment seat. Unlike the atlas mirror itself - a registry
+     * object this class only borrows - these are created and owned here, so every seat
+     * that drops or replaces them deletes them. Either stays null when the current atlas
+     * has no supply for its kind, and the executor's constant default then answers the
+     * name, as it did before the supply existed.
+     */
+    VulkanGlTexture atlasNormalsTexture;
+    VulkanGlTexture atlasSpecularTexture;
+
+    /** The offer generation {@link #atlasNormalsTexture} / {@link #atlasSpecularTexture} were built from; -1 = none. */
+    long atlasPbrGeneration = -1L;
+
 
     /**
      * Creates the instance that exists from window creation, before any world renderer does.
@@ -592,7 +608,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
                             this.atlasTexture.width(), this.atlasTexture.height(), this.atlasTexture.samplerMaxLod(),
-                            this.atlasTexture.key());
+                            this.atlasTexture.key(), this.atlasTexture.effectiveAnisotropy());
                     if (this.funnel.selectionMatrixDump != null
                             && kind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID) {
                         this.funnel.selectionMatrixDump.noteTerrain(this.frameCoordinator.frameId,
@@ -1319,6 +1335,15 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.atlasTexture.delete();
             this.atlasTexture = null;
         }
+        if (this.atlasNormalsTexture != null) {
+            this.atlasNormalsTexture.delete();
+            this.atlasNormalsTexture = null;
+        }
+        if (this.atlasSpecularTexture != null) {
+            this.atlasSpecularTexture.delete();
+            this.atlasSpecularTexture = null;
+        }
+        this.atlasPbrGeneration = -1L;
         if (this.funnel.lightmapTexture != null) {
             this.funnel.lightmapTexture.delete();
             this.funnel.lightmapTexture = null;
@@ -1488,6 +1513,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     @Override
     public void popCurrentEntityId() {
         this.funnel.popCurrentEntityId();
+    }
+
+    @Override
+    public void pushCurrentEntityPlayer() {
+        this.funnel.pushCurrentEntityPlayer();
+    }
+
+    @Override
+    public void popCurrentEntityPlayer() {
+        this.funnel.popCurrentEntityPlayer();
+    }
+
+    @Override
+    public void pushCurrentRenderedItemId(int itemId) {
+        this.funnel.pushCurrentRenderedItemId(itemId);
+    }
+
+    @Override
+    public void popCurrentRenderedItemId() {
+        this.funnel.popCurrentRenderedItemId();
     }
 
     float[] lightmapCoords() {
@@ -1962,6 +2007,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 atlas.view(), atlas.sampler());
     }
 
+    /** The pack frame environment's {@code normals} answer: the atlas's PBR normal-map companion, when supplied. */
+    public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packAtlasNormalsTexture() {
+        VulkanGlTexture normals = this.atlasNormalsTexture;
+        if (normals == null || normals.view() == 0L) {
+            return null;
+        }
+        return new org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture(
+                normals.view(), normals.sampler());
+    }
+
+    /** The pack frame environment's {@code specular} answer: the atlas's PBR specular-map companion, when supplied. */
+    public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packAtlasSpecularTexture() {
+        VulkanGlTexture specular = this.atlasSpecularTexture;
+        if (specular == null || specular.view() == 0L) {
+            return null;
+        }
+        return new org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture(
+                specular.view(), specular.sampler());
+    }
+
     /** The pack frame environment's lightmap answer; see {@link #facet$packAtlasTexture()}. */
     public org.soutalab.facet.vulkan.pack.PackFrameEnvironment.ResolvedTexture facet$packLightmapTexture() {
         VulkanGlTexture lightmap = this.funnel.lightmapTexture;
@@ -2073,6 +2138,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
             int format, int type, long address) {
         return this.funnel.facet$readPixels(readFbo, x, y, width, height, format, type, address);
+    }
+
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
+        return this.funnel.facet$readPixels(readFbo, x, y, width, height, format, type, address, capacity);
     }
 
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address) {

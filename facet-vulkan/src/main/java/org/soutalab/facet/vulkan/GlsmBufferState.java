@@ -34,6 +34,29 @@ public final class GlsmBufferState {
      */
     private final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap generations =
             new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+    /**
+     * Per-name respec generations, bumped ONLY by {@code BufferStorageRecord.bufferDataFor} -
+     * the one producer that redefines a buffer's size and contents wholesale. The resource
+     * store's mirror adoption reads this beside {@link #generations}: a content generation
+     * that advanced without a respec is a same-size rewrite the adoption can repair by
+     * copying only the dirty range, while a respec (or a size change) still owes the full
+     * re-adoption (shadow-diff-sync ruling, 2026-12-01).
+     */
+    private final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap respecGenerations =
+            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+    /**
+     * The accumulated dirty envelope per name since the adoption last consumed it:
+     * {@code {start, end}} as an envelope over every ranged write recorded, or the
+     * {@link #DIRTY_FULL} sentinel when a write whose extent the recorder cannot name
+     * (a respec, an unmap flush, a whole-storage replacement) makes the whole buffer
+     * dirty. The envelope is an over-approximation by construction - it may cover bytes
+     * no write touched, never the reverse - so a consumer copying exactly it misses
+     * nothing.
+     */
+    private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]> dirtyRanges =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]>();
+    /** Dirty-envelope sentinel: the whole buffer is dirty. */
+    private static final long[] DIRTY_FULL = new long[] {0L, -1L};
     /** Readable ranges per buffer name: {address, length} pairs, S-24. */
     private final Map<Integer, long[]> readableRanges = new HashMap<Integer, long[]>();
 
@@ -76,16 +99,66 @@ public final class GlsmBufferState {
     /** The content generation of {@code name}'s storage: 0 until the first recorded write. */
     public int generation(int name) { return this.generations.get(name); }
 
-    /** Records a write to {@code name}'s storage, so adopted copies of it read as stale. */
+    /**
+     * Records a write to {@code name}'s storage, so adopted copies of it read as stale.
+     * The write's extent is not named, so the dirty envelope goes full-range: a consumer
+     * repairing the adoption copies the whole buffer rather than risk missing bytes.
+     * Every producer that cannot name its range - respec, unmap flush, whole-storage
+     * replacement - lands here, which is what makes the differential path miss-free.
+     */
     public void noteStorageWrite(int name) {
         this.generations.put(name, this.generations.get(name) + 1);
+        this.dirtyRanges.put(name, DIRTY_FULL);
         this.version++;
+    }
+
+    /**
+     * Records a write to {@code name}'s storage over {@code [offset, offset + length)}:
+     * the generation advances and the dirty envelope grows to cover the range, so the
+     * adoption's next repair copies only the envelope instead of the whole buffer.
+     */
+    public void noteStorageWrite(int name, long offset, long length) {
+        this.generations.put(name, this.generations.get(name) + 1);
+        if (length > 0L) {
+            long[] envelope = this.dirtyRanges.get(name);
+            if (envelope == null) {
+                this.dirtyRanges.put(name, new long[] {offset, offset + length});
+            } else if (envelope != DIRTY_FULL) {
+                envelope[0] = Math.min(envelope[0], offset);
+                envelope[1] = Math.max(envelope[1], offset + length);
+            }
+        } else {
+            this.dirtyRanges.put(name, DIRTY_FULL);
+        }
+        this.version++;
+    }
+
+    /** Records a respec of {@code name}: its size/contents were redefined wholesale. */
+    public void noteRespec(int name) {
+        this.respecGenerations.put(name, this.respecGenerations.get(name) + 1);
+        this.version++;
+    }
+
+    /** The respec generation of {@code name}'s storage: 0 until the first recorded respec. */
+    public int respecGeneration(int name) { return this.respecGenerations.get(name); }
+
+    /**
+     * {@return and clears the dirty envelope accumulated for {@code name} since the last
+     * consumption}: {@code {start, end}} for a ranged envelope, {@code {0, -1}} when a
+     * full-range write was recorded, or null when nothing was recorded. The resource
+     * store's mirror adoption is the one consumer: it calls this exactly when it brings
+     * its copy current with the generation it adopts, so the next envelope starts empty.
+     */
+    public long[] consumeDirtyRange(int name) {
+        return this.dirtyRanges.remove(name);
     }
 
     public ByteBuffer removeStorage(int name) {
         ByteBuffer removed = this.store.remove(name);
         this.readableRanges.remove(name);
         this.generations.remove(name);
+        this.respecGenerations.remove(name);
+        this.dirtyRanges.remove(name);
         if (removed != null) this.version++;
         return removed;
     }

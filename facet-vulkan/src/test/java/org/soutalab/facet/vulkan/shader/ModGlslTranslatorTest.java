@@ -2630,13 +2630,19 @@ class ModGlslTranslatorTest {
      * The direct route's point-size default (rendering hunt R1-4): the converter's pipelines
      * include a point-list form, and Vulkan leaves the point size undefined when the vertex
      * shader never writes {@code gl_PointSize}. A guest that never mentions it gets the
-     * default written into the wrapper main; a guest that writes its own keeps it.
+     * default written into the wrapper main; since the R-239 A-6 supply the default reads the
+     * 4-byte vertex push constant the sink pushes the tracked glPointSize value through, and
+     * the block declaring it is vertex-only. A guest that writes its own keeps it, and no
+     * block is declared for it.
      */
     @Test
     void directRouteWritesTheDefaultPointSize() {
         ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(POINT_FREE_VERTEX, PLAIN_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.vertex().contains("gl_PointSize = 1.0;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(push_constant) uniform FacetDirectPointSize"), result.vertex());
+        assertTrue(result.vertex().contains("gl_PointSize = facet_pointSize;"), result.vertex());
+        assertFalse(result.fragment().contains("FacetDirectPointSize"),
+                "the push block is vertex-only: the fragment stage never declares it");
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
     }
 
@@ -2645,8 +2651,10 @@ class ModGlslTranslatorTest {
         ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(POINT_WRITING_VERTEX, PLAIN_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
         assertTrue(result.vertex().contains("gl_PointSize = 3.0;"), result.vertex());
-        assertFalse(result.vertex().contains("gl_PointSize = 1.0;"),
+        assertFalse(result.vertex().contains("gl_PointSize = facet_pointSize;"),
                 "a guest that sizes its own points is not overridden by the default");
+        assertFalse(result.vertex().contains("FacetDirectPointSize"),
+                "a guest that sizes its own points gets no push block either");
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
     }
 
