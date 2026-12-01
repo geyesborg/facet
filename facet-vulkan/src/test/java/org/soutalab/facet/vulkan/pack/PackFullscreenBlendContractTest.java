@@ -194,13 +194,15 @@ class PackFullscreenBlendContractTest {
 
         var refused = new PackPipelineFactory.GraphicsRequest(
                 "pin", new int[0], new int[0], null, 0L,
-                List.of(44, 44, 44), 0, narrow, false, false, false, 4);
+                List.of(44, 44, 44), 0, narrow, false, false, false, 4,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
         assertThrows(IllegalArgumentException.class,
                 () -> PackPipelineFactory.validateGraphicsRequest(refused),
                 "a spec covering fewer attachments than the scope is refused");
         var accepted = new PackPipelineFactory.GraphicsRequest(
                 "pin", new int[0], new int[0], null, 0L,
-                List.of(44, 44, 44), 0, widened, false, false, false, 4);
+                List.of(44, 44, 44), 0, widened, false, false, false, 4,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
         PackPipelineFactory.validateGraphicsRequest(accepted);
     }
 }

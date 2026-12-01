@@ -32,25 +32,33 @@ class PackCompilerCapabilitiesAndFeaturesTest {
 
     @Test
     void unimplementedFeatureFlagsStayUnusableUnderAnyCapabilities() {
-        // Complementary audit INT-06: these three flags name implementations
+        // Complementary audit INT-06: these two flags name implementations
         // Facet does not have (HW comparison samplers, a tessellation compile
-        // path, a reversed-culling execution form). They must stay unusable -
+        // path). They must stay unusable -
         // and report as engine-unsupported - even under a capabilities record
         // granting every hardware bit, so ShaderPack never publishes their
         // IRIS_FEATURE_* macros. (BLOCK_EMISSION_ATTRIBUTE left this set with
-        // the hunt L-I at_midBlock supply; see below.)
+        // the hunt L-I at_midBlock supply; see below. REVERSED_CULLING left it
+        // with the shadow.culling consumption wiring: the SAFE_ZONE execution
+        // form now exists at the terrain culling seat,
+        // PACK-TOGGLES-WIRE-FIX-2026-12-01.)
         PackCompilerCapabilities allCapable = new PackCompilerCapabilities(
                 true, true, true, true, true, true, 450, 8, 8, 8);
         for (FeatureFlags flag : List.of(
                 FeatureFlags.SEPARATE_HARDWARE_SAMPLERS,
-                FeatureFlags.TESSELLATION_SHADERS,
-                FeatureFlags.REVERSED_CULLING)) {
+                FeatureFlags.TESSELLATION_SHADERS)) {
             assertFalse(flag.isUsable(allCapable), flag.name());
             assertFalse(flag.isUsable(PackCompilerCapabilities.DEFAULT_VULKAN_13), flag.name());
             assertTrue(FeatureFlags.isInvalid(flag.name(), allCapable), flag.name());
             assertEquals("Unsupported by Facet shader engine",
                     FeatureFlags.getInvalidStatus(List.of(flag), allCapable), flag.name());
         }
+        // Reversed culling has its execution form now, so the flag is usable
+        // wherever the engine runs and is not reported invalid.
+        assertTrue(FeatureFlags.REVERSED_CULLING.isUsable(allCapable));
+        assertTrue(FeatureFlags.REVERSED_CULLING.isUsable(
+                PackCompilerCapabilities.DEFAULT_VULKAN_13));
+        assertFalse(FeatureFlags.isInvalid(FeatureFlags.REVERSED_CULLING.name(), allCapable));
         // The flags tied to real capability seats keep working.
         assertTrue(FeatureFlags.COMPUTE_SHADERS.isUsable(allCapable));
         assertTrue(FeatureFlags.SSBO.isUsable(allCapable));

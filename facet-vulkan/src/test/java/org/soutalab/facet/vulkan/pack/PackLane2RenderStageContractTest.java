@@ -24,7 +24,7 @@ class PackLane2RenderStageContractTest {
                                                   boolean translucent,
                                                   Lane2CaptureLedger.SkySubStage skySubStage) {
         return new Lane2CaptureLedger.Input(1L, kind, translucent, false,
-                0, 0, 0, 0, false, skySubStage);
+                0, 0, 0, 0, false, skySubStage, false);
     }
 
     @Test

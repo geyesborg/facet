@@ -47,9 +47,11 @@ class SamplerAliasDeduplicatorTest {
 
     @Test
     void hardwareSamplerSpellingsAreNotFolded() {
-        // The HW spellings stay untouched: there is no hardware-sampler
-        // entity behind them and SEPARATE_HARDWARE_SAMPLERS is not
-        // engine-supported (INT-06), so no alias is registered for them.
+        // The HW spellings stay untouched at this layer: the fold renames
+        // GLSL declarations and could collide with a same-program shadowtex0
+        // declaration of another type. The spellings resolve later, at the
+        // binding-name seats (PackImageNames.hardwareSamplerTarget, ledger
+        // R-208), where each keeps its own binding and sampler.
         String formatted = transformFragment("""
                 #version 120
                 uniform sampler2D shadowtex0HW;

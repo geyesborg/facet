@@ -275,10 +275,11 @@ final class PackCustomImages implements AutoCloseable {
             for (PackExecutionPlan.CustomImageSpec spec : specs) {
                 createImage(spec, created);
             }
-            // The slab grows only while nothing is live, so the whole set's footprint
-            // is claimed and released once up front (the PackAttachments shape): that
-            // single claim grows the slab to fit every image this resize will bind,
-            // and the per-image claims in bindImage then fit without further growth.
+            // The slab's backing is replaced only while nothing is live, so the whole set's
+            // footprint is claimed and released once up front (the PackAttachments shape):
+            // that single claim regrows the slab to fit every image this resize will bind
+            // in one segment, and the per-image claims in bindImage then fit without
+            // further growth.
             long footprint = 0L;
             for (Owned owned : created) {
                 footprint += owned.requirementSize + owned.requirementAlignment;
@@ -490,7 +491,7 @@ final class PackCustomImages implements AutoCloseable {
     private void bindImage(PackExecutionPlan.CustomImageSpec spec, Owned owned) {
         VkDevice device = context.device();
         owned.allocation = slab.acquire(owned.requirementSize, owned.requirementAlignment);
-        if (vkBindImageMemory(device, owned.image, slab.memoryHandle(),
+        if (vkBindImageMemory(device, owned.image, owned.allocation.memory(),
                 owned.allocation.offset()) != VK_SUCCESS) {
             throw new IllegalStateException("vkBindImageMemory for custom image "
                     + spec.name() + " failed");

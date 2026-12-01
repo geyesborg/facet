@@ -363,6 +363,7 @@ final class DirectGlProgramStore {
         rec.infoLog = "";
         String vertexSource = null;
         String fragmentSource = null;
+        String geometrySource = null;
         String computeSource = null;
         int unsupportedStage = 0;
         for (int shaderId : rec.attachedShaders) {
@@ -373,6 +374,7 @@ final class DirectGlProgramStore {
             switch (shader.type) {
                 case GL_VERTEX_SHADER -> vertexSource = shader.source;
                 case GL_FRAGMENT_SHADER -> fragmentSource = shader.source;
+                case GL_GEOMETRY_SHADER -> geometrySource = shader.source;
                 case GL_COMPUTE_SHADER -> computeSource = shader.source;
                 default -> unsupportedStage = shader.type;
             }
@@ -381,10 +383,16 @@ final class DirectGlProgramStore {
         if (unsupportedStage != 0) {
             compiled = DirectGlShaderCompiler.refuse(UNSUPPORTED_STAGE,
                     "shader stage 0x" + Integer.toHexString(unsupportedStage));
+        } else if (computeSource != null && geometrySource != null) {
+            // GL links a compute stage alone or a graphics chain, never both:
+            // the geometry stage belongs to the graphics chain, so the mix is
+            // the unsupported-stage refusal, not a silent pick of one side.
+            compiled = DirectGlShaderCompiler.refuse(UNSUPPORTED_STAGE,
+                    "a program cannot link a compute stage and a geometry stage");
         } else if (computeSource != null) {
             compiled = DirectGlShaderCompiler.compileCompute(computeSource);
         } else {
-            compiled = DirectGlShaderCompiler.compileProgram(vertexSource, fragmentSource);
+            compiled = DirectGlShaderCompiler.compileProgram(vertexSource, fragmentSource, geometrySource);
         }
         if (compiled.ok() && this.shell.sink() != null) {
             long created = 0L;

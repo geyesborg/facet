@@ -402,6 +402,22 @@ public final class TextureCaptureStore {
     }
 
     /**
+     * {@return how many bytes a pack-destination readback may still write at {@code offset} in a
+     * buffer whose recorded size is {@code logicalSize}}, or -1 when the offset cannot start a
+     * write at all. This is the resolution {@code serveGetTexImage} makes inline for its pack
+     * form: an offset at or past the recorded end, or a negative one, names no byte of the
+     * buffer, so the readback is refused rather than resolved to an address outside the storage.
+     * The caller hands the returned capacity to the backend's bounded form, which refuses a
+     * rectangle that does not fit what remains.
+     */
+    public static long packReadbackCapacity(int logicalSize, long offset) {
+        if (offset < 0L || logicalSize <= 0 || offset >= logicalSize) {
+            return -1L;
+        }
+        return logicalSize - offset;
+    }
+
+    /**
      * The largest level worth mirroring: 4096x4096 RGBA8, the biggest atlas the game builds. A larger upload is
      * counted as unconverted rather than allocated - one level of a speculative 16384x16384 probe would be a gigabyte
      * of direct memory for pixels the game itself never had to find room for.

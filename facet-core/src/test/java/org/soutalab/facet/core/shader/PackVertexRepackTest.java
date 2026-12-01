@@ -1,5 +1,6 @@
 package org.soutalab.facet.core.shader;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -285,6 +286,104 @@ class PackVertexRepackTest {
     }
 
     @Test
+    void quadStreamDropsTheIncompleteFinalQuadAndCountsTheTail() {
+        // GL draws the complete quads of a QUADS stream and drops the incomplete
+        // final one; the pre-fix code refused the whole draw (-1) whenever the
+        // count was not a multiple of four (issue #435).
+        assertEquals(6, PackVertexRepack.topologyVertexCount(7, 4));
+        assertEquals(6, PackVertexRepack.topologyVertexCount(7, 6));
+        assertEquals(12, PackVertexRepack.topologyVertexCount(7, 9));
+        assertEquals(-1, PackVertexRepack.topologyVertexCount(7, 3));
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {99f, 99f, 99f}, {98f, 98f, 98f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}, {9f, 9f}, {9f, 9f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 6,
+                PackVertexRepack.GL_QUADS, List.of(VERTEX4, COLOR4, UV0), 0, NONE);
+        assertNotNull(result);
+        // One complete quad expands to six vertices; the two tail vertices are
+        // counted as dropped, not drawn and not a refusal.
+        assertEquals(6, result.vertexCount());
+        assertEquals(2, result.droppedTailVertices());
+        // The emitted stream is byte-identical to the four-vertex draw of the
+        // same quad: the tail leaves no trace in the output.
+        float[][] quadPos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f}};
+        float[][] quadUv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
+        byte[][] quadNrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127}};
+        var quadOnly = PackVertexRepack.repackExpanded(
+                itemVertices(quadPos, quadUv, quadNrm), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(VERTEX4, COLOR4, UV0), 0, NONE);
+        assertNotNull(quadOnly);
+        assertEquals(0, quadOnly.droppedTailVertices());
+        assertArrayEquals(quadOnly.vertices(), result.vertices());
+    }
+
+    @Test
+    void midTexCoordCentroidCoversTheCompleteQuadsOfATailedStream() {
+        // The centroid condition follows the truncated range: a tailed quad
+        // stream still reports the complete quad's centroid, unpolluted by the
+        // dropped tail's coordinates (issue #435 acceptance).
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {99f, 99f, 99f}, {98f, 98f, 98f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}, {9f, 9f}, {9f, 9f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}};
+        var mid = new PackVertexRepack.Attribute("mc_midTexCoord", 2,
+                PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 6,
+                PackVertexRepack.GL_QUADS, List.of(mid), 0, NONE);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        for (int v = 0; v < result.vertexCount(); v++) {
+            assertEquals(0.5f, out.getFloat(v * result.strideBytes()), 0.0f);
+            assertEquals(0.5f, out.getFloat(v * result.strideBytes() + 4), 0.0f);
+        }
+    }
+
+    @Test
+    void shortColourConstantsTakeTheGlDefaultFill() {
+        // POSITION (format 7) carries no colour field, so the draw's constant is
+        // the colour source. A constant with fewer than four components takes
+        // GL's default fill (0, 0, 1) for the missing ones: the pre-fix copy left
+        // alpha at the zero initialisation, so a three-component (RGB) constant
+        // rendered fully transparent (issue #435).
+        ByteBuffer buffer = ByteBuffer.allocate(12 * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 4; i++) {
+            buffer.putFloat(i).putFloat(0f).putFloat(0f);
+        }
+        var rgb = new PackVertexRepack.DrawConstants(
+                new float[]{0.25f, 0.5f, 0.75f}, null, null);
+        var result = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rgb);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        for (int v = 0; v < result.vertexCount(); v++) {
+            int at = v * result.strideBytes() + 16;
+            assertEquals(0.25f, out.getFloat(at), 0.0f);
+            assertEquals(0.5f, out.getFloat(at + 4), 0.0f);
+            assertEquals(0.75f, out.getFloat(at + 8), 0.0f);
+            assertEquals(1.0f, out.getFloat(at + 12), 0.0f);
+        }
+        // The fill is (0, 0, 1), not all-ones: a two-component constant's blue
+        // stays 0 while its alpha is 1.
+        var rg = new PackVertexRepack.DrawConstants(new float[]{0.25f, 0.5f}, null, null);
+        var twoComponent = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rg);
+        assertNotNull(twoComponent);
+        ByteBuffer twoOut = out(twoComponent);
+        assertEquals(0.0f, twoOut.getFloat(16 + 8), 0.0f);
+        assertEquals(1.0f, twoOut.getFloat(16 + 12), 0.0f);
+        // A full four-component constant is copied verbatim, alpha included.
+        var rgba = new PackVertexRepack.DrawConstants(
+                new float[]{0.25f, 0.5f, 0.75f, 0.125f}, null, null);
+        var full = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rgba);
+        assertNotNull(full);
+        assertEquals(0.125f, out(full).getFloat(16 + 12), 0.0f);
+    }
+
+    @Test
     void lineAndPointModesHaveNoPackEquivalent() {
         assertEquals(-1, PackVertexRepack.topologyVertexCount(1, 4));
         assertEquals(-1, PackVertexRepack.topologyVertexCount(0, 4));
@@ -404,6 +503,33 @@ class PackVertexRepackTest {
     }
 
     @Test
+    void locationSixIsTheMcEntitySeat() {
+        // The T0-2 freeze's third pin (mc_Entity -> 6 in the legacy numbering):
+        // a name-stripped attribute known only by location 6 resolves to the
+        // entity-id semantic and is filled from the same per-draw entityId the
+        // name path uses - as a float for a float attribute, and bit-exact for
+        // an integer one (an id above 2^24 would lose bits through the float).
+        var asFloat = new PackVertexRepack.Attribute("", 4,
+                PackVertexRepack.Scalar.FLOAT, 6);
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(asFloat), 100, NONE);
+        assertNotNull(result);
+        assertEquals(0, result.unknownAttributes());
+        assertEquals(1L, result.filledMask());
+        ByteBuffer out = out(result);
+        assertEquals(100.0f, out.getFloat(0), 0.0f);
+        assertEquals(0.0f, out.getFloat(4), 0.0f);
+        int bigId = 0x1234567;
+        var asInt = new PackVertexRepack.Attribute("", 1,
+                PackVertexRepack.Scalar.SINT, 6);
+        var intResult = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(asInt), bigId, NONE);
+        assertNotNull(intResult);
+        assertEquals(0, intResult.unknownAttributes());
+        assertEquals(bigId, out(intResult).getInt(0));
+    }
+
+    @Test
     void matrixMultiplyAndInverseRoundTrip() {
         float[] translate = new float[16];
         PackMatrixMath.identity(translate);
@@ -430,5 +556,99 @@ class PackVertexRepackTest {
         float[] singularOut = new float[16];
         assertFalse(PackMatrixMath.invert(new float[16], singularOut));
         assertEquals(1.0f, singularOut[0], 0.0f);
+    }
+
+    @Test
+    void midTexCoordCacheServesEachQuadItsOwnCentroid() {
+        // Two quads with different UV extents (earlyS7 rank 7): the centroid is
+        // computed once per quad, and every expanded vertex of a quad reads that
+        // quad's value - the second quad must not inherit the first's cache entry.
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {2f, 0f, 0f}, {3f, 0f, 0f}, {3f, 1f, 0f}, {2f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f},
+                {0f, 0f}, {0.25f, 0f}, {0.25f, 0.5f}, {0f, 0.5f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127}};
+        var mid = new PackVertexRepack.Attribute("mc_midTexCoord", 2,
+                PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 8,
+                PackVertexRepack.GL_QUADS, List.of(mid), 0, NONE);
+        assertNotNull(result);
+        assertEquals(12, result.vertexCount());
+        ByteBuffer out = out(result);
+        for (int v = 0; v < 6; v++) {
+            assertEquals(0.5f, out.getFloat(v * 8), 0.0f, "quad 0 vertex " + v);
+            assertEquals(0.5f, out.getFloat(v * 8 + 4), 0.0f, "quad 0 vertex " + v);
+        }
+        for (int v = 6; v < 12; v++) {
+            assertEquals(0.125f, out.getFloat(v * 8), 0.0f, "quad 1 vertex " + v);
+            assertEquals(0.25f, out.getFloat(v * 8 + 4), 0.0f, "quad 1 vertex " + v);
+        }
+    }
+
+    @Test
+    void tangentStaysPerVertexUnderTheFrameCache() {
+        // One triangle, three different smooth normals (earlyS7 rank 7): the cached
+        // frame is shared, but the orthogonalisation runs per vertex, so the
+        // tangents differ where the normals differ and agree exactly where they
+        // agree. Raw frame: T = (1,0,0), B = (0,1,0); for N = (0,0,1) the tangent
+        // is (1,0,0,-1); for the tilted N it is (Nz, 0, -Nx, -1).
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {0f, 1f}};
+        byte[][] nrm = {{0, 0, 127}, {64, 0, 110}, {0, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 3,
+                PackVertexRepack.GL_TRIANGLES, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        assertTangent(result, 0, 1f, 0f, 0f, -1f);
+        float[] tilted = tangentAt(result, 1);
+        assertEquals(0.8644f, tilted[0], 1e-3f);
+        assertEquals(0.0f, tilted[1], 1e-6f);
+        assertEquals(-0.5029f, tilted[2], 1e-3f);
+        assertEquals(-1.0f, tilted[3], 0.0f);
+        float[] first = tangentAt(result, 0);
+        float[] third = tangentAt(result, 2);
+        for (int c = 0; c < 4; c++) {
+            assertEquals(first[c], third[c], 0.0f,
+                    "same normal, same cached frame: bit-identical tangent");
+        }
+    }
+
+    @Test
+    void tangentRetryReadsTheOtherTriangleThroughTheFrameCache() {
+        // Corner 1 repeats corner 0's UV, so triangle (0,1,2) has a degenerate UV
+        // Jacobian: its first touch through the cache must read as "no frame"
+        // (the pre-fix cache stored the degenerate marker but dereferenced the
+        // null local - an NPE the fallback test caught), and the quad retry then
+        // answers from triangle (0,2,3)'s frame: T = (1,0,0), B = (0,1,0) against
+        // N = (0,0,1) gives (1,0,0,-1) at every expanded vertex.
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {0f, 0f}, {1f, 1f}, {0f, 1f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        for (int v = 0; v < 6; v++) {
+            assertTangent(result, v, 1f, 0f, 0f, -1f);
+        }
+    }
+
+    @Test
+    void tangentWithoutVertexNormalsSharesTheGeometricFrame() {
+        // POSITION_TEX (format 6) carries no normal field: every vertex of the
+        // triangle falls back to the frame's geometric normal (0,0,1), so all
+        // three tangents are the one frame value (1,0,0,-1).
+        ByteBuffer buffer = ByteBuffer.allocate(20 * 3).order(ByteOrder.LITTLE_ENDIAN);
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {0f, 1f}};
+        for (int i = 0; i < 3; i++) {
+            buffer.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]);
+            buffer.putFloat(uv[i][0]).putFloat(uv[i][1]);
+        }
+        var result = PackVertexRepack.repackExpanded(buffer.array(), 6, 3,
+                PackVertexRepack.GL_TRIANGLES, List.of(TANGENT4), 0, NONE);
+        assertNotNull(result);
+        for (int v = 0; v < 3; v++) {
+            assertTangent(result, v, 1f, 0f, 0f, -1f);
+        }
     }
 }

@@ -59,6 +59,12 @@ public final class SpirvShaders {
     /** Record-reading fragment for the position-plus-texture variant. */
     public static final String IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT = "immediate_position_tex_records.frag";
 
+    /** Vertex module for the masked clear form: a fullscreen triangle from gl_VertexIndex alone. */
+    public static final String CLEAR_MASK_VERTEX = "clear_mask.vert";
+
+    /** Fragment module for the masked clear form: the push-constant clear colour on every output. */
+    public static final String CLEAR_MASK_FRAGMENT = "clear_mask.frag";
+
     /** Vertex module for the dynamic (non-terrain) geometry of roadmap stages S4/S6. */
     public static final String UI_VERTEX = "ui_quad.vert";
 
@@ -106,6 +112,24 @@ public final class SpirvShaders {
 
     /** The record-reading form of {@link #IMMEDIATE_TEX_COLOR_LIT_VERTEX}: the lit item family, from the record buffer. */
     public static final String IMMEDIATE_TEX_COLOR_LIT_RECORDS_VERTEX = "immediate_tex_color_lit_records.vert";
+
+    /**
+     * The lit form of the {@code POSITION_TEX_COLOR_NORMAL} records vertex (BH-29): the family's own fragment
+     * and varyings, with fixed-function lighting from the vertex normal read out of the lit record block.
+     */
+    public static final String IMMEDIATE_TEX_COLOR_NORMAL_LIT_RECORDS_VERTEX =
+            "immediate_tex_color_normal_lit_records.vert";
+
+    /**
+     * The lit form of the colourless textured records vertex (BH-29), for {@code POSITION_TEX_NORMAL} and the
+     * float-normal mod layout: lighting from the vertex normal, colour from the group's current colour.
+     */
+    public static final String IMMEDIATE_POSITION_TEX_NORMAL_LIT_RECORDS_VERTEX =
+            "immediate_position_tex_normal_lit_records.vert";
+
+    /** The lit form of the textureless {@code POSITION_NORMAL} records vertex (BH-29). */
+    public static final String IMMEDIATE_POSITION_NORMAL_LIT_RECORDS_VERTEX =
+            "immediate_position_normal_lit_records.vert";
 
     /** Vertex module for the BLOCK-family immediate geometry (position, colour, texture, lightmap). */
     public static final String IMMEDIATE_BLOCK_VERTEX = "immediate_block.vert";

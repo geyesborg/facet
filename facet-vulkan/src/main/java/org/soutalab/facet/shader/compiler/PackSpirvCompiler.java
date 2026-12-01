@@ -58,6 +58,22 @@ public interface PackSpirvCompiler {
         return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl);
     }
 
+    /**
+     * As {@link #compileGraphics(String, String, String, String, PackUniformLayout)}, for
+     * the pack's FINAL pass only (P21): the one program that renders into the swapchain
+     * image, whose fragment stage takes the branchless {@code facet_fragCoordY} injection
+     * when it reads window coordinates. Compilers that do not lower through the translator
+     * compile it as an ordinary graphics program.
+     */
+    default CompiledProgram compileGraphicsFinalPass(
+            String programName,
+            String vertexGlsl,
+            String fragmentGlsl,
+            @Nullable String geometryGlsl,
+            @Nullable PackUniformLayout uniformLayout) {
+        return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
+    }
+
     @Nullable
     default CompiledProgram compileCompute(String programName, String computeGlsl) {
         return null;
@@ -232,6 +248,28 @@ public interface PackSpirvCompiler {
             ModGlslTranslator.Result lowered = uniformLayout != null
                     ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
                     : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
+            return compileLowered(programName, lowered, geometryGlsl);
+        }
+
+        @Override
+        public CompiledProgram compileGraphicsFinalPass(
+                String programName,
+                String vertexGlsl,
+                String fragmentGlsl,
+                @Nullable String geometryGlsl,
+                @Nullable PackUniformLayout uniformLayout) {
+            // The final pass is the one pack program whose target can be the borrowed
+            // present image: its lowering is the pack lowering plus the P21 flip injection
+            // (the injection rides the pipeline layout's push range, not the uniform
+            // layout, so it applies with or without one).
+            ModGlslTranslator.Result lowered = ModGlslTranslator.translatePackFinalPass(
+                    vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
+            return compileLowered(programName, lowered, geometryGlsl);
+        }
+
+        private CompiledProgram compileLowered(
+                String programName, ModGlslTranslator.Result lowered,
+                @Nullable String geometryGlsl) {
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());
