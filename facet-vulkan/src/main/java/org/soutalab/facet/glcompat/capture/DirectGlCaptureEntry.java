@@ -4024,6 +4024,15 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 3, GLStateManager.ctx().blendState.getBlendColorA(), asDouble);
                 return;
             }
+            case 0x8459: { // GL_CURRENT_SECONDARY_COLOR - the tracked secondary colour, in all four components
+                // The state lives in the GLSM context (glSecondaryColor's only record); the descriptor table
+                // declares this pname a four-component float vector, like GL_CURRENT_COLOR.
+                putFloatOrDouble(out, 0, GLStateManager.ctx().secondaryColor.getRed(), asDouble);
+                putFloatOrDouble(out, 1, GLStateManager.ctx().secondaryColor.getGreen(), asDouble);
+                putFloatOrDouble(out, 2, GLStateManager.ctx().secondaryColor.getBlue(), asDouble);
+                putFloatOrDouble(out, 3, GLStateManager.ctx().secondaryColor.getAlpha(), asDouble);
+                return;
+            }
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 return;
