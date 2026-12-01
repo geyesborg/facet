@@ -60,6 +60,15 @@ final class DirectGlRecords {
         NativeGeometryBuffer nativeSource;
         /** The native source replaced its bytes after the adoption; the shadow is a stale copy. */
         boolean nativeStale;
+        /**
+         * The capture-mirror generation this record's shadow was adopted at (see
+         * {@code DirectGlResourceStore.materializeMirrorShadow}), or -1 when the shadow
+         * is not a mirror adoption. The mirror route keeps receiving the buffer's
+         * writes after the adoption - fp2's bake storage grows and is rewritten
+         * entirely through it - so a generation mismatch is what marks the adopted
+         * copy stale, the mirror-side counterpart of {@link #nativeStale}.
+         */
+        int mirrorGeneration = -1;
     }
 
     static final class Sampler {
