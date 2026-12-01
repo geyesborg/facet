@@ -606,6 +606,10 @@ public final class FacetTerrainDriver {
         }
     }
 
+    /**
+     * {@code important} is intentionally unread: nearest-first selection already prioritizes nearby
+     * player edits, and bypassing backpressure for mod-driven important bursts risks frame spikes and near-field starvation.
+     */
     public void scheduleRebuildForBlockArea(int minX, int minY, int minZ,
                                             int maxX, int maxY, int maxZ, boolean important) {
         boolean stats = org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled();

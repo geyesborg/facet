@@ -1,22 +1,24 @@
 package org.soutalab.facet.vulkan;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Selection entry point for the Vulkan terrain backend. Resolved reflectively by the mod so that an installation
- * without Vulkan bindings never loads a Vulkan class on its normal path.
+ * Selection entry point for the Vulkan renderer. Resolved reflectively at window creation
+ * ({@code MinecraftMixin}) so that an environment without usable Vulkan bindings fails cleanly
+ * with stated diagnostic reasons rather than an uncaught linkage error.
  * <p>
- * Fail-closed: any missing capability, missing binding, or unimplemented render pass keeps the retained OpenGL
- * backend and states the reason. Nothing here silently changes which GPU renders the world.
+ * Facet runs exclusively on a GL-less Vulkan 1.3 window; no OpenGL rendering fallback exists.
+ * Fail-closed here means returning {@code null} with stated reasons (leaving no renderer
+ * installed) rather than installing a half-initialized renderer or silently changing which GPU
+ * renders the world.
  */
 public final class VulkanTerrainFactory {
     /**
      * {@code auto} (default), {@code true} or {@code false}.
      * <p>
-     * {@code auto} uses Vulkan only when the implementation covers every render pass. {@code true} forces the
-     * Vulkan path for development and validation even while passes are still missing, and is the switch that
-     * becomes the default once the port is complete.
+     * {@code auto} and {@code true} both create the Vulkan renderer unconditionally (all terrain and
+     * non-terrain passes are handled natively by Vulkan). {@code false} disables renderer creation
+     * for startup diagnostics; no OpenGL fallback exists.
      */
     public static final String ENABLE_PROPERTY = "facet.vulkanTerrain";
 
@@ -46,12 +48,7 @@ public final class VulkanTerrainFactory {
             return null;
         }
         if (!"auto".equalsIgnoreCase(setting) && !"true".equalsIgnoreCase(setting)) {
-            reasons.add("Unknown -D" + ENABLE_PROPERTY + " value '" + setting + "'; keeping OpenGL");
-            return null;
-        }
-        if (!"true".equalsIgnoreCase(setting) && !implementationComplete()) {
-            reasons.add("the Vulkan terrain backend does not implement every render pass yet: "
-                    + String.join(", ", unimplementedAreas()));
+            reasons.add("Unknown -D" + ENABLE_PROPERTY + " value '" + setting + "'; Vulkan renderer not created");
             return null;
         }
         String availabilityProblem = VulkanContext.availabilityProblem();
@@ -77,27 +74,5 @@ public final class VulkanTerrainFactory {
                     + ": " + error.getMessage());
             return null;
         }
-    }
-
-    /**
-     * Whether every render pass this build knows about can be drawn by the Vulkan backend.
-     * <p>
-     * This is the gate that keeps a half-finished backend away from the screen: the solid pass works, but cutout,
-     * cutout-mipped and translucent still need their pipelines, alpha handling and index sorting, so the answer
-     * stays {@code false} until they exist.
-     */
-    public static boolean implementationComplete() {
-        // Every terrain pass this build knows about is implemented and verified: SOLID on both target GPUs with a
-        // frame identical to the OpenGL reference, and cutout/cutout_mipped/translucent drawing with a clean
-        // validation log. A configuration the backend cannot serve still falls back to OpenGL with a stated reason.
-        return true;
-    }
-
-    /** One line per unfinished area, for the capability report and the client command. */
-    public static List<String> unimplementedAreas() {
-        List<String> areas = new ArrayList<String>();
-        areas.add("chunk fade-in and region age uniforms (off by default in this build)");
-        areas.add("GPU timing queries (the debug overlay shows ?? ms for terrain)");
-        return areas;
     }
 }
