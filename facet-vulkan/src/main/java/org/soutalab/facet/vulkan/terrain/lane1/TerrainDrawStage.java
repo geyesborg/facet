@@ -75,6 +75,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // frame that prepares a shadow view without the executor's install - the
     // built-in path - never inherits a stale gate.
     private float shadowGateDistance = -1.0f;
+    // The shadow modes read more than the shadow view: the culling directives
+    // themselves, and (for the SAFE_ZONE radius and the ADVANCED view sweep) the
+    // main view. All three join the cache key for shadow passes.
+    private org.soutalab.facet.core.shader.ShadowCulling cachedCulling;
+    private FrustumPlanes cachedMainFrustum;
+    private CameraPose cachedMainPose;
+
     private SectionDesc[] cacheDescs = new SectionDesc[0];
     private TerrainSectionStore.LayerRange[][] cacheRanges = new TerrainSectionStore.LayerRange[0][];
     private float[][] cacheCentroids = new float[0][];
@@ -249,6 +256,11 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     }
 
     @Override
+    public void prepareShadowCulling(org.soutalab.facet.core.shader.ShadowCulling culling) {
+        world.setShadowCulling(culling);
+    }
+
+    @Override
     public void recordTerrainPass(VulkanCommandStream cmd, TerrainPassKind kind,
                                   TerrainStageProgram program, ActiveRenderTargets targets) {
         FrustumPlanes frustum = kind.isShadow() ? world.shadowFrustum() : world.mainFrustum();
@@ -265,9 +277,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // stale visible set after the camera moves.
         CameraPose pose = kind.isShadow() ? world.shadowPose() : world.mainPose();
         float gate = kind.isShadow() ? shadowGateDistance : -1.0f;
+        org.soutalab.facet.core.shader.ShadowCulling culling =
+                kind.isShadow() ? world.shadowCulling() : null;
+        FrustumPlanes mainFrustum = kind.isShadow() ? world.mainFrustum() : null;
+        CameraPose mainPose = kind.isShadow() ? world.mainPose() : null;
         if (cachedFrustum != frustum || cachedShadow != kind.isShadow()
                 || cachedGeneration != generation || cachedShadowGate != gate
-                || !java.util.Objects.equals(pose, cachedPose)) {
+                || !java.util.Objects.equals(pose, cachedPose)
+                || !java.util.Objects.equals(culling, cachedCulling)
+                || cachedMainFrustum != mainFrustum
+                || !java.util.Objects.equals(mainPose, cachedMainPose)) {
             List<SectionDesc> descriptors = store.descriptors();
             if (descriptors.size() > cacheSlots.length) {
                 int capacity = Math.max(descriptors.size(), Math.max(16, cacheSlots.length * 2));
@@ -280,7 +299,11 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int count = 0;
             for (int slot = 0; slot < descriptors.size(); slot++) {
                 SectionDesc desc = descriptors.get(slot);
-                if (!TerrainCullStage.sectionVisible(frustum, pose, desc)) {
+                boolean visible = kind.isShadow()
+                        ? TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
+                                mainFrustum, mainPose, world.shadowDistance(), desc)
+                        : TerrainCullStage.sectionVisible(frustum, pose, desc);
+                if (!visible) {
                     continue;
                 }
                 if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
@@ -308,6 +331,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedShadow = kind.isShadow();
             cachedGeneration = generation;
             cachedShadowGate = gate;
+            cachedCulling = culling;
+            cachedMainFrustum = mainFrustum;
+            cachedMainPose = mainPose;
+
             cacheStamp++;
         }
         // Opaque passes group streams to limit pipeline switches. Translucent passes emit

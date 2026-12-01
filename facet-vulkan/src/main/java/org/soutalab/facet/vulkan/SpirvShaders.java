@@ -128,6 +128,24 @@ public final class SpirvShaders {
     /** The record-reading form of {@link #IMMEDIATE_TEX_COLOR_LIT_VERTEX}: the lit item family, from the record buffer. */
     public static final String IMMEDIATE_TEX_COLOR_LIT_RECORDS_VERTEX = "immediate_tex_color_lit_records.vert";
 
+    /**
+     * The lit form of the {@code POSITION_TEX_COLOR_NORMAL} records vertex (BH-29): the family's own fragment
+     * and varyings, with fixed-function lighting from the vertex normal read out of the lit record block.
+     */
+    public static final String IMMEDIATE_TEX_COLOR_NORMAL_LIT_RECORDS_VERTEX =
+            "immediate_tex_color_normal_lit_records.vert";
+
+    /**
+     * The lit form of the colourless textured records vertex (BH-29), for {@code POSITION_TEX_NORMAL} and the
+     * float-normal mod layout: lighting from the vertex normal, colour from the group's current colour.
+     */
+    public static final String IMMEDIATE_POSITION_TEX_NORMAL_LIT_RECORDS_VERTEX =
+            "immediate_position_tex_normal_lit_records.vert";
+
+    /** The lit form of the textureless {@code POSITION_NORMAL} records vertex (BH-29). */
+    public static final String IMMEDIATE_POSITION_NORMAL_LIT_RECORDS_VERTEX =
+            "immediate_position_normal_lit_records.vert";
+
     /** Vertex module for the BLOCK-family immediate geometry (position, colour, texture, lightmap). */
     public static final String IMMEDIATE_BLOCK_VERTEX = "immediate_block.vert";
 

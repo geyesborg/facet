@@ -451,11 +451,17 @@ public record PackExecutionPlan(
         /**
          * The shadow rendering stage: the terrain kinds it draws, in order, plus the shadow
          * entities. The terrain kinds already carry the pack's terrain / translucent shadow
-         * directives (a kind the pack turned off is simply absent); {@code renderEntities}
-         * and {@code renderBlockEntities} carry its entity / block-entity shadow directives
-         * for the stage's Lane 2 window, whose casters are captured draws the plan cannot
-         * enumerate - a caster kind the pack turned off is consumed as skipped under
-         * {@code DISABLED_BY_DIRECTIVE} instead of drawn.
+         * directives (a kind the pack turned off is simply absent); {@code renderEntities},
+         * {@code renderBlockEntities} and {@code renderPlayer} carry its entity /
+         * block-entity / player shadow directives for the stage's Lane 2 window, whose
+         * casters are captured draws the plan cannot enumerate - a caster kind the pack
+         * turned off is consumed as skipped under {@code DISABLED_BY_DIRECTIVE} instead
+         * of drawn. Unlike the two entity flags, {@code renderPlayer} defaults to the
+         * grammar's own default: the player is not a shadow caster unless the pack's
+         * {@code shadowPlayer} directive says so. {@code culling} carries the pack's
+         * shadow-pass culling directives (the {@code shadow.culling} mode, the {@code
+         * frustum.culling} switch and the reversed mode's safe-zone radius) to the
+         * terrain culling seat.
          * <p>
          * The last three components carry the pack's shadow distance multipliers
          * ({@code shadowDistanceRenderMul} / {@code entityShadowDistanceMul}, issue #442):
@@ -469,22 +475,24 @@ public record PackExecutionPlan(
         record ShadowPass(String name, List<TerrainPassKind> terrainKinds, List<String> inputTargets,
                           List<String> outputTargets, BarrierSpec barrier,
                           boolean renderEntities, boolean renderBlockEntities,
-                          float distanceRenderMul, boolean distanceRenderMulExplicit,
-                          float entityShadowDistanceMul) implements OrderedPass {
+                         float distanceRenderMul, boolean distanceRenderMulExplicit,
+                         float entityShadowDistanceMul,
+                         boolean renderPlayer, ShadowCulling culling) implements OrderedPass {
             public ShadowPass {
                 name = requireName(name);
                 terrainKinds = List.copyOf(terrainKinds);
                 inputTargets = List.copyOf(inputTargets);
                 outputTargets = List.copyOf(outputTargets);
                 Objects.requireNonNull(barrier, "barrier");
+                Objects.requireNonNull(culling, "culling");
             }
 
-            /** The pre-directive shape: every caster kind renders, no distance culling. */
+            /** The pre-directive shape: every caster kind renders, no distance culling, culling at its defaults. */
             public ShadowPass(String name, List<TerrainPassKind> terrainKinds,
                               List<String> inputTargets, List<String> outputTargets,
                               BarrierSpec barrier) {
                 this(name, terrainKinds, inputTargets, outputTargets, barrier, true, true,
-                        -1.0f, false, 1.0f);
+                        -1.0f, false, 1.0f, false, ShadowCulling.DEFAULTS);
             }
 
             /** The directive shape without distance multipliers: no distance culling. */
@@ -493,7 +501,8 @@ public record PackExecutionPlan(
                               BarrierSpec barrier, boolean renderEntities,
                               boolean renderBlockEntities) {
                 this(name, terrainKinds, inputTargets, outputTargets, barrier,
-                        renderEntities, renderBlockEntities, -1.0f, false, 1.0f);
+                        renderEntities, renderBlockEntities, -1.0f, false, 1.0f,
+                        false, ShadowCulling.DEFAULTS);
             }
 
             /**

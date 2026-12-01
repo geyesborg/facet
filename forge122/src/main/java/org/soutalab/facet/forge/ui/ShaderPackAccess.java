@@ -580,6 +580,30 @@ public final class ShaderPackAccess {
     }
 
     /**
+     * The active pack's parsed directives for the current dimension, or null
+     * when no pack is active (or its directives cannot be read): the bridge
+     * the HUD-side directive consumers read - the vignette and underwater
+     * overlay gates and the clouds override, whose vanilla seats run outside
+     * the pack frame and so cannot read the plan. A failed read degrades to
+     * "no pack", leaving vanilla behavior untouched, never to a broken frame.
+     */
+    public static org.soutalab.facet.shader.shaderpack.PackDirectives activePackDirectives() {
+        try {
+            synchronized (ShaderPackAccess.class) {
+                ShaderPackRuntime rt = runtime();
+                if (!rt.packActive() || rt.compiledPack() == null) {
+                    return null;
+                }
+                return rt.compiledPack().sourcePack()
+                        .getProgramSet(rt.compiledPack().dimensionName())
+                        .getPackDirectives();
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    /**
      * The active pack's smoothing halflives, {wetness, dryness, eyeBrightness}
      * in seconds: the compiled dimension's program set directives, the same
      * source the runtime reads the shadow constants from. A pack whose

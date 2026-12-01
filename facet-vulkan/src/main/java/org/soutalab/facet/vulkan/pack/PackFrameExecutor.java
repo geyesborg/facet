@@ -577,10 +577,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             // The pack's shadow content directives ride on the plan's shadow
             // pass; the window consumes casters of a turned-off kind as
             // skipped instead of drawing them. No shadow pass (or a pack
-            // without directives) leaves every caster kind on.
+            // without directives) leaves every caster kind on - except the
+            // player, whose grammar default is off (shadowPlayer undeclared).
             boolean shadowEntities = true;
             boolean shadowBlockEntities = true;
             float shadowEntityCullDistance = -1.0f;
+            boolean shadowPlayer = false;
+
             for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
                 if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
                     shadowEntities = shadowPass.renderEntities();
@@ -590,11 +593,23 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // distance; negative leaves every caster ungated.
                     shadowEntityCullDistance =
                             shadowPass.entityCullDistance(env.shadowDistance());
+                    shadowPlayer = shadowPass.renderPlayer();
                 }
             }
+            // The main-window directives (clouds, particles.ordering) are read
+            // from the compiled pack's own directives: clouds=off suppresses
+            // the captured vanilla clouds in the tail window, and the particle
+            // ordering picks the window particles are consumed in.
+            org.soutalab.facet.shader.shaderpack.PackDirectives directives =
+                    pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
             windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,
                     shadowEntityCullDistance,
-                    pack.executionPlan().skyWeatherDirectives());
+                    pack.executionPlan().skyWeatherDirectives(),
+                    shadowPlayer,
+                    directives.getCloudSetting()
+                            == org.soutalab.facet.shader.shaderpack.CloudSetting.OFF,
+                    directives.getParticleRenderingSettings().orElse(
+                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED));
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
@@ -624,10 +639,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             // this frame's base shadow distance - the environment's distance is
             // the directives' own distance. A negative result is the undeclared
             // state: the gate installs disabled and nothing is culled by distance.
+            // The pack's shadow culling directives ride on the same plan pass:
+            // the terrain lane's culling seat consumes the mode when the shadow
+            // stage records.
             for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
                 if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
                     terrainDriver.prepareShadowDistanceGate(
                             shadowPass.terrainCullDistance(env.shadowDistance()));
+                    terrainDriver.prepareShadowCulling(shadowPass.culling());
                 }
             }
         }
@@ -959,7 +978,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         // shadow pass whose directives keep block entities on.
         List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
         if (!translucentPhase && pass.renderBlockEntities()) {
-            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
+            // The gather walks the same culling the terrain seat applies: with
+            // the pack's culling off (the frustum.culling switch or the
+            // shadow.culling DISTANCE mode) nothing inside the shadow distance
+            // is culled, so the walk takes the permissive frustum.
+            org.soutalab.facet.core.frame.FrustumPlanes gatherFrustum =
+                    pass.culling().cullingActive()
+                            ? env.shadowFrustum()
+                            : org.soutalab.facet.core.frame.FrustumPlanes.permissive();
+            terrainDriver.gatherShadowBlockEntities(gatherFrustum,
                     (x, y, z, typeId) -> entities.add(
                             new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         }

@@ -7,6 +7,7 @@ import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
+import org.soutalab.facet.core.shader.ShadowCulling;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPackProgramSet;
 import org.soutalab.facet.core.shader.TerrainPassKind;
@@ -898,6 +899,66 @@ class FacetPackCompilerTest {
             assertEquals(1.0f, shadow.entityShadowDistanceMul());
             assertEquals(-1.0f, shadow.terrainCullDistance(160.0f));
             assertEquals(-1.0f, shadow.entityCullDistance(160.0f));
+        }
+    }
+
+    @Test
+    void shadowPlayerAndCullingDirectivesReachTheShadowPass(@TempDir Path tempDir) throws IOException {
+        // PACK-TOGGLES-WIRE-FIX-2026-12-01: shadowPlayer and the culling pair
+        // (shadow.culling / frustum.culling) were parsed into the pack's
+        // directives and dropped there - the plan's shadow pass is their
+        // carrier to the executor's window gate and the terrain culling seat.
+        // The declared values here are the yardsticks': Complementary declares
+        // shadowPlayer=true, both declare shadow.culling=reversed, BSL
+        // declares frustum.culling=false.
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadowPlayer = true
+                shadow.culling = reversed
+                frustum.culling = false
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertTrue(shadow.renderPlayer());
+            assertEquals(new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, false, 0.0f),
+                    shadow.culling());
+        }
+    }
+
+    @Test
+    void shadowCullingFalseReachesThePlanAsDistanceMode(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadow.culling = false
+                """, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertFalse(shadow.renderPlayer(),
+                    "shadowPlayer undeclared keeps the grammar's default: the player does not cast");
+            assertEquals(new ShadowCulling(ShadowCulling.Mode.DISTANCE, true, 0.0f),
+                    shadow.culling());
+        }
+    }
+
+    @Test
+    void undeclaredShadowTogglesLeaveThePlanAtTheDirectiveDefaults(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = writeShadowPack(tempDir, TERRAIN_FSH);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertFalse(shadow.renderPlayer());
+            assertEquals(ShadowCulling.DEFAULTS, shadow.culling());
         }
     }
 
