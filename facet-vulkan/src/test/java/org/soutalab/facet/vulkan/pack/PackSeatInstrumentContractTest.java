@@ -92,7 +92,7 @@ class PackSeatInstrumentContractTest {
         assertTrue(runtime.contains("FRAMES_IN_FLIGHT = org.soutalab.facet.vulkan.FrameSubmissionScheduler.FRAME_SLOTS"));
         String executor = methodBody(read(EXECUTOR), "public boolean executeFrame(");
         int slot = executor.indexOf("checkIndex(seatFrameSlot, framesInFlight)");
-        assertTrue(slot >= 0 && slot < executor.indexOf("beginWindowFrame(slot)"));
+        assertTrue(slot >= 0 && slot < executor.indexOf("beginWindowFrame(slot, windowDrawDemand)"));
         assertTrue(executor.contains("uniforms.stageSegment(slot, slice)"));
     }
 
@@ -144,8 +144,9 @@ class PackSeatInstrumentContractTest {
         String coordinator = read(COORDINATOR);
         assertEquals(1, occurrences(coordinator, "SeatCloseReason.NEXT_BEGIN_GUARD"),
                 "the beginFrame leak guard is the one NEXT_BEGIN_GUARD close");
-        assertEquals(2, occurrences(coordinator, "SeatCloseReason.STALL"),
-                "the coordinator's two stall abandons close as STALL");
+        assertEquals(4, occurrences(coordinator, "SeatCloseReason.STALL"),
+                "the coordinator's four stall abandons close as STALL (both wait timeouts and both"
+                        + " unexpected wait results, BH1-3)");
         assertEquals(2, occurrences(read(RECORDER), "SeatCloseReason.ABANDON"),
                 "the recorder's two abandon paths close as ABANDON");
         for (String file : new String[]{RUNTIME, COORDINATOR, RECORDER, ADAPTER, SINK}) {

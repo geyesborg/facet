@@ -231,23 +231,18 @@ public abstract class RenderGlobalMixin implements RenderGlobalDriverHolder {
         this.mc.entityRenderer.enableLightmap();
 
         double d3 = entityIn.lastTickPosX + (entityIn.posX - entityIn.lastTickPosX) * partialTicks;
-        // The terrain draw's camera pose is the model-view's effective viewpoint, not
-        // vanilla's feet position: the backend strips the model-view translation and
-        // re-derives vertex positions from this pose, and relative to this feet origin the
-        // stripped translation carries two contents - the eye-height offset and, in first
-        // person only, vanilla's 0.05 camera nudge along the look direction. A feet pose
-        // would displace the terrain one eye height up against the entities and the
-        // selection box; an eye pose without the nudge leaves the terrain that much behind
-        // them. See FacetTerrainDriver.interpolatedEyeY and
-        // FacetTerrainDriver.effectiveCameraOrigin.
-        double d4 = FacetTerrainDriver.interpolatedEyeY(
-                entityIn.lastTickPosY, entityIn.posY, partialTicks, entityIn.getEyeHeight());
+        // The terrain draw's pose is the model-view's own viewpoint, which the
+        // driver derives from the matrix itself
+        // (FacetTerrainDriver.viewpointFromModelView): the matrix already
+        // composes the eye height, the first-person 0.05 nudge and the
+        // third-person pullback, and the pullback - orientCamera's internal
+        // raycast result - is the one term no reconstruction from the entity
+        // position can reproduce. These interpolated feet values ride along
+        // only as the fallback for a frame whose matrix was never written.
+        double d4 = entityIn.lastTickPosY + (entityIn.posY - entityIn.lastTickPosY) * partialTicks;
         double d5 = entityIn.lastTickPosZ + (entityIn.posZ - entityIn.lastTickPosZ) * partialTicks;
-        double[] cameraOrigin = FacetTerrainDriver.effectiveCameraOrigin(
-                d3, d4, d5, entityIn.getLook((float) partialTicks),
-                this.mc.gameSettings.thirdPersonView == 0);
 
-        this.renderer.drawChunkLayer(blockLayerIn, cameraOrigin[0], cameraOrigin[1], cameraOrigin[2]);
+        this.renderer.drawChunkLayer(blockLayerIn, d3, d4, d5);
 
         this.mc.entityRenderer.disableLightmap();
 

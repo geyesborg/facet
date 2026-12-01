@@ -1201,6 +1201,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // projection keeps closed).
             case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
                 Lane2StateMirror.current().setBlendEnabled(enabled); break; // GL_BLEND
+            // GL_STENCIL_TEST and GL_COLOR_LOGIC_OP are written through to the mirror's
+            // register key, the GL_BLEND pattern applied to the converter-owned bits:
+            // the key is the only seed a converter excursion reads for these two, and a
+            // raw enable that landed only in the flat record below left the key stale,
+            // so the excursion inherited stencil/logic-op off whatever the guest set
+            // (state census B-7).
+            case 0x0B90: Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
+            case 0x0BF2: Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
             case 0x0C11: NativeRasterState.current().noteScissorToggle();
                 NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
@@ -1254,6 +1262,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
                 return vulkan != null ? vulkan.facet$lightingEnabled() : GlsmEnableState.current().enabled(0x0B50);
             }
+            // The register key is the authority for these two, as it is for the three
+            // above: setCapability writes raw changes through to it, so the query
+            // answers from the same record the converter seeds from.
+            case 0x0B90: return Lane2StateMirror.current().register().key().stencilTestEnabled(); // GL_STENCIL_TEST
+            case 0x0BF2: return Lane2StateMirror.current().register().key().logicOpEnabled(); // GL_COLOR_LOGIC_OP
             default: break;
         }
         return GlsmEnableState.current().enabled(cap);
@@ -2193,6 +2206,199 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /** The transformer's {@code glDispatchCompute} route: the converter's program door. */
+    public static void dispatchComputeRoute(int numGroupsX, int numGroupsY, int numGroupsZ) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMPrograms.glDispatchCompute(numGroupsX, numGroupsY, numGroupsZ);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glDispatchComputeIndirect} route. */
+    public static void dispatchComputeIndirectRoute(long indirect) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMPrograms.glDispatchComputeIndirect(indirect);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The transformer's {@code glMemoryBarrier} route. The ByRegion spelling enters through
+     * the same route: its region restriction is a permission to order less, so the full
+     * barrier the converter records is the caller's ordering kept whole, never narrowed.
+     */
+    public static void memoryBarrierRoute(int barriers) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glMemoryBarrier(barriers);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** GL_TEXTURE_FETCH_BARRIER_BIT: the bit glMemoryBarrier names for texture-fetch ordering. */
+    private static final int GL_TEXTURE_FETCH_BARRIER_BIT = 0x00000008;
+
+    /**
+     * The transformer's {@code glTextureBarrier} route. The call carries no mask because GL
+     * defines it as exactly one ordering - texture fetches after the call observe writes made
+     * before it - and GL_TEXTURE_FETCH_BARRIER_BIT is the bit glMemoryBarrier reserves for
+     * that same ordering, so the route enters the barrier door with the bit set rather than
+     * inventing a bitless form for the sink. The sink's mapping answers the bit with
+     * shader-stage sampled reads on the consuming side, which is the fetch itself; the
+     * producing side it names (all commands, memory write) is a superset of the rendering
+     * writes the call orders, so the caller's ordering is kept whole, never narrowed.
+     */
+    public static void textureBarrierRoute() {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glBindBufferBase} route. */
+    public static void bindBufferBaseRoute(int target, int index, int buffer) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glBindBufferBase(target, index, buffer);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glBindBufferRange} route. */
+    public static void bindBufferRangeRoute(int target, int index, int buffer, long offset, long size) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMBuffers.glBindBufferRange(target, index, buffer, offset, size);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The transformer's {@code glBindBuffersBase} route: the plural form is by definition
+     * the singular form applied per element of the caller's array, so the route reads the
+     * array out and applies it - the same expansion the multi-draw routes perform.
+     */
+    public static void bindBuffersBaseRoute(int target, int first, int count, long buffers) {
+        if (buffers == 0L || count <= 0) {
+            return;
+        }
+        int bounded = Math.min(count, 1 << 16);
+        DirectGlDispatcher.enterLane3();
+        try {
+            for (int i = 0; i < bounded; i++) {
+                GLSMBuffers.glBindBufferBase(target, first + i, MemoryUtil.memGetInt(buffers + (long) i * 4L));
+            }
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glBindBuffersRange} route: the per-element expansion again. */
+    public static void bindBuffersRangeRoute(int target, int first, int count, long buffers, long offsets,
+            long sizes) {
+        if (buffers == 0L || offsets == 0L || sizes == 0L || count <= 0) {
+            return;
+        }
+        int bounded = Math.min(count, 1 << 16);
+        DirectGlDispatcher.enterLane3();
+        try {
+            for (int i = 0; i < bounded; i++) {
+                GLSMBuffers.glBindBufferRange(target, first + i,
+                        MemoryUtil.memGetInt(buffers + (long) i * 4L),
+                        MemoryUtil.memGetLong(offsets + (long) i * 8L),
+                        MemoryUtil.memGetLong(sizes + (long) i * 8L));
+            }
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The transformer's {@code glDrawArraysIndirect} route: the single-command form is a
+     * multi-draw of count one with stride zero, the reading the function table's router
+     * already gives the elements form.
+     */
+    public static void drawArraysIndirectRoute(int mode, long indirect) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawArraysIndirect(mode, indirect, 1, 0);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glDrawElementsIndirect} route: count one, stride zero. */
+    public static void drawElementsIndirectRoute(int mode, int type, long indirect) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawElementsIndirect(mode, type, indirect, 1, 0);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawArraysIndirect} route. */
+    public static void multiDrawArraysIndirectRoute(int mode, long indirect, int drawcount, int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawArraysIndirect(mode, indirect, drawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawElementsIndirect} route. */
+    public static void multiDrawElementsIndirectRoute(int mode, int type, long indirect, int drawcount,
+            int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawElementsIndirect(mode, type, indirect, drawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawArraysIndirectCount} route (GL 4.6 / ARB spelling). */
+    public static void multiDrawArraysIndirectCountRoute(int mode, long indirect, long drawcount,
+            int maxdrawcount, int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawArraysIndirectCount(mode, indirect, drawcount, maxdrawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glMultiDrawElementsIndirectCount} route (GL 4.6 / ARB spelling). */
+    public static void multiDrawElementsIndirectCountRoute(int mode, int type, long indirect, long drawcount,
+            int maxdrawcount, int stride) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLSMDraws.glMultiDrawElementsIndirectCount(mode, type, indirect, drawcount, maxdrawcount, stride);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** The transformer's {@code glClipControl} route: the clip control ledger is the seat. */
+    public static void clipControlRoute(int origin, int depthMode) {
+        DirectGlDispatcher.enterLane3();
+        try {
+            GLStateManager.glClipControl(origin, depthMode);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
     /** The transformer's {@code glDrawArraysInstanced} route. */
     public static void drawArraysInstancedRoute(int mode, int first, int count, int instanceCount) {
         DirectGlDispatcher.enterLane3();
@@ -3113,6 +3319,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         storage.position((int) offset);
         storage.put(source);
         storage.position(position);
+        // The write lands in the mirror only (this route never forwards to the resource
+        // store), so it is recorded on the mirror's generation: an adopted copy of this
+        // buffer reads as stale from here and is re-adopted at the next point of need.
+        GlsmBufferState.current().noteStorageWrite(name);
     }
 
     private long mapBuffer(GlFn fn, long[] c) {
@@ -3629,14 +3839,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         int value;
         switch (pname) {
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - two limits
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                MemoryUtil.memPutInt(out, dimension);
-                MemoryUtil.memPutInt(out + 4, dimension);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the device's viewport limits, both components
+                MemoryUtil.memPutInt(out, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+                MemoryUtil.memPutInt(out + 4, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
                 return;
             }
             case 0x0BA2: // GL_VIEWPORT
@@ -3801,22 +4006,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, GlsmImmediateState.current().blue(), asDouble);
                 putFloatOrDouble(out, 3, GlsmImmediateState.current().alpha(), asDouble);
                 return;
-            case 0x0B70: // GL_DEPTH_RANGE
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x0B70: { // GL_DEPTH_RANGE - the recorded range, the ledger GLSMQueries answers from
+                putFloatOrDouble(out, 0, (float) GLStateManager.ctx().viewportState.depthRangeNear, asDouble);
+                putFloatOrDouble(out, 1, (float) GLStateManager.ctx().viewportState.depthRangeFar, asDouble);
                 return;
+            }
             case 0x0B21: // GL_LINE_WIDTH
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().lineWidth(), asDouble);
                 return;
             case 0x0B11: // GL_POINT_SIZE
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().pointSize(), asDouble);
                 return;
-            case 0x8005: // GL_BLEND_COLOR - the constant blend colour is never recorded; GL's initial value is black
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 0.0f, asDouble);
-                putFloatOrDouble(out, 2, 0.0f, asDouble);
-                putFloatOrDouble(out, 3, 0.0f, asDouble);
+            case 0x8005: { // GL_BLEND_COLOR - the recorded constant colour (GLSMBlend records every glBlendColor)
+                putFloatOrDouble(out, 0, GLStateManager.ctx().blendState.getBlendColorR(), asDouble);
+                putFloatOrDouble(out, 1, GLStateManager.ctx().blendState.getBlendColorG(), asDouble);
+                putFloatOrDouble(out, 2, GLStateManager.ctx().blendState.getBlendColorB(), asDouble);
+                putFloatOrDouble(out, 3, GLStateManager.ctx().blendState.getBlendColorA(), asDouble);
                 return;
+            }
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 return;
@@ -3842,14 +4049,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                putFloatOrDouble(out, 0, dimension, asDouble);
-                putFloatOrDouble(out, 1, dimension, asDouble);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the float spelling of the int answer
+                putFloatOrDouble(out, 0, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(), asDouble);
+                putFloatOrDouble(out, 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight(), asDouble);
                 return;
             }
             case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - points are not rasterized; one supported size
@@ -4158,7 +4360,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * The indirect-draw family routes to the executor's multi-draw implementation (the single
      * command form of {@code glDrawElementsIndirect} is by definition a multi-draw of count one
      * with stride zero), compute dispatch routes to the GLSM program door its transformed
-     * callers already use, and {@code glClipControl} routes to the clip control ledger.
+     * callers already use, {@code glClipControl} routes to the clip control ledger, and
+     * {@code glTextureBarrier} routes to the barrier door under the texture-fetch bit.
      */
     private static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES =
             buildDirectRoutes();
@@ -4177,6 +4380,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 c -> GLSMDraws.glMultiDrawElementsIndirect((int) c[0], (int) c[1], c[2], 1, 0));
         routes.put("glMemoryBarrier",
                 c -> GLSMBuffers.glMemoryBarrier((int) c[0]));
+        routes.put("glTextureBarrier",
+                c -> GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT));
         routes.put("glClipControl",
                 c -> GLStateManager.glClipControl((int) c[0], (int) c[1]));
         return java.util.Collections.unmodifiableMap(routes);

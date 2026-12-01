@@ -25,6 +25,15 @@ public final class GlsmBufferState {
     private final int[] bindings = new int[FLAT_MAP_SIZE];
     private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<ByteBuffer> store =
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<ByteBuffer>();
+    /**
+     * Per-name content generations, bumped by every write the mirror routes make to a
+     * name's storage (respec, sub-data write, map flush). The resource store's mirror
+     * adoption is a point-in-time copy; the generation is the freshness signal that
+     * tells it the copy went stale, the same role the native buffers' invalidation
+     * hook plays for their adoptions.
+     */
+    private final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap generations =
+            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
     /** Readable ranges per buffer name: {address, length} pairs, S-24. */
     private final Map<Integer, long[]> readableRanges = new HashMap<Integer, long[]>();
 
@@ -56,13 +65,27 @@ public final class GlsmBufferState {
     /** The live storage map BufferStorageRecord operates on (the stub's fastutil shape). */
     public it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<ByteBuffer> store() { return this.store; }
 
-    public void putStorage(int name, ByteBuffer buffer) { this.store.put(name, buffer); this.version++; }
+    public void putStorage(int name, ByteBuffer buffer) {
+        this.store.put(name, buffer);
+        this.version++;
+        noteStorageWrite(name);
+    }
 
     public ByteBuffer storage(int name) { return this.store.get(name); }
+
+    /** The content generation of {@code name}'s storage: 0 until the first recorded write. */
+    public int generation(int name) { return this.generations.get(name); }
+
+    /** Records a write to {@code name}'s storage, so adopted copies of it read as stale. */
+    public void noteStorageWrite(int name) {
+        this.generations.put(name, this.generations.get(name) + 1);
+        this.version++;
+    }
 
     public ByteBuffer removeStorage(int name) {
         ByteBuffer removed = this.store.remove(name);
         this.readableRanges.remove(name);
+        this.generations.remove(name);
         if (removed != null) this.version++;
         return removed;
     }

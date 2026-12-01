@@ -397,13 +397,27 @@ final class ModelReplay {
                 : new float[]{240.0f, 240.0f};
         var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
                 color, new float[]{0.0f, 0.0f}, lightmap);
+        // The batch seat's rule (diagnosis T1-1 (1e)) applies at this seat too:
+        // a model submitted inside the block-entity section is a block entity
+        // draw whatever phase surrounds it. Most vanilla TESRs (chests, signs,
+        // beds, banners, shulker boxes) reach the capture through this seat's
+        // display lists, and an unconditional MODEL classification sent them
+        // to gbuffers_entities instead of gbuffers_block (BH10-5).
+        org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind kind =
+                org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()
+                        ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR
+                        : org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL;
         session.capture(
-                org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL,
+                kind,
                 b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
+                org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, VulkanImmediateFormats.ITEM, 7,
                         modelView.clone(), projection.clone(),
-                        textureView, textureSampler, 0, constants));
+                        // The funnel's open entity-id bracket (hunt L-E D-5), the
+                        // same seat the immediate capture reads: a model draw is
+                        // an entity's draw, and the pre-fix 0 named a real id.
+                        textureView, textureSampler, b.facet$currentEntityId(), constants));
     }
     boolean facet$enqueueModelMesh(VulkanDynamicMesh mesh, int texture, int[] state, long key,
             float[] projection, float[] modelView, int quads, float[] combineColor, float[] lightCoord) {
