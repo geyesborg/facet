@@ -214,6 +214,7 @@ public final class PatchGroups {
               "features.options.MixinEntityRenderer",
               "core.TileEntitySignRendererMixin",
               "core.RenderManagerEntityIdMixin",
+              "core.ItemRendererRenderedItemIdMixin",
               "features.render.tileentity.TileEntityRenderDispatcherMixin",
               "features.render.tileentity.piston.TileEntityPistonRendererMixin"
         );

@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.texture.Stitcher;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.client.resources.IResourceManager;
 import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
 import org.soutalab.facet.forge.terrain.RenderGlobalDriverHolder;
 import org.soutalab.facet.forge.util.QuadTree;
@@ -19,6 +20,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.soutalab.facet.FacetMod;
+import org.soutalab.facet.forge.terrain.AtlasPbrCompanionComposer;
 import org.soutalab.facet.impl.extensions.SpriteExtension;
 import org.soutalab.facet.impl.extensions.TextureMapExtension;
 
@@ -37,6 +39,17 @@ public class TextureAtlasMixin implements TextureMapExtension {
     @Final
     private List<TextureAtlasSprite> listAnimatedSprites;
 
+    @Shadow
+    @Final
+    private String field_94254_c; // basePath
+
+    @Shadow
+    private int field_147636_j; // mipmapLevels
+
+    @Shadow
+    @Final
+    private java.util.Map<String, TextureAtlasSprite> field_94252_e; // mapUploadedSprites
+
     private QuadTree<TextureAtlasSprite> celeritas$quadTree;
 
     private int celeritas$width, celeritas$height;
@@ -48,6 +61,43 @@ public class TextureAtlasMixin implements TextureMapExtension {
         Rect2i treeRect = new Rect2i(0, 0, celeritas$width, celeritas$height);
         int minSize = this.mapUploadedSprites.values().stream().mapToInt(sprite -> Math.max(sprite.getIconWidth(), sprite.getIconHeight())).min().getAsInt();
         this.celeritas$quadTree = new QuadTree<>(treeRect, minSize, this.mapUploadedSprites.values(), sprite -> new Rect2i(sprite.getOriginX(), sprite.getOriginY(), sprite.getIconWidth(), sprite.getIconHeight()));
+    }
+
+    /**
+     * The PBR companion composition rides the stitch's return, beside the quad tree
+     * above: the sprite rectangles are final here, the load's own resource manager is in
+     * hand, and the atlas's GL name is already its own. Only the block atlas is composed
+     * - the pack grammar's {@code normals} / {@code specular} names are its companions -
+     * and a composition failure must never break resource loading: the offer simply never
+     * lands, the backend keeps no companions for the atlas, and the executor's constant
+     * defaults answer the two names exactly as they did before the supply existed.
+     */
+    @Inject(method = "loadTextureAtlas", at = @At("RETURN"), require = 0)
+    private void facet$composePbrCompanions(IResourceManager resourceManager, CallbackInfo ci,
+            @Local(ordinal = 0) Stitcher stitcher) {
+        if ((Object) this != Minecraft.getMinecraft().getTextureMapBlocks()) {
+            return;
+        }
+        try {
+            AtlasPbrCompanionComposer.composeAndOffer(
+                    ((TextureMap) (Object) this).getGlTextureId(),
+                    this.field_94252_e.values(), resourceManager,
+                    this.field_94254_c, stitcher.getCurrentWidth(), stitcher.getCurrentHeight(),
+                    this.field_147636_j);
+        } catch (Throwable failure) {
+            facet$reportPbrCompanionFailure(failure);
+        }
+    }
+
+    @Unique
+    private static int facet$pbrCompanionFailures;
+
+    @Unique
+    private static void facet$reportPbrCompanionFailure(Throwable failure) {
+        if (facet$pbrCompanionFailures++ < 4) {
+            System.out.println("[Facet] FACET_PBR_COMPANION_FAILURE error=" + failure);
+            failure.printStackTrace(System.out);
+        }
     }
 
     @Override

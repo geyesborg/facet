@@ -58,6 +58,34 @@ class SlabRegionTest {
     }
 
     @Test
+    void mixedTimelineCollectionKeepsUncompletedReleasesPending() {
+        // earlyS7 rank 4: collectCompleted removes completed entries by swapping the
+        // tail into the freed slot, so the pending list's order is not preserved;
+        // what must be preserved is the SET of still-pending releases and the exact
+        // free-run layout the completed ones produce.
+        SlabRegion region = new SlabRegion(512);
+        long a = region.allocate(128, 16);
+        long b = region.allocate(128, 16);
+        long c = region.allocate(128, 16);
+        long d = region.allocate(128, 16);
+        region.releaseDeferred(a, 128, 3L);
+        region.releaseDeferred(b, 128, 1L);
+        region.releaseDeferred(c, 128, 2L);
+        region.releaseDeferred(d, 128, 1L);
+        region.collectCompleted(1L);
+        assertEquals(2, region.pendingFreeCount(), "the releases at 2 and 3 stay pending");
+        assertEquals(256L, region.freeBytes());
+        assertEquals(b, region.allocate(128, 16), "first fit takes the lowest free run");
+        assertEquals(d, region.allocate(128, 16));
+        assertEquals(-1L, region.allocate(128, 16), "a and c are still held by their timelines");
+        region.collectCompleted(3L);
+        assertEquals(0, region.pendingFreeCount());
+        assertEquals(a, region.allocate(128, 16), "a's run is reusable once its timeline passes");
+        assertEquals(c, region.allocate(128, 16), "c's run likewise (b's live range separates them)");
+        assertEquals(512L, region.usedBytes());
+    }
+
+    @Test
     void fragmentationIsHonest() {
         SlabRegion region = new SlabRegion(384);
         long a = region.allocate(128, 16);

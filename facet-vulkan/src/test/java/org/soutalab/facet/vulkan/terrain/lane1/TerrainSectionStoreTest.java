@@ -370,8 +370,24 @@ class TerrainSectionStoreTest {
             generalIdCursor += quadsGeneral.size();
             generalAux[layer] = gAux;
         }
+        // The geometry's concatenated column, split into the carrier's per-layer runs
+        // in the store's layout order (axis layers in order, then general layers).
+        int[] column = geometry.cornerLight();
+        int[][] axisLight = new int[layers][];
+        int[][] generalLight = new int[layers][];
+        int lightCursor = 0;
+        for (int layer = 0; layer < layers; layer++) {
+            axisLight[layer] = Arrays.copyOfRange(column, lightCursor,
+                    lightCursor + axisCounts[layer] * 2);
+            lightCursor += axisCounts[layer] * 2;
+        }
+        for (int layer = 0; layer < layers; layer++) {
+            generalLight[layer] = Arrays.copyOfRange(column, lightCursor,
+                    lightCursor + generalCounts[layer] * 2);
+            lightCursor += generalCounts[layer] * 2;
+        }
         return new SectionGeometryRaw(axisWords, axisCounts, axisAux, auxEnabled,
-                generalPositions, generalMeta, generalCounts, geometry.cornerLight(),
+                generalPositions, generalMeta, generalCounts, axisLight, generalLight,
                 new float[layers][], new float[layers][], false,
                 generalAux, new int[layers][], new int[layers][], false);
     }
@@ -662,7 +678,8 @@ class TerrainSectionStoreTest {
                 new float[][]{new float[12], new float[0], new float[0]},
                 new int[][]{new int[9], new int[0], new int[0]},
                 new int[]{1, 0, 0},
-                new int[0],
+                new int[][]{new int[0], new int[0], new int[0]},
+                new int[][]{new int[0], new int[0], new int[0]},
                 new float[][]{new float[]{0.10f, 0.11f, 0.20f, 0.21f, 0.30f, 0.31f, 0.40f, 0.41f},
                         new float[0], new float[0]},
                 new float[][]{new float[]{0.50f, 0.51f}, new float[0], new float[0]},

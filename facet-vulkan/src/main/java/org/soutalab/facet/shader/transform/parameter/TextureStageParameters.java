@@ -22,6 +22,13 @@ public class TextureStageParameters extends Parameters {
 	}
 
 	@Override
+	public Parameters snapshot() {
+		TextureStageParameters copy = new TextureStageParameters(patch, stage, copyTextureMap());
+		copy.type = type;
+		return copy;
+	}
+
+	@Override
 	public int hashCode() {
 		final int prime = 31;
 		int result = super.hashCode();

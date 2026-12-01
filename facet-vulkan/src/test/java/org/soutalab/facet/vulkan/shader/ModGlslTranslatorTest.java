@@ -2668,4 +2668,126 @@ class ModGlslTranslatorTest {
         assertCompiles(pack.vertex(), Shaderc.shaderc_vertex_shader);
         assertCompiles(pack.fragment(), Shaderc.shaderc_fragment_shader);
     }
+
+    /**
+     * BH5-2: a constant initializer is the uniform's default whichever stage's
+     * declaration carries it. The merge kept only the vertex stage's declaration, so
+     * an initializer written only in the fragment declaration silently vanished and
+     * the uniform started at zero instead of its declared default.
+     */
+    @Test
+    void fragmentSideInitializerOfASharedUniformSurvivesTheMerge() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec2 position;
+                uniform float gain;
+                varying vec2 uv;
+                void main() {
+                    gl_Position = vec4(position, 0.0, 1.0);
+                    uv = position * 0.5 + 0.5;
+                }
+                """, """
+                #version 120
+                varying vec2 uv;
+                uniform float gain = 2.5;
+                void main() { gl_FragColor = vec4(gain * uv.x); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertArrayEquals(new float[]{2.5f}, result.uniformDefaults().get("gain"),
+                "the fragment declaration's initializer is the uniform's default");
+    }
+
+    /** BH5-2: the pre-existing direction - an initializer only on the vertex side - keeps working. */
+    @Test
+    void vertexSideInitializerOfASharedUniformSurvivesTheMerge() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec2 position;
+                uniform float gain = 1.5;
+                void main() { gl_Position = vec4(position * gain, 0.0, 1.0); }
+                """, """
+                #version 120
+                uniform float gain;
+                void main() { gl_FragColor = vec4(gain); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertArrayEquals(new float[]{1.5f}, result.uniformDefaults().get("gain"));
+    }
+
+    /** BH5-2: the same initializer in both stages is one default, not a disagreement. */
+    @Test
+    void sameInitializerInBothStagesIsAccepted() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec2 position;
+                uniform vec2 scale = vec2(2.0, 4.0);
+                void main() { gl_Position = vec4(position * scale, 0.0, 1.0); }
+                """, """
+                #version 120
+                uniform vec2 scale = vec2(2.0, 4.0);
+                void main() { gl_FragColor = vec4(scale, 0.0, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertArrayEquals(new float[]{2.0f, 4.0f}, result.uniformDefaults().get("scale"));
+    }
+
+    /**
+     * BH5-2: two different constant initializers for one uniform are a link error in
+     * desktop GL. The merge silently kept the vertex stage's value; now the pair is
+     * refused, naming the uniform, like a type disagreement.
+     */
+    @Test
+    void differentInitializersInTheTwoStagesAreRefused() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec2 position;
+                uniform float gain = 1.0;
+                void main() { gl_Position = vec4(position * gain, 0.0, 1.0); }
+                """, """
+                #version 120
+                uniform float gain = 2.0;
+                void main() { gl_FragColor = vec4(gain); }
+                """);
+        assertNotNull(result.failure(), "different initializers must refuse the lowering");
+        assertTrue(result.failure().contains("gain"),
+                () -> "the refusal names the uniform: " + result.failure());
+    }
+
+    /**
+     * BH5-4: location accounting follows GLSL consumption - a matrix takes one
+     * location per column. The old count treated a mat3x2 as one location, seating
+     * the next attribute on a slot the matrix already occupies.
+     */
+    @Test
+    void nonSquareMatrixAttributesConsumeOneLocationPerColumn() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute mat3x2 warp;
+                attribute float after;
+                void main() { gl_Position = vec4((warp * vec2(1.0)).xy, after, 1.0); }
+                """, """
+                #version 120
+                void main() { gl_FragColor = vec4(1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.Attribute("warp", "mat3x2", 0),
+                new ModGlslTranslator.Attribute("after", "float", 3)), result.attributes());
+    }
+
+    /** BH5-4: a dvec3/dvec4 consumes two locations, like its columns in a double matrix. */
+    @Test
+    void doubleVectorAttributesConsumeTwoLocations() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute dvec3 big;
+                attribute float after;
+                void main() { gl_Position = vec4(float(big.x) + after, 0.0, 0.0, 1.0); }
+                """, """
+                #version 120
+                void main() { gl_FragColor = vec4(1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.Attribute("big", "dvec3", 0),
+                new ModGlslTranslator.Attribute("after", "float", 2)), result.attributes());
+    }
 }
