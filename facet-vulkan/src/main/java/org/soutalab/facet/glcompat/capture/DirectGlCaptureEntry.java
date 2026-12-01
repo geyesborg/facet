@@ -235,6 +235,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     static final int TEXTURE_UNITS_PER_STAGE = 32;
     static final int TEXTURE_UNITS_COMBINED = 64;
     static final int COLOR_ATTACHMENT_SLOTS = 8;
+    /**
+     * The image units a mod shader can actually use - and therefore the only honest
+     * {@code GL_MAX_IMAGE_UNITS} answer on every surface. The Lane 3 compiler refuses every
+     * program that names a storage image ({@code DirectGlShaderCompiler}, both the graphics
+     * and the compute path), so no image unit is consumable: {@code NativeImageBindings}
+     * records {@code glBindImageTexture} state in 32 slots, but a state slot no program may
+     * read is not an advertised unit. The hint's pre-install fallback reads this same
+     * constant - the two surfaces share one source (issue #437).
+     */
+    public static final int IMAGE_UNITS_SERVED = 0;
+    /**
+     * {@code GL_MAX_COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS} ({@code 0x8F39}): the served
+     * image units plus the fragment outputs a program can write - the MRT ledger's slots.
+     * (Not a texture-unit count: {@code GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS} is
+     * {@code 0x8B4D} - issue #438.)
+     */
+    public static final int COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS =
+            IMAGE_UNITS_SERVED + COLOR_ATTACHMENT_SLOTS;
     /** The index the enable record uses for {@code glDepthMask}, which GL has no capability for. */
     static final int GL_DEPTH_WRITEMASK_CAP = 0x0B72;
 
@@ -3784,10 +3802,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return org.soutalab.facet.vulkan.ClipControlState.current().origin();
             case 0x935D: // GL_CLIP_DEPTH_MODE
                 return org.soutalab.facet.vulkan.ClipControlState.current().depthMode();
-            case 0x821D: // GL_NUM_EXTENSIONS
-                return 1;
-            case 0x8F38: // GL_MAX_IMAGE_UNITS - the native image binding ledger size
-                return NativeImageBindings.IMAGE_UNITS_PER_PROGRAM;
+            case 0x821D: // GL_NUM_EXTENSIONS - the extension string is empty: the one extension
+                // it used to name (GL_ARB_shader_image_load_store) is refused by the Lane 3
+                // compiler, so no extension is advertised (issue #437)
+                return 0;
+            case 0x8F38: // GL_MAX_IMAGE_UNITS - the served count, not the binding ledger size
+                return IMAGE_UNITS_SERVED;
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the sampler path does not filter anisotropically
                 return 1;
             case 0x8872: // GL_MAX_TEXTURE_IMAGE_UNITS - the per-stage count the binding ledger backs
@@ -3859,7 +3879,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 value = TEXTURE_UNITS_PER_STAGE;
                 break;
             case 0x8F38: // GL_MAX_IMAGE_UNITS
-                value = NativeImageBindings.IMAGE_UNITS_PER_PROGRAM;
+                value = IMAGE_UNITS_SERVED;
                 break;
             case 0x0B33: // GL_LIST_INDEX - the list glNewList opened, 0 when none is open
                 value = Lane2StateMirror.current().register().compilingListId();
