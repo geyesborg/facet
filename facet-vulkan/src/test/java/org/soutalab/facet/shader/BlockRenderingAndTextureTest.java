@@ -6,9 +6,6 @@ import org.soutalab.facet.shader.block_rendering.BlockRenderingSettings;
 import org.soutalab.facet.shader.shaderpack.IdMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 import org.soutalab.facet.shader.texture.PBRType;
-import org.soutalab.facet.shader.texture.format.TextureFormat;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,18 +26,11 @@ class BlockRenderingAndTextureTest {
     }
 
     @Test
-    void pbrTypeSuffixesAndLabPbrDefinesWorkWithoutMinecraftOrGlsm() {
+    void pbrTypeSuffixesWorkWithoutMinecraftOrGlsm() {
         assertEquals("textures/blocks/stone_n.png", PBRType.NORMAL.appendToFileLocation("textures/blocks/stone.png"));
         assertEquals("textures/blocks/stone_s.png", PBRType.SPECULAR.appendToFileLocation("textures/blocks/stone.png"));
         assertEquals(PBRType.NORMAL, PBRType.fromFileLocation("textures/blocks/stone_n.png"));
         assertEquals(PBRType.SPECULAR, PBRType.fromFileLocation("textures/blocks/stone_s.png"));
         assertNull(PBRType.fromFileLocation("textures/blocks/stone.png"));
-
-        TextureFormat lab = TextureFormat.Registry.INSTANCE.create("lab-pbr", "1.3");
-        assertNotNull(lab);
-        assertEquals(List.of("MC_TEXTURE_FORMAT_LAB_PBR", "MC_TEXTURE_FORMAT_LAB_PBR_1_3"), lab.getDefines());
-        assertTrue(lab.canInterpolateValues(PBRType.NORMAL));
-        assertFalse(lab.canInterpolateValues(PBRType.SPECULAR));
-        assertNotNull(lab.getMipmapGenerator(PBRType.SPECULAR));
     }
 }

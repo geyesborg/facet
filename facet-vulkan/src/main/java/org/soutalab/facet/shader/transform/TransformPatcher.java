@@ -35,6 +35,13 @@ public class TransformPatcher {
             };
 
     private static final class CacheKey {
+        // A snapshot, never the caller's instance (BH13-3): the transformer
+        // rewrites Parameters.type per stage while it works on the caller's
+        // object and the texture map stays caller-owned, so a key holding the
+        // live instance would hash and compare through state that can move
+        // after the key is stored. The snapshot freezes every field equality
+        // reads, with the parameter set's own class and fields - key
+        // separation is exactly the parameter sets' own equality.
         final Parameters parameters;
         // The capabilities of the compile that produced the entry (BH20-C1: the
         // transform output depends on them - version negotiation and keyword
@@ -49,7 +56,7 @@ public class TransformPatcher {
         final String compute;
 
         CacheKey(Parameters parameters, String vertex, String geometry, String tessControl, String tessEval, String fragment) {
-            this.parameters = parameters;
+            this.parameters = parameters.snapshot();
             this.capabilities = PackCompilerCapabilities.active();
             this.vertex = vertex;
             this.geometry = geometry;
@@ -60,7 +67,7 @@ public class TransformPatcher {
         }
 
         CacheKey(Parameters parameters, String compute) {
-            this.parameters = parameters;
+            this.parameters = parameters.snapshot();
             this.capabilities = PackCompilerCapabilities.active();
             this.vertex = null;
             this.geometry = null;

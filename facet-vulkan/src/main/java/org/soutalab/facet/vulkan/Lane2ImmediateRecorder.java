@@ -2083,6 +2083,24 @@ public final class Lane2ImmediateRecorder {
         return this.entityIds.current();
     }
 
+    /** The rendered-item bracket stack behind {@code currentRenderedItemId} (the entity stack's shape). */
+    private final EntityIdStack renderedItemIds = new EntityIdStack();
+
+    /** Opens a rendered-item bracket (the forge side, around one first-person item render call). */
+    void pushCurrentRenderedItemId(int itemId) {
+        this.renderedItemIds.push(itemId);
+    }
+
+    /** Closes the innermost rendered-item bracket. */
+    void popCurrentRenderedItemId() {
+        this.renderedItemIds.pop();
+    }
+
+    /** The innermost open rendered-item bracket's id, or -1 (none) when no bracket is open. */
+    int facet$currentRenderedItemId() {
+        return this.renderedItemIds.current();
+    }
+
     /** Light maps taken again on demand inside the reallocation window, and the last failure doing so. */
     int lightmapSuppliedOnDemand;
 
@@ -3090,13 +3108,15 @@ public final class Lane2ImmediateRecorder {
     int batchNextPipelineKey = 1;
 
     /** What each interned pipeline key binds: the twin's handles and family. */
-    final java.util.HashMap<Integer, BatchTwinBinding> batchTwinBindings = new java.util.HashMap<>();
+    final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<BatchTwinBinding> batchTwinBindings =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     /** The state tuples interned in the open segment; the list index is the state key (DrawSortKey packs 8 bits). */
     final java.util.ArrayList<ImmediateGroup> batchStateDonors = new java.util.ArrayList<>();
 
     /** The per-texture bindings captured in the open segment, by GL texture name. */
-    final java.util.HashMap<Integer, BatchTextureBinding> batchTextureBindings = new java.util.HashMap<>();
+    final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<BatchTextureBinding> batchTextureBindings =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     /**
      * Groups captured into batch segments; of those, the ones captured in the bindless array
@@ -3928,8 +3948,6 @@ public final class Lane2ImmediateRecorder {
     boolean facet$lastPrepareWasFallback;
 
     int immediateDiagnostics;
-
-    VulkanDynamicMesh isolationMesh;
 
     /** Additive mip bias; 0.0 is GL parity. Swept to separate the chain's content from the shader's LOD. */
 
@@ -9030,8 +9048,7 @@ public final class Lane2ImmediateRecorder {
                 // themselves. The draw path already substitutes the standalone pass for exactly this case
                 // (prepareImmediate and the flush path both use the terrain pass only when there is one), so this is
                 // the draw path's own rule rather than a relaxation of the gate.
-                VulkanTerrainPipeline ui = null;
-                long renderPass = ui != null ? ui.renderPass() : uiRenderPass();
+                long renderPass = uiRenderPass();
                 // Stage 5 S5-3: the probe's vehicle is the record-reading twin now - the gate's position,
                 // its conditions and its failure surface are unchanged (the stage-5 pack's section 3-4);
                 // only the descriptor machinery's host moved, and the twin is built against the record
@@ -11500,7 +11517,8 @@ this.frame.frameBufferOpen = false;
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),
-                        textureView, textureSampler, facet$currentEntityId(), constants));
+                        textureView, textureSampler, facet$currentEntityId(), constants,
+                        facet$currentRenderedItemId()));
     }
 
     /**
@@ -11938,6 +11956,14 @@ this.frame.frameBufferOpen = false;
         // offered batches).
         if (VulkanImmediateFormats.samplesTexture(formatId) && this.groupChange.facet$textureAffineMoved()
                 || this.groupChange.facet$fogMoved()) {
+            return false;
+        }
+        // BH12-1: the texgen eye rows are group state for the texgen layout alone - captured once at open into
+        // currentGroupTexGen and pushed once per group as its texMatrix - so a batch offered after they moved
+        // must not merge either. The slow predicate splits on this term; this gate compared every other term
+        // and not this one, so consecutive texgen batches that differ only in the rows (the end portal's
+        // parallax layers are the named population) fast-merged and drew with the first batch's rows.
+        if (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved()) {
             return false;
         }
         // BH-05: a moved light payload splits only a lit group - the enable is in the state key already.
@@ -13568,7 +13594,7 @@ this.frame.frameBufferOpen = false;
      * Each of these objects names a render pass at creation: the world's terrain pass for a world frame, the standalone
      * UI pass for a menu frame. The cache key folds the pass in (see {@link #facet$immediateBranchKey}), but the
      * entries are the pipeline objects themselves, and an object built against a pass the teardown destroys must not
-     * outlive it - {@link VulkanTerrainPipeline#delete()} destroys the terrain render pass, and a later world whose
+     * outlive it - the teardown destroys the passes those objects were built against, and a later world whose
      * pass lands on the recycled handle would be handed the dead world's pipeline. This is called from the world-leave path and from the backend's own teardown;
      * because each map is emptied here, the second call finds nothing and releases nothing again, which is what makes
      * the release exactly-once on both paths.
@@ -13593,8 +13619,6 @@ this.frame.frameBufferOpen = false;
         released += this.recordsPipelines.facet$releaseAll();
         released += releaseDirect(this.immediatePipeline == null ? null : () -> this.immediatePipeline.delete());
         this.immediatePipeline = null;
-        released += releaseImmediateMesh(this.isolationMesh);
-        this.isolationMesh = null;
         released += releaseDirect(this.descriptorProbe == null ? null : () -> this.descriptorProbe.delete());
         this.descriptorProbe = null;
         return released;
@@ -14147,10 +14171,9 @@ this.frame.frameBufferOpen = false;
             throw new IllegalStateException("nested immediate command recording");
         }
         if (!supportedImmediateTarget()) throw new IllegalStateException("accepted target disappeared before flush");
-        VulkanTerrainPipeline terrain = null;
         // Frames can hold UI batches with no terrain pass ever run (the menu screen): the standalone
         // frame-compatible render pass records them the same way.
-        long renderPassHandle = terrain != null ? terrain.renderPass() : uiRenderPass();
+        long renderPassHandle = uiRenderPass();
         if (!this.windowOrderLogged) {
             // The one fact that separates the two remaining candidates for the unoccluded model quads: if a terrain pass has
             // already run in this frame, the depth buffer is populated and the fault is the depth values; if not, the window
@@ -14499,7 +14522,7 @@ this.frame.frameBufferOpen = false;
                             // record into the frame's main stage.
                             this.frame.markStage(FrameCoordinator.Stage.MAIN_RENDER);
                             long windowRecordStarted = System.nanoTime();
-                            recordImmediateOnlyPass(stack, terrain);
+                            recordImmediateOnlyPass(stack);
                             long windowRecordTook = System.nanoTime() - windowRecordStarted;
                             this.windowRecordNanos += windowRecordTook;
                             FrameBudgetTimings.addRecord(windowRecordTook);
@@ -15293,13 +15316,12 @@ this.frame.frameBufferOpen = false;
         // Split of the 1.09 ms per prepareImmediate call: the pipeline lookup and the texture registry lookup (which
         // can reach OpenGL and mirror an image) against the pipeline/descriptor branch below.
         long prepLookupStart = BATCH_TIMINGS ? System.nanoTime() : 0;
-        VulkanTerrainPipeline terrain = null;
-        // A fallback to this.terrainPipelineForFrame was tried here and measured preparePassFallbacks=0: the frame's world
-        // pipeline is null at the same moments, which is what says those offers belong to the composite path's own layout
-        // rule (FACET_COMPOSITE_LAYOUT_REFUSED) and are not entity models being turned away. The rule was removed
-        // rather than kept as an unreachable branch; only the named failure reason below is kept, because it is what
-        // settled the question. Under the GL-less window the same absence means a UI-only screen, and those batches
-        // must still draw: the standalone frame-compatible render pass stands in.
+        // A fallback to the frame's world pipeline was tried here and measured preparePassFallbacks=0: the world
+        // pipeline is absent at the same moments, which is what says those offers belong to the composite path's own
+        // layout rule (FACET_COMPOSITE_LAYOUT_REFUSED) and are not entity models being turned away; only the named
+        // failure reason below is kept, because it is what settled the question. Under the GL-less window the same
+        // absence means a UI-only screen, and those batches must still draw: the standalone frame-compatible
+        // render pass stands in.
         if (BATCH_TIMINGS) this.immediateStatistics.addPrepTerrainPipelineNanos(System.nanoTime() - prepLookupStart);
         // A registry created here was absent when the caller asked, so the caller's value is "no registry" rather
         // than an answer about this name and is not used below.
@@ -15395,7 +15417,7 @@ this.frame.frameBufferOpen = false;
                 ? chainPairRenderPass(targetColors, pairClass)
                 : pairClass != facet$frameFormatClass()
                         ? formatClassPipelinePass(pairClass)
-                        : terrain != null ? terrain.renderPass() : uiRenderPass();
+                        : uiRenderPass();
         long prepBranchStart = BATCH_TIMINGS ? System.nanoTime() : 0;
         Object pipeline;
         long descriptor = 0;
@@ -15905,7 +15927,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** Records a render pass containing nothing but the pending immediate groups. */
-    void recordImmediateOnlyPass(MemoryStack stack, VulkanTerrainPipeline terrain) {
+    void recordImmediateOnlyPass(MemoryStack stack) {
         // Everything this method does before the window's prefix: the target routing, the pair clear, the begin-info.
         // winRecord is 0.5 ms a frame over 35.8 windows and winPrefix/winPassEnd were added to split the remainder;
         // this bracket says whether the remainder is before the prefix or inside it. Opt-in like every other bracket.
@@ -15914,9 +15936,6 @@ this.frame.frameBufferOpen = false;
             this.wsMark = System.nanoTime();
         }
         this.terrainStatistics.noteImmediateOnlyPasses();
-        // Recorded for the model draw: it needs a render pass, and this is the one the frame is using. When no
-        // terrain pass has run (the GL-less menu is all UI batches), the standalone frame-compatible pass stands in.
-        this.terrainPipelineForFrame = terrain;
         this.targetRegistry.noteTargetKnown();
         if (this.frame.gpuStalled) {
             // The pass-level recording is closed too: with the buffer never begun, vkCmdBeginRenderPass, vkCmdSetViewport and
@@ -15924,7 +15943,7 @@ this.frame.frameBufferOpen = false;
             org.soutalab.facet.vulkan.FramePassTimings.end("winHead");
             return;
         }
-        long renderPass = terrain != null ? terrain.renderPass() : uiRenderPass();
+        long renderPass = uiRenderPass();
         // The render pass this window's pass is actually begun with. It is the frame pass for every window that
         // attaches the frame image or one of the owned pairs, and the chain-pair pass for a mod's own framebuffer
         // (see the chain-identity branch below). Kept apart from {@code renderPass} so the off-target fallback path
@@ -18839,9 +18858,6 @@ this.frame.frameBufferOpen = false;
 
     String lastTextureUploadFailure = "none";
 
-    /** The terrain pipeline of the frame, for its render pass. */
-    VulkanTerrainPipeline terrainPipelineForFrame;
-
     /** The texture the immediate path most recently bound. */
     int currentImmediateTexture;
 
@@ -20150,6 +20166,11 @@ this.frame.frameBufferOpen = false;
         return this.owner.copyReadSide.facet$readPixels(readFbo, x, y, width, height, format, type, address);
     }
 
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
+        return this.owner.copyReadSide.facet$readPixels(readFbo, x, y, width, height, format, type, address, capacity);
+    }
+
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address) {
         return this.owner.copyReadSide.facet$getTexImage(textureName, level, format, type, address);
     }
@@ -20274,97 +20295,6 @@ this.frame.frameBufferOpen = false;
      * buffer binding is at fault. The quad is green so it cannot be confused with the red test batch or the textured
      * UI quad.
      */
-    void drawImmediateIsolationQuad() {
-        VulkanTerrainPipeline terrain = null;
-        if (terrain == null) {
-            return;
-        }
-        if (!facet$ensureDrawRecords()) {
-            return;
-        }
-        if (this.immediatePipeline == null) {
-            // The family's only form is the record-reading one (Stage 5 stage 6), built with
-            // the state the per-group form's two-argument factory asserted: legacy blend,
-            // depth test on, depth writes off, no culling, LESS_OR_EQUAL.
-            this.immediatePipeline = VulkanImmediateColourRecordsPipeline.create(this.context,
-                    terrain.renderPass(), VulkanColorBlendState.legacy(), true, false,
-                    VulkanCullState.NONE, org.lwjgl.vulkan.VK10.VK_COMPARE_OP_LESS_OR_EQUAL,
-                    this.drawRecords.descriptorSetLayout(), 1);
-            if (this.immediatePipeline == null) {
-                return;
-            }
-        }
-        if (this.isolationMesh == null) {
-            this.isolationMesh = new VulkanDynamicMesh(this.context);
-            java.nio.ByteBuffer vertices = MemoryUtil.memAlloc(4 * VulkanImmediateColourRecordsPipeline.VERTEX_BYTES);
-            try {
-                float[][] positions = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
-                for (float[] position : positions) {
-                    vertices.putFloat(position[0]).putFloat(position[1]).putFloat(0.0f);
-                    // R=0, G=255, B=0, A=255 in the R8G8B8A8_UNORM layout the pipeline declares.
-                    vertices.putInt(0xFF00FF00);
-                }
-                vertices.flip();
-                this.isolationMesh.copyVerticesQuads(MemoryUtil.memAddress(vertices),
-                        VulkanImmediateColourRecordsPipeline.VERTEX_BYTES, 4);
-            } finally {
-                MemoryUtil.memFree(vertices);
-            }
-        }
-        // 208, not 128: the block is written whole because it becomes this draw's record below, and the record is
-        // the full block whatever the form. The push issued from it follows the pipeline's declared size instead
-        // (see the push inside): in the full form that is the same 208 the fragment stage reads its fog from; in
-        // the narrow form the fragment declares no push block and nothing is pushed.
-        ByteBuffer push = MemoryUtil.memAlloc(208);
-        try {
-            // Identity matrices: with z = 0 the vertex is already inside Vulkan's 0..1 depth range, so no clip-depth
-            // remap is wanted here.
-            for (int i = 0; i < 16; i++) {
-                push.putFloat(i * 4, (i % 5 == 0) ? 1.0f : 0.0f);
-            }
-            // The model view's three affine columns, which is what the shader reads at 64/80/96, and a zero alpha
-            // reference at 112 so the isolation draw is unaffected by whatever the last state left there.
-            push.putFloat(64, 1.0f);
-            push.putFloat(80, 1.0f);
-            push.putFloat(96, 1.0f);
-            push.putFloat(112, 0.0f);
-            // Fog off for the isolation quad: its machinery is what is under test, not the world's fog. The selector is
-            // the only field the shaders branch on, and the rest of the block is left at this buffer's own zeros.
-            push.putFloat(156, 0.0f);
-            // Through a record, as every colour draw goes now: the block becomes this
-            // window's next record (the slot the terrain pass's window selected is still
-            // current - this draw is recorded beside that window, inside the same pass),
-            // the records set binds at set 0 under the colour layout, the fragment stage's
-            // push is the same block, and the mesh draws instanced by the record index.
-            int recordIndex = this.drawRecords.record(push, -1);
-            if (recordIndex >= 0) {
-                try (MemoryStack stack = MemoryStack.stackPush()) {
-                    org.lwjgl.vulkan.VK10.vkCmdBindPipeline(this.frame.commandBuffer,
-                            org.lwjgl.vulkan.VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            this.immediatePipeline.facet$handle());
-                    org.lwjgl.vulkan.VK10.vkCmdBindDescriptorSets(this.frame.commandBuffer,
-                            org.lwjgl.vulkan.VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            this.immediatePipeline.facet$pipelineLayout(), 0,
-                            stack.longs(this.drawRecords.descriptorSet()),
-                            stack.ints((int) this.drawRecords.descriptorDynamicOffset()));
-                    // The records set is now inside the open recording: a later window's
-                    // lightmap change must defer to the frame boundary, not rewrite it here.
-                    this.drawRecords.noteSetBound();
-                    int isolationPushBytes = this.immediatePipeline.facet$pushConstantBytes();
-                    if (isolationPushBytes > 0) {
-                        push.position(0).limit(isolationPushBytes);
-                        org.lwjgl.vulkan.VK10.vkCmdPushConstants(this.frame.commandBuffer,
-                                this.immediatePipeline.facet$pipelineLayout(),
-                                org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0, push);
-                    }
-                    this.isolationMesh.bindAndDrawInstanced(this.frame.commandBuffer, recordIndex);
-                }
-                java.util.Arrays.fill(this.immediateBindCache, -1L);
-            }
-        } finally {
-            MemoryUtil.memFree(push);
-        }
-    }
 
 
     /** The model run waiting to be drawn: consecutive compatible runs merge into its command range. */
@@ -20852,7 +20782,7 @@ this.frame.frameBufferOpen = false;
         if (keyBoxed == null) {
             pipelineKey = this.batchNextPipelineKey++;
             this.batchPipelineKeys.put(captureTwin, Integer.valueOf(pipelineKey));
-            this.batchTwinBindings.put(Integer.valueOf(pipelineKey),
+            this.batchTwinBindings.put(pipelineKey,
                     textureInRecord
                             ? new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
                                     true, arraySet)
@@ -20861,9 +20791,11 @@ this.frame.frameBufferOpen = false;
             pipelineKey = keyBoxed.intValue();
         }
         if (!colour && !textureInRecord) {
-            this.batchTextureBindings.putIfAbsent(Integer.valueOf(textureSlot),
-                    new BatchTextureBinding(prepared.descriptor,
-                            facet$batchTextureCacheKey(twin, prepared, textureSlot), twin));
+            if (!this.batchTextureBindings.containsKey(textureSlot)) {
+                this.batchTextureBindings.put(textureSlot,
+                        new BatchTextureBinding(prepared.descriptor,
+                                facet$batchTextureCacheKey(twin, prepared, textureSlot), twin));
+            }
         }
         int stride = mesh.layout().stride;
         java.nio.ByteBuffer vertices = org.lwjgl.system.MemoryUtil.memByteBuffer(
@@ -21293,7 +21225,7 @@ this.frame.frameBufferOpen = false;
 
         @Override
         public void bindPipeline(int pipelineKey) {
-            this.twin = batchTwinBindings.get(Integer.valueOf(pipelineKey));
+            this.twin = batchTwinBindings.get(pipelineKey);
             vkCmdBindPipeline(Lane2ImmediateRecorder.this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, this.twin.pipeline);
             // The records set is bound with the pipeline, at the family's own index: set 1 for the
             // texture, item, block and particle families (set 0 is the per-texture pair), set 0 for
@@ -21349,7 +21281,7 @@ this.frame.frameBufferOpen = false;
 
         private void bindTextureSet(int textureSlot) {
             this.arraySetBound = false;
-            BatchTextureBinding binding = batchTextureBindings.get(Integer.valueOf(textureSlot));
+            BatchTextureBinding binding = batchTextureBindings.get(textureSlot);
             long descriptor = binding.descriptor;
             boolean stillCached = binding.facet$setStillCached();
             if (!stillCached) {

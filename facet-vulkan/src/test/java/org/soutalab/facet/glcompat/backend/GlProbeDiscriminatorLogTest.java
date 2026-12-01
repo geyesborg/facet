@@ -182,7 +182,7 @@ final class GlProbeDiscriminatorLogTest {
         assertTrue(assembler.contains("GlProbeDiscriminatorLog.firstPlayback(this.boundVertexArray)"),
                 "the assembler claims a vertex array's first playback at assembly");
         int playbackSeat = assembler.indexOf("GlProbeDiscriminatorLog.firstPlayback(this.boundVertexArray)");
-        int gateSeat = assembler.indexOf("ensureBufferInSink(attrib.buffer())");
+        int gateSeat = assembler.indexOf("recordWithShadow(attrib.buffer())");
         assertTrue(playbackSeat >= 0 && gateSeat > playbackSeat,
                 "the playback note is read before the readiness gate syncs anything");
     }
