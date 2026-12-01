@@ -210,14 +210,16 @@ class FacetTerrainTransformerTest {
             double direct = section * 16.0 - camera;
             assertEquals(direct, viaSplit, 0.0,
                     "section " + section + " camera " + camera);
-            // The float32 form the shader used before: at the border it is
-            // off by whole blocks, which is the defect being pinned shut.
-            if (Math.abs(camera) > 16_777_216.0) {
-                float viaFloat = (float) (section * 16.0) - (float) camera;
-                assertTrue(Math.abs(viaFloat - direct) >= 0.5,
-                        "float32 form unexpectedly exact at " + camera);
-            }
         }
+        // The float32 form the shader used before: at the border the camera
+        // operand itself rounds onto the 2-block float32 grid (the ulp at
+        // 3.0e7 is 2), so a section 15 blocks away is fetched as 16 blocks
+        // away - a full block of positional error, the defect pinned shut
+        // above. (29,999,999 is a tie on that grid and rounds to even,
+        // 30,000,000; the section origin 29,999,984 is representable.)
+        float viaFloat = (float) (1_874_999 * 16.0) - (float) 29_999_999.0;
+        assertEquals(1.0, Math.abs(viaFloat - (1_874_999 * 16.0 - 29_999_999.0)), 0.0,
+                "the float32 form must be a full block off at the border");
     }
 
     private static final String TANGENT_FSH = """
