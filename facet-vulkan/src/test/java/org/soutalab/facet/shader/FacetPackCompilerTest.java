@@ -627,6 +627,85 @@ class FacetPackCompilerTest {
         }
     }
 
+    @Test
+    void packDeclaringMidBlockCompilesAndRaisesTheMidBlockRequirement(@TempDir Path tempDir) throws IOException {
+        // C4-04 (ledger R-207): both yardstick packs declare at_midBlock only in
+        // the shadow program - Complementary and BSL as `attribute vec3`, used as
+        // gl_Vertex.xyz + at_midBlock.xyz / 64.0 for shadow voxelization - while
+        // other packs declare the vec4 form in terrain and read the block's light
+        // emission from .w. The supply is the mesher-baked mid-block column, and
+        // the mesher bakes it only when the combined terrain requirements carry
+        // midBlock - so this seam (pack source in, requirement out, real shaderc
+        // compile of both forms) is what keeps the advertised
+        // IRIS_FEATURE_BLOCK_EMISSION_ATTRIBUTE honest. The lowering to the
+        // fetch column is pinned in FacetTerrainTransformerTest, the baked
+        // values (corner offsets of +/-32 in 1/64-block units around the block
+        // centre, emission in w) in SectionMesherTest.
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shadow.vsh"), """
+                #version 120
+                attribute vec3 at_midBlock;
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    vec3 blockCenter = gl_Vertex.xyz + at_midBlock.xyz / 64.0;
+                    gl_Position = ftransform() + vec4(blockCenter.x * 0.0, 0.0, 0.0, 0.0);
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), """
+                #version 120
+                attribute vec4 at_midBlock;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    tint = gl_Color + vec4(at_midBlock.w * 0.0);
+                    gl_Position = ftransform() + vec4(at_midBlock.xyz * 0.0, 0.0);
+                }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(compiled.terrainPrograms().hasShadowPass());
+            assertTrue(compiled.terrainPrograms().programFor(TerrainPassKind.SHADOW_SOLID).isPresent());
+            var requirements = compiled.terrainPrograms().vertexRequirements();
+            assertTrue(requirements.midBlock());
+            assertTrue(requirements.needsMidBlockColumn());
+            assertEquals(16, requirements.midBlockBytesPerQuad());
+        }
+    }
+
+    @Test
+    void packWithoutMidBlockLeavesTheRequirementOff(@TempDir Path tempDir) throws IOException {
+        // Negative control for the C4-04 seam: the same pack shape with no
+        // at_midBlock declaration anywhere must not raise the requirement - the
+        // column is baked per section, so an unconditional requirement would
+        // tax every pack for an attribute it never reads.
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), ENTITY_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var requirements = compiled.terrainPrograms().vertexRequirements();
+            assertFalse(requirements.midBlock());
+            assertFalse(requirements.needsMidBlockColumn());
+            assertEquals(0, requirements.midBlockBytesPerQuad());
+        }
+    }
+
     /**
      * The render targets' default clear colours follow the Iris rule
      * (ClearPassCreator): with no clear-colour directive of its own,
