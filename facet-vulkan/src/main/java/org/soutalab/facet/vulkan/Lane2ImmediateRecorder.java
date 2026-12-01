@@ -22337,9 +22337,14 @@ this.frame.frameBufferOpen = false;
             }
             // R-155: the state's line width, on the bias's terms - the width is part of the state
             // tuple the key names (facet$sameBatchState compares it), so a state change is where a
-            // new width takes effect. A non-line donor carries 1.0, which keeps the command state
-            // truthful for a line pipeline bound later in the same execution.
-            if (donor.lineWidth != this.issuedLineWidth) {
+            // new width takes effect. The issue is gated on the bound twin being the line variant:
+            // only that pipeline declares VK_DYNAMIC_STATE_LINE_WIDTH, and setting the width while
+            // a static-width twin is bound is VUID-vkCmdDrawIndexed-None-08608 at the entry's draw
+            // (measured by leg-104-accept, both GPUs). A line twin bound later in the same
+            // execution re-issues the current state's width at its bind (bindPipeline's seat), and
+            // a state change under a bound line twin issues here, so no line draw can read a stale
+            // width - the guarantee the ungated issue was trying, and failing, to keep.
+            if (this.twin.lines && donor.lineWidth != this.issuedLineWidth) {
                 vkCmdSetLineWidth(Lane2ImmediateRecorder.this.frame.commandBuffer, donor.lineWidth);
                 this.issuedLineWidth = donor.lineWidth;
             }
