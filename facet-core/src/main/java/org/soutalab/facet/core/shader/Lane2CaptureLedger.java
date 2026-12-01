@@ -39,6 +39,26 @@ public final class Lane2CaptureLedger {
         SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER, OTHER
     }
 
+    /**
+     * The sub-stage of a {@link InputKind#SKY} input, as the capture seat classified
+     * it (render-stage subdivision, EXE-08): vanilla's {@code renderSky} draws the
+     * sky as several distinct parts - the dome and horizon plane, the sunset glow
+     * fan, the sun quad, the moon quad, the star field and, below the horizon, the
+     * void - and pack sky programs branch on exactly that distinction through the
+     * {@code renderStage} uniform ({@code MC_RENDER_STAGE_SUNSET} and its siblings).
+     * The capture seat reads the sub-stage from the sky sub-section open at the
+     * draw's submit; {@link #NONE} is both the non-sky inputs' value and a sky
+     * input drawn outside every sub-section (the dome and the horizon plane), which
+     * the window side reads as the plain sky stage. The value is carried
+     * uninterpreted like the texture facts: the ordinal mapping lives with the
+     * consumer ({@code PackLane2Windows}), so this table cannot drift from the
+     * pack compiler's define table unnoticed - the render-stage contract test pins
+     * the two against each other.
+     */
+    public enum SkySubStage {
+        NONE, SUNSET, SUN, MOON, STARS, VOID
+    }
+
     /** The window a kind belongs to in the main view. */
     public enum Window {
         SHADOW, SKY, ENTITIES, TRANSLUCENT_TAIL
@@ -62,14 +82,17 @@ public final class Lane2CaptureLedger {
 
     /**
      * One captured input's identity: its sequential id and its classification facts.
-     * The last two components are the draw's raw texture state at the capture seat
+     * The two texture components are the draw's raw texture state at the capture seat
      * (the bound texture name and whether texturing was enabled), carried uninterpreted
      * so a leg can read the classification's inputs beside its result: the sky split
-     * turns on them, and a bound name alone does not mean the draw sampled.
+     * turns on them, and a bound name alone does not mean the draw sampled. The last
+     * component is the sky sub-stage the capture seat read for a {@link InputKind#SKY}
+     * input ({@link SkySubStage#NONE} for every other kind).
      */
     public record Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
                         int formatId, int vertexCount, int drawMode,
-                        int boundTextureName, boolean texture2dEnabled) {
+                        int boundTextureName, boolean texture2dEnabled,
+                        SkySubStage skySubStage) {
 
         /** The window of the main view this input is consumed by. */
         public Window window() {
@@ -192,7 +215,8 @@ public final class Lane2CaptureLedger {
      */
     public long capture(InputKind kind, boolean translucent, boolean samplesTexture,
                         int formatId, int vertexCount, int drawMode,
-                        int boundTextureName, boolean texture2dEnabled) {
+                        int boundTextureName, boolean texture2dEnabled,
+                        SkySubStage skySubStage) {
         if (state != State.OPEN) {
             captureAfterSeal++;
             return -1L;
@@ -200,7 +224,8 @@ public final class Lane2CaptureLedger {
         long id = nextId++;
         ensureMarkCapacity((int) (id - 1L));
         inputs.add(new Input(id, kind, translucent, samplesTexture,
-                formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled));
+                formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled,
+                skySubStage == null ? SkySubStage.NONE : skySubStage));
         return id;
     }
 

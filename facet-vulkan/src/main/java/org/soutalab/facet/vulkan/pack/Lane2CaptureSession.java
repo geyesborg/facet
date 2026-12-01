@@ -90,10 +90,11 @@ public final class Lane2CaptureSession {
      */
     public long capture(Lane2CaptureLedger.InputKind kind, boolean translucent,
                         boolean samplesTexture, int boundTextureName,
-                        boolean texture2dEnabled, Payload payload) {
+                        boolean texture2dEnabled,
+                        Lane2CaptureLedger.SkySubStage skySubStage, Payload payload) {
         long id = ledger.capture(kind, translucent, samplesTexture,
                 payload.formatId(), payload.vertexCount(), payload.drawMode(),
-                boundTextureName, texture2dEnabled);
+                boundTextureName, texture2dEnabled, skySubStage);
         if (id < 0L) {
             return -1L;
         }
