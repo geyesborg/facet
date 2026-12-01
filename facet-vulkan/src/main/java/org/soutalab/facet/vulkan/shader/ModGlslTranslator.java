@@ -1391,11 +1391,19 @@ public final class ModGlslTranslator {
         // The converter's pipelines include a point-list form (a guest draw with GL_POINTS):
         // Vulkan leaves the point size undefined when the vertex shader never writes
         // gl_PointSize, where GL's own answer for a program that does not write it is the
-        // requested size - 1.0 unless glPointSize asked for more, a state this lane does not
-        // carry into the shader. On the direct route a guest that never mentions gl_PointSize
-        // therefore gets the default written after its main; a guest that writes (or reads) it
-        // keeps its own value, and the non-point topologies ignore the write either way.
+        // requested size - 1.0 unless glPointSize asked for more. On the direct route a guest
+        // that never mentions gl_PointSize therefore gets the default written after its main,
+        // and the requested size reaches that write through the 4-byte vertex push constant
+        // below (the R-239 A-6 supply: the sink pushes the tracked glPointSize value, clamped
+        // to the device's effective range, at every draw on the direct layouts). The block is
+        // vertex-only - the fragment stage never reads it - and a guest that writes (or reads)
+        // gl_PointSize itself keeps its own value, so no block is declared for it; the
+        // non-point topologies ignore the write either way.
         boolean pointSizeDefault = direct && !vertex.contains("gl_PointSize");
+        if (pointSizeDefault) {
+            vs.append("layout(push_constant) uniform FacetDirectPointSize {\n"
+                    + "    float facet_pointSize;\n};\n");
+        }
 
         // The geometry stage, when the program declares one. Its interface is
         // not its own: an input is the vertex stage's output of the same name
@@ -1516,7 +1524,7 @@ public final class ModGlslTranslator {
         vs.append(vertex).append("\nvoid main() {\n")
                 .append(glsmFragmentRegion ? "    facet_v_regionOffset = facet_regionOffset();\n" : "")
                 .append("    facet_user_main();\n")
-                .append(pointSizeDefault ? "    gl_PointSize = 1.0;\n" : "")
+                .append(pointSizeDefault ? "    gl_PointSize = facet_pointSize;\n" : "")
                 .append(synthesizedAssignments(synthesizedVaryings, vertexAttributes))
                 // GL's clip depth is [-1, 1], Vulkan's [0, 1]. y is not flipped: like every other pass here the image
                 // keeps GL's row order (Lane2ImmediateRecorder.remapClipDepth remaps depth only). With a

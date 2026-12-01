@@ -4167,12 +4167,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return;
             }
-            case 0x0B12: // GL_POINT_SIZE_RANGE - points are not rasterized, so the one supported size is one
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x0B12: // GL_POINT_SIZE_RANGE - the device's effective range (R-239 A-6 supply)
+                putFloatOrDouble(out, 0, pointSizeRangeMin(), asDouble);
+                putFloatOrDouble(out, 1, pointSizeRangeMax(), asDouble);
                 return;
-            case 0x0B13: // GL_POINT_SIZE_GRANULARITY
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+            case 0x0B13: // GL_POINT_SIZE_GRANULARITY - the device's step between point sizes
+                putFloatOrDouble(out, 0, pointSizeGranularity(), asDouble);
                 return;
             case 0x0B23: // GL_LINE_WIDTH_GRANULARITY
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
@@ -4186,9 +4186,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight(), asDouble);
                 return;
             }
-            case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - points are not rasterized; one supported size
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - the same effective range as the smooth spelling
+                putFloatOrDouble(out, 0, pointSizeRangeMin(), asDouble);
+                putFloatOrDouble(out, 1, pointSizeRangeMax(), asDouble);
                 return;
             case 0x8129: // GL_POINT_DISTANCE_ATTENUATION - GL's initial value, in all three components
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
@@ -4241,6 +4241,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     private static float lineWidthRangeMax() {
         Lane2ImmediateRecorder vulkan = vulkanBackend();
         return vulkan != null ? vulkan.facet$lineWidthRangeMax() : 1.0f;
+    }
+
+    /** {@return the min of the point-size range the queries answer}: the device's effective range, or 1.0 before a backend exists. */
+    private static float pointSizeRangeMin() {
+        Lane2ImmediateRecorder vulkan = vulkanBackend();
+        return vulkan != null ? vulkan.facet$pointSizeRangeMin() : 1.0f;
+    }
+
+    /** {@return the max of the point-size range the queries answer}: the device's effective range, or 1.0 before a backend exists. */
+    private static float pointSizeRangeMax() {
+        Lane2ImmediateRecorder vulkan = vulkanBackend();
+        return vulkan != null ? vulkan.facet$pointSizeRangeMax() : 1.0f;
+    }
+
+    /** {@return the point-size granularity the query answers}: the device's step, or 1.0 before a backend exists. */
+    private static float pointSizeGranularity() {
+        Lane2ImmediateRecorder vulkan = vulkanBackend();
+        return vulkan != null ? vulkan.facet$pointSizeGranularity() : 1.0f;
     }
 
     /**

@@ -10,7 +10,10 @@ package org.soutalab.facet.vulkan;
  * 16) and answered the scalar form of GL_MAX_VIEWPORT_DIMS with the current viewport's
  * width, none of which was the device's value. The limits are published once at device
  * creation from the same {@code VkPhysicalDeviceProperties} read as the compute limits;
- * nothing is invented per query.
+ * nothing is invented per query. The point-size family (R-239 A-6) rides the same
+ * publication: the effective range and granularity the point-size queries answer, derived
+ * at creation from pointSizeRange and the largePoints enable - the capture router reads
+ * the same values through the context, so the two query stacks cannot disagree.
  * <p>
  * When no device has published yet (a query racing device creation or arriving after
  * teardown), the answers fall back to the Vulkan 1.0 core required minimum limits - the
@@ -26,7 +29,8 @@ public final class GlDeviceLimits {
     private static final int FALLBACK_MAX_TEXTURE_IMAGE_UNITS = 16;
 
     private record Snapshot(int maxImageDimension2D, int maxViewportWidth, int maxViewportHeight,
-                            int maxVertexInputAttributes, int maxTextureImageUnits) {
+                            int maxVertexInputAttributes, int maxTextureImageUnits,
+                            float pointSizeRangeMin, float pointSizeRangeMax, float pointSizeGranularity) {
     }
 
     private static volatile Snapshot snapshot;
@@ -39,13 +43,17 @@ public final class GlDeviceLimits {
      * values read out of that device's {@code VkPhysicalDeviceLimits}: maxImageDimension2D,
      * the maxViewportDimensions pair, maxVertexInputAttributes, and
      * maxPerStageDescriptorSampledImages (the per-stage sampled-image count
-     * GL_MAX_TEXTURE_IMAGE_UNITS maps to).
+     * GL_MAX_TEXTURE_IMAGE_UNITS maps to). The point-size triple is the effective range and
+     * granularity derived at creation (see {@link VulkanContext}): the device range with its
+     * minimum lifted to 1.0 when largePoints is enabled, the collapsed [1.0, 1.0] when not.
      */
     public static void publish(int maxImageDimension2D, int maxViewportWidth, int maxViewportHeight,
-                               int maxVertexInputAttributes, int maxTextureImageUnits) {
+                               int maxVertexInputAttributes, int maxTextureImageUnits,
+                               float pointSizeRangeMin, float pointSizeRangeMax, float pointSizeGranularity) {
         snapshot = new Snapshot(clampUint(maxImageDimension2D), clampUint(maxViewportWidth),
                 clampUint(maxViewportHeight), clampUint(maxVertexInputAttributes),
-                clampUint(maxTextureImageUnits));
+                clampUint(maxTextureImageUnits),
+                pointSizeRangeMin, pointSizeRangeMax, pointSizeGranularity);
     }
 
     /** Drops the published snapshot (device teardown symmetry, and tests). */
@@ -81,6 +89,24 @@ public final class GlDeviceLimits {
     public static int maxTextureImageUnits() {
         Snapshot current = snapshot;
         return current != null ? current.maxTextureImageUnits() : FALLBACK_MAX_TEXTURE_IMAGE_UNITS;
+    }
+
+    /** {@return the effective point-size range minimum, or 1.0 when unpublished}. */
+    public static float pointSizeRangeMin() {
+        Snapshot current = snapshot;
+        return current != null ? current.pointSizeRangeMin() : 1.0f;
+    }
+
+    /** {@return the effective point-size range maximum, or 1.0 when unpublished}. */
+    public static float pointSizeRangeMax() {
+        Snapshot current = snapshot;
+        return current != null ? current.pointSizeRangeMax() : 1.0f;
+    }
+
+    /** {@return the device's point-size granularity, or 1.0 when unpublished}. */
+    public static float pointSizeGranularity() {
+        Snapshot current = snapshot;
+        return current != null ? current.pointSizeGranularity() : 1.0f;
     }
 
     /** Vulkan limits are uint32; LWJGL hands them over as int bit patterns, so a value above 2^31-1 reads negative. */

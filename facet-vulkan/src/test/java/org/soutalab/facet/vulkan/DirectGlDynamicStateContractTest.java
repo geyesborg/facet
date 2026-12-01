@@ -66,7 +66,41 @@ class DirectGlDynamicStateContractTest {
     private static ExtendedFixedState state(boolean scissor, boolean bias, int x, int y, int width, int height) {
         return ExtendedFixedState.of(1, 0, 1, 0, 0, 0, 0, 0, 0, 0,
                 1, 3, 7, 0, -1, -1, 0, 0, 0, 7, 0, -1, -1, 0, 0, 0, true, bias, 0, 0,
-                0, 0, 80, 60, scissor, x, y, width, height, 3.0f, 0.0f, 1.0f);
+                0, 0, 80, 60, scissor, x, y, width, height, 3.0f, 0.0f, 1.0f, 1.0f);
+    }
+
+    /**
+     * The point-size clamp (R-239 A-6): the value pushed is the tracked value inside the
+     * device's effective range; an unusable tracked value falls back to 1.0 before the clamp,
+     * because the tracker deliberately keeps the raw GL value for the queries.
+     */
+    @Test
+    void pointSizePushClampsToTheEffectiveRange() {
+        assertEquals(3.0f, VulkanDirectGlSink.clampPointSize(3.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(0.5f, 1.0f, 255.875f));
+        assertEquals(255.875f, VulkanDirectGlSink.clampPointSize(300.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(0.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(-2.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(Float.NaN, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(Float.POSITIVE_INFINITY, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(7.0f, 1.0f, 1.0f),
+                "a device without largePoints collapses the range to the one size it rasterizes");
+    }
+
+    /**
+     * Both direct layouts declare the point-size push range and both draw seats push it:
+     * the immediate draw and the held draw the capture settle replays, which must reproduce
+     * the draw-time size from the held state.
+     */
+    @Test
+    void bothLayoutsDeclareThePointSizeRangeAndBothDrawSeatsPushIt() throws IOException {
+        String source = sinkSource();
+        assertEquals(2, source.lines().filter(line -> line.contains(".pPushConstantRanges(pointSizePushRange(stack))")).count(),
+                "the shared layout and the per-program block layout declare the same range");
+        assertEquals(2, source.lines().filter(line -> line.contains("pushPointSize(cmd, stack,")).count(),
+                "the immediate draw and the held draw both push the size");
+        assertTrue(source.contains("pushPointSize(cmd, stack, drawLayout, drawState);"));
+        assertTrue(source.contains("pushPointSize(cmd, stack, layout, drawState);"));
     }
 
     private static void assertScissor(VkRect2D rect, ExtendedFixedState state,

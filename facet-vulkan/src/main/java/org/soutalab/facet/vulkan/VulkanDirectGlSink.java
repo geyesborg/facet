@@ -67,6 +67,7 @@ import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
+import org.lwjgl.vulkan.VkPushConstantRange;
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo;
 import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkRect2D;
@@ -392,6 +393,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                pushPointSize(cmd, stack, drawLayout, drawState);
                 applyDynamicState(cmd, stack, targets, drawState);
                 if (programSet != null) {
                     VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
@@ -471,6 +473,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ensureMainRendering(cmd, stack, main);
             VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            pushPointSize(cmd, stack, layout, drawState);
             applyDynamicState(cmd, stack, main, drawState);
             if (programSet != null) {
                 VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
@@ -1243,6 +1246,40 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         };
     }
 
+    /**
+     * The one push-constant range every direct layout declares: the 4-byte vertex point size
+     * (the R-239 A-6 supply). Both layout seats declare it identically, so a program's draws
+     * may push against either layout, and a program whose shader never declares the block is
+     * unaffected - pushed values a stage does not declare are simply never read.
+     */
+    private static VkPushConstantRange.Buffer pointSizePushRange(MemoryStack stack) {
+        var range = VkPushConstantRange.calloc(1, stack);
+        range.get(0).stageFlags(VK_SHADER_STAGE_VERTEX_BIT).offset(0).size(4);
+        return range;
+    }
+
+    /**
+     * The point size a draw pushes: the tracked value clamped to the device's effective range.
+     * The tracker keeps the raw GL value (the GL_POINT_SIZE query must answer it unclamped), so
+     * the sanitation lives here, at the one seat that consumes the value for rasterization: a
+     * non-positive, NaN or infinite tracked value falls back to 1.0 before the clamp.
+     */
+    static float clampPointSize(float value, float min, float max) {
+        if (!(value > 0.0f) || Float.isInfinite(value)) {
+            value = 1.0f;
+        }
+        return Math.min(Math.max(value, min), max);
+    }
+
+    /** Pushes the draw state's point size into the vertex push constant the translator declares. */
+    private void pushPointSize(VkCommandBuffer cmd, MemoryStack stack, long layout, ExtendedFixedState state) {
+        float size = clampPointSize(state.pointSize(),
+                this.context.pointSizeRangeMin(), this.context.pointSizeRangeMax());
+        java.nio.ByteBuffer push = stack.malloc(4);
+        push.putFloat(0, size);
+        VK10.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, push);
+    }
+
     private void ensurePipelineLayout() {
         if (this.pipelineLayout != VK_NULL_HANDLE) {
             return;
@@ -1277,7 +1314,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         "vkCreateDescriptorSetLayout(converter samplers)");
                 this.samplerSetLayout = layout.get(0);
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-                        .pSetLayouts(stack.longs(this.uniformSetLayout, this.samplerSetLayout));
+                        .pSetLayouts(stack.longs(this.uniformSetLayout, this.samplerSetLayout))
+                        .pPushConstantRanges(pointSizePushRange(stack));
                 LongBuffer handle = stack.longs(0);
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter)");
@@ -1570,7 +1608,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             long setLayout = handle.get(0);
             try {
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-                        .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout));
+                        .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout))
+                        .pPushConstantRanges(pointSizePushRange(stack));
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter program blocks)");
                 return new BlockLayout(setLayout, handle.get(0));
