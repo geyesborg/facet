@@ -264,7 +264,18 @@ public final class FramePassTimings {
             // member of any budget split. It brackets the dispatcher's per-TE
             // render and its batch flush, which nest inside entBlockEntities
             // (the driver's whole phase) and inside entities on the vanilla path.
-            "blockEntities"};
+            "blockEntities",
+            // Render-stage subdivision (EXE-08): the sky section's sub-sections,
+            // bracketed inside RenderGlobal.renderSky at the vanilla sub-draw
+            // seats by RenderGlobalAnchorMixin - the sunset glow fan, the sun
+            // quad, the moon quad, the star field and the below-horizon void.
+            // Their depths are maintained by the same name dispatch as the world
+            // sections (the capture seat's sub-stage signal, read through
+            // skySubStage()); as timed names they are inclusive and report-only
+            // like their sibling sections - reported, never subtracted, and not
+            // members of any budget split. They nest inside sky and never inside
+            // each other on the vanilla path.
+            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid"};
 
     private static final int CAPACITY = 512;
 
@@ -778,6 +789,51 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0;
     }
 
+    // -- sky sub-section depths (render-stage subdivision, EXE-08) ----------------
+    // Inside the sky section, vanilla's renderSky draws its parts in sequence -
+    // the sunset glow fan, the sun quad, the moon quad, the star field, and below
+    // the horizon the void - and pack sky programs branch on that distinction
+    // through the renderStage uniform. The sub-sections are bracketed at the
+    // sub-draw seats by RenderGlobalAnchorMixin and maintained here beside the
+    // world sections, on the same rule: unconditional depths, answerable with
+    // the timings off. The dome and the horizon plane sit in no sub-section and
+    // read as the plain sky stage.
+
+    private static final int[] SKY_SUB_DEPTH = new int[5];
+    private static final int SKY_SUB_SUNSET = 0;
+    private static final int SKY_SUB_SUN = 1;
+    private static final int SKY_SUB_MOON = 2;
+    private static final int SKY_SUB_STARS = 3;
+    private static final int SKY_SUB_VOID = 4;
+
+    /**
+     * The sky sub-stage open right now, for the Lane 2 capture seat: the
+     * sub-section a batch submitted at this moment belongs to, or
+     * {@link org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage#NONE}
+     * outside every sub-section. Vanilla never nests the sub-sections, so the
+     * check order only has to be total; it follows the draw order's reverse, so
+     * the latest-opened part would win if a foreign renderSky replacement ever
+     * did nest them.
+     */
+    public static org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage skySubStage() {
+        if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.VOID;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.STARS;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.MOON;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.SUN;
+        }
+        if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) {
+            return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.SUNSET;
+        }
+        return org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE;
+    }
+
     private static void noteWorldSectionBegin(String pass) {
         if (pass == "sky") {
             WORLD_SECTION_DEPTH[SECTION_SKY]++;
@@ -793,6 +849,16 @@ public final class FramePassTimings {
             WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
         } else if (pass == "blockEntities") {
             WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
+        } else if (pass == "skySunset") {
+            SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
+        } else if (pass == "skySun") {
+            SKY_SUB_DEPTH[SKY_SUB_SUN]++;
+        } else if (pass == "skyMoon") {
+            SKY_SUB_DEPTH[SKY_SUB_MOON]++;
+        } else if (pass == "skyStars") {
+            SKY_SUB_DEPTH[SKY_SUB_STARS]++;
+        } else if (pass == "skyVoid") {
+            SKY_SUB_DEPTH[SKY_SUB_VOID]++;
         }
     }
 
@@ -811,6 +877,16 @@ public final class FramePassTimings {
             if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--;
         } else if (pass == "blockEntities") {
             if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--;
+        } else if (pass == "skySunset") {
+            if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--;
+        } else if (pass == "skySun") {
+            if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--;
+        } else if (pass == "skyMoon") {
+            if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--;
+        } else if (pass == "skyStars") {
+            if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--;
+        } else if (pass == "skyVoid") {
+            if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--;
         }
     }
 

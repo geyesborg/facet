@@ -266,4 +266,113 @@ public abstract class RenderGlobalAnchorMixin {
     private boolean alwaysHaveNoTasks(Set instance) {
         return true;
     }
+
+    // -- renderSky sub-stage brackets (render-stage subdivision, EXE-08) ---------
+    // The sky section bracket (RenderGlobalMixin, HEAD/RETURN) classifies every
+    // sky draw as SKY, but pack sky programs branch on the sub-stage through the
+    // renderStage uniform - the sunset glow, the sun, the moon, the stars and the
+    // void are separate MC_RENDER_STAGE_* values the compiler's define table
+    // already carries. These brackets open the matching FramePassTimings
+    // sub-section around each vanilla sub-draw, so the Lane 2 capture seat reads
+    // the sub-stage of the draw being submitted. The anchors are the sub-draws
+    // themselves, counted in the order vanilla's renderSky (func_174976_a) body
+    // issues them - read from the decompiled body, not from the MCP names:
+    //   Tessellator draw (func_78381_a): 0 = sunset fan, 1 = sun, 2 = moon,
+    //     3 = the void's black box;
+    //   GlStateManager callList (func_179148_o): 0 = dome, 1 = stars,
+    //     2 = the void's below-horizon list, 3 = the horizon plane (tail);
+    //   VertexBuffer drawArrays (func_177358_a, the useVBOs path): 0 = dome,
+    //     1 = stars, 2 = the void's below-horizon buffer (the tail has no VBO
+    //     form - vanilla always calls the list there);
+    //   TextureManager bindTexture (func_110577_a): 0 = sun, 1 = moon phases;
+    //   GlStateManager shadeModel (func_179103_j): 0 = the GL_SMOOTH (7425) the
+    //     sunset fan block opens with - the fan's own draw closes the bracket,
+    //     so the bracket opens only inside the sunrise/sunset-colours block.
+    // Each pair wraps exactly one draw call (or, for the textured quads, the
+    // bind-to-draw span, inside which nothing else submits), so a sub-draw that
+    // does not happen - no sunset colours, no star brightness - opens nothing
+    // and can leak nothing. The dome and the horizon plane deliberately carry
+    // no bracket: they are the plain SKY stage. All require = 0, like the sky
+    // bracket itself: a foreign renderSky replacement that moves the anchors
+    // loses the subdivision, never the frame.
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179103_j(I)V", ordinal = 0), require = 0)
+    private void facet$skySunsetBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skySunset");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/Tessellator;func_78381_a()V", ordinal = 0, shift = At.Shift.AFTER), require = 0)
+    private void facet$skySunsetEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skySunset");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/TextureManager;func_110577_a(Lnet/minecraft/util/ResourceLocation;)V", ordinal = 0, shift = At.Shift.AFTER), require = 0)
+    private void facet$skySunBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skySun");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/Tessellator;func_78381_a()V", ordinal = 1, shift = At.Shift.AFTER), require = 0)
+    private void facet$skySunEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skySun");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/TextureManager;func_110577_a(Lnet/minecraft/util/ResourceLocation;)V", ordinal = 1, shift = At.Shift.AFTER), require = 0)
+    private void facet$skyMoonBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skyMoon");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/Tessellator;func_78381_a()V", ordinal = 2, shift = At.Shift.AFTER), require = 0)
+    private void facet$skyMoonEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skyMoon");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179148_o(I)V", ordinal = 1), require = 0)
+    private void facet$skyStarsListBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skyStars");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179148_o(I)V", ordinal = 1, shift = At.Shift.AFTER), require = 0)
+    private void facet$skyStarsListEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skyStars");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/vertex/VertexBuffer;func_177358_a(I)V", ordinal = 1), require = 0)
+    private void facet$skyStarsVboBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skyStars");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/vertex/VertexBuffer;func_177358_a(I)V", ordinal = 1, shift = At.Shift.AFTER), require = 0)
+    private void facet$skyStarsVboEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skyStars");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179148_o(I)V", ordinal = 2), require = 0)
+    private void facet$skyVoidListBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skyVoid");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179148_o(I)V", ordinal = 2, shift = At.Shift.AFTER), require = 0)
+    private void facet$skyVoidListEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skyVoid");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/vertex/VertexBuffer;func_177358_a(I)V", ordinal = 2), require = 0)
+    private void facet$skyVoidVboBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skyVoid");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/vertex/VertexBuffer;func_177358_a(I)V", ordinal = 2, shift = At.Shift.AFTER), require = 0)
+    private void facet$skyVoidVboEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skyVoid");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/Tessellator;func_78381_a()V", ordinal = 3), require = 0)
+    private void facet$skyVoidBoxBegin(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("skyVoid");
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/Tessellator;func_78381_a()V", ordinal = 3, shift = At.Shift.AFTER), require = 0)
+    private void facet$skyVoidBoxEnd(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("skyVoid");
+    }
 }
