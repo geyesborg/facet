@@ -358,6 +358,12 @@ final class CopyReadSide {
         return this.textureCopyService.facet$readPixels(readFbo, x, y, width, height, format, type, address);
     }
 
+    /** As {@link #facet$readPixels(int, int, int, int, int, int, int, long)}, bounded to a pack buffer's remaining bytes. */
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
+        return this.textureCopyService.facet$readPixels(readFbo, x, y, width, height, format, type, address, capacity);
+    }
+
     /** The backend side of {@code glGetTexImage}, which is the read the game's own screenshot makes. */
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address) {
         return this.textureCopyService.facet$getTexImage(textureName, level, format, type, address);

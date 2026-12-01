@@ -390,4 +390,50 @@ class FacetTerrainTransformerTest {
         assertNotNull(attr.get(PatchShaderType.VERTEX));
         assertNotNull(attr.get(PatchShaderType.FRAGMENT));
     }
+
+    /**
+     * BH5-1: mc_midTexCoord is replaced by the fetch-backed iris_MidTex() only in the
+     * vertex stage - the fetch header declaring facet_fetchMidRaw exists only there.
+     * A fragment stage declaring and using its own mc_midTexCoord varying keeps it:
+     * the old unguarded rewrite stripped the declaration and left calls to an
+     * undeclared function, refusing the whole terrain program.
+     */
+    @Test
+    void midTexCoordIsRewrittenOnlyInTheVertexStage() {
+        String vsh = """
+                #version 120
+                attribute vec2 mc_midTexCoord;
+                varying vec2 midcoord;
+                void main() {
+                    midcoord = mc_midTexCoord;
+                    gl_Position = ftransform();
+                }
+                """;
+        String fsh = """
+                #version 120
+                varying vec2 mc_midTexCoord;
+                varying vec2 midcoord;
+                void main() {
+                    gl_FragData[0] = vec4(mc_midTexCoord + midcoord, 0.0, 1.0);
+                }
+                """;
+
+        Map<PatchShaderType, String> result = TransformPatcher.patchFacetTerrain(vsh, null, fsh);
+        assertNotNull(result);
+        String patchedVsh = result.get(PatchShaderType.VERTEX);
+        String patchedFsh = result.get(PatchShaderType.FRAGMENT);
+        assertNotNull(patchedVsh);
+        assertNotNull(patchedFsh);
+
+        assertTrue(patchedVsh.contains("iris_MidTex()"),
+                "vertex uses of mc_midTexCoord lower to the fetch-backed function");
+        assertTrue(patchedVsh.contains("facet_fetchMidRaw"),
+                "the vertex stage carries the fetch the replacement calls");
+        assertFalse(patchedFsh.contains("iris_MidTex"),
+                "the fragment stage must not gain a call to the vertex-only fetch");
+        assertFalse(patchedFsh.contains("facet_fetchMidRaw"),
+                "the fragment stage has no fetch header to declare facet_fetchMidRaw");
+        assertTrue(patchedFsh.contains("mc_midTexCoord"),
+                "the fragment stage keeps its own mc_midTexCoord varying");
+    }
 }

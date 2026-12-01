@@ -5,6 +5,7 @@ import org.soutalab.facet.shader.model.AlphaTest;
 import org.soutalab.facet.shader.model.AlphaTestFunction;
 import org.soutalab.facet.shader.model.AlphaTestOverride;
 import org.soutalab.facet.shader.model.BlendModeOverride;
+import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.lwjgl.opengl.GL11;
 
 import java.util.Objects;
@@ -41,7 +42,13 @@ public enum ProgramId {
 	EntitiesGlowing(ProgramGroup.Gbuffers, "entities_glowing", Entities),
 	Particles(ProgramGroup.Gbuffers, "particles", TexturedLit),
 	ParticlesTrans(ProgramGroup.Gbuffers, "particles_translucent", Particles),
-	ArmorGlint(ProgramGroup.Gbuffers, "armor_glint", Textured),
+	// The glint's canonical state is vanilla LayerArmorBase.renderGlint's:
+	// blendFuncSeparate(SRC_COLOR, ONE, ONE, ZERO) with depthFunc EQUAL (the
+	// depth-write half of the state is the compiler's depth-write rule).
+	ArmorGlint(ProgramGroup.Gbuffers, "armor_glint", Textured,
+		new BlendModeOverride(new GlBlendState(GL11.GL_SRC_COLOR, GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO)),
+		null,
+		DepthCompareOp.EQUAL),
 	SpiderEyes(ProgramGroup.Gbuffers, "spidereyes", Textured,
 		new BlendModeOverride(new GlBlendState(GL11.GL_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE)),
 		new AlphaTestOverride(new AlphaTest(AlphaTestFunction.GREATER, 0.0001F))),
@@ -63,6 +70,7 @@ public enum ProgramId {
 	private final ProgramId fallback;
 	private final BlendModeOverride defaultBlendOverride;
 	private final AlphaTestOverride defaultAlphaTestOverride;
+	private final DepthCompareOp defaultDepthCompareOp;
 
 	ProgramId(ProgramGroup group, String name) {
 		this.group = group;
@@ -70,6 +78,7 @@ public enum ProgramId {
 		this.fallback = null;
 		this.defaultBlendOverride = null;
 		this.defaultAlphaTestOverride = null;
+		this.defaultDepthCompareOp = null;
 	}
 
 	ProgramId(ProgramGroup group, String name, ProgramId fallback) {
@@ -78,6 +87,7 @@ public enum ProgramId {
 		this.fallback = Objects.requireNonNull(fallback);
 		this.defaultBlendOverride = null;
 		this.defaultAlphaTestOverride = null;
+		this.defaultDepthCompareOp = null;
 	}
 
 	ProgramId(ProgramGroup group, String name, ProgramId fallback, BlendModeOverride defaultBlendOverride) {
@@ -86,6 +96,7 @@ public enum ProgramId {
 		this.fallback = Objects.requireNonNull(fallback);
 		this.defaultBlendOverride = defaultBlendOverride;
 		this.defaultAlphaTestOverride = null;
+		this.defaultDepthCompareOp = null;
 	}
 
 	ProgramId(ProgramGroup group, String name, ProgramId fallback, BlendModeOverride defaultBlendOverride, AlphaTestOverride defaultAlphaTestOverride) {
@@ -94,6 +105,16 @@ public enum ProgramId {
 		this.fallback = Objects.requireNonNull(fallback);
 		this.defaultBlendOverride = defaultBlendOverride;
 		this.defaultAlphaTestOverride = defaultAlphaTestOverride;
+		this.defaultDepthCompareOp = null;
+	}
+
+	ProgramId(ProgramGroup group, String name, ProgramId fallback, BlendModeOverride defaultBlendOverride, AlphaTestOverride defaultAlphaTestOverride, DepthCompareOp defaultDepthCompareOp) {
+		this.group = group;
+		this.sourceName = name.isEmpty() ? group.getBaseName() : group.getBaseName() + "_" + name;
+		this.fallback = Objects.requireNonNull(fallback);
+		this.defaultBlendOverride = defaultBlendOverride;
+		this.defaultAlphaTestOverride = defaultAlphaTestOverride;
+		this.defaultDepthCompareOp = defaultDepthCompareOp;
 	}
 
 	public ProgramGroup getGroup() {
@@ -114,5 +135,18 @@ public enum ProgramId {
 
 	public AlphaTestOverride getDefaultAlphaTestOverride() {
 		return defaultAlphaTestOverride;
+	}
+
+	/**
+	 * The depth comparison this program's draws are tested with when the pack
+	 * declares nothing of its own, or null when the program carries no built-in
+	 * default (the compiler then resolves {@link DepthCompareOp#DEFAULT}). The
+	 * one declared default is the armor glint's: vanilla {@code LayerArmorBase}
+	 * draws the glint with {@code depthFunc(514)} (GL_EQUAL) against the armor's
+	 * own depth, a state no pack declaration expresses - in the GL engines the
+	 * state simply flows through from the game.
+	 */
+	public DepthCompareOp getDefaultDepthCompareOp() {
+		return defaultDepthCompareOp;
 	}
 }
