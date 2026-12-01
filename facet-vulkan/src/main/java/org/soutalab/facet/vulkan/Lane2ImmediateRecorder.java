@@ -3174,6 +3174,8 @@ public final class Lane2ImmediateRecorder {
      * block writer clamps it into the record pad. 1.0 while no point group is open.
      */
     float currentGroupPointSize = 1.0F;
+
+    /**
      * The open group's effective line width (see {@link ImmediateGroup#lineWidth}): computed once per
      * line batch on the accept path, compared by both merge predicates, stamped onto the group at
      * close. 1.0 for a group of any other mode, which is what makes the comparison a plain group-state

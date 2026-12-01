@@ -44,6 +44,8 @@ public final class ImmediateGroup {
      * one seat that writes the record, never here.
      */
     public float pointSize = 1.0f;
+
+    /**
      * The width this group's line batches are drawn at (R-155): the width OpenGL was asked for, clamped to
      * the device's line-width range when the device was created with {@code wideLines} enabled, and 1.0
      * everywhere else - a device without the feature rasterizes lines one pixel wide whatever it is told,
