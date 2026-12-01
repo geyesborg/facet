@@ -1822,19 +1822,21 @@ final class DirectGlResourceStore {
     }
 
     public int getBufferParameteri(int target, int pname) {
-        DirectGlRecords.Buffer rec = boundBuffer(target);
-        if (rec == null) {
-            return 0;
-        }
-        if (pname == GL_BUFFER_SIZE && rec.shadow == null) {
+        DirectGlRecords.Buffer rec;
+        if (pname == GL_BUFFER_SIZE) {
             // The size of a buffer whose bytes live only in the capture mirror or a
             // native residence is the adopted shadow's capacity; unadopted it read
             // as 0, a size no caller can tell apart from an empty buffer (R-349).
+            // The adoption resolves from the bound id directly, not through
+            // boundBuffer: a mirror-only or native-only buffer may have no record
+            // yet, and the materialisations inside recordWithShadow create it.
             Integer id = this.boundBuffers.get(target);
             rec = id == null || id == 0 ? null : recordWithShadow(id);
-            if (rec == null) {
-                return 0;
-            }
+        } else {
+            rec = boundBuffer(target);
+        }
+        if (rec == null) {
+            return 0;
         }
         return switch (pname) {
             case GL_BUFFER_SIZE -> rec.shadow == null ? 0 : rec.shadow.capacity();
