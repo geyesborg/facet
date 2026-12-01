@@ -6,6 +6,7 @@ package org.soutalab.facet.shader.transform;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import org.soutalab.facet.shader.ShaderLogger;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.shader.model.InputAvailability;
 import org.soutalab.facet.shader.model.TextureType;
 import org.soutalab.facet.shader.model.Tri;
@@ -42,6 +43,11 @@ public class TransformPatcher {
         // reads, with the parameter set's own class and fields - key
         // separation is exactly the parameter sets' own equality.
         final Parameters parameters;
+        // The capabilities of the compile that produced the entry (BH20-C1: the
+        // transform output depends on them - version negotiation and keyword
+        // hoisting read the active caps - so an entry computed under one set of
+        // caps must never serve a compile running under another).
+        final PackCompilerCapabilities capabilities;
         final String vertex;
         final String geometry;
         final String tessControl;
@@ -51,6 +57,7 @@ public class TransformPatcher {
 
         CacheKey(Parameters parameters, String vertex, String geometry, String tessControl, String tessEval, String fragment) {
             this.parameters = parameters.snapshot();
+            this.capabilities = PackCompilerCapabilities.active();
             this.vertex = vertex;
             this.geometry = geometry;
             this.tessControl = tessControl;
@@ -61,6 +68,7 @@ public class TransformPatcher {
 
         CacheKey(Parameters parameters, String compute) {
             this.parameters = parameters.snapshot();
+            this.capabilities = PackCompilerCapabilities.active();
             this.vertex = null;
             this.geometry = null;
             this.tessControl = null;
@@ -71,7 +79,7 @@ public class TransformPatcher {
 
         @Override
         public int hashCode() {
-            return Objects.hash(parameters, vertex, geometry, tessControl, tessEval, fragment, compute);
+            return Objects.hash(parameters, capabilities, vertex, geometry, tessControl, tessEval, fragment, compute);
         }
 
         @Override
@@ -79,6 +87,7 @@ public class TransformPatcher {
             if (this == obj) return true;
             if (!(obj instanceof CacheKey other)) return false;
             return Objects.equals(parameters, other.parameters)
+                    && Objects.equals(capabilities, other.capabilities)
                     && Objects.equals(vertex, other.vertex)
                     && Objects.equals(geometry, other.geometry)
                     && Objects.equals(tessControl, other.tessControl)

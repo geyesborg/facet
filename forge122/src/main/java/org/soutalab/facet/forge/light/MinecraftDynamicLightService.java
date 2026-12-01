@@ -140,15 +140,28 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
         }
         float partialTicks = minecraft.getRenderPartialTicks();
         this.accumulator.begin(cameraX, cameraY, cameraZ);
+        double radius = DynamicLightService.GATHER_RADIUS;
+        double radiusSq = radius * radius;
         for (Entity entity : world.loadedEntityList) {
-            int level = lightLevel(entity);
-            if (level <= 0) {
-                continue;
-            }
             double x = entity.prevPosX + (entity.posX - entity.prevPosX) * partialTicks;
             double y = entity.prevPosY + (entity.posY - entity.prevPosY) * partialTicks;
             double z = entity.prevPosZ + (entity.posZ - entity.prevPosZ) * partialTicks;
             double lift = entity instanceof EntityItem ? 0.2D : entity.getEyeHeight() * 0.75D;
+            // The accumulator drops out-of-radius sources on the same interpolated,
+            // lifted position, so the radius test runs first and the light-level
+            // descent (held stacks, block lookups) only runs for entities that can
+            // actually contribute. lightLevel is a pure read, so reordering the two
+            // tests changes nothing the accumulator sees.
+            double dx = x - cameraX;
+            double dy = y + lift - cameraY;
+            double dz = z - cameraZ;
+            if (dx * dx + dy * dy + dz * dz > radiusSq) {
+                continue;
+            }
+            int level = lightLevel(entity);
+            if (level <= 0) {
+                continue;
+            }
             this.accumulator.offer(x, y + lift, z, (float) level);
         }
         int count = this.accumulator.finish(out);

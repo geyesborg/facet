@@ -61,10 +61,14 @@ class TerrainShadowLookupTest {
             assertTrue(solid > 0 && enabled > solid && darkness > enabled && matrix > darkness,
                     name + " declares the shadow members after u_SolidTerrain in block order");
         }
-        assertTrue(96 + 64 <= VulkanTerrainPipeline.UNIFORM_BLOCK_SIZE, "the matrix fits the uniform block");
+        // The two numbers are properties of the shader ABI itself (the 256-byte uniform block the
+        // comment above names, and the binding the fragment source declares); they were previously
+        // read from VulkanTerrainPipeline's constants, whose owning pipeline was production-dead
+        // and was removed in the legacy-zero refactor.
+        assertTrue(96 + 64 <= 256, "the matrix fits the uniform block");
         String fragment = Files.readString(shaders.resolve("terrain_solid.frag"), StandardCharsets.UTF_8);
-        assertTrue(fragment.contains("layout(set = 0, binding = " + VulkanTerrainPipeline.SHADOW_MAP_BINDING
-                + ") uniform sampler2D u_ShadowMap;"), "the fragment samples the shadow map at SHADOW_MAP_BINDING");
+        assertTrue(fragment.contains("layout(set = 0, binding = " + 4
+                + ") uniform sampler2D u_ShadowMap;"), "the fragment samples the shadow map at binding 4");
     }
 
     private static Path locateShaders() {

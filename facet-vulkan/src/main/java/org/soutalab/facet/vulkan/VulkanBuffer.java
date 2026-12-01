@@ -223,15 +223,29 @@ public final class VulkanBuffer {
             // The contents were not copied, so the new buffer is undefined: drop it and stay on the intact one.
             // The old buffer may still be referenced by commands submitted in an earlier frame, so the queue is
             // drained before it is destroyed; validation reports the alternative as a buffer destroyed while in use.
-            check(vkQueueWaitIdle(this.context.queue()), "vkQueueWaitIdle(buffer growth)");
-            vkDestroyBuffer(this.context.device(), this.handle, null);
-            if (this.allocation != null) {
-                this.allocation.owner().release(this.allocation,
-                        this.context.facet$slabReleaseValue());
+            // The drain is best-effort, not a gate on the recovery (audit #431): when the wait itself fails -
+            // device lost is the realistic case - its failure rides on the original error as suppressed and
+            // the cleanup below still runs. Letting the wait throw here skipped the destroy, the slab release
+            // and the rollback, leaking the replacement buffer and its slab range and leaving this object
+            // pointing at a buffer whose contents were never copied.
+            try {
+                check(vkQueueWaitIdle(this.context.queue()), "vkQueueWaitIdle(buffer growth)");
+            } catch (RuntimeException | Error waitFailure) {
+                error.addSuppressed(waitFailure);
             }
-            this.handle = oldHandle;
-            this.allocation = oldAllocation;
-            this.size = oldSize;
+            try {
+                vkDestroyBuffer(this.context.device(), this.handle, null);
+                if (this.allocation != null) {
+                    this.allocation.owner().release(this.allocation,
+                            this.context.facet$slabReleaseValue());
+                }
+            } catch (RuntimeException | Error cleanupFailure) {
+                error.addSuppressed(cleanupFailure);
+            } finally {
+                this.handle = oldHandle;
+                this.allocation = oldAllocation;
+                this.size = oldSize;
+            }
             throw error;
         }
         // endCommands waited for the queue to go idle, so the GPU no longer reads the old objects - but a *recording*

@@ -680,9 +680,24 @@ public final class ModGlslTranslator {
                     continue;
                 }
                 Declaration seen = uniforms.putIfAbsent(d.name, d);
-                if (seen != null && (!seen.type.equals(d.type) || seen.arrayLength != d.arrayLength)) {
-                    throw new IllegalArgumentException("uniform " + d.name + " is declared as " + seen.type + " and "
-                            + d.type);
+                if (seen != null) {
+                    if (!seen.type.equals(d.type) || seen.arrayLength != d.arrayLength) {
+                        throw new IllegalArgumentException("uniform " + d.name + " is declared as " + seen.type
+                                + " and " + d.type);
+                    }
+                    if (seen.initializer == null && d.initializer != null) {
+                        // The class contract is that a constant initializer in either stage is the
+                        // uniform's default; keeping only the first stage's declaration silently
+                        // dropped a fragment-only initializer and the uniform started at zero.
+                        uniforms.put(d.name, new Declaration(seen.qualifier, seen.type, seen.name,
+                                seen.arrayLength, seen.explicitLocation, seen.interpolation, d.initializer));
+                    } else if (seen.initializer != null && d.initializer != null
+                            && !java.util.Arrays.equals(constantInitializer(seen), constantInitializer(d))) {
+                        // Two different constant initializers are a link error in desktop GL;
+                        // silently keeping the vertex stage's value hid the disagreement.
+                        throw new IllegalArgumentException("uniform " + d.name
+                                + " is declared with different initializers in the two stages");
+                    }
                 }
             }
         }
@@ -4072,10 +4087,15 @@ public final class ModGlslTranslator {
     }
 
     private static int locationsFor(String type) {
+        // GLSL location consumption: a matrix takes one location per column (matCxR takes C),
+        // and a double-precision vector of three or four components takes two; every other
+        // type in the declaration vocabulary takes one. Counting a non-square matrix or a
+        // dvec3/dvec4 as one seated the next declaration on a location it already occupies.
         return switch (type) {
-            case "mat2" -> 2;
-            case "mat3" -> 3;
-            case "mat4" -> 4;
+            case "mat2", "mat2x2", "mat2x3", "mat2x4" -> 2;
+            case "mat3", "mat3x2", "mat3x3", "mat3x4" -> 3;
+            case "mat4", "mat4x2", "mat4x3", "mat4x4" -> 4;
+            case "dvec3", "dvec4" -> 2;
             default -> 1;
         };
     }
