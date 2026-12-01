@@ -1870,9 +1870,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     // with a managed lifetime instead of riding the passes' one-write program@slot
     // sets: descriptor sets come from the descriptor manager's per-slot window pool
     // (reset when the slot records again), uniform slices from a per-slot ring of
-    // frame-block copies, and vertex bytes from a per-slot staging ring. A draw that
-    // finds a ring full is a counted staging skip in the capture ledger, never a
-    // reuse of a live allocation.
+    // frame-block copies, and vertex bytes from a per-slot staging chain. Every
+    // window capacity is sized to the frame's own demand - the pool and the
+    // uniform ring to its counted draws (BH10-4), the staging chain by appending
+    // buffers to its bytes - so no fixed budget remains that a dense frame can
+    // exhaust (R-213): a draw is skipped only under a named, counted reason in
+    // the capture ledger, never dropped for size, and never drawn with a live
+    // allocation's values.
 
     /**
      * Window draws per frame slot the uniform ring holds slices for, as a
@@ -1884,8 +1888,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     /** Vertex staging bytes per frame slot. */
     private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
 
-    private PackGpuBuffer[] windowStaging;
-    private long[] windowStagingCursors;
+    private WindowStaging[] windowStaging;
     private PackGpuBuffer windowUboRing;
     private long windowUboStride;
     private int windowUboCursor;
@@ -1908,6 +1911,51 @@ public final class PackFrameExecutor implements AutoCloseable {
     record WindowVertices(long buffer, long offset) {
     }
 
+    /** One frame slot's vertex staging chain, with its pure placement state. */
+    private static final class WindowStaging {
+        final List<PackGpuBuffer> buffers = new ArrayList<>();
+        final List<Long> sizes = new ArrayList<>();
+        int current;
+        long cursor;
+    }
+
+    /** Where one draw's vertex bytes land in a slot's staging chain. */
+    record StagingPlacement(int bufferIndex, long offset, long appendSize,
+                            int nextCurrent, long nextCursor) {
+    }
+
+    /**
+     * The placement of one draw's vertex bytes in a slot's staging chain: the
+     * current buffer's aligned tail when the bytes fit there, the first later
+     * buffer that holds them when the tail is full, or a buffer appended for
+     * the frame (sized to the draw when the draw alone outgrows the standard
+     * buffer). Pure, so the chain's growth is testable without a device;
+     * {@code appendSize} is 0 when an existing buffer serves. A draw is never
+     * refused for staging size (R-213): the chain grows to the frame's own
+     * bytes the way the uniform ring grows to the frame's counted draws, and
+     * a buffer already bound by an earlier draw of the frame is never resized
+     * or reused.
+     */
+    static StagingPlacement placeWindowStaging(List<Long> bufferSizes, int current,
+                                               long cursor, long dataLength) {
+        if (bufferSizes.isEmpty()) {
+            return new StagingPlacement(0, 0L,
+                    Math.max(WINDOW_STAGING_BYTES, dataLength), 0, dataLength);
+        }
+        long aligned = (cursor + 15L) & ~15L;
+        if (aligned + dataLength <= bufferSizes.get(current)) {
+            return new StagingPlacement(current, aligned, 0L, current, aligned + dataLength);
+        }
+        for (int candidate = current + 1; candidate < bufferSizes.size(); candidate++) {
+            if (dataLength <= bufferSizes.get(candidate)) {
+                return new StagingPlacement(candidate, 0L, 0L, candidate, dataLength);
+            }
+        }
+        int appended = bufferSizes.size();
+        return new StagingPlacement(appended, 0L,
+                Math.max(WINDOW_STAGING_BYTES, dataLength), appended, dataLength);
+    }
+
     /**
      * Resets the window rings of one slot at the head of its frame recording.
      * {@code windowDrawDemand} is this frame's exact window-draw count, read
@@ -1923,9 +1971,11 @@ public final class PackFrameExecutor implements AutoCloseable {
      * already relies on.
      */
     private void beginWindowFrame(int slot, int windowDrawDemand) {
-        descriptors.beginWindowFrame(slot);
-        if (windowStagingCursors != null) {
-            windowStagingCursors[Math.floorMod(slot, framesInFlight)] = 0L;
+        descriptors.beginWindowFrame(slot, windowDrawDemand);
+        if (windowStaging != null) {
+            WindowStaging staging = windowStaging[Math.floorMod(slot, framesInFlight)];
+            staging.current = 0;
+            staging.cursor = 0L;
         }
         windowUboCursor = 0;
         windowFrameSerial++;
@@ -2039,28 +2089,34 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * Stages one window draw's repacked vertex bytes in the slot's ring. Null when
-     * the ring cannot hold them this frame (a counted staging skip).
+     * Stages one window draw's repacked vertex bytes in the slot's staging
+     * chain, appending a buffer when the chain's tail cannot hold them: the
+     * chain grows to the frame's own bytes, so staging size never refuses a
+     * draw (R-213).
      */
     WindowVertices stageWindowVertices(int slot, byte[] data) {
         int index = Math.floorMod(slot, framesInFlight);
         if (windowStaging == null) {
-            windowStaging = new PackGpuBuffer[framesInFlight];
-            windowStagingCursors = new long[framesInFlight];
+            windowStaging = new WindowStaging[framesInFlight];
+            for (int i = 0; i < framesInFlight; i++) {
+                windowStaging[i] = new WindowStaging();
+            }
         }
-        if (windowStaging[index] == null) {
-            windowStaging[index] = new PackGpuBuffer(context.physicalDevice(), context.device(),
-                    WINDOW_STAGING_BYTES, PackGpuBuffer.USAGE_VERTEX);
+        WindowStaging staging = windowStaging[index];
+        StagingPlacement placement = placeWindowStaging(
+                staging.sizes, staging.current, staging.cursor, data.length);
+        if (placement.appendSize() > 0L) {
+            staging.buffers.add(new PackGpuBuffer(context.physicalDevice(), context.device(),
+                    placement.appendSize(), PackGpuBuffer.USAGE_VERTEX));
+            staging.sizes.add(placement.appendSize());
         }
-        long cursor = (windowStagingCursors[index] + 15L) & ~15L;
-        if (cursor + data.length > WINDOW_STAGING_BYTES) {
-            return null;
-        }
+        staging.current = placement.nextCurrent();
+        staging.cursor = placement.nextCursor();
+        PackGpuBuffer buffer = staging.buffers.get(placement.bufferIndex());
         java.lang.foreign.MemorySegment.copy(
                 java.lang.foreign.MemorySegment.ofArray(data), 0L,
-                windowStaging[index].mapped(), cursor, data.length);
-        windowStagingCursors[index] = cursor + data.length;
-        return new WindowVertices(windowStaging[index].bufferHandle(), cursor);
+                buffer.mapped(), placement.offset(), data.length);
+        return new WindowVertices(buffer.bufferHandle(), placement.offset());
     }
 
     /**
@@ -2207,9 +2263,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             dummyStorageBuffer = null;
         }
         if (windowStaging != null) {
-            for (PackGpuBuffer staging : windowStaging) {
-                if (staging != null) {
-                    staging.close();
+            for (WindowStaging staging : windowStaging) {
+                for (PackGpuBuffer buffer : staging.buffers) {
+                    buffer.close();
                 }
             }
             windowStaging = null;
