@@ -1056,23 +1056,37 @@ final class DirectGlDrawAssembler {
             GlProbeDiscriminatorLog.playbackLine(playback.toString());
         }
         for (ResolvedAttrib attrib : attribs) {
-            // Readiness goes through the store's lazy sync: a buffer whose data arrived
-            // while no sink was connected holds a shadow but no sink buffer, and the gate
-            // is where that sync is owed (glprobe (b) seat A). A failure is noted with
-            // the failing attribute as its census context, read after the sync attempt
-            // so the ring records the post-sync state.
-            if (attrib.buffer() == 0 || !this.shell.resourceStore.ensureBufferInSink(attrib.buffer())) {
+            // Readiness is shadow readiness. Every arrangement below reads the
+            // attribute bytes from the store's shadows - the repack copies them
+            // CPU-side into the stream ring, and the canonical span describes
+            // them in place - so the gate owes the shadow, not the sink copy.
+            // Only the canonical arrangement binds a source buffer's sink copy,
+            // so only it owes the sink sync (glprobe (b) seat A: a buffer whose
+            // data arrived while no sink was connected is synced at this point of
+            // need). The gate used to sync every attribute buffer into the sink,
+            // which created a full sink copy nothing ever bound on every
+            // non-canonical draw - fp2's 41 MB bake storage took exactly that
+            // ride on each repack draw (shadow-diff-sync amendment, 2026-12-01).
+            // A failure is noted with the failing attribute as its census context.
+            DirectGlRecords.Buffer rec = attrib.buffer() == 0 ? null
+                    : this.shell.resourceStore.recordWithShadow(attrib.buffer());
+            if (rec == null || rec.shadow == null) {
                 noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY, attrib.index(), attrib.buffer());
                 return;
             }
         }
-        this.shell.programStore.flushUniforms(program);
-        this.shell.stateTracker.pushExtendedState();
-
         int canonicalStride = 0;
         for (ResolvedAttrib attrib : attribs) {
             canonicalStride += attrib.byteSize();
         }
+        boolean canonical = isCanonical(attribs, canonicalStride);
+        if (canonical && !this.shell.resourceStore.ensureBufferInSink(attribs.get(0).buffer())) {
+            noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY,
+                    attribs.get(0).index(), attribs.get(0).buffer());
+            return;
+        }
+        this.shell.programStore.flushUniforms(program);
+        this.shell.stateTracker.pushExtendedState();
         // The layout both arrangements below produce, handed to the sink with the span so
         // the pipeline's vertex input describes the data, not the shader's declarations.
         java.util.Map<Integer, String> declaredTypes = declaredTypesOf(program);
@@ -1102,7 +1116,6 @@ final class DirectGlDrawAssembler {
             return;
         }
 
-        boolean canonical = isCanonical(attribs, canonicalStride);
         VertexBindingSpan span;
         int drawFirstVertex;
         int drawVertexOffset;
