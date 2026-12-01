@@ -896,6 +896,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * @param frameImageAttached whether this window's pass attaches the frame image (or a clear needs its layout)
      */
     public void recordAcquireBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {
+        // The converter boundary (fp2 rerun #11, the VUID 09553 family):
+        // every pass begin in the frame's unified buffer is preceded by this
+        // acquire - the terrain layers, the Lane 2 windows and the
+        // coordinator's pack recording all enter here - and the barriers
+        // recorded below, and the pass begin that follows them, are invalid
+        // inside a dynamic rendering instance. The converter may hold its
+        // coalesced main instance open in this buffer (its draws arrive in
+        // game phases, between the machinery's own recordings), so the
+        // instance ends here, before the first barrier records; the next
+        // converter entrance reopens it through the resume construction.
+        DirectGlFrameBridge.closeConverterRendering(commandBuffer);
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;

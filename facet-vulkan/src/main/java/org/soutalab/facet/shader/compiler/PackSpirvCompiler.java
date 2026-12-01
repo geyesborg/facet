@@ -83,25 +83,120 @@ public interface PackSpirvCompiler {
     /** The loose uniform declarations of a source, in source order. */
     static List<LooseUniform> scanLooseUniforms(String glsl) {
         List<LooseUniform> found = new ArrayList<>();
+        java.util.Map<String, Integer> sizeDefines = scanSizeDefines(glsl);
         java.util.regex.Matcher matcher = LOOSE_UNIFORM_PATTERN.matcher(glsl);
         while (matcher.find()) {
-            String array = matcher.group(3);
-            found.add(new LooseUniform(matcher.group(2), matcher.group(1),
-                    array == null ? 1 : Integer.parseInt(array)));
+            String type = matcher.group(1);
+            for (Declarator declarator : parseDeclarators(matcher.group(2))) {
+                Integer arrayLength = resolveArrayLength(declarator, sizeDefines);
+                if (arrayLength == null) {
+                    // An array size this scan cannot resolve to a number:
+                    // the uniform is not harvested, so it stays loose and
+                    // its program is skipped, exactly as an unmatched
+                    // declaration was before - never harvested with a
+                    // guessed geometry.
+                    continue;
+                }
+                found.add(new LooseUniform(declarator.name(), type, arrayLength));
+            }
         }
         return List.copyOf(found);
     }
 
+    /** One declarator of a uniform declaration: name, raw array-size token, raw text. */
+    record Declarator(String name, @Nullable String sizeToken, String raw) {
+    }
+
+    /**
+     * Splits a declaration's declarator list on its top-level commas and
+     * reads each declarator's name and array-size token. Initializers ride
+     * along in the raw text (the fold's remainder reconstruction re-emits
+     * them) but are cut before the name read.
+     */
+    static List<Declarator> parseDeclarators(String listText) {
+        List<Declarator> declarators = new ArrayList<>();
+        int depth = 0;
+        int partStart = 0;
+        for (int i = 0; i <= listText.length(); i++) {
+            char c = i < listText.length() ? listText.charAt(i) : ',';
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == ']') {
+                depth--;
+            }
+            if (c == ',' && depth == 0) {
+                String part = listText.substring(partStart, i).trim();
+                partStart = i + 1;
+                if (part.isEmpty()) {
+                    continue;
+                }
+                String head = part;
+                int equals = head.indexOf('=');
+                if (equals >= 0) {
+                    head = head.substring(0, equals).trim();
+                }
+                java.util.regex.Matcher nameMatcher = java.util.regex.Pattern
+                        .compile("^(\\w+)\\s*(?:\\[\\s*(\\d+|\\w+)\\s*\\])?$").matcher(head);
+                if (nameMatcher.matches()) {
+                    declarators.add(new Declarator(
+                            nameMatcher.group(1), nameMatcher.group(2), part));
+                }
+            }
+        }
+        return declarators;
+    }
+
+    /** Integer array sizes a source spells symbolically: {@code #define} and {@code const int}. */
+    private static java.util.Map<String, Integer> scanSizeDefines(String glsl) {
+        java.util.Map<String, Integer> defines = new java.util.HashMap<>();
+        java.util.regex.Matcher defineMatcher = java.util.regex.Pattern
+                .compile("#define\\s+(\\w+)\\s+(\\d+)").matcher(glsl);
+        while (defineMatcher.find()) {
+            defines.put(defineMatcher.group(1), Integer.valueOf(defineMatcher.group(2)));
+        }
+        java.util.regex.Matcher constMatcher = java.util.regex.Pattern
+                .compile("const\\s+int\\s+(\\w+)\\s*=\\s*(\\d+)\\s*;").matcher(glsl);
+        while (constMatcher.find()) {
+            defines.put(constMatcher.group(1), Integer.valueOf(constMatcher.group(2)));
+        }
+        return defines;
+    }
+
+    /**
+     * A declarator's array length in the layout's convention (0 = not an
+     * array - the same convention the graphics translator's members and
+     * the packer's extras carry, so a uniform harvested from a compute
+     * source gets the same std140 geometry as the same uniform harvested
+     * from a graphics source), or null when the size is symbolic and
+     * unresolved.
+     */
+    private static Integer resolveArrayLength(Declarator declarator,
+                                              java.util.Map<String, Integer> sizeDefines) {
+        if (declarator.sizeToken() == null) {
+            return 0;
+        }
+        String token = declarator.sizeToken();
+        if (token.chars().allMatch(Character::isDigit)) {
+            return Integer.valueOf(token);
+        }
+        return sizeDefines.get(token);
+    }
+
     /**
      * Loose uniform declarations: a built-in non-opaque type, an optional
-     * precision qualifier, an optional array size and an optional
-     * initializer. Block declarations never match (their type is a user
-     * identifier), and neither do opaque types (samplers, images, textures).
+     * precision qualifier, and a declarator list - several declarators may
+     * share one declaration, and an array size may be a number or a
+     * symbolic constant. Block declarations never match (their type is a
+     * user identifier), and neither do opaque types (samplers, images,
+     * textures). Types with no plan field type (doubles, non-square
+     * matrices) stay unmatched on purpose: the layout cannot carry them
+     * yet, and matching them here would only move their refusal from the
+     * per-program skip to the whole pack compile.
      */
     java.util.regex.Pattern LOOSE_UNIFORM_PATTERN = java.util.regex.Pattern.compile(
             "(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                     + "(float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234])"
-                    + "\\s+(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*(?:=[^;]*)?;");
+                    + "\\s+([^;]+);");
 
     /** The compute module words of a program returned by {@link #compileCompute}. */
     static int[] computeWords(CompiledProgram compiled) {
@@ -135,18 +230,29 @@ public interface PackSpirvCompiler {
             // exactly those. The GLSM stage-1 extraction would add two more bindings to the
             // SPIR-V that neither side carries (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F1).
             ModGlslTranslator.Result lowered = uniformLayout != null
-                    ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, uniformLayout)
-                    : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl);
+                    ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
+                    : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());
+            }
+            if (geometryGlsl != null && lowered.geometry() == null) {
+                // The lowering succeeded but produced no geometry module for a
+                // program that declares one: a compiler bug, refused here
+                // instead of silently dropping the stage the pack asked for.
+                throw new IllegalStateException("Failed to lower shader program '" + programName
+                        + "' to Vulkan GLSL 450: the geometry stage was not lowered");
             }
             byte[] vertBytes = ModShaderCompiler.compile(lowered.vertex(), true);
             byte[] fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
             int[] vertWords = bytesToWords(vertBytes);
             int[] fragWords = bytesToWords(fragBytes);
+            int[] geomWords = lowered.geometry() == null ? null
+                    : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
 
-            SpirvModuleBundle bundle = SpirvModuleBundle.of(vertWords, fragWords);
+            SpirvModuleBundle bundle = geomWords == null
+                    ? SpirvModuleBundle.of(vertWords, fragWords)
+                    : new SpirvModuleBundle(vertWords, fragWords, geomWords);
             DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null);
             return new CompiledProgram(bundle, plan, namedBindings(lowered));
         }
@@ -168,12 +274,18 @@ public interface PackSpirvCompiler {
             }
             // The graphics-shaped bundle cannot carry a compute module; the caller
             // (FacetPackCompiler) takes the module words from computeWords() instead.
-            // The name table is scanned from the un-lowered source: lowering
-            // changes layout qualifications, never declaration order or names.
+            // The name table is scanned from the LOWERED source - the same
+            // text the reflection describes: the lowering adds the folded
+            // uniform block as a descriptor of its own, so scanning the
+            // un-lowered source structurally miscounts whenever a fold
+            // happened and drops the pairing to the per-kind fallback.
+            // The lowering preserves declaration order (the block enters at
+            // the first folded declaration's position), so the positional
+            // pairing still reads names in binding order.
             return new CompiledProgram(
                     new SpirvModuleBundle(words, words, null),
                     DescriptorBindingPlan.empty(),
-                    computeNamedBindings(computeGlsl, words));
+                    computeNamedBindings(lowered, words));
         }
 
         /** One descriptor declaration of a compute source, with the spans lowering rewrites. */
@@ -184,8 +296,25 @@ public interface PackSpirvCompiler {
         private record Edit(int start, int end, String text) {
         }
 
-        /** One loose uniform declaration's span and name. */
-        private record LooseSpan(int start, int end, String name) {
+        /** One loose uniform declaration's span, type and declarators. */
+        private record LooseDecl(int start, int end, String type, List<Declarator> declarators) {
+        }
+
+        /**
+         * How the fold rewrites the loose declarations it touches: the
+         * first touched declaration's span is replaced by the uniform
+         * block (plus its non-folded remainder declaration, when the
+         * declaration mixes folded and unfolded declarators), and every
+         * later touched declaration is rewritten by one of {@code edits}.
+         * Placing the block at the first folded declaration - not at the
+         * top of the file - keeps the lowered source's declaration order
+         * equal to the binding assignment order, which is what the
+         * reflection pairing in {@code computeNamedBindings} reads.
+         */
+        private record FoldPlan(int firstStart, int firstEnd,
+                                @Nullable String firstRemainder, List<Edit> edits) {
+
+            static final FoldPlan NONE = new FoldPlan(-1, -1, null, List.of());
         }
 
         /**
@@ -211,10 +340,10 @@ public interface PackSpirvCompiler {
          * </ul>
          *
          * When the layout's packing cannot be reproduced from its field
-         * types (an array field is flattened into it), or a loose uniform is
-         * not a layout member, the source is returned unchanged: shaderc
-         * then refuses the program and the caller skips it, instead of the
-         * lowering inventing offsets or values.
+         * types and array lengths (a field registered with a geometry its
+         * type's std140 form does not produce), the fold does not happen:
+         * shaderc then refuses the program and the caller skips it, instead
+         * of the lowering inventing offsets or values.
          */
         private static String lowerComputeSource(String glsl,
                                                  @Nullable PackUniformLayout layout) {
@@ -224,11 +353,12 @@ public interface PackSpirvCompiler {
             }
             List<DeclSpan> descriptors = scanDescriptorSpans(glsl);
             boolean allBound = descriptors.stream().allMatch(d -> d.explicitBinding() != null);
-            List<LooseSpan> looseMatches = new ArrayList<>();
+            List<LooseDecl> looseDecls = new ArrayList<>();
             java.util.regex.Matcher looseMatcher = LOOSE_UNIFORM_PATTERN.matcher(glsl);
             while (looseMatcher.find()) {
-                looseMatches.add(new LooseSpan(
-                        looseMatcher.start(), looseMatcher.end(), looseMatcher.group(2)));
+                looseDecls.add(new LooseDecl(looseMatcher.start(), looseMatcher.end(),
+                        looseMatcher.group(1),
+                        PackSpirvCompiler.parseDeclarators(looseMatcher.group(2))));
             }
             if (layout == null || layout.fields().isEmpty()) {
                 // Without a layout there is nothing to fold uniforms into;
@@ -236,25 +366,106 @@ public interface PackSpirvCompiler {
                 if (allBound) {
                     return glsl;
                 }
-                return assignDescriptorBindings(glsl, descriptors, null, List.of());
+                return assignDescriptorBindings(glsl, descriptors, null, FoldPlan.NONE);
             }
             java.util.Set<String> fieldNames = new java.util.HashSet<>();
             for (PackUniformLayout.UniformField field : layout.fields()) {
                 fieldNames.add(field.name());
             }
-            List<LooseSpan> foldable = new ArrayList<>();
-            for (LooseSpan match : looseMatches) {
-                if (fieldNames.contains(match.name())) {
-                    foldable.add(match);
-                }
-            }
-            if (foldable.isEmpty()) {
-                return allBound ? glsl : assignDescriptorBindings(glsl, descriptors, null, List.of());
+            FoldPlan foldPlan = foldPlanOf(looseDecls, fieldNames);
+            if (foldPlan == FoldPlan.NONE) {
+                return allBound ? glsl : assignDescriptorBindings(glsl, descriptors, null, FoldPlan.NONE);
             }
             if (!layoutReproducible(layout)) {
                 return glsl;
             }
-            return assignDescriptorBindings(glsl, descriptors, layout, foldable);
+            return assignDescriptorBindings(glsl, descriptors, layout, foldPlan,
+                    spelledTypesOf(looseDecls));
+        }
+
+        /**
+         * The GLSL type each loose declaration spells for its declarators,
+         * by name (the first spelling wins; a name the source declares with
+         * two types is the compiler's own error downstream). The folded
+         * block declares a field the source itself declares with this
+         * spelling when it lands in the field's plan category: the plan
+         * type system is coarser than GLSL's (bool, bvec and uvec all ride
+         * integer plan fields), and re-declaring such a field with the
+         * plan category's type (bool as int) breaks every boolean-context
+         * use in the source - the C4-02 type mismatch. The std140 geometry
+         * of a category's spellings is identical (the translator's own
+         * category table states the equivalence), so the spelling never
+         * moves a field's offset.
+         */
+        private static java.util.Map<String, String> spelledTypesOf(List<LooseDecl> looseDecls) {
+            java.util.Map<String, String> spelled = new java.util.LinkedHashMap<>();
+            for (LooseDecl decl : looseDecls) {
+                for (Declarator declarator : decl.declarators()) {
+                    spelled.putIfAbsent(declarator.name(), decl.type());
+                }
+            }
+            return spelled;
+        }
+
+        /** The plan category a GLSL loose-uniform type rides, or null when it has none. */
+        private static PackUniformLayout.UniformType categoryOf(String glslType) {
+            return switch (glslType) {
+                case "float" -> PackUniformLayout.UniformType.FLOAT;
+                case "int", "bool" -> PackUniformLayout.UniformType.INT;
+                case "uint" -> PackUniformLayout.UniformType.UINT;
+                case "vec2" -> PackUniformLayout.UniformType.VEC2;
+                case "vec3" -> PackUniformLayout.UniformType.VEC3;
+                case "vec4" -> PackUniformLayout.UniformType.VEC4;
+                case "ivec2", "uvec2", "bvec2" -> PackUniformLayout.UniformType.IVEC2;
+                case "ivec3", "uvec3", "bvec3" -> PackUniformLayout.UniformType.IVEC3;
+                case "ivec4", "uvec4", "bvec4" -> PackUniformLayout.UniformType.IVEC4;
+                case "mat2" -> PackUniformLayout.UniformType.MAT2;
+                case "mat3" -> PackUniformLayout.UniformType.MAT3;
+                case "mat4" -> PackUniformLayout.UniformType.MAT4;
+                default -> null;
+            };
+        }
+
+        /**
+         * The fold's rewrite plan over the loose declarations that carry at
+         * least one layout member. A declaration whose declarators all fold
+         * disappears; a mixed declaration keeps its unfolded declarators as
+         * a remainder declaration (they stay loose, so the program is
+         * refused downstream rather than silently misread - the same end
+         * state as a uniform the layout does not carry at all).
+         */
+        private static FoldPlan foldPlanOf(List<LooseDecl> looseDecls,
+                                           java.util.Set<String> fieldNames) {
+            int firstStart = -1;
+            int firstEnd = -1;
+            String firstRemainder = null;
+            List<Edit> edits = new ArrayList<>();
+            for (LooseDecl decl : looseDecls) {
+                List<Declarator> folded = new ArrayList<>();
+                List<Declarator> kept = new ArrayList<>();
+                for (Declarator declarator : decl.declarators()) {
+                    (fieldNames.contains(declarator.name()) ? folded : kept).add(declarator);
+                }
+                if (folded.isEmpty()) {
+                    continue;
+                }
+                String remainder = kept.isEmpty() ? null
+                        : "uniform " + decl.type() + " "
+                                + String.join(", ", kept.stream().map(Declarator::raw).toList())
+                                + ";";
+                if (firstStart < 0) {
+                    firstStart = decl.start();
+                    firstEnd = decl.end();
+                    firstRemainder = remainder;
+                } else {
+                    edits.add(new Edit(decl.start(), decl.end(),
+                            remainder == null ? "" : remainder));
+                }
+            }
+            if (firstStart < 0) {
+                return FoldPlan.NONE;
+            }
+            return new FoldPlan(firstStart, firstEnd, firstRemainder, List.copyOf(edits));
         }
 
         /**
@@ -293,7 +504,8 @@ public interface PackSpirvCompiler {
         private static boolean layoutReproducible(PackUniformLayout layout) {
             int cursor = 0;
             for (PackUniformLayout.UniformField field : layout.fields()) {
-                int[] geometry = ModGlslTranslator.std140(glslTypeOf(field.type()), 1);
+                int[] geometry = ModGlslTranslator.std140(
+                        glslTypeOf(field.type()), field.arrayLength());
                 int offset = (cursor + geometry[0] - 1) / geometry[0] * geometry[0];
                 if (offset != field.offsetBytes() || geometry[1] != field.sizeBytes()) {
                     return false;
@@ -328,7 +540,15 @@ public interface PackSpirvCompiler {
         private static String assignDescriptorBindings(
                 String glsl, List<DeclSpan> descriptors,
                 @Nullable PackUniformLayout uboLayout,
-                List<LooseSpan> foldable) {
+                FoldPlan foldPlan) {
+            return assignDescriptorBindings(glsl, descriptors, uboLayout, foldPlan, java.util.Map.of());
+        }
+
+        private static String assignDescriptorBindings(
+                String glsl, List<DeclSpan> descriptors,
+                @Nullable PackUniformLayout uboLayout,
+                FoldPlan foldPlan,
+                java.util.Map<String, String> spelledTypes) {
             java.util.Set<Integer> used = new java.util.HashSet<>();
             for (DeclSpan descriptor : descriptors) {
                 if (descriptor.explicitBinding() != null) {
@@ -344,7 +564,7 @@ public interface PackSpirvCompiler {
             }
             int uboStreamIndex = -1;
             if (uboLayout != null) {
-                int uboPosition = foldable.get(0).start();
+                int uboPosition = foldPlan.firstStart();
                 uboStreamIndex = 0;
                 while (uboStreamIndex < stream.size()
                         && stream.get(uboStreamIndex)[0] < uboPosition) {
@@ -352,7 +572,7 @@ public interface PackSpirvCompiler {
                 }
                 stream.add(uboStreamIndex, new int[]{uboPosition, -1});
             }
-            List<Edit> edits = new ArrayList<>();
+            List<Edit> edits = new ArrayList<>(foldPlan.edits());
             int uboBinding = -1;
             int next = 0;
             for (int[] event : stream) {
@@ -378,20 +598,31 @@ public interface PackSpirvCompiler {
                 }
             }
             if (uboLayout != null) {
-                for (LooseSpan match : foldable) {
-                    edits.add(new Edit(match.start(), match.end(), ""));
-                }
                 StringBuilder block = new StringBuilder();
                 block.append("\nlayout(set = 0, binding = ").append(uboBinding)
                         .append(") uniform FacetPackUniforms {\n");
                 for (PackUniformLayout.UniformField field : uboLayout.fields()) {
-                    block.append(glslTypeOf(field.type())).append(' ')
-                            .append(field.name()).append(";\n");
+                    // A field this source declares keeps the source's own
+                    // type spelling when it rides the field's plan category
+                    // (bool on an INT field above all); a field the source
+                    // never declares takes the plan type - the block text
+                    // is its only declaration here, so nothing in the
+                    // source can expect another type of it.
+                    String spelled = spelledTypes.get(field.name());
+                    block.append(spelled != null && categoryOf(spelled) == field.type()
+                                    ? spelled : glslTypeOf(field.type()))
+                            .append(' ')
+                            .append(field.name());
+                    if (field.arrayLength() > 0) {
+                        block.append('[').append(field.arrayLength()).append(']');
+                    }
+                    block.append(";\n");
                 }
                 block.append("};\n");
-                int insertAt = glsl.indexOf('\n');
-                insertAt = insertAt < 0 ? 0 : insertAt;
-                edits.add(new Edit(insertAt, insertAt, block.toString()));
+                if (foldPlan.firstRemainder() != null) {
+                    block.append(foldPlan.firstRemainder()).append('\n');
+                }
+                edits.add(new Edit(foldPlan.firstStart(), foldPlan.firstEnd(), block.toString()));
             }
             edits.sort((a, b) -> Integer.compare(b.start(), a.start()));
             StringBuilder out = new StringBuilder(glsl);
@@ -407,15 +638,36 @@ public interface PackSpirvCompiler {
             java.util.regex.Matcher uniformMatcher = java.util.regex.Pattern.compile(
                     "(?:layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                             + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "(?:sampler\\w+|texture\\w+|image\\w+)\\s+\\w+\\s*;").matcher(glsl);
+                            + "(?:[iu]?sampler\\w+|[iu]?texture\\w+|[iu]?image\\w+)\\s+\\w+"
+                            + "\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;").matcher(glsl);
             while (uniformMatcher.find()) {
                 spans.add(declSpanOf(uniformMatcher));
             }
+            // A buffer block's span starts at its layout when it spells
+            // one, else at its first memory qualifier, else at the buffer
+            // keyword: a span that started at the keyword alone left a
+            // spelled layout's binding unread (and unregistered, so the
+            // assignment could hand the same number to another descriptor)
+            // and dropped the inserted layout between the qualifier and
+            // the keyword - `writeonly layout(...) buffer` - which is not
+            // GLSL, so a qualified SSBO's program failed to compile and
+            // was skipped whole (C4-02's qualified-buffer form).
             java.util.regex.Matcher bufferMatcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?buffer\\s+\\w+\\s*\\{[^}]*\\}\\s*\\w+\\s*;")
+                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
+                            + "(?:(?:readonly|writeonly|coherent|volatile|restrict)\\s+)*"
+                            + "buffer\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;")
                     .matcher(glsl);
             while (bufferMatcher.find()) {
                 spans.add(declSpanOf(bufferMatcher));
+            }
+            // Pack-declared uniform blocks are descriptors too: unbound,
+            // they are a hard error for GLSL for Vulkan like any other
+            // descriptor declaration.
+            java.util.regex.Matcher uniformBlockMatcher = java.util.regex.Pattern.compile(
+                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;")
+                    .matcher(glsl);
+            while (uniformBlockMatcher.find()) {
+                spans.add(declSpanOf(uniformBlockMatcher));
             }
             spans.sort(java.util.Comparator.comparingInt(DeclSpan::start));
             return spans;
@@ -522,33 +774,48 @@ public interface PackSpirvCompiler {
          * reflection (see {@link #computeNamedBindings}).
          */
         private static List<DeclaredName> scanComputeDeclarations(String glsl) {
-            // One pass in true source order over both descriptor declaration
-            // forms: the pairing in computeNamedBindings is positional, so a
-            // buffer block declared between two samplers must sit between
-            // them here too - collecting the forms in separate passes would
-            // re-point every name after the first interleaved buffer.
-            // Memory qualifiers (writeonly / readonly / ...) ride between the
-            // uniform keyword and the type in real pack sources.
+            // One pass in true source order over every descriptor
+            // declaration form: the pairing in computeNamedBindings is
+            // positional, so a buffer block declared between two samplers
+            // must sit between them here too - collecting the forms in
+            // separate passes would re-point every name after the first
+            // interleaved buffer. Memory qualifiers (writeonly / readonly /
+            // ...) ride between the uniform keyword and the type in real
+            // pack sources. The scan runs on the LOWERED source, so the
+            // folded uniform block (an unnamed-instance block) and the
+            // pack's own uniform blocks appear here as UNIFORM_BUFFER
+            // entries named by instance when present, else by block name;
+            // buffer blocks likewise may be unnamed.
             List<DeclaredName> declared = new ArrayList<>();
             java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
                     "(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                             + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "(\\w+)\\s+(\\w+)\\s*;"
-                            + "|(?:layout\\s*\\([^)]*\\)\\s*)?buffer\\s+\\w+\\s*"
-                            + "\\{[^}]*\\}\\s*(\\w+)\\s*;").matcher(glsl);
+                            + "(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;"
+                            + "|(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(\\w+)\\s*"
+                            + "\\{[^}]*\\}\\s*(\\w+)?\\s*;"
+                            + "|(?:layout\\s*\\([^)]*\\)\\s*)?buffer\\s+(\\w+)\\s*"
+                            + "\\{[^}]*\\}\\s*(\\w+)?\\s*;").matcher(glsl);
             while (matcher.find()) {
-                if (matcher.group(3) != null) {
-                    declared.add(new DeclaredName(matcher.group(3),
+                if (matcher.group(5) != null || matcher.group(6) != null) {
+                    declared.add(new DeclaredName(
+                            matcher.group(6) != null ? matcher.group(6) : matcher.group(5),
                             DescriptorBindingPlan.Kind.STORAGE_BUFFER, false));
+                    continue;
+                }
+                if (matcher.group(3) != null || matcher.group(4) != null) {
+                    declared.add(new DeclaredName(
+                            matcher.group(4) != null ? matcher.group(4) : matcher.group(3),
+                            DescriptorBindingPlan.Kind.UNIFORM_BUFFER, false));
                     continue;
                 }
                 String type = matcher.group(1);
                 String name = matcher.group(2);
-                if (type.startsWith("sampler") || type.startsWith("texture")) {
+                if (type.startsWith("sampler") || type.startsWith("texture")
+                        || type.matches("[iu](?:sampler|texture)\\w*")) {
                     declared.add(new DeclaredName(name,
                             DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
                             type.contains("Shadow")));
-                } else if (type.startsWith("image")) {
+                } else if (type.startsWith("image") || type.matches("[iu]image\\w*")) {
                     declared.add(new DeclaredName(name,
                             DescriptorBindingPlan.Kind.STORAGE_IMAGE, false));
                 }
@@ -598,10 +865,16 @@ public interface PackSpirvCompiler {
                         1));
             }
             for (ModGlslTranslator.ImageBinding image : lowered.images()) {
+                // The same stage set as the samplers: an image may be declared
+                // in any graphics stage (the vertex and geometry stages
+                // included), and the lowering's common header declares every
+                // image in every stage's text, so the plan carries the full
+                // graphics set rather than the fragment-only set the 2D-only
+                // lowering assumed.
                 bindings.add(new DescriptorBindingPlan.Binding(
                         image.binding(),
                         DescriptorBindingPlan.Kind.STORAGE_IMAGE,
-                        EnumSet.of(ShaderStage.FRAGMENT),
+                        graphicsStages,
                         1));
             }
             if (lowered.uniformsViaBuffer() || lowered.uniformBlockSize() > 0) {

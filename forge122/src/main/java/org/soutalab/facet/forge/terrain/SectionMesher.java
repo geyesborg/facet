@@ -67,6 +67,10 @@ public final class SectionMesher {
     private final float[] generalPositions = new float[12];
     /** Scratch for the quad currently being emitted: its four packed corner-light fields. */
     private final int[] cornerFields = new int[4];
+    /** Scratch for the quad currently being emitted: its four packed mid-block values. */
+    private final int[] midBlockFields = new int[4];
+    /** Scratch per-axis mid-block offsets for the axis emission form. */
+    private final int[] midBlockAxisValues = new int[3];
     /** Scratch for the sprite rectangle of the face currently being emitted ({minU, minV, sizeU, sizeV}). */
     private final float[] spriteRect = new float[4];
     /** Scratch cell coordinates for the corner-light sampling of an axis rectangle. */
@@ -75,7 +79,8 @@ public final class SectionMesher {
     /** Meshes one snapshot into {@code out} (reset first). */
     public void mesh(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options, MeshBuffers out) {
         out.reset(options.requirements().needsAuxiliaryColumn(),
-                options.requirements().needsMidTexCoordColumn());
+                options.requirements().needsMidTexCoordColumn(),
+                options.requirements().needsMidBlockColumn());
         beginPathCensus(snapshot);
         buildBoards(snapshot, data);
         applySolidify(snapshot, data, options);
@@ -480,7 +485,6 @@ public final class SectionMesher {
                 int block = snapshot.faceBlockLight(i, dir);
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
                 long keyA = (texture & 0xFFFFFL)
-                        | ((long) (cellKey & 0xFFFF) << 20)
                         | ((long) sky << 36)
                         | ((long) block << 40)
                         | ((tint != WorldSectionSnapshot.NO_TINT ? 1L : 0L) << 44);
@@ -488,7 +492,22 @@ public final class SectionMesher {
                     keyA |= (long) (data.mcEntityId(state) & 0xFFFF) << 45;
                 }
                 gridKeyA[g] = keyA;
-                gridKeyB[g] = tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL);
+                // The cell key rides in keyB above the tint RGB and the baked alpha
+                // above the cell key: faces that merge must agree on all three exactly
+                // (the alpha counts whether or not the face is tinted - WATER-02).
+                long keyB = ((long) cellKey << 24)
+                        | (tint == WorldSectionSnapshot.NO_TINT ? 0L : (tint & 0xFFFFFFL))
+                        | ((long) data.faceAlpha(state, dir) << 48);
+                if (options.requirements().midBlock()) {
+                    // at_midBlock.w is the block's own light emission, one value per
+                    // logical quad: while the column is being built, merged rectangles
+                    // must be emission-homogeneous or that one value could not be the
+                    // corner blocks' own - the same discipline the mc_Entity key fold
+                    // in keyA applies to the entity id. The emission nibble rides at
+                    // bit 56: bits 24..47 carry the cell key and 48..55 the alpha.
+                    keyB |= (long) (data.lightValue(state) & 0xF) << 56;
+                }
+                gridKeyB[g] = keyB;
             }
         }
     }
@@ -521,13 +540,14 @@ public final class SectionMesher {
                 axis, TerrainDirs.NEGATIVE[dir],
                 extentU, extentV,
                 data.faceTexture(state, dir),
-                cellKey & 0xFF, (cellKey >>> 8) & 0xFF,
+                PackedAxisQuad.cellU(cellKey), PackedAxisQuad.cellV(cellKey),
                 snapshot.faceSkyLight(snapIndex, dir), snapshot.faceBlockLight(snapIndex, dir),
                 TerrainDirs.SHADE[dir],
                 tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 16) & 0xFF : 0,
                 tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0,
                 tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0,
-                flags);
+                flags,
+                data.faceAlpha(state, dir));
         short aux = options.requirements().mcEntity() ? data.mcEntityId(state) : 0;
         // mc_midTexCoord (Q8): an axis face is a canonical full-sprite face (anything else
         // escapes to the general pool), so the centre of the original face's UVs is the
@@ -543,9 +563,63 @@ public final class SectionMesher {
             midV = spriteRect[1] + spriteRect[3] * 0.5f;
         }
         axisCornerFields(snapshot, data, dir, cellX, cellY, cellZ, extentU, extentV);
+        if (out.midBlockEnabled()) {
+            axisMidBlockFields(dir, data.lightValue(state));
+        }
         out.addAxisQuad(layer, quad, aux,
                 cornerFields[0] | (cornerFields[1] << 16),
-                cornerFields[2] | (cornerFields[3] << 16), midU, midV);
+                cornerFields[2] | (cornerFields[3] << 16), midU, midV, midBlockFields);
+    }
+
+    /**
+     * Packs one corner's {@code at_midBlock} value: the block-centre offsets in
+     * 1/64-block units as signed bytes (x, y, z at bits 0/8/16) and the block's light
+     * emission at bits 24..31 - the layout the terrain fetch header's
+     * {@code facet_unpackMidBlock} decodes.
+     */
+    static int packMidBlock(int x, int y, int z, int emission) {
+        return (x & 0xFF) | ((y & 0xFF) << 8) | ((z & 0xFF) << 16) | ((emission & 0xFF) << 24);
+    }
+
+    /** {@link #packMidBlock} from a corner's block-local position (0..1 per axis). */
+    static int packMidBlockLocal(float localX, float localY, float localZ, int emission) {
+        return packMidBlock(
+                midBlockOffset((0.5f - localX) * 64.0f),
+                midBlockOffset((0.5f - localY) * 64.0f),
+                midBlockOffset((0.5f - localZ) * 64.0f),
+                emission);
+    }
+
+    private static int midBlockOffset(float value) {
+        int rounded = Math.round(value);
+        return rounded < -128 ? -128 : Math.min(rounded, 127);
+    }
+
+    /**
+     * The mid-block values of an axis rectangle, in the corner-light slot order
+     * {@code cu + 2 * cv}. An axis face is a whole-cell rectangle, so every corner sits
+     * exactly on a block corner: along the face axis the corner is on the face plane
+     * (the block's min side for a negative-facing face, its max side otherwise), and
+     * along U/V it is on the rectangle's min or max edge - which is the min or max edge
+     * of that corner's own block, because merged rectangles span whole cells. Every
+     * offset is therefore exactly +32 (block-local 0) or -32 (block-local 1); only the
+     * emission comes from the block, and the merge key keeps a rectangle
+     * emission-homogeneous while the column is built (see {@link #buildGrid}).
+     */
+    private void axisMidBlockFields(int dir, int emission) {
+        int axis = TerrainDirs.AXIS[dir];
+        int uAxis = TerrainDirs.uAxis(dir);
+        int vAxis = TerrainDirs.vAxis(dir);
+        midBlockAxisValues[axis] = TerrainDirs.NEGATIVE[dir] ? 32 : -32;
+        for (int cv = 0; cv <= 1; cv++) {
+            for (int cu = 0; cu <= 1; cu++) {
+                midBlockAxisValues[uAxis] = cu == 0 ? 32 : -32;
+                midBlockAxisValues[vAxis] = cv == 0 ? 32 : -32;
+                midBlockFields[cu + 2 * cv] = packMidBlock(
+                        midBlockAxisValues[0], midBlockAxisValues[1], midBlockAxisValues[2],
+                        emission);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -844,11 +918,29 @@ public final class SectionMesher {
                             midU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
                             midV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
                         }
+                        // mc_Entity rides the general path too: the column covers both
+                        // quad kinds in the corner-light numbering, so a general quad's
+                        // id is its own block's - the value a pack's Integrated PBR /
+                        // block-id branch reads for non-cube geometry.
+                        short aux = out.auxEnabled() ? data.mcEntityId(state) : 0;
+                        if (out.midBlockEnabled()) {
+                            // at_midBlock from the quad's own block-local corners
+                            // (quadView positions are block-local; the section-local
+                            // copies in generalPositions differ by the cell origin).
+                            int emission = data.lightValue(state);
+                            for (int c = 0; c < 4; c++) {
+                                midBlockFields[c] = packMidBlockLocal(
+                                        quadView.positions[c * 3],
+                                        quadView.positions[c * 3 + 1],
+                                        quadView.positions[c * 3 + 2], emission);
+                            }
+                        }
                         out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
                                 lightWord, quadView.normalPacked, flags, quadView.uvPacked,
-                                quadView.shade,
+                                quadView.shade, quadView.alpha,
                                 cornerFields[0] | (cornerFields[1] << 16),
-                                cornerFields[2] | (cornerFields[3] << 16), midU, midV);
+                                cornerFields[2] | (cornerFields[3] << 16), midU, midV,
+                                aux, midBlockFields);
                         countPath(state, false);
                     }
                 }
@@ -943,12 +1035,26 @@ public final class SectionMesher {
                             midU = spriteRect[0] + spriteRect[2] * 0.5f;
                             midV = spriteRect[1] + spriteRect[3] * 0.5f;
                         }
+                        short aux = out.auxEnabled() ? data.mcEntityId(fluid) : 0;
+                        if (out.midBlockEnabled()) {
+                            // at_midBlock from the face's block-local corners: the
+                            // written positions are section-local, so the fluid cell's
+                            // origin comes back off.
+                            int emission = data.lightValue(fluid);
+                            for (int c = 0; c < 4; c++) {
+                                midBlockFields[c] = packMidBlockLocal(
+                                        generalPositions[c * 3] - (x - 1),
+                                        generalPositions[c * 3 + 1] - (y - 1),
+                                        generalPositions[c * 3 + 2] - (z - 1), emission);
+                            }
+                        }
                         out.addGeneralQuad(layer, generalPositions, data.faceTexture(fluid, dir),
                                 lightWord, GeneralQuad.packNormal(
                                         TerrainDirs.DX[dir], TerrainDirs.DY[dir], TerrainDirs.DZ[dir]), flags,
                                 GeneralQuad.FULL_SPRITE_UV_PACKED, TerrainDirs.SHADE[dir],
                                 cornerFields[0] | (cornerFields[1] << 16),
-                                cornerFields[2] | (cornerFields[3] << 16), midU, midV);
+                                cornerFields[2] | (cornerFields[3] << 16), midU, midV,
+                                aux, midBlockFields);
                         countPath(fluid, false);
                     }
                 }
