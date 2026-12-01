@@ -576,14 +576,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             // The main-window directives (clouds, particles.ordering) are read
             // from the compiled pack's own directives: clouds=off suppresses
             // the captured vanilla clouds in the tail window, and the particle
-            // ordering picks the window particles are consumed in.
+            // ordering picks the window particles are consumed in. The sky /
+            // weather display policy rides on the plan itself.
             org.soutalab.facet.shader.shaderpack.PackDirectives directives =
                     pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
             windows.bind(this, slot, env, shadowEntities, shadowBlockEntities, shadowPlayer,
                     directives.getCloudSetting()
                             == org.soutalab.facet.shader.shaderpack.CloudSetting.OFF,
                     directives.getParticleRenderingSettings().orElse(
-                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED));
+                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED),
+                    pack.executionPlan().skyWeatherDirectives());
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
