@@ -714,6 +714,8 @@ final class DirectGlStateTracker {
             case 0x935C -> org.soutalab.facet.vulkan.ClipControlState.current().origin(); // GL_CLIP_ORIGIN
             case 0x935D -> org.soutalab.facet.vulkan.ClipControlState.current().depthMode(); // GL_CLIP_DEPTH_MODE
             case 0x0D3A -> org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(); // GL_MAX_VIEWPORT_DIMS, buffer form writes both
+            case 0x80E8, 0x80E9 -> 4096; // GL_MAX_ELEMENTS_VERTICES / GL_MAX_ELEMENTS_INDICES - the recommended
+            // draw-range hint, aligned with the hint layer's named answer; the decode passes count through
             default -> 0;
         };
     }

@@ -1051,6 +1051,8 @@ public final class FacetGllessHint {
             case 0x8DFD: // GL_MAX_FRAGMENT_UNIFORM_VECTORS
                 value = 1024;
                 break;
+            case 0x80E8: // GL_MAX_ELEMENTS_VERTICES - recommended hint matching GL_MAX_ELEMENTS_INDICES;
+                // DirectGlDrawAssembler.drawRangeElements passes count through, so the hint is a safe floor
             case 0x80E9: // GL_MAX_ELEMENTS_INDICES - the indexed decode's own bound is far above this
                 value = 4096;
                 break;
