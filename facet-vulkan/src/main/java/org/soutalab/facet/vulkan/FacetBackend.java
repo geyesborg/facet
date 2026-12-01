@@ -505,6 +505,9 @@ public interface FacetBackend {
 
     /** Closes the innermost player bracket opened by {@link #pushCurrentEntityPlayer()}. */
     default void popCurrentEntityPlayer() {
+    }
+
+    /**
      * Opens the rendered-item bracket around one first-person item render call: the
      * id - already resolved from the active pack's item.properties map by the caller -
      * that the Lane 2 capture stamps on every draw submitted until the matching

@@ -1523,6 +1523,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     @Override
     public void popCurrentEntityPlayer() {
         this.funnel.popCurrentEntityPlayer();
+    }
+
+    @Override
     public void pushCurrentRenderedItemId(int itemId) {
         this.funnel.pushCurrentRenderedItemId(itemId);
     }

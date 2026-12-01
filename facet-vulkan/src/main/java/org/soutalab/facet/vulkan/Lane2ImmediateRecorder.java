@@ -2109,6 +2109,8 @@ public final class Lane2ImmediateRecorder {
     /** Whether a player bracket is open at this capture point. */
     boolean facet$currentEntityIsPlayer() {
         return this.playerBracketDepth > 0;
+    }
+
     /** The rendered-item bracket stack behind {@code currentRenderedItemId} (the entity stack's shape). */
     private final EntityIdStack renderedItemIds = new EntityIdStack();
 
