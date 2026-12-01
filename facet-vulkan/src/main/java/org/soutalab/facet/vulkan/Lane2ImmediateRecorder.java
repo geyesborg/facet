@@ -15367,6 +15367,22 @@ this.frame.frameBufferOpen = false;
         boolean unpublishedAttachment = textureId != 0 && texture != null
                 && publishedImage == 0L
                 && facet$framebufferIdentityForColorTexture(textureId) != Long.MIN_VALUE;
+        // The unknown-identity twin of the check above: the attachment table records this name as a
+        // framebuffer's colour attachment, but no identity record answers for it (the raw framebuffer
+        // was never registered), so the check above cannot fire - and until this term existed the
+        // publication block below was never entered for such a name while its mirror happened to be
+        // complete, so the adoption inside the block never got its chance to record the framebuffer
+        // and the group sampled the mirror (the allocation's content) while the framebuffer's draws
+        // went into its pair. Entering the block is the whole fix at this gate; the residue the
+        // adoption still cannot record is counted at the group-open gate. Asked only in the one
+        // case the checks above leave open (mirror present, nothing published, no identity), so the
+        // extra lookups never ride the published or ordinary-texture paths.
+        boolean unknownIdentityAttachment = false;
+        if (textureId != 0 && texture != null && publishedImage == 0L && !unpublishedAttachment) {
+            unknownIdentityAttachment = facet$unknownIdentityMirror(publishedImage,
+                    facet$framebufferIdentityForColorTexture(textureId),
+                    FramebufferAttachmentTable.current().framebufferForColorTexture(textureId));
+        }
         // The published twin of the check above: a name published over the frame target's own colour
         // image keeps naming that image after the image moves - the borrowed swapchain image rotates
         // every frame, and a borrow bypass swaps in the owned image - so the publication is stale and
@@ -15383,7 +15399,7 @@ this.frame.frameBufferOpen = false;
                     this.presentSwapchain.publishedFrameDepthKeys.get(textureId));
         }
         if (textureId != 0 && (texture == null || !texture.hasFullContent() || unpublishedAttachment
-                || staleFramePublication)) {
+                || unknownIdentityAttachment || staleFramePublication)) {
             // No mirror under this name: if it is a framebuffer's colour attachment, the image that framebuffer draws
             // into is what it stands for (see facet$publishFramebufferColorTexture). Resolved here, where a bound
             // name becomes a descriptor, so every sampling path gets the same rule.
