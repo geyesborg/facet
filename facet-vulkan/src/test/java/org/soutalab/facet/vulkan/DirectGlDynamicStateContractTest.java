@@ -56,11 +56,61 @@ class DirectGlDynamicStateContractTest {
     }
 
     @Test
-    void directGlUsesStaticUnitLineWidth() throws IOException {
+    void directGlUsesDynamicClampedLineWidth() throws IOException {
         String source = sinkSource();
-        assertTrue(source.contains(".lineWidth(1.0f)"));
-        assertFalse(source.contains("VK_DYNAMIC_STATE_LINE_WIDTH"));
-        assertFalse(source.contains("vkCmdSetLineWidth("));
+        assertFalse(source.contains(".lineWidth(1.0f)"),
+                "the static unit line width pin is gone - the width is dynamic state now");
+        assertTrue(source.contains("VK_DYNAMIC_STATE_LINE_WIDTH"));
+        assertTrue(source.contains("vkCmdSetLineWidth("));
+        assertTrue(source.contains("GlDeviceLimits.clampLineWidth(state.lineWidth())"),
+                "the dynamic writer issues the snapshot's width through the device clamp");
+    }
+
+    @Test
+    void lineWidthClampAlwaysYieldsUnitWidthWhileWideLinesAreDisabled() {
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(4.0f, 1.0f, 8.0f, false));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(0.5f, 1.0f, 8.0f, false));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.NaN, 1.0f, 8.0f, false));
+    }
+
+    @Test
+    void lineWidthClampKeepsRequestsInsideTheEffectiveRange() {
+        assertEquals(4.0f, GlDeviceLimits.clampLineWidth(4.0f, 1.0f, 8.0f, true),
+                "an in-range request passes through unchanged");
+        assertEquals(2.0f, GlDeviceLimits.clampLineWidth(1.5f, 2.0f, 8.0f, true),
+                "below the device minimum clamps up to it");
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(0.7f, 0.5f, 8.0f, true),
+                "the effective floor is max(1.0, deviceMin): a sub-unit request clamps to 1.0");
+        assertEquals(8.0f, GlDeviceLimits.clampLineWidth(16.0f, 1.0f, 8.0f, true),
+                "above the device maximum clamps down to it");
+    }
+
+    @Test
+    void lineWidthClampFallsBackToUnitWidthForUnissuableRequests() {
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(0.0f, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(-3.0f, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.NaN, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.POSITIVE_INFINITY, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.NEGATIVE_INFINITY, 1.0f, 8.0f, true));
+    }
+
+    @Test
+    void lineWidthClampReadsThePublishedSnapshot() {
+        try {
+            GlDeviceLimits.publish(8192, 1000, 2000, 24, 48, 2.0f, 8.0f, true);
+            assertTrue(GlDeviceLimits.wideLinesEnabled());
+            assertEquals(2.0f, GlDeviceLimits.lineWidthMin());
+            assertEquals(8.0f, GlDeviceLimits.lineWidthMax());
+            assertEquals(8.0f, GlDeviceLimits.clampLineWidth(16.0f));
+            assertEquals(4.0f, GlDeviceLimits.clampLineWidth(4.0f));
+            GlDeviceLimits.publish(8192, 1000, 2000, 24, 48, 2.0f, 8.0f, false);
+            assertFalse(GlDeviceLimits.wideLinesEnabled());
+            assertEquals(1.0f, GlDeviceLimits.lineWidthMin());
+            assertEquals(1.0f, GlDeviceLimits.lineWidthMax());
+            assertEquals(1.0f, GlDeviceLimits.clampLineWidth(16.0f));
+        } finally {
+            GlDeviceLimits.unpublish();
+        }
     }
 
     private static ExtendedFixedState state(boolean scissor, boolean bias, int x, int y, int width, int height) {

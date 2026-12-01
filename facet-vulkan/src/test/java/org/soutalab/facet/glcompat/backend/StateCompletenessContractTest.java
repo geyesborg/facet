@@ -231,7 +231,7 @@ class StateCompletenessContractTest {
         assertEquals(4096, dims.get(0));
         assertEquals(4096, dims.get(1));
 
-        GlDeviceLimits.publish(8192, 1000, 2000, 24, 48);
+        GlDeviceLimits.publish(8192, 1000, 2000, 24, 48, 1.0f, 1.0f, false);
         assertEquals(8192, tracker.getInteger(GL_MAX_TEXTURE_SIZE));
         assertEquals(48, tracker.getInteger(GL_MAX_TEXTURE_IMAGE_UNITS));
         assertEquals(24, tracker.getInteger(GL_MAX_VERTEX_ATTRIBS));

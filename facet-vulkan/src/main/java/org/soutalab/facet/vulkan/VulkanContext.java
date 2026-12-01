@@ -4957,7 +4957,10 @@ public final class VulkanContext {
                     deviceProperties.limits().maxViewportDimensions(0),
                     deviceProperties.limits().maxViewportDimensions(1),
                     deviceProperties.limits().maxVertexInputAttributes(),
-                    deviceProperties.limits().maxPerStageDescriptorSampledImages());
+                    deviceProperties.limits().maxPerStageDescriptorSampledImages(),
+                    deviceProperties.limits().lineWidthRange(0),
+                    deviceProperties.limits().lineWidthRange(1),
+                    this.wideLinesSupported);
 
             // What a shared-descriptor design (architecture section 11.6) can build here: the array sizes the device
             // promises and whether it can index them non-uniformly. Logged once per device because the answer decides
