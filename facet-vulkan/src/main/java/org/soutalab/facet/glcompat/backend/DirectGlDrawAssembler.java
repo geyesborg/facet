@@ -1192,7 +1192,7 @@ final class DirectGlDrawAssembler {
                 // span has no 8-bit index type, so riding the element buffer as-is would
                 // make the sink read the byte indices back as uint16 pairs - the widened
                 // stream keeps the values exact (a byte index always fits uint16).
-                indexSpan = streamIndices(indexValues, canonical ? 0 : rangeStart, indexType);
+                indexSpan = streamIndices(indexValues, indexCount, canonical ? 0 : rangeStart, indexType);
             } else {
                 // No record pre-check here: ensureBufferInSink itself materialises the
                 // record for a mirror-only buffer (glprobe seat A), so a null record is
@@ -1564,41 +1564,14 @@ final class DirectGlDrawAssembler {
         this.streamIndexRingCursor = 0L;
     }
 
-    private long freshStreamBuffer(long previous, long needed) {
-        long fresh = this.shell.sink().bufferOps().createStreamBuffer(Math.max(needed, 1L << 16), 0);
-        if (previous != 0L) {
-            this.shell.sink().bufferOps().destroyBuffer(previous);
-        }
-        return fresh;
-    }
 
-    /** Writes rebased indices into a fresh streaming index buffer and returns their span. */
+    /** Writes the first {@code length} rebased indices into the index stream ring and returns their span. */
     private IndexSpan streamIndices(int[] values, int length, int subtract, int glType) {
         boolean wide = glType == GL_UNSIGNED_INT;
         long bytes = (long) length * (wide ? 4 : 2);
-        ByteBuffer shadow = ByteBuffer.allocateDirect((int) bytes).order(ByteOrder.nativeOrder());
+        ByteBuffer shadow = streamScratch(false, bytes);
         for (int i = 0; i < length; i++) {
             int value = values[i];
-            if (wide) {
-                shadow.putInt(value - subtract);
-            } else {
-                shadow.putShort((short) (value - subtract));
-            }
-        }
-        shadow.flip();
-        long fresh = freshStreamBuffer(this.streamIndexSinkId, bytes);
-        this.streamIndexSinkId = fresh;
-        this.shell.sink().bufferOps().writeBuffer(fresh, 0L, MemorySegment.ofBuffer(shadow));
-        return new IndexSpan(fresh, 0L, length,
-                wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
-    }
-
-    /** Writes rebased indices into the index stream ring and returns their span. */
-    private IndexSpan streamIndices(int[] values, int subtract, int glType) {
-        boolean wide = glType == GL_UNSIGNED_INT;
-        long bytes = (long) values.length * (wide ? 4 : 2);
-        ByteBuffer shadow = streamScratch(false, bytes);
-        for (int value : values) {
             if (wide) {
                 shadow.putInt(value - subtract);
             } else {
@@ -1609,8 +1582,13 @@ final class DirectGlDrawAssembler {
         StreamSlice slice = claimStreamSlice(false, bytes);
         this.shell.sink().bufferOps().writeBuffer(slice.bufferId(), slice.offsetBytes(),
                 MemorySegment.ofBuffer(shadow).asSlice(0L, bytes));
-        return new IndexSpan(slice.bufferId(), slice.offsetBytes(), values.length,
+        return new IndexSpan(slice.bufferId(), slice.offsetBytes(), length,
                 wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
+    }
+
+    /** Writes rebased indices into the index stream ring and returns their span. */
+    private IndexSpan streamIndices(int[] values, int subtract, int glType) {
+        return streamIndices(values, values.length, subtract, glType);
     }
 
     /** Expands quad indices (four per quad) into triangle indices (six per quad). */
