@@ -712,7 +712,13 @@ public final class FacetPackCompiler {
                 info.depth(),
                 info.clear(),
                 info.isRelative() ? info.relativeWidth() : 0.0f,
-                info.isRelative() ? info.relativeHeight() : 0.0f)));
+                info.isRelative() ? info.relativeHeight() : 0.0f,
+                switch (info.target()) {
+                    case TEXTURE_1D -> PackExecutionPlan.CustomImageSpec.Dimensionality.ONE;
+                    case TEXTURE_3D -> PackExecutionPlan.CustomImageSpec.Dimensionality.THREE;
+                    case TEXTURE_2D, TEXTURE_RECTANGLE ->
+                            PackExecutionPlan.CustomImageSpec.Dimensionality.TWO;
+                })));
         return images;
     }
 
@@ -958,7 +964,8 @@ public final class FacetPackCompiler {
                         outputs,
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                         fullscreenFlips(src, outputs, renderTargetNames),
-                        viewportOf(src)));
+                        viewportOf(src),
+                        fullscreenBlendSpec(src)));
             });
             if (i < deferredCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{deferredCompute[i]},
@@ -1011,7 +1018,8 @@ public final class FacetPackCompiler {
                         outputs,
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                         fullscreenFlips(src, outputs, renderTargetNames),
-                        viewportOf(src)));
+                        viewportOf(src),
+                        fullscreenBlendSpec(src)));
             });
             if (i < compositeCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{compositeCompute[i]},
@@ -1031,7 +1039,8 @@ public final class FacetPackCompiler {
                             compiled.spirv(),
                             unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
                             BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
-                            viewportOf(src)));
+                            viewportOf(src),
+                            fullscreenBlendSpec(src)));
                 }));
         addComputePasses(passes, new ComputeSource[][]{programSet.getFinalCompute()},
                 PackExecutionPlan.OrderedPass.ComputeStage.FINAL, directives,
@@ -1068,7 +1077,8 @@ public final class FacetPackCompiler {
                         outputs,
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                         fullscreenFlips(src, outputs, renderTargetNames),
-                        viewportOf(src)));
+                        viewportOf(src),
+                        fullscreenBlendSpec(src)));
             });
             if (i < prepareCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{prepareCompute[i]},
@@ -1077,6 +1087,21 @@ public final class FacetPackCompiler {
                         renderTargetNames, uniformLayout, enablement);
             }
         }
+    }
+
+    /**
+     * One fullscreen program's blend state, in PROGRAM-LOCAL indexing: one entry per
+     * declared draw buffer, in DRAWBUFFERS order - the same order the pass' output
+     * target list is built in ({@link #drawBufferNames}), so entry k of the spec is
+     * the state of output k. Unlike the stage programs, a fullscreen pass draws into
+     * its own declared scope only, so no union scatter applies; the executor widens
+     * the spec to the attached colour count when it composes the pipeline request.
+     * Before this wiring the fullscreen passes carried no blend state at all and
+     * every composite/deferred/prepare/final draw was fixed to opaque overwrite,
+     * whatever the pack's {@code blend.*} directives declared (audit EXE-03).
+     */
+    private static BlendStateSpec fullscreenBlendSpec(ProgramSource src) {
+        return buildBlendSpec(src.getDirectives(), effectiveDrawBuffers(src.getDirectives()), null);
     }
 
     /** One fullscreen program's viewport inside its targets (its {@code scale.*} directive). */
@@ -1554,6 +1579,23 @@ public final class FacetPackCompiler {
                 float[] declared = lowered.uniformDefaults().get(member.name());
                 if (declared != null) {
                     declaredDefaults.putIfAbsent(member.name(), declared);
+                }
+            }
+            if (patched.geometry() != null) {
+                // A uniform only the geometry stage declares is a pack uniform
+                // like any other: the compile pass lowers the geometry stage
+                // against this same layout and refuses a member the layout
+                // does not carry, so the harvest scans the geometry source's
+                // loose uniforms too (the compute harvest's shape, below).
+                // Opaque types never match the loose scan: a geometry sampler
+                // or image takes a binding, not block bytes.
+                for (PackSpirvCompiler.LooseUniform loose
+                        : PackSpirvCompiler.scanLooseUniforms(patched.geometry())) {
+                    int[] geometry = ModGlslTranslator.std140(
+                            loose.glslType(), loose.arrayLength());
+                    harvested.putIfAbsent(loose.name(), new Std140UniformPacker.ExtraUniform(
+                            loose.name(), uniformTypeOf(loose.glslType()), geometry[0],
+                            geometry[1], loose.arrayLength(), null));
                 }
             }
         }

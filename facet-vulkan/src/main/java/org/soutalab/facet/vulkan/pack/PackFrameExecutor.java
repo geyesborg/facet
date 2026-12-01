@@ -7,6 +7,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
@@ -508,15 +509,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
                 runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
                         begin.inputTargets(), begin.outputTargets(), begin.barrier(),
-                        slot, env, null, begin.flipTargets(), begin.viewport());
+                        slot, env, null, begin.flipTargets(), null, begin.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
                 runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
                         shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
-                        slot, env, null, shadowcomp.flipTargets(), shadowcomp.viewport());
+                        slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                 runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
-                        slot, env, null, prepare.flipTargets(), prepare.viewport());
+                        slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
+                        prepare.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
@@ -527,7 +529,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
-                        slot, env, null, deferred.flipTargets(), deferred.viewport());
+                        slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
+                        deferred.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                 if (!centerDepthSampleRecorded) {
                     // The centre-depth sample (ledger R-171): the composite
@@ -539,7 +542,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
-                        slot, env, null, composite.flipTargets(), composite.viewport());
+                        slot, env, null, composite.flipTargets(), composite.blendSpec(),
+                        composite.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
                 if (!centerDepthSampleRecorded) {
                     // A plan whose first post-gbuffer stage is the final (no
@@ -552,7 +556,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
                         finalPass.program().orElse(null),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
-                        slot, env, swapchain, List.of(), finalPass.viewport())) {
+                        slot, env, swapchain, List.of(), finalPass.blendSpec(),
+                        finalPass.viewport())) {
                     finalDrawn = true;
                 } else {
                     // The stage was reached but its program is absent: the final write
@@ -1061,6 +1066,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    PackExecutionPlan.BarrierSpec barrier,
                                    int slot, PackFrameEnvironment env,
                                    ActiveRenderTargets swapchain, List<String> flipTargets,
+                                   BlendStateSpec blendSpec,
                                    PackExecutionPlan.PassViewport viewport) {
         if (program == null) {
             return false;
@@ -1096,7 +1102,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 cacheKey,
                 program.vertexWords(), program.fragmentWords(), null,
                 descriptors.pipelineLayout(key),
-                colorFormats, depthFormat, null,
+                // The pass' blend state, composed from its blend.* directives in
+                // draw-buffer order (audit EXE-03): the spec is widened to the
+                // attached colour count the same way the non-terrain path widens
+                // its own, so a scope attaching more colours than the program
+                // declares pads with no-write instead of reading past the spec.
+                // Before this the request hardwired null - the factory's opaque
+                // default - and every fullscreen draw overwrote opaquely.
+                colorFormats, depthFormat,
+                blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
                 false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
         long pipeline = pipelines.graphicsPipeline(request);
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1431,6 +1445,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                     return PackDescriptorManager.Write.sampledImage(binding.binding(),
                             resolved.get().imageView());
                 }
+                // The atlas's PBR companions: no PBR mirror exists in the
+                // backend, so the executor's constant defaults answer them
+                // (a real supply through the environment above wins). They
+                // are supplies, not falls - they never reach the census.
+                if (PackFrameEnvironment.isNormalsTextureName(name)) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            textures.flatNormals().imageView());
+                }
+                if (PackFrameEnvironment.isSpecularTextureName(name)) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            textures.zeroSpecular().imageView());
+                }
             }
             noteImageFallback(name, false);
             return PackDescriptorManager.Write.sampledImage(binding.binding(),
@@ -1487,6 +1513,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (resolved.isPresent()) {
                 return PackDescriptorManager.Write.combinedImage(binding.binding(),
                         resolved.get().imageView(), resolved.get().sampler());
+            }
+            // The atlas's PBR companions, as in the sampled branch: the
+            // executor's constant defaults answer them after the
+            // environment, so they never count as falls.
+            if (PackFrameEnvironment.isNormalsTextureName(name)) {
+                PackTextures.TextureImage normals = textures.flatNormals();
+                return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                        normals.imageView(), normals.sampler());
+            }
+            if (PackFrameEnvironment.isSpecularTextureName(name)) {
+                PackTextures.TextureImage specular = textures.zeroSpecular();
+                return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                        specular.imageView(), specular.sampler());
             }
         }
         noteImageFallback(name, false);

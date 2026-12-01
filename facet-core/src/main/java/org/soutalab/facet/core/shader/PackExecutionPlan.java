@@ -165,8 +165,15 @@ public record PackExecutionPlan(
      * the pack's compute and graphics programs address by {@code name} (their sampler /
      * image uniform name is {@code samplerName}). Extents are absolute pixels, or scaled
      * by the view extent when the matching {@code relative*} component is positive.
-     * {@code depth} above 1 makes the image three-dimensional. {@code clear} asks for a
-     * zero clear when the image is (re)created.
+     * {@code dimensionality} is the directive's declared target: a one-extent directive
+     * is a 1D image even though its height and depth are both 1, and a three-extent
+     * directive is a 3D image whose {@code depth} is its third extent. {@code clear}
+     * asks for a zero clear when the image is (re)created.
+     * <p>
+     * {@code samplerName} may be {@code null}: the directive grammar spells an
+     * unaddressable image's sampler as {@code none} / {@code null}, and the parser
+     * normalises those spellings to null. Such an image is still a declared resource
+     * (the executor creates it), but no program can address it by name.
      */
     public record CustomImageSpec(
             String name,
@@ -177,11 +184,19 @@ public record PackExecutionPlan(
             int depth,
             boolean clear,
             float relativeWidth,
-            float relativeHeight) {
+            float relativeHeight,
+            Dimensionality dimensionality) {
+
+        /** The directive's declared image target. */
+        public enum Dimensionality {
+            ONE,
+            TWO,
+            THREE
+        }
 
         public CustomImageSpec {
             Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(samplerName, "samplerName");
+            Objects.requireNonNull(dimensionality, "dimensionality");
             if (relativeWidth < 0.0f || relativeHeight < 0.0f) {
                 throw new IllegalArgumentException("relative extent must not be negative: "
                         + relativeWidth + "x" + relativeHeight);
@@ -196,6 +211,21 @@ public record PackExecutionPlan(
                         + width + "x" + height + "x" + depth
                         + " (relative " + relativeWidth + "x" + relativeHeight + ")");
             }
+            if (dimensionality == Dimensionality.ONE && depth != 1) {
+                throw new IllegalArgumentException("a 1D custom image has depth 1: " + depth);
+            }
+            if (dimensionality == Dimensionality.TWO && depth != 1) {
+                throw new IllegalArgumentException("a 2D custom image has depth 1: " + depth);
+            }
+        }
+
+        /** The pre-dimensionality shape: the target inferred from the depth alone. */
+        public CustomImageSpec(
+                String name, String samplerName, int format, int width, int height,
+                int depth, boolean clear, float relativeWidth, float relativeHeight) {
+            this(name, samplerName, format, width, height, depth, clear,
+                    relativeWidth, relativeHeight,
+                    depth > 1 ? Dimensionality.THREE : Dimensionality.TWO);
         }
     }
 
@@ -284,6 +314,13 @@ public record PackExecutionPlan(
      * One pass of the plan, fully resolved: its program (absent for pure copy/clear passes), the
      * target names it reads and writes, and the barrier that must precede it. The ten record
      * kinds are the closed pass vocabulary of the design's D+ executor template (P0..P5).
+     *
+     * <p>The fullscreen pass kinds (prepare / deferred / composite / final) also carry the
+     * program's blend state, composed from its {@code blend.*} directives in its own
+     * draw-buffer order. A {@code null} blend state means no state was composed (the
+     * convenience constructors' default); the pipeline factory then applies its opaque
+     * default, which is exactly the pre-wiring behaviour. The pack compiler always
+     * composes a state, so a compiled plan never carries {@code null} here.
      */
     public sealed interface OrderedPass {
 
@@ -500,7 +537,8 @@ public record PackExecutionPlan(
         /** A fullscreen prepare pass ahead of the G-buffer stage. */
         record PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                            List<String> outputTargets, BarrierSpec barrier,
-                            List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                            List<String> flipTargets, PassViewport viewport,
+                            BlendStateSpec blendSpec) implements OrderedPass {
             public PreparePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -508,6 +546,13 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, null);
             }
 
             public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -620,7 +665,8 @@ public record PackExecutionPlan(
         /** A deferred lighting pass over the G-buffers. */
         record DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                             List<String> outputTargets, BarrierSpec barrier,
-                            List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                            List<String> flipTargets, PassViewport viewport,
+                            BlendStateSpec blendSpec) implements OrderedPass {
             public DeferredPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -628,6 +674,13 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, null);
             }
 
             public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -651,7 +704,8 @@ public record PackExecutionPlan(
         /** One composite pass of the post chain with per-target swaps. */
         record CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              List<String> outputTargets, BarrierSpec barrier,
-                             List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                             List<String> flipTargets, PassViewport viewport,
+                             BlendStateSpec blendSpec) implements OrderedPass {
             public CompositePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -659,6 +713,13 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                 List<String> outputTargets, BarrierSpec barrier,
+                                 List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, null);
             }
 
             public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -685,7 +746,8 @@ public record PackExecutionPlan(
 
         /** The final pass: writes the swapchain image directly (the template's P5). */
         record FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
-                         BarrierSpec barrier, PassViewport viewport) implements OrderedPass {
+                         BarrierSpec barrier, PassViewport viewport,
+                         BlendStateSpec blendSpec) implements OrderedPass {
             /** The reserved output name of the swapchain image. */
             public static final String SWAPCHAIN = "swapchain";
 
@@ -694,6 +756,11 @@ public record PackExecutionPlan(
                 inputTargets = List.copyOf(inputTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+            }
+
+            public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             BarrierSpec barrier, PassViewport viewport) {
+                this(name, spirv, inputTargets, barrier, viewport, null);
             }
 
             public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
