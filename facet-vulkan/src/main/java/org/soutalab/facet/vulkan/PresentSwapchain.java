@@ -1246,8 +1246,29 @@ final class PresentSwapchain {
      * pair, which is the moment both facts are true: the identity being drawn is known, and the image its draws land in
      * is the pair.
      */
+    /**
+     * {@return the reason this publication's arguments refuse it}, or {@code null} when the
+     * publication may proceed: {@code name-zero} and {@code image-zero} can only arrive past
+     * the recorder doors' own loud refusals (an internal inconsistency), while
+     * {@code extent-nonpositive} is a state a caller can legitimately be in - the slot-0 and
+     * extra-slot doors resolve an unreported extent to the target's size, which is still 0
+     * before the first frame entry sizes it. Static and pure so the split is pinned without
+     * a device.
+     */
+    static String facet$publishFrameTextureRefusal(int glTextureName, long image, int width, int height) {
+        if (glTextureName == 0) {
+            return "name-zero";
+        }
+        if (image == 0L) {
+            return "image-zero";
+        }
+        return width <= 0 || height <= 0 ? "extent-nonpositive" : null;
+    }
+
     void facet$publishFrameTexture(int glTextureName, long image, long view, int width, int height) {
-        if (glTextureName == 0 || image == 0L || width <= 0 || height <= 0) {
+        String refusal = facet$publishFrameTextureRefusal(glTextureName, image, width, height);
+        if (refusal != null) {
+            funnel.facet$notePublishFrameTextureRefusal(glTextureName, image, width, height, refusal);
             return;
         }
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
