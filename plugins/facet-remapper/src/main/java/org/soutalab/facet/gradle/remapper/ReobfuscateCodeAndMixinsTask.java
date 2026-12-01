@@ -47,6 +47,11 @@ import java.util.zip.ZipOutputStream;
  *   <li>Field mappings in a TSRG v1 file carry no descriptors, so the mapping tree is
  *       first completed from the deobfuscated Minecraft jar; without that step every
  *       field would silently keep its development name.</li>
+ *   <li>A member whose descriptor the completion step still cannot supply (or which has
+ *       no shipped name) cannot be fed to the remapper and is dropped. That drop used to
+ *       be invisible; it is now counted in a {@link DescriptorSkipTally} and the count is
+ *       logged at the end of every run, so a build can be checked for skips instead of
+ *       assuming there were none.</li>
  *   <li>The finished archive is rewritten into a deterministic byte form (fixed entry
  *       timestamps, name order, no directory entries), so rebuilding the same sources
  *       yields the same SHA-256 and an evidence record can name the jar it measured.</li>
@@ -92,8 +97,9 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
                 classpath.add(entry.toPath());
             }
         }
+        DescriptorSkipTally skips;
         try {
-            remapAndNormalize(
+            skips = remapAndNormalize(
                     getInputJar().get().getAsFile().toPath(),
                     getMappingsFile().get().getAsFile().toPath(),
                     getMinecraftJar().get().getAsFile().toPath(),
@@ -102,23 +108,34 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        // Always name the count, even when it is zero: the Wave 4 acceptance precondition
+        // greps the build log for this line and requires the zero form. A nonzero count is
+        // a warning, not a failure — failing the build on skips is a separate decision.
+        if (skips.total() > 0) {
+            getLogger().warn(skips.summaryLine());
+        } else {
+            getLogger().lifecycle(skips.summaryLine());
+        }
     }
 
     /**
      * Runs the whole conversion: read the mappings, rename the jar's contents, then put
      * the resulting archive into its deterministic form.
+     *
+     * @return the tally of members dropped because their descriptor was never completed
      */
-    static void remapAndNormalize(Path inputJar, Path mappingsFile, Path minecraftJar,
-                                  List<Path> classpath, Path outputJar) throws IOException {
+    static DescriptorSkipTally remapAndNormalize(Path inputJar, Path mappingsFile, Path minecraftJar,
+                                                 List<Path> classpath, Path outputJar) throws IOException {
         MemoryMappingTree tree = new MemoryMappingTree();
         MappingReader.read(mappingsFile, tree);
         // TSRG v1 records no field descriptors. Recover them from the Minecraft jar's own
         // classes, or fields fall out of the mapping entirely.
         ClassAnalysisDescCompleter.process(minecraftJar, DEVELOPMENT_NAMESPACE, tree);
 
+        DescriptorSkipTally skips = new DescriptorSkipTally();
         TinyRemapper remapper = TinyRemapper.newRemapper()
                 .extension(new MixinExtension())
-                .withMappings(providerFor(tree))
+                .withMappings(providerFor(tree, skips))
                 .build();
         try {
             // The output consumer updates an existing archive in place; a stale file would
@@ -137,14 +154,19 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
             remapper.finish();
         }
         makeDeterministic(outputJar);
+        return skips;
     }
 
     /**
      * Feeds the mapping tree to tiny-remapper. Members are keyed by their development
      * (name, descriptor) pair, because that is the form the input jar carries; a class
      * without a shipped name keeps its development name.
+     *
+     * <p>A member with no development descriptor (the completion step could not supply
+     * one) or no shipped name cannot be keyed, so it is dropped — and recorded in
+     * {@code skips} instead of vanishing silently.
      */
-    private static IMappingProvider providerFor(MemoryMappingTree tree) {
+    private static IMappingProvider providerFor(MemoryMappingTree tree, DescriptorSkipTally skips) {
         return acceptor -> {
             for (MappingTree.ClassMapping cls : tree.getClasses()) {
                 String fromClass = cls.getName(DEVELOPMENT_NAMESPACE);
@@ -154,6 +176,7 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
                     String fromDesc = field.getDesc(DEVELOPMENT_NAMESPACE);
                     String toName = field.getName(SHIPPED_NAMESPACE);
                     if (fromDesc == null || toName == null) {
+                        skips.recordFieldSkip();
                         continue;
                     }
                     acceptor.acceptField(
@@ -164,6 +187,7 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
                     String fromDesc = method.getDesc(DEVELOPMENT_NAMESPACE);
                     String toName = method.getName(SHIPPED_NAMESPACE);
                     if (fromDesc == null || toName == null) {
+                        skips.recordMethodSkip();
                         continue;
                     }
                     acceptor.acceptMethod(
@@ -172,6 +196,43 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
                 }
             }
         };
+    }
+
+    /**
+     * Counts the members dropped by {@link #providerFor} because their descriptor was
+     * never completed (or they have no shipped name). Fields and methods are counted
+     * separately; the summary line is the single greppable record of the count in the
+     * build log.
+     */
+    static final class DescriptorSkipTally {
+        private int fieldSkips;
+        private int methodSkips;
+
+        void recordFieldSkip() {
+            fieldSkips++;
+        }
+
+        void recordMethodSkip() {
+            methodSkips++;
+        }
+
+        int fieldSkips() {
+            return fieldSkips;
+        }
+
+        int methodSkips() {
+            return methodSkips;
+        }
+
+        int total() {
+            return fieldSkips + methodSkips;
+        }
+
+        /** The exact line the task logs at the end of a run; acceptance checks grep for it. */
+        String summaryLine() {
+            return "facet-remapper: descriptor-incomplete skips: " + total()
+                    + " (fields: " + fieldSkips + ", methods: " + methodSkips + ")";
+        }
     }
 
     /**

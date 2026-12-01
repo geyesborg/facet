@@ -49,6 +49,18 @@ class ReobfuscateCodeAndMixinsTaskTest {
             \tmethodDeobf ()V func_0002_b
             """;
 
+    /**
+     * Adds a field the Minecraft jar's class does not declare. The descriptor completion
+     * step has nothing to complete it from, so the member can only be dropped — the case
+     * the skip tally exists to make visible.
+     */
+    private static final String TSRG_WITH_GHOST_FIELD = """
+            com/example/Deobf com/example/Srg
+            \tfieldDeobf field_0001_a
+            \tghostField field_0003_c
+            \tmethodDeobf ()V func_0002_b
+            """;
+
     @TempDir
     Path dir;
 
@@ -72,6 +84,58 @@ class ReobfuscateCodeAndMixinsTaskTest {
 
         assertArrayEquals("payload".getBytes(StandardCharsets.UTF_8), entries.get("data.txt"),
                 "non-class files are copied byte for byte");
+    }
+
+    @Test
+    void descriptorIncompleteFieldIsCountedNotSilentlyDropped() throws IOException {
+        Fixture fixture = fixture(false, false, TSRG_WITH_GHOST_FIELD);
+        Path out = dir.resolve("out.jar");
+        ReobfuscateCodeAndMixinsTask.DescriptorSkipTally skips =
+                ReobfuscateCodeAndMixinsTask.remapAndNormalize(
+                        fixture.inputJar(), fixture.mappingsFile(), fixture.minecraftJar(), List.of(), out);
+
+        assertEquals(1, skips.total(), "the ghost field is dropped exactly once");
+        assertEquals(1, skips.fieldSkips());
+        assertEquals(0, skips.methodSkips());
+        assertEquals("facet-remapper: descriptor-incomplete skips: 1 (fields: 1, methods: 0)",
+                skips.summaryLine(), "the logged line names the count");
+
+        // The members whose descriptors did complete are renamed as usual.
+        List<String> declared = declaredMembers(readEntries(out).get("com/example/Srg.class"));
+        assertTrue(declared.contains("field field_0001_a Ljava/lang/String;"), "own field renamed: " + declared);
+        assertTrue(declared.contains("method func_0002_b ()V"), "own method renamed: " + declared);
+        assertFalse(declared.toString().contains("field_0003_c"),
+                "the dropped field is not renamed into the output: " + declared);
+    }
+
+    @Test
+    void completeMembersAreNotCounted() throws IOException {
+        Fixture fixture = fixture(false, false);
+        ReobfuscateCodeAndMixinsTask.DescriptorSkipTally skips =
+                ReobfuscateCodeAndMixinsTask.remapAndNormalize(
+                        fixture.inputJar(), fixture.mappingsFile(), fixture.minecraftJar(),
+                        List.of(), dir.resolve("out.jar"));
+
+        assertEquals(0, skips.total());
+        assertEquals("facet-remapper: descriptor-incomplete skips: 0 (fields: 0, methods: 0)",
+                skips.summaryLine(), "the zero form is what acceptance greps for");
+    }
+
+    @Test
+    void tallyCountsFieldsAndMethodsSeparately() {
+        ReobfuscateCodeAndMixinsTask.DescriptorSkipTally skips =
+                new ReobfuscateCodeAndMixinsTask.DescriptorSkipTally();
+        skips.recordFieldSkip();
+        skips.recordFieldSkip();
+        skips.recordMethodSkip();
+        skips.recordMethodSkip();
+        skips.recordMethodSkip();
+
+        assertEquals(2, skips.fieldSkips());
+        assertEquals(3, skips.methodSkips());
+        assertEquals(5, skips.total());
+        assertEquals("facet-remapper: descriptor-incomplete skips: 5 (fields: 2, methods: 3)",
+                skips.summaryLine());
     }
 
     @Test
@@ -109,14 +173,19 @@ class ReobfuscateCodeAndMixinsTaskTest {
     }
 
     private Fixture fixture(boolean withManifest, boolean shuffled) throws IOException {
-        String tag = (withManifest ? "m" : "-") + (shuffled ? "s" : "-");
+        return fixture(withManifest, shuffled, TSRG);
+    }
+
+    private Fixture fixture(boolean withManifest, boolean shuffled, String tsrg) throws IOException {
+        String tag = (withManifest ? "m" : "-") + (shuffled ? "s" : "-")
+                + Integer.toHexString(tsrg.hashCode());
         Path minecraftJar = dir.resolve("minecraft-" + tag + ".jar");
         writeJar(minecraftJar,
                 List.of(Map.entry("com/example/Deobf.class", deobfClassBytes())),
                 1_700_000_000_000L);
 
         Path mappings = dir.resolve("mappings-" + tag + ".tsrg");
-        Files.writeString(mappings, TSRG);
+        Files.writeString(mappings, tsrg);
 
         List<Map.Entry<String, byte[]>> entries = new ArrayList<>();
         entries.add(Map.entry("com/example/User.class", userClassBytes()));
