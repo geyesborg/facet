@@ -271,6 +271,61 @@ class PackTextureResolutionContractTest {
                 "a missing mirror stays unresolved instead of inventing a texture");
     }
 
+    @Test
+    void environmentResolvesPbrCompanionsByName() {
+        PackFrameEnvironment.ResolvedTexture atlas =
+                new PackFrameEnvironment.ResolvedTexture(11L, 12L);
+        PackFrameEnvironment.ResolvedTexture lightmap =
+                new PackFrameEnvironment.ResolvedTexture(21L, 22L);
+        PackFrameEnvironment.ResolvedTexture normals =
+                new PackFrameEnvironment.ResolvedTexture(31L, 32L);
+        PackFrameEnvironment.ResolvedTexture specular =
+                new PackFrameEnvironment.ResolvedTexture(41L, 42L);
+        // With the supply, the two PBR names resolve to the atlas's companions.
+        assertEquals(Optional.of(normals),
+                PackFrameEnvironment.resolveOutsidePlan("normals", atlas, lightmap, normals, specular));
+        assertEquals(Optional.of(specular),
+                PackFrameEnvironment.resolveOutsidePlan("specular", atlas, lightmap, normals, specular));
+        // The atlas and lightmap answers are untouched by the companions' presence.
+        assertEquals(Optional.of(atlas),
+                PackFrameEnvironment.resolveOutsidePlan("tex", atlas, lightmap, normals, specular));
+        assertEquals(Optional.of(lightmap),
+                PackFrameEnvironment.resolveOutsidePlan("lightmap", atlas, lightmap, normals, specular));
+        // Without the supply the seats stay empty - the executor's constant defaults
+        // answer the names, exactly as they did before the supply existed.
+        assertEquals(Optional.empty(),
+                PackFrameEnvironment.resolveOutsidePlan("normals", atlas, lightmap, null, null));
+        assertEquals(Optional.empty(),
+                PackFrameEnvironment.resolveOutsidePlan("specular", atlas, lightmap, null, specular),
+                "one kind's supply does not invent the other's");
+        assertEquals(Optional.empty(),
+                PackFrameEnvironment.resolveOutsidePlan("normals", atlas, lightmap),
+                "the three-argument form never answers the PBR names");
+    }
+
+    @Test
+    void pbrCompanionSupplyChainSeatsStayWired() throws IOException {
+        // The stitch composes and offers; the backend uploads at the atlas mirror's
+        // establishment seat; the feeder hands the companions to the environment.
+        String mixin = readRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/forge/mixin/features/textures/TextureAtlasMixin.java");
+        assertTrue(mixin.contains("facet$composePbrCompanions"),
+                "the stitch-return composition hook exists");
+        assertTrue(mixin.contains("getTextureMapBlocks()"),
+                "composition is confined to the block atlas");
+        String readSide = readRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CopyReadSide.java");
+        assertTrue(readSide.contains("refreshAtlasPbrCompanions(atlasId, image)"),
+                "the companions upload at the atlas establishment seat");
+        assertTrue(readSide.contains("offer.atlasTextureId() == atlasId"),
+                "the offer is paired to the atlas it was composed for");
+        String feeder = readRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/forge/ShaderFrameStateFeeder.java");
+        assertTrue(feeder.contains("facet$packAtlasNormalsTexture()")
+                        && feeder.contains("facet$packAtlasSpecularTexture()"),
+                "the feeder captures both companions from the backend");
+    }
+
     /** The repo-root-relative read the other source-pinning contract tests use. */
     private static String readRepoFile(String relative) throws IOException {
         Path path = Path.of(relative);

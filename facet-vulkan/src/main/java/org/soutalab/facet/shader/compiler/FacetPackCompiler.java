@@ -55,6 +55,8 @@ import org.soutalab.facet.shader.transform.PatchShaderType;
 import org.soutalab.facet.shader.transform.TransformPatcher;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
+import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
+import org.soutalab.facet.vulkan.LightmapIdSource;
 import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 
 import java.io.IOException;
@@ -508,12 +510,25 @@ public final class FacetPackCompiler {
         if (osMacro != null) {
             defines.add(new StringPair(osMacro, ""));
         }
-        // MC_NORMAL_MAP / MC_SPECULAR_MAP / IRIS_TAG_SUPPORT are deliberately
-        // not defined: Facet has no supply seat for them yet (pack-side PBR
-        // textures are unresolved and there is no tag-condition machinery), so
-        // defining them would publish a capability that does not exist - the
-        // INT-06 honesty rule applied to environment macros. Add each define
-        // only together with its supply.
+        // MC_NORMAL_MAP / MC_SPECULAR_MAP are defined exactly when their supply
+        // exists: the current block atlas's stitch offered PBR companions for the
+        // atlas the packs will sample (AtlasPbrCompanionSource, keyed to the same
+        // atlas name the frame environment resolves against) - the INT-06 honesty
+        // rule applied to environment macros: each define arrives only together
+        // with its supply, and a companion kind the atlas does not carry keeps its
+        // macro undefined. IRIS_TAG_SUPPORT stays deliberately undefined: there is
+        // still no tag-condition machinery, so defining it would publish a
+        // capability that does not exist.
+        AtlasPbrCompanionSource.Companions pbrSupply = AtlasPbrCompanionSource.current();
+        if (pbrSupply != null
+                && pbrSupply.atlasTextureId() == LightmapIdSource.atlasTextureId()) {
+            if (pbrSupply.hasNormals()) {
+                defines.add(new StringPair("MC_NORMAL_MAP", ""));
+            }
+            if (pbrSupply.hasSpecular()) {
+                defines.add(new StringPair("MC_SPECULAR_MAP", ""));
+            }
+        }
         defines.add(new StringPair("MC_RENDER_QUALITY", "1.0"));
         defines.add(new StringPair("MC_SHADOW_QUALITY", "1.0"));
         defines.add(new StringPair("MC_HAND_DEPTH", "0.125"));

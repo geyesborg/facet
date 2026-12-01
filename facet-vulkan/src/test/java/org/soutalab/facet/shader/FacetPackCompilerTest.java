@@ -18,6 +18,8 @@ import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
 import org.soutalab.facet.shader.shaderpack.StringPair;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
+import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
+import org.soutalab.facet.vulkan.LightmapIdSource;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -443,11 +445,42 @@ class FacetPackCompilerTest {
     }
 
     @Test
+    void pbrDefinesFollowTheAtlasCompanionSupply() {
+        // INT-06's other half: MC_NORMAL_MAP / MC_SPECULAR_MAP are defined exactly
+        // when the current atlas's stitch offered that companion kind - each macro
+        // arrives only together with its supply, per kind, and an offer composed
+        // for a different atlas is not this atlas's supply.
+        try {
+            LightmapIdSource.installAtlasId(() -> 4242);
+            AtlasPbrCompanionSource.offer(4242, 64, 64,
+                    new byte[][]{new byte[64 * 64 * 4]}, 3, null, 0);
+            List<StringPair> defines = FacetPackCompiler.defaultEnvironmentDefines(
+                    PackCompilerCapabilities.DEFAULT_VULKAN_13);
+            assertTrue(defines.stream().anyMatch(p -> p.getKey().equals("MC_NORMAL_MAP")),
+                    "normals supplied -> MC_NORMAL_MAP");
+            assertFalse(defines.stream().anyMatch(p -> p.getKey().equals("MC_SPECULAR_MAP")),
+                    "specular not supplied -> no MC_SPECULAR_MAP");
+            AtlasPbrCompanionSource.offer(9999, 64, 64,
+                    new byte[][]{new byte[64 * 64 * 4]}, 3,
+                    new byte[][]{new byte[64 * 64 * 4]}, 2);
+            defines = FacetPackCompiler.defaultEnvironmentDefines(
+                    PackCompilerCapabilities.DEFAULT_VULKAN_13);
+            assertFalse(defines.stream().anyMatch(p -> p.getKey().equals("MC_NORMAL_MAP")),
+                    "another atlas's offer is not this atlas's supply");
+            assertFalse(defines.stream().anyMatch(p -> p.getKey().equals("MC_SPECULAR_MAP")));
+        } finally {
+            AtlasPbrCompanionSource.clear();
+            LightmapIdSource.installAtlasId(() -> -1);
+        }
+    }
+
+    @Test
     void environmentDefinesNameTheActualOsAndPublishNoUnsuppliedMacros() {
         // Complementary audit INT-18: the OS macro follows the host OS instead
-        // of a fixed MC_OS_LINUX, and macros with no supply seat behind them
-        // (MC_NORMAL_MAP / MC_SPECULAR_MAP / IRIS_TAG_SUPPORT) stay undefined
-        // rather than publishing a capability Facet does not have.
+        // of a fixed MC_OS_LINUX, and macros whose supply is absent in this
+        // state (no PBR companions offered for the current atlas, and no
+        // tag-condition machinery for IRIS_TAG_SUPPORT) stay undefined rather
+        // than publishing a capability Facet does not have.
         String original = System.getProperty("os.name");
         try {
             assertOsMacro("Windows 11", "MC_OS_WINDOWS");
