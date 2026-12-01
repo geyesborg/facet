@@ -562,10 +562,22 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         System.arraycopy(payload.modelView(), 0, modelView, 0, 16);
         if (shadow) {
             float[] shadowView = readMatrix(slice, "shadowModelView");
-            float[] frameView = readMatrix(slice, "gbufferModelView");
-            float[] frameInverse = new float[16];
-            if (shadowView != null && frameView != null
-                    && PackMatrixMath.invert(frameView, frameInverse)) {
+            // The frame's gbuffer model view inverse is already computed
+            // into the same slice by the frame supply, so read it back
+            // instead of inverting the model view per caster draw (CS-1e).
+            // Only a minimal layout without the inverse falls back to the
+            // per-draw inversion.
+            float[] frameInverse = readMatrix(slice, "gbufferModelViewInverse");
+            if (frameInverse == null) {
+                float[] frameView = readMatrix(slice, "gbufferModelView");
+                if (frameView != null) {
+                    frameInverse = new float[16];
+                    if (!PackMatrixMath.invert(frameView, frameInverse)) {
+                        frameInverse = null;
+                    }
+                }
+            }
+            if (shadowView != null && frameInverse != null) {
                 float[] composed = new float[16];
                 PackMatrixMath.multiply(shadowView, frameInverse, composed);
                 PackMatrixMath.multiply(composed, payload.modelView(), modelView);

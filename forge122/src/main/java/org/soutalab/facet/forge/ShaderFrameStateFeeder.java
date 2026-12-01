@@ -52,6 +52,8 @@ public final class ShaderFrameStateFeeder {
     private static final FloatBuffer COLOR_BUFFER = BufferUtils.createFloatBuffer(4);
     private static final Matrix4f PREVIOUS_MODEL_VIEW = new Matrix4f();
     private static final Matrix4f PREVIOUS_PROJECTION = new Matrix4f();
+    /** The frame's raw GL model view, before the CS-1 normalization strips its local translation. */
+    private static final Matrix4f RAW_MODEL_VIEW = new Matrix4f();
     private static boolean havePrevious;
     private static long lastFrameNanos;
     /** The dimension the previous pair was last fed in; a change snaps the pair. */
@@ -156,17 +158,16 @@ public final class ShaderFrameStateFeeder {
         int dimension = world.provider.getDimension();
         boolean snapPrevious = !havePrevious || dimension != lastDimension;
         lastDimension = dimension;
-        readGlMatrix(GL11.GL_MODELVIEW_MATRIX, state.gbufferModelView);
+        readGlMatrix(GL11.GL_MODELVIEW_MATRIX, RAW_MODEL_VIEW);
         readGlMatrix(GL11.GL_PROJECTION_MATRIX, state.gbufferProjection);
-        if (snapPrevious) {
-            state.gbufferPreviousModelView.set(state.gbufferModelView);
-            state.gbufferPreviousProjection.set(state.gbufferProjection);
-        } else {
-            state.gbufferPreviousModelView.set(PREVIOUS_MODEL_VIEW);
-            state.gbufferPreviousProjection.set(PREVIOUS_PROJECTION);
-        }
-        state.gbufferModelViewInverse.set(state.gbufferModelView).invert();
-        state.gbufferProjectionInverse.set(state.gbufferProjection).invert();
+        // The camera position and the gbuffer pair are derived from the raw
+        // model view in one place: the absolute eye is composed off the raw
+        // matrix first, and only then is the gbuffer model view normalized
+        // to the eye-relative pure rotation the packs' convention pairs with
+        // that absolute position (CS-1; see applyCameraAndGbufferMatrices).
+        applyCameraAndGbufferMatrices(state, RAW_MODEL_VIEW, state.gbufferProjection,
+                camX, camY, camZ, view.getEyeHeight(), snapPrevious,
+                PREVIOUS_MODEL_VIEW, PREVIOUS_PROJECTION);
         // The near plane is a fact of the projection just read, not a
         // constant (diagnosis T1-2): the state sat at its 0.05 default while
         // the host's actual near (0.05 in vanilla, but a modded camera's may
@@ -176,48 +177,24 @@ public final class ShaderFrameStateFeeder {
         if (near > 0.0f && Float.isFinite(near)) {
             state.nearPlane = near;
         }
-        PREVIOUS_MODEL_VIEW.set(state.gbufferModelView);
-        PREVIOUS_PROJECTION.set(state.gbufferProjection);
         havePrevious = true;
 
-        // The camera position the packs read is the real camera position in
-        // absolute world coordinates - eye height and the third-person boom
-        // included - the anchor the packs' world reconstruction
-        // (mat3(gbufferModelViewInverse) * viewPos + cameraPosition)
-        // assumes. It is composed here, not read off the model view: the
-        // vanilla model view carries NO world translation (orientCamera
-        // stacks only local terms - the 0.05 nudge, the pitch/yaw rotations,
-        // the -eyeHeight drop, the third-person boom), so its inverse's
-        // translation is a world-axis offset from the view entity's feet,
-        // not a world position. The camera is the interpolated feet position
-        // plus that offset. Anchoring on the eye instead would count the eye
-        // height twice, because the offset already contains it. A model view
-        // that does not invert to a finite offset falls back to the view
-        // entity's eye position.
+        // The view entity's own eye position (feet + eye height, no boom):
+        // the eye-brightness sample below reads the light where the entity's
+        // eyes are, which is not the camera position in third person.
         double eyeX = camX;
         double eyeY = camY + view.getEyeHeight();
         double eyeZ = camZ;
-        Vector3d camera = cameraPositionFromModelView(state.gbufferModelView, camX, camY, camZ);
-        double newCamX = camera != null ? camera.x : eyeX;
-        double newCamY = camera != null ? camera.y : eyeY;
-        double newCamZ = camera != null ? camera.z : eyeZ;
-        if (snapPrevious) {
-            state.previousCameraPosition.set(newCamX, newCamY, newCamZ);
-        } else {
-            state.previousCameraPosition.set(state.cameraPosition);
-        }
-        state.cameraPosition.set(newCamX, newCamY, newCamZ);
 
-        // The weather feed's per-frame vectors (weather contract): translation is
-        // floor(view) - view per axis with y negated; the radius follows the vanilla
-        // rain/snow render distance (Fast 5, Fancy 10).
+        // The weather feed's per-frame vectors (weather contract): the
+        // translation is floor(eye) - eye per axis with y negated, taken off
+        // the camera position just derived - the weather prologue composes
+        // its vertices in eye space and transforms them by the (now
+        // eye-relative) gbuffer model view, so a feet-based feed displaced
+        // every column by the eye offset (CS-1). The radius follows the
+        // vanilla rain/snow render distance (Fast 5, Fancy 10).
         float invRadius = mc.gameSettings.fancyGraphics ? 0.1f : 0.2f;
-        state.weatherParams0.set(
-                (float) (Math.floor(camX) - camX), (float) -camY, (float) (Math.floor(camZ) - camZ),
-                invRadius);
-        state.weatherParams1.set(
-                (float) (camX - Math.floor(camX)), (float) (camZ - Math.floor(camZ)),
-                partialTicks, (float) (state.worldTime + partialTicks));
+        applyWeatherParams(state, invRadius, partialTicks);
         state.weatherParams2.set(
                 state.worldTime % 1024L, state.worldTime % 1024L,
                 state.rainStrength, (float) (state.worldTime + partialTicks));
@@ -666,14 +643,96 @@ public final class ShaderFrameStateFeeder {
      */
     static @org.jetbrains.annotations.Nullable Vector3d cameraPositionFromModelView(
             Matrix4fc modelView, double feetX, double feetY, double feetZ) {
-        float[] flat = new Matrix4f(modelView).invert().get(new float[16]);
-        double x = flat[12];
-        double y = flat[13];
-        double z = flat[14];
+        Matrix4f inverse = new Matrix4f(modelView).invert();
+        double x = inverse.m30();
+        double y = inverse.m31();
+        double z = inverse.m32();
         if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return null;
         }
         return new Vector3d(feetX + x, feetY + y, feetZ + z);
+    }
+
+    /**
+     * Derives the frame's camera position and gbuffer matrices from the raw
+     * GL model view in one atomic step (CS-1). The packs' convention pairs an
+     * ABSOLUTE eye position ({@code cameraPosition}, world coordinates) with
+     * an eye-relative model view - a pure rotation whose translation column
+     * is exactly zero - because their world reconstruction is
+     * {@code gbufferModelViewInverse * viewPos + cameraPosition}. The raw
+     * vanilla model view is neither half of that pair: {@code orientCamera}
+     * stacks only local terms (the 0.05 nudge, the pitch/yaw rotations, the
+     * -eyeHeight drop, the third-person boom) over the view entity's feet,
+     * so the raw matrix is a feet-relative transform, and pairing it with
+     * the absolute eye double-applied the local offset at every consumer
+     * (pack terrain, the pack frustum, composite world reconstruction,
+     * terrain shadow sampling, the Lane 2 shadow windows).
+     * <p>
+     * The order inside is load-bearing: the absolute eye is composed from
+     * the RAW matrix first ({@code feet + inverse(rawMV)} translation, see
+     * {@link #cameraPositionFromModelView}), and only afterwards is the
+     * gbuffer copy's translation column stripped. Stripping first would
+     * delete the eye height and the third-person boom from the derived
+     * position. A raw matrix that does not invert to a finite offset falls
+     * back to the view entity's eye position (feet + eye height). The
+     * previous pair is carried in the same normalized convention, so motion
+     * derivations (TAA / motion vectors) see one convention on both frames;
+     * the first feed and a dimension change snap the previous pair onto the
+     * current one.
+     */
+    static void applyCameraAndGbufferMatrices(
+            ShaderFrameState state, Matrix4fc rawModelView, Matrix4fc projection,
+            double feetX, double feetY, double feetZ, float eyeHeight,
+            boolean snapPrevious, Matrix4f previousModelView, Matrix4f previousProjection) {
+        // (a) The absolute eye (W) off the raw matrix, before any stripping.
+        Vector3d camera = cameraPositionFromModelView(rawModelView, feetX, feetY, feetZ);
+        double newCamX = camera != null ? camera.x : feetX;
+        double newCamY = camera != null ? camera.y : feetY + eyeHeight;
+        double newCamZ = camera != null ? camera.z : feetZ;
+        if (snapPrevious) {
+            state.previousCameraPosition.set(newCamX, newCamY, newCamZ);
+        } else {
+            state.previousCameraPosition.set(state.cameraPosition);
+        }
+        state.cameraPosition.set(newCamX, newCamY, newCamZ);
+
+        // (b) The gbuffer model view normalized to the eye-relative pure
+        // rotation (E -> V): the translation column is exactly zero.
+        state.gbufferModelView.set(rawModelView);
+        state.gbufferModelView.m30(0.0f).m31(0.0f).m32(0.0f);
+        state.gbufferProjection.set(projection);
+        if (snapPrevious) {
+            state.gbufferPreviousModelView.set(state.gbufferModelView);
+            state.gbufferPreviousProjection.set(state.gbufferProjection);
+        } else {
+            state.gbufferPreviousModelView.set(previousModelView);
+            state.gbufferPreviousProjection.set(previousProjection);
+        }
+        state.gbufferModelViewInverse.set(state.gbufferModelView).invert();
+        state.gbufferProjectionInverse.set(state.gbufferProjection).invert();
+        previousModelView.set(state.gbufferModelView);
+        previousProjection.set(state.gbufferProjection);
+    }
+
+    /**
+     * The weather feed's translation pair, taken off the frame's camera
+     * position (the eye, W) rather than the view entity's feet: the weather
+     * prologue composes its column vertices in eye space and transforms them
+     * by the eye-relative gbuffer model view, so the feed must live in the
+     * same space (CS-1). {@code weatherParams0} is floor(eye) - eye per axis
+     * with y negated (plus the inverse rain/snow radius);
+     * {@code weatherParams1.xy} is the eye's fractional part.
+     */
+    static void applyWeatherParams(ShaderFrameState state, float invRadius, float partialTicks) {
+        double wX = state.cameraPosition.x;
+        double wY = state.cameraPosition.y;
+        double wZ = state.cameraPosition.z;
+        state.weatherParams0.set(
+                (float) (Math.floor(wX) - wX), (float) -wY, (float) (Math.floor(wZ) - wZ),
+                invRadius);
+        state.weatherParams1.set(
+                (float) (wX - Math.floor(wX)), (float) (wZ - Math.floor(wZ)),
+                partialTicks, (float) (state.worldTime + partialTicks));
     }
 
     /** A player gauge normalized into the packs' [0, 1] range; a non-positive max reads 0. */
