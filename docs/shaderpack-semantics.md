@@ -38,7 +38,7 @@ page is the statement and the comment is stale.
 |---|---|
 | `depthtex0` | The live depth: the frame's depth attachment itself. A sample reads the depth of everything drawn into it so far in the frame - by the post chain, the whole scene including the hand. |
 | `depthtex1` | Opaque snapshot: a copy of `depthtex0` taken after the opaque G-buffer half (solid/cutout terrain, sky, entities) and ahead of the deferred passes. |
-| `depthtex2` | Post-translucent snapshot: a copy of `depthtex0` taken after the translucent G-buffer half (translucent terrain, particles, weather, clouds, translucent entities) and ahead of the hand pass. The hand never enters it. |
+| `depthtex2` | Opaque-boundary snapshot: a copy of `depthtex0` taken after the opaque G-buffer half and ahead of the deferred passes, the translucent G-buffer half and the hand pass. Neither translucent content (translucent terrain, particles, weather, clouds, translucent entities) nor the hand ever enters it. |
 
 - D1: Depth values are the Vulkan depth verbatim (`D32_SFLOAT`,
   copied without transform): 0.0 is the near plane, 1.0 is the far
@@ -51,8 +51,9 @@ page is the statement and the comment is stale.
   seated whether or not the pack declares a hand program. Pinned by
   `FacetPackCompilerTest.planKeepsTheDepthCopiesWithoutDeferredPrograms`
   and `FacetPackCompilerTest.handPassSitsBetweenDepthtex2SnapshotAndThePostChain`.
-- D3: `depthtex2` is hand-free in every frame: the snapshot precedes
-  the hand pass unconditionally, so whether a frame contains hand
-  draws does not change what `depthtex2` holds. No frame condition
-  redefines `depthtex2` as `depthtex1` - in a handless frame it
-  still carries the translucent half.
+- D3: `depthtex2` is translucent-free and hand-free in every frame:
+  the snapshot is taken at the opaque boundary unconditionally,
+  ahead of the deferred passes, the translucent half and the hand
+  pass, so neither translucent draws nor hand draws ever change
+  what `depthtex2` holds. No frame condition redefines `depthtex2`
+  as `depthtex1`.
