@@ -37,6 +37,13 @@ import static org.junit.jupiter.api.Assertions.*;
  * resolver's equal-priority Ambiguity throw, and the inverted variant was
  * unreachable under any name. The inverted variants now register as
  * "notEqual".
+ *
+ * <p>3. (R-325, NEON-RULING-BUNDLE-2 §4.2) The same comparison ops declared
+ * the vector type as their return type and wrote the result into
+ * {@code objectReturn}, so a legitimate {@code Type.Boolean} context could
+ * not resolve them at all and a vector context resolved into a
+ * ClassCastException. They now declare {@code Type.Boolean} and write
+ * {@code booleanReturn}.
  */
 class IrisFunctionsVarargContractTest {
 
@@ -127,23 +134,64 @@ class IrisFunctionsVarargContractTest {
         return functionReturn.objectReturn;
     }
 
+    private static boolean evaluateToBoolean(String source) throws Exception {
+        ExpressionElement element = Parser.parse(source, IrisOptions.options);
+        ExpressionResolver resolver = new ExpressionResolver(IrisFunctions.functions, name -> null, true);
+        Expression expression = resolver.resolveExpression(Type.Boolean, element);
+        FunctionReturn functionReturn = new FunctionReturn();
+        expression.evaluateTo(NO_VARIABLES, functionReturn);
+        return functionReturn.booleanReturn;
+    }
+
     @Test
     void vectorEqualAndNotEqualResolveAndEvaluate() throws Exception {
         // Before the fix, equal() threw the resolver's Ambiguity error (two
         // same-priority candidates) and notEqual did not exist at all.
-        assertEquals(Boolean.TRUE,
-                evaluateToObject(VectorType.VEC2, "equal(vec2(1.0, 2.0), vec2(1.0, 2.0))"));
-        assertEquals(Boolean.FALSE,
-                evaluateToObject(VectorType.VEC2, "equal(vec2(1.0, 2.0), vec2(1.0, 3.0))"));
-        assertEquals(Boolean.TRUE,
-                evaluateToObject(VectorType.VEC2, "notEqual(vec2(1.0, 2.0), vec2(1.0, 3.0))"));
-        assertEquals(Boolean.FALSE,
-                evaluateToObject(VectorType.VEC2, "notEqual(vec2(1.0, 2.0), vec2(1.0, 2.0))"));
-        assertEquals(Boolean.TRUE,
-                evaluateToObject(VectorType.VEC3, "equal(vec3(1.0, 2.0, 3.0), vec3(1.0, 2.0, 3.0))"));
-        assertEquals(Boolean.FALSE,
-                evaluateToObject(VectorType.VEC3, "notEqual(vec3(1.0, 2.0, 3.0), vec3(1.0, 2.0, 3.0))"));
-        assertEquals(Boolean.TRUE,
-                evaluateToObject(VectorType.VEC4, "notEqual(vec4(1.0, 2.0, 3.0, 4.0), vec4(1.0, 2.0, 3.0, 5.0))"));
+        assertTrue(evaluateToBoolean("equal(vec2(1.0, 2.0), vec2(1.0, 2.0))"));
+        assertFalse(evaluateToBoolean("equal(vec2(1.0, 2.0), vec2(1.0, 3.0))"));
+        assertTrue(evaluateToBoolean("notEqual(vec2(1.0, 2.0), vec2(1.0, 3.0))"));
+        assertFalse(evaluateToBoolean("notEqual(vec2(1.0, 2.0), vec2(1.0, 2.0))"));
+        assertTrue(evaluateToBoolean("equal(vec3(1.0, 2.0, 3.0), vec3(1.0, 2.0, 3.0))"));
+        assertFalse(evaluateToBoolean("notEqual(vec3(1.0, 2.0, 3.0), vec3(1.0, 2.0, 3.0))"));
+        assertTrue(evaluateToBoolean("notEqual(vec4(1.0, 2.0, 3.0, 4.0), vec4(1.0, 2.0, 3.0, 5.0))"));
+    }
+
+    @Test
+    void vectorEqualAndNotEqualDoNotResolveInAVectorContext() {
+        // R-325: the JOML comparison ops declare Type.Boolean, so asking the
+        // resolver for a vector-typed equal()/notEqual() must fail outright
+        // instead of resolving and handing the caller a Boolean where a
+        // JOML vector was promised (the old ClassCastException seat).
+        assertThrows(RuntimeException.class,
+                () -> evaluateToObject(VectorType.VEC2, "equal(vec2(1.0, 2.0), vec2(1.0, 2.0))"));
+        assertThrows(RuntimeException.class,
+                () -> evaluateToObject(VectorType.VEC3, "notEqual(vec3(1.0, 2.0, 3.0), vec3(1.0, 2.0, 3.0))"));
+        assertThrows(RuntimeException.class,
+                () -> evaluateToObject(VectorType.VEC4, "equal(vec4(1.0, 2.0, 3.0, 4.0), vec4(1.0, 2.0, 3.0, 4.0))"));
+    }
+
+    @Test
+    void vectorEqualAndNotEqualEvaluateThroughCustomUniforms() {
+        // R-325: the production custom-uniform path declares the variable
+        // type up front, so a bool uniform fed by vector equal()/notEqual()
+        // resolves against Type.Boolean and packs as 1/0.
+        ShaderFrameState state = new ShaderFrameState();
+
+        CustomUniforms.Builder builder = new CustomUniforms.Builder();
+        builder.addVariable("bool", "sameVec2", "equal(vec2(1.0, 2.0), vec2(1.0, 2.0))", true);
+        builder.addVariable("bool", "diffVec2", "equal(vec2(1.0, 2.0), vec2(1.0, 3.0))", true);
+        builder.addVariable("bool", "neqVec4",
+                "notEqual(vec4(1.0, 2.0, 3.0, 4.0), vec4(1.0, 2.0, 3.0, 5.0))", true);
+
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(builder, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 1, 0.5f), state);
+
+            assertEquals(1, readInt(ubo, layout, "sameVec2"));
+            assertEquals(0, readInt(ubo, layout, "diffVec2"));
+            assertEquals(1, readInt(ubo, layout, "neqVec4"));
+        }
     }
 }
