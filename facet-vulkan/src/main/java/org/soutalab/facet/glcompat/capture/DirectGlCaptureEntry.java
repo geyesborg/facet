@@ -1898,6 +1898,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 ByteBuffer out = destination.duplicate();
                 out.position((int) writeOffset);
                 out.put(slice);
+                // The destination write lands in the mirror only, like the sub-data
+                // route's: without this record an adopted copy of the destination
+                // never read as stale and kept serving the pre-copy bytes (the copy
+                // seat was the one mirror write with no generation record).
+                GlsmBufferState.current().noteStorageWrite(writeName, writeOffset, size);
             }
         } catch (RuntimeException ignored) {
             // A closed or mapped destination keeps its previous content, as the GL copy would have refused.
@@ -3432,7 +3437,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         // The write lands in the mirror only (this route never forwards to the resource
         // store), so it is recorded on the mirror's generation: an adopted copy of this
         // buffer reads as stale from here and is re-adopted at the next point of need.
-        GlsmBufferState.current().noteStorageWrite(name);
+        // The range is named, so the adoption's repair copies only this range instead
+        // of re-adopting the whole buffer (shadow-diff-sync ruling, 2026-12-01).
+        GlsmBufferState.current().noteStorageWrite(name, offset, size);
     }
 
     private long mapBuffer(GlFn fn, long[] c) {
@@ -3442,8 +3449,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     private long unmapBuffer(GlFn fn, long[] c) {
-        NativeGeometryBuffer mapped = NativeGeometryBuffer.find(bufferFor(fn, c));
-        return mapped == null || mapped.unmap() ? 1L : 0L;
+        int name = bufferFor(fn, c);
+        NativeGeometryBuffer mapped = NativeGeometryBuffer.find(name);
+        if (mapped == null) {
+            // A mirror name's map writes land in the storage itself, so the unmap is
+            // their only observable flush point. Route it through the same record the
+            // static route uses, so the write is recorded (generation + full-range
+            // dirty) identically on both doors; this dispatch used to answer the
+            // unmap with no record at all, leaving adopted copies stale-blind to
+            // everything a mapping wrote (shadow-diff-sync ruling, 2026-12-01).
+            return BufferStorageRecord.unmap(name) ? 1L : 0L;
+        }
+        return mapped.unmap() ? 1L : 0L;
     }
 
     private void bufferData(GlFn fn, long[] c) {
