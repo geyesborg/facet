@@ -1887,6 +1887,8 @@ final class BackendDiagnostics {
                 + " slotPublishRefusals=" + funnel.slotPublishRefusals
                 + " publishFrameTextureRefusals=" + funnel.publishFrameTextureRefusals
                 + " groupsQueued=" + funnel.immediateGroups.size()
+                + " publishFrameDepthTextureRefusals=" + funnel.publishFrameDepthTextureRefusals
+                + " publishRegistryRefusals=" + funnel.publishRegistryRefusals
                 + " groupsRecorded=" + frame.recordedImmediateGroups.size()
                 + " groupsRetired=" + frame.retiredImmediateGroups.size()
                 + " groupsStaleTargetGeneration=" + funnel.immediateStatistics.groupsStaleTargetGeneration()

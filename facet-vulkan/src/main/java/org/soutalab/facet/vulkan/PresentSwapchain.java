@@ -1281,6 +1281,7 @@ final class PresentSwapchain {
         }
         VulkanGlTexture published = seatOwner.facet$registry().publishExternalImage(glTextureName, image, view, width, height);
         if (published == null) {
+            funnel.facet$notePublishRegistryRefusal(glTextureName, image, width, height, false);
             return;
         }
         funnel.publishedTextures.putPublished(glTextureName, published);
@@ -1321,9 +1322,40 @@ final class PresentSwapchain {
      * wrapper's moves back into it. No pair identity is recorded: the pair owner map names colour images only,
      * and the stale-name prune reads the store for depth names instead.
      */
+    /**
+     * {@return the reason this depth publication's arguments refuse it}, or {@code null}
+     * when the publication may proceed, in the source guard's own order:
+     * {@code name-zero}, {@code image-zero}, {@code view-zero}, {@code depthkey-zero},
+     * {@code extent-nonpositive}. Every arm can only arrive past the recorder door's own
+     * loud refusals - {@code facet$publishDepthFromSharedStore} checks the image, the view,
+     * the extent record and the layout record with named reasons before calling, and the
+     * depth key it passes is {@code RenderTargetRegistry.rawColorTextureIdentity}, a
+     * synthesized identity that is never zero - so each one counted is an internal
+     * inconsistency, not a state a caller can legitimately be in. Static and pure so the
+     * split is pinned without a device.
+     */
+    static String facet$publishFrameDepthTextureRefusal(int glTextureName, long image, long view,
+            long depthKey, int width, int height) {
+        if (glTextureName == 0) {
+            return "name-zero";
+        }
+        if (image == 0L) {
+            return "image-zero";
+        }
+        if (view == 0L) {
+            return "view-zero";
+        }
+        if (depthKey == 0L) {
+            return "depthkey-zero";
+        }
+        return width <= 0 || height <= 0 ? "extent-nonpositive" : null;
+    }
+
     void facet$publishFrameDepthTexture(int glTextureName, long image, long view, int width, int height,
             int declaredLayout, long depthKey) {
-        if (glTextureName == 0 || image == 0L || view == 0L || depthKey == 0L || width <= 0 || height <= 0) {
+        String refusal = facet$publishFrameDepthTextureRefusal(glTextureName, image, view, depthKey, width, height);
+        if (refusal != null) {
+            funnel.facet$notePublishFrameDepthTextureRefusal(glTextureName, image, width, height, refusal);
             return;
         }
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
@@ -1338,6 +1370,7 @@ final class PresentSwapchain {
         VulkanGlTexture published = seatOwner.facet$registry().publishExternalDepthImage(glTextureName, image, view,
                 width, height, declaredLayout);
         if (published == null) {
+            funnel.facet$notePublishRegistryRefusal(glTextureName, image, width, height, true);
             return;
         }
         funnel.publishedTextures.putPublished(glTextureName, published);
