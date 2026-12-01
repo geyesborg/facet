@@ -3084,6 +3084,24 @@ public final class Lane2ImmediateRecorder {
 
     int batchSegmentCaptures;
 
+    /** Ordered population of an open batch segment: no ordered capture yet. */
+    static final int BATCH_ORDERED_NONE = 0;
+
+    /** Ordered population of an open batch segment: world-space, distance-keyed (stage 3). */
+    static final int BATCH_ORDERED_WORLD = 1;
+
+    /** Ordered population of an open batch segment: distanceless (GUI bracket / font runs). */
+    static final int BATCH_ORDERED_PLAIN = 2;
+
+    /**
+     * Which ordered population the open segment's ordered captures belong to. The two
+     * populations' ranks are incomparable (a distanceless ordered item ranks as if at the
+     * greatest distance), so a segment holds only one of them: a capture of the other
+     * population closes the segment first ({@link #facet$tryCaptureBatchGroup}). Reset at
+     * every segment open and close, beside {@link #batchSegmentOpen}.
+     */
+    int batchSegmentOrderedKind;
+
     /** Pipeline keys for the batcher, interned per record-reading twin object. */
     final java.util.IdentityHashMap<Object, Integer> batchPipelineKeys = new java.util.IdentityHashMap<>();
 
@@ -20433,11 +20451,13 @@ this.frame.frameBufferOpen = false;
             this.batchDiscardedSegments++;
             this.batchSegmentOpen = false;
             this.batchSegmentCaptures = 0;
+            this.batchSegmentOrderedKind = BATCH_ORDERED_NONE;
         }
         this.batchRing.selectSlot(this.frame.frameSlot);
         this.batchBatcher.beginFrame(this.batchRing);
         this.batchSegmentOpen = true;
         this.batchSegmentCaptures = 0;
+        this.batchSegmentOrderedKind = BATCH_ORDERED_NONE;
         this.batchStateDonors.clear();
         this.batchTextureBindings.clear();
     }
@@ -20452,6 +20472,7 @@ this.frame.frameBufferOpen = false;
         this.batchBatcher.beginFrame(this.batchRing);
         this.batchSegmentOpen = true;
         this.batchSegmentCaptures = 0;
+        this.batchSegmentOrderedKind = BATCH_ORDERED_NONE;
         this.batchStateDonors.clear();
         this.batchTextureBindings.clear();
     }
@@ -20471,6 +20492,7 @@ this.frame.frameBufferOpen = false;
         this.batchSegmentOpen = false;
         int captures = this.batchSegmentCaptures;
         this.batchSegmentCaptures = 0;
+        this.batchSegmentOrderedKind = BATCH_ORDERED_NONE;
         org.soutalab.facet.vulkan.batch.BatchPlan plan = this.batchBatcher.endFrame();
         boolean executed = captures > 0;
         if (executed) {
@@ -20559,6 +20581,54 @@ this.frame.frameBufferOpen = false;
 
 
     /**
+     * {@return the stage-3 distance key of a world-space ordered group}: the 16-bit quantized
+     * squared distance from the camera to the centroid of the group's geometry - the
+     * representative point of stage 1's terrain form, whose sections rank by the squared
+     * distance to their centre. The centroid is taken over the mesh's own vertices and
+     * carried into camera space by the group's model-view, so a population that submits
+     * camera-relative vertices under a rotation-only matrix (particles) and one that submits
+     * local vertices under a translated one (entities) read on the same scale. A group
+     * without a full model-view carries no distance and keeps capture order.
+     */
+    static int facet$batchDistanceKey(ImmediateGroup group, VulkanDynamicMesh mesh,
+            java.nio.ByteBuffer vertices) {
+        float[] modelView = group.modelView;
+        if (modelView == null || modelView.length < 16) {
+            return org.soutalab.facet.vulkan.batch.DrawSortKey.NO_DISTANCE;
+        }
+        return facet$batchDistanceKey(modelView, vertices, mesh.vertexCount(),
+                mesh.layout().stride, mesh.layout().position);
+    }
+
+    /** The pure half of {@link #facet$batchDistanceKey(ImmediateGroup, VulkanDynamicMesh, java.nio.ByteBuffer)}. */
+    static int facet$batchDistanceKey(float[] modelView, java.nio.ByteBuffer vertices,
+            int vertexCount, int stride, int positionOffset) {
+        if (vertexCount <= 0) {
+            return org.soutalab.facet.vulkan.batch.DrawSortKey.NO_DISTANCE;
+        }
+        double sumX = 0.0;
+        double sumY = 0.0;
+        double sumZ = 0.0;
+        for (int i = 0; i < vertexCount; i++) {
+            int at = i * stride + positionOffset;
+            sumX += vertices.getFloat(at);
+            sumY += vertices.getFloat(at + 4);
+            sumZ += vertices.getFloat(at + 8);
+        }
+        double cx = sumX / vertexCount;
+        double cy = sumY / vertexCount;
+        double cz = sumZ / vertexCount;
+        // The model-view is column-major: the transformed centroid is the camera-space
+        // representative point, and its squared length is the squared camera distance.
+        double wx = modelView[0] * cx + modelView[4] * cy + modelView[8] * cz + modelView[12];
+        double wy = modelView[1] * cx + modelView[5] * cy + modelView[9] * cz + modelView[13];
+        double wz = modelView[2] * cx + modelView[6] * cy + modelView[10] * cz + modelView[14];
+        return org.soutalab.facet.vulkan.batch.DrawSortKey.quantizeDistanceSquared(
+                wx * wx + wy * wy + wz * wz);
+    }
+
+
+    /**
      * {@return the descriptor cache key a batch texture binding is checked and rebuilt under}:
      * the texture key for the texture family and an unlit item (their caches are keyed by it);
      * the (texture, lightmap) pair key for a lit item, a block and a particle, recomputed from
@@ -20591,7 +20661,11 @@ this.frame.frameBufferOpen = false;
      * font run is captured ordered unconditionally, because those populations observe
      * submission order even for a single opaque group (coplanar GUI quads at one depth
      * resolve by order under LESS_OR_EQUAL). A world group that is not order-free is
-     * ordered; an order-free world group may fuse and move inside its segment.
+     * ordered; an order-free world group may fuse and move inside its segment. An ordered
+     * world group additionally carries the stage-3 distance key
+     * ({@link #facet$batchDistanceKey}), so the segment's world translucent draws rank
+     * back-to-front; the UI-bracket and font populations carry none and keep capture order,
+     * and the two populations never share a segment.
      * <p>
      * The bindless array form: a base-texture group whose texture the shared array holds is
      * captured against the prepared twin's array twin, its record carrying the array index,
@@ -20783,8 +20857,31 @@ this.frame.frameBufferOpen = false;
         // LESS_OR_EQUAL); a remaining group is ordered unless its order is free.
         boolean ordered = particle ? !facet$batchOrderFree(group)
                 : (group.closedInUiBracket || group.fromFontRun) || !facet$batchOrderFree(group);
+        // Stage 3 of the translucent sorting ruling (Candidate A): a world-space ordered
+        // group carries the 16-bit quantized camera distance of its geometry's centroid, so
+        // the batcher ranks the segment's translucent draws back-to-front; a group from the
+        // UI bracket or a font run is excluded by the ruling and carries no distance. The
+        // two ordered populations must not share a segment (their ranks are incomparable -
+        // a distanceless item ranks as if at the greatest distance), so a switch closes the
+        // open segment first; the state interning is per-segment and is redone after the
+        // switch, while the record above is per-window and stays valid - the mid-flush
+        // retry's own arrangement, followed again below.
+        int distanceKey = org.soutalab.facet.vulkan.batch.DrawSortKey.NO_DISTANCE;
+        if (ordered && !group.closedInUiBracket && !group.fromFontRun) {
+            distanceKey = facet$batchDistanceKey(group, mesh, vertices);
+        }
+        int orderedKind = !ordered ? BATCH_ORDERED_NONE
+                : distanceKey >= 0 ? BATCH_ORDERED_WORLD : BATCH_ORDERED_PLAIN;
+        if (orderedKind != BATCH_ORDERED_NONE
+                && this.batchSegmentOrderedKind != BATCH_ORDERED_NONE
+                && this.batchSegmentOrderedKind != orderedKind) {
+            facet$flushBatchSegment();
+            facet$ensureBatchSegment();
+            stateKey = facet$internBatchState(group);
+        }
         boolean captured = this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,
-                textureInRecord, recordIndex, ordered, vertices, mesh.vertexCount() / 4, stride);
+                textureInRecord, recordIndex, ordered, distanceKey, vertices,
+                mesh.vertexCount() / 4, stride);
         if (!captured && mesh.vertexCount() / 4
                 <= org.soutalab.facet.vulkan.batch.SharedQuadIndex.MAX_QUADS) {
             // The mid-flush (Stage 5 stage 6): the open segment's ring or shared index space
@@ -20799,7 +20896,14 @@ this.frame.frameBufferOpen = false;
             facet$ensureBatchSegment();
             stateKey = facet$internBatchState(group);
             captured = this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,
-                    textureInRecord, recordIndex, ordered, vertices, mesh.vertexCount() / 4, stride);
+                    textureInRecord, recordIndex, ordered, distanceKey, vertices,
+                    mesh.vertexCount() / 4, stride);
+        }
+        if (orderedKind != BATCH_ORDERED_NONE) {
+            // Stamped after the capture sequence, not before it: the retry above may have
+            // closed and reopened the segment, and the stamp must name the segment the
+            // capture actually landed in.
+            this.batchSegmentOrderedKind = orderedKind;
         }
         if (!captured) {
             // The ring or the shared index space had no room even in a fresh segment: the
