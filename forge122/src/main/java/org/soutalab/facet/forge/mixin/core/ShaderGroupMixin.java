@@ -52,14 +52,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(ShaderGroup.class)
 public abstract class ShaderGroupMixin {
 
-    /**
-     * Lab switch for the one ordering step this hook makes: record the geometry still queued for the chain's input
-     * image before the chain reads it. Default on; {@code -Dfacet.vulkan.chainInputFlush=false} restores the
-     * previous dependence on the main-framebuffer bind's own flush, in the same jar.
-     */
-    private static final boolean CHAIN_INPUT_FLUSH =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.chainInputFlush", "true"));
-
     @Shadow
     private List<Shader> listShaders;
 
@@ -160,16 +152,14 @@ public abstract class ShaderGroupMixin {
         // that arrived after that first flush are still queued here - and the bind below is the only other flush,
         // which makes the outcome depend on a bind that exists for another reason. This asks for the flush
         // explicitly, while the chain's own framebuffer is still the current target and before main is bound.
-        if (CHAIN_INPUT_FLUSH) {
-            try {
-                backend.facet$flushPendingForChainInput();
-            } catch (RuntimeException | LinkageError error) {
-                // An ordering hint must never stop the chain from running - but a flush that
-                // fails here leaves the pending geometry unsubmitted at the moment the chain
-                // reads the frame, so the failure is counted and printed by the backend
-                // instead of swallowed whole (drawpath audit DP-32).
-                backend.facet$noteChainInputFlushFailure(error);
-            }
+        try {
+            backend.facet$flushPendingForChainInput();
+        } catch (RuntimeException | LinkageError error) {
+            // An ordering hint must never stop the chain from running - but a flush that
+            // fails here leaves the pending geometry unsubmitted at the moment the chain
+            // reads the frame, so the failure is counted and printed by the backend
+            // instead of swallowed whole (drawpath audit DP-32).
+            backend.facet$noteChainInputFlushFailure(error);
         }
         // The handoff validates the bound framebuffer, and under adoption the game framebuffer's binding is the
         // shared one - exactly what a mid-frame acquire needs to see. The bind is also what flushes the batches

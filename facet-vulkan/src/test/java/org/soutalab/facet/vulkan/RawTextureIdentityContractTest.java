@@ -12,17 +12,11 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Item 365 M-B, re-based by the issue #440 fix: the C7 premise and its fix as a CPU contract, no GPU
  * and no leg (ITEM365-AUDIT section 6). One framebuffer (Xaero's atlas framebuffer, per the M-A static
- * recheck) has its colour attachment swapped between two atlas textures on atlas rollover.
- * <ul>
- *   <li>Texture identity (the default since #440): each texture owns its identity and both names stay
- *   resolvable across the swap and the rollover back. This arm runs in-process - the test JVM sets no
- *   property, so it also pins that the default is the texture keying.</li>
- *   <li>Framebuffer identity (the opt-out, {@code -Dfacet.vulkan.rawFboTextureIdentity=false}): both
- *   textures' draws land on the framebuffer identity, and binding the second texture evicts the first
- *   texture's reverse lookup - the documented collision, pinned as the opt-out's cost. That arm runs
- *   in a forked JVM ({@link RawTextureIdentityOffForkMain}) because
- *   {@link RenderTargetRegistry#RAW_TEXTURE_IDENTITY} is a static final read at class init.</li>
- * </ul>
+ * recheck) has its colour attachment swapped between two atlas textures on atlas rollover. Under the
+ * texture keying each texture owns its identity and both names stay resolvable across the swap and
+ * the rollover back; the scenario runs in-process and again in a forked JVM
+ * ({@link RawTextureIdentityForkMain}).
+ * <p>
  * The census contract is only half of the #440 fix: the draws also have to be recorded under the new
  * attachment's identity, which is the re-latch decision pinned by {@link RawAttachRelatchContractTest}.
  * Whether the whole fix renders the icons in a real leg is the acceptance leg's question (entity scene,
@@ -31,33 +25,20 @@ import static org.junit.jupiter.api.Assertions.*;
 class RawTextureIdentityContractTest {
 
     @Test
-    void textureIdentityIsTheDefaultAndKeepsBothAtlasNamesResolvable() {
-        assertTrue(RenderTargetRegistry.RAW_TEXTURE_IDENTITY,
-                "the test JVM sets no property: the texture keying must be the default");
-        // The switch-on arm's assertions, shared with the forked explicit-on run.
+    void textureIdentityKeepsBothAtlasNamesResolvable() {
         RawTextureIdentityForkMain.run();
     }
 
     @Test
-    void switchOnForkAgrees() throws Exception {
-        String output = fork("org.soutalab.facet.vulkan.RawTextureIdentityForkMain",
-                "-Dfacet.vulkan.rawFboTextureIdentity=true");
+    void forkAgrees() throws Exception {
+        String output = fork("org.soutalab.facet.vulkan.RawTextureIdentityForkMain");
         assertTrue(output.contains("FACET_RAW_TEXTURE_IDENTITY_FORK PASS"),
-                "forked switch-on arm did not report PASS: " + output);
+                "forked arm did not report PASS: " + output);
     }
 
-    @Test
-    void switchOffForkCollapsesBothAtlasTexturesOntoTheFramebufferIdentity() throws Exception {
-        String output = fork("org.soutalab.facet.vulkan.RawTextureIdentityOffForkMain",
-                "-Dfacet.vulkan.rawFboTextureIdentity=false");
-        assertTrue(output.contains("FACET_RAW_TEXTURE_IDENTITY_OFF_FORK PASS"),
-                "forked switch-off arm did not report PASS: " + output);
-    }
-
-    private static String fork(String mainClass, String property) throws Exception {
+    private static String fork(String mainClass) throws Exception {
         String java = System.getProperty("java.home") + "/bin/java";
         Process process = new ProcessBuilder(java,
-                property,
                 "-cp", System.getProperty("java.class.path"),
                 mainClass)
                 .redirectErrorStream(true)

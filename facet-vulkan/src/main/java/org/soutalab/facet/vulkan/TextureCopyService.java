@@ -175,22 +175,13 @@ public final class TextureCopyService {
      * the host route below stays reachable as the fallback for a copy the blit refuses, with the counters saying
      * which one ran.
      */
-    /**
-     * {@code -Dfacet.vulkan.copyOrderWithoutIdle=false} restores the device-idle wait that used to order the source's
-     * draws before a native copy. The A/B switch stays because the wait is what the copy's ordering was measured with.
-     */
-    private static final boolean COPY_ORDER_WITHOUT_IDLE = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.copyOrderWithoutIdle", "true"));
-
-    /**
+    /*
      * Whether a window-source copy ({@code readFbo == 0}) may take the native blit route.
      * <p>
      * A default-framebuffer read owes alpha 1, even when the shared frame image has nonopaque alpha. The native route
      * therefore uses a scratch image and compute pass to set alpha within the copied rectangle. When unsupported,
-     * the host route still applies the rule. The false setting remains available as a comparison arm.
+     * the host route still applies the rule.
      */
-    private static final boolean WINDOW_COPY_BLIT = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.windowCopyBlit", "true"));
 
     /**
      * {@code -Dfacet.debug.copyOrderProbe=true}: read the copy's source corner back and name its content. The probe
@@ -535,18 +526,6 @@ public final class TextureCopyService {
             boolean windowSource = windowAlphaSource(readFbo, image);
             long sourceGeneration = windowSource ? this.host.targetGeneration() : 0L;
             long sourceView = windowSource ? this.host.frameTarget().colorView() : 0L;
-            // The host route is for the title screen's background chain: it needs the read that flushes and waits,
-            // because the blit copies an image this frame's draws have not reached. Inside a world pass the copy is the
-            // sun glare's own screen grab, where the blit is both correct and much cheaper - taking the host route there
-            // cost the world 2.03-2.05 ms p50 against 1.56 ms for the same jar with the blit (KPI legs final3 against
-            // bake, same machine), which is why the condition is "outside a world pass", not "always".
-            if (blitRefusal == null && windowSource
-                    && (!WINDOW_COPY_BLIT && !this.host.worldPassActive())) {
-                // The host route is the comparison arm for window copies outside a world pass.
-                this.textureCopyWindowAlphaBlitsDeclined++;
-                blitRefusal = "the source is the window outside a world pass (the background chain needs the read"
-                        + " that flushes and waits)";
-            }
             if (blitRefusal == null && windowSource && !this.host.frameTarget().colorImageSampled()) {
                 blitRefusal = "the borrowed swapchain image lacks VK_IMAGE_USAGE_SAMPLED_BIT";
             }
@@ -606,12 +585,8 @@ public final class TextureCopyService {
                             + " call=" + (this.copiesThisPresent + 1) + " pending=" + pendingBeforeCopy
                             + " src=" + x + "," + y + " " + width + "x" + height + " corner=" + corner);
                 }
-                if (COPY_ORDER_WITHOUT_IDLE) {
-                    if (!this.host.submitCopySource()) {
-                        blitRefusal = "the source's recordings could not be submitted before the native copy";
-                    }
-                } else if (!this.host.waitForIdle()) {
-                    blitRefusal = "the GPU did not confirm the source's draws before the native copy";
+                if (!this.host.submitCopySource()) {
+                    blitRefusal = "the source's recordings could not be submitted before the native copy";
                 }
             }
             if (windowSource && (this.host.targetGeneration() != sourceGeneration

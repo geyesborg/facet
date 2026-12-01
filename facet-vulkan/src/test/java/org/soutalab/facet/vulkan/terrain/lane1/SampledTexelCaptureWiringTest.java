@@ -73,7 +73,8 @@ class SampledTexelCaptureWiringTest {
                     "the returned texel is recorded");
             assertTrue(variant.contains("textureQueryLod(atlas,"),
                     "the computed LOD is recorded");
-            int fetch = variant.indexOf("texture(atlas,");
+            int fetch = Math.max(variant.indexOf("texture(atlas,"),
+                    variant.indexOf("textureGrad(atlas,"));
             int capture = variant.indexOf("sampledTexelEntries[px.y * 2048 + px.x]");
             int discard = variant.indexOf("if (texel.a < fog.alphaCutoff) discard;");
             assertTrue(fetch >= 0 && capture > fetch,
@@ -120,11 +121,17 @@ class SampledTexelCaptureWiringTest {
                 "layout(location = 5) in vec2 fragLocalUv;"),
                 "the axis capture variant declares the face-local UV input");
         String productionUv =
-                "vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCells, vec2(1.0));";
+                "vec2 uv = (fragCell + fract(fragLocalUv)) * invCells;";
+        String productionFetch =
+                "textureGrad(atlas, uv, dFdx(fragLocalUv) * invCells, dFdy(fragLocalUv) * invCells)";
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionUv),
                 "the production axis UV expression (pin baseline)");
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionFetch),
+                "the production axis fetch takes explicit gradients of the unwrapped local UV");
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains(productionUv),
                 "the axis capture variant composes the UV exactly as production does");
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains(productionFetch),
+                "the axis capture variant fetches with the production gradients");
         assertFalse(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains("fragColor.ba"),
                 "no input's colour channels are substituted for the local UV");
         // The recorded LOD is queried at the same coordinate the fetch used, in both

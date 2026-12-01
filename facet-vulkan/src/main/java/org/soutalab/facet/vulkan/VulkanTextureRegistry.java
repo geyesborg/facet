@@ -116,17 +116,6 @@ public final class VulkanTextureRegistry {
      */
     private final int[] memoAnnouncedGenerations = new int[MEMO_SLOTS];
 
-    /**
-     * {@code -Dfacet.vulkan.memoPerName=false}: restore the whole-table clear on every mutation.
-     * <p>
-     * The default is per name, because the memo's validity is already per name: an entry is trusted only while the
-     * name's own announcement generation is unchanged and the name is not stale, and every mutation site below touches
-     * exactly one name. The switch exists so the two behaviours can be measured on one JAR - the change's own control
-     * arm - rather than compared across builds.
-     */
-    private static final boolean MEMO_PER_NAME =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.memoPerName", "true"));
-
     private static int[] facet$emptyMemoIds() {
         int[] ids = new int[MEMO_SLOTS];
         java.util.Arrays.fill(ids, Integer.MIN_VALUE);
@@ -148,10 +137,6 @@ public final class VulkanTextureRegistry {
      * stays for {@link #delete()}, which removes every entry at once.
      */
     private void facet$dropMemoFor(int glTextureId) {
-        if (!MEMO_PER_NAME) {
-            facet$dropMemo();
-            return;
-        }
         this.memoForgets++;
         facet$dropMemoEntry(this.memoTextureIds, this.memoTextures, this.memoAnnouncedGenerations, glTextureId);
     }
@@ -298,30 +283,11 @@ public final class VulkanTextureRegistry {
     /** The distinct reasons a patch was refused, each printed once. */
     private final java.util.Set<String> patchRejections = new java.util.HashSet<String>();
     /**
-     * Whether a mirror filled from a captured surface takes the game's own per-level data (the default) or only level
-     * 0, with the chain above it generated here. The second setting is the pre-N07b behaviour and exists as a
-     * measurement control: the whole-image blit averages across sprite borders, so the two settings differ in what a
-     * deep sample reads - which is a claim to be measured, not assumed.
-     */
-    /**
      * Diagnostic: the sampler reach to force on every captured fill, whatever its content, so the reach and the
      * content can be measured apart. 0 leaves every mirror with the reach its own content justifies.
      */
     private static final int MIRROR_REACH_OVERRIDE =
             Integer.getInteger("facet.vulkan.mirrorReachOverride", 0).intValue();
-    private static final boolean MIRROR_CAPTURED_LEVELS =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.mirrorCapturedLevels", "true"));
-    /**
-     * Whether a region patch applies the producer's whole mip chain (the default) or only level 0.
-     * <p>
-     * The second setting is the pre-N07 behaviour and exists as a measurement control, not as a way to run the
-     * renderer: the per-level census in {@link VulkanGlTexture#mirrorLevelSummary()} and the mirror dump's
-     * {@code writes=}/{@code behind=} fields are what make the difference between "the producer's levels were applied"
-     * and "the levels above 0 kept whatever the last whole upload put there" a pair of numbers from the same binary.
-     * With the control set, {@code reachUnwritten} in the census must rise; with it unset it must stay at zero.
-     */
-    private static final boolean PATCH_MIP_LEVELS =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.patchMipLevels", "true"));
     /** Bounded lifecycle log budget and the frame serial both paths print, so announce and forget can be ordered. */
     private static int lifecycleLogs;
     private static final int LIFECYCLE_LOG_LIMIT = 64;
@@ -942,7 +908,7 @@ public final class VulkanTextureRegistry {
                 + " live=" + this.externalImages.size()
                 + " memo[hits=" + this.memoHits + " misses=" + this.memoMisses + " slots=" + MEMO_SLOTS
                 + " drops=" + this.memoDrops + " forgets=" + this.memoForgets
-                + " perName=" + MEMO_PER_NAME + "]"
+                + " perName=true]"
                 + " layout[" + VulkanGlTexture.foreignLayoutSummary() + "]"
                 + " patchLevels[" + VulkanGlTexture.mirrorLevelSummary() + "]";
     }
@@ -988,9 +954,7 @@ public final class VulkanTextureRegistry {
                 && (this.staleIds.isEmpty() || !this.staleIds.contains(glTextureId))) {
             // The one step of the full lookup that can change with no table mutation: the sampler parameters the game
             // set after the upload. Asked of the remembered texture directly - a version compare otherwise.
-            if (SAMPLER_CONFIRM_EARLY) {
-                remembered.confirmSamplerStateFromRecord(glTextureId);
-            }
+            remembered.confirmSamplerStateFromRecord(glTextureId);
             this.memoHits++;
             return remembered;
         }
@@ -1632,12 +1596,9 @@ public final class VulkanTextureRegistry {
             // read as "no write landed" (XA-DISCRIMINATOR-VERDICTS-2026-11-29, judgment 1).
             // Arming at the door puts the establishment supply itself in the journal's head.
             AtlasWriteJournal.watch(entry.texture, glTextureId);
-            // Control: -Dfacet.vulkan.mirrorCapturedLevels=false keeps the pre-N07b behaviour (level 0 only, the
-            // chain above it generated here by a whole-image blit) so the per-level content can be measured one flag
-            // apart on one jar. The atlas is the texture this matters for; every other captured fill has one level.
-            java.nio.ByteBuffer[] levels = MIRROR_CAPTURED_LEVELS
-                    ? facet$capturedLevels(glTextureId, extent[0], extent[1], rgba)
-                    : new java.nio.ByteBuffer[] {rgba};
+            // A mirror filled from a captured surface takes the game's own per-level data; the atlas is
+            // the texture this matters for, as every other captured fill has one level.
+            java.nio.ByteBuffer[] levels = facet$capturedLevels(glTextureId, extent[0], extent[1], rgba);
             int appliedLevels = entry.texture.uploadCapturedLevels(glTextureId, extent[0], extent[1], levels,
                     levels.length);
             if (appliedLevels == 0) {
@@ -1955,8 +1916,7 @@ public final class VulkanTextureRegistry {
         // levels the sampler can reach in step with level 0 (audit N07). A whole-texture write keeps the generated
         // chain instead - level 0 is copied and the levels above it are regenerated from it, which is the
         // configuration this project measured as the closest to the GL reference, and leaves no level stale. The
-        // patchMipLevels property turns the per-level application off for measurement only; see PATCH_MIP_LEVELS.
-        int appliedLevels = wholeTexture || !PATCH_MIP_LEVELS ? 1 : producerDepth;
+        int appliedLevels = wholeTexture ? 1 : producerDepth;
         java.nio.ByteBuffer[] levelBytes = this.announceLevelBytes;
         if (levelBytes.length < appliedLevels) {
             levelBytes = new java.nio.ByteBuffer[appliedLevels];
@@ -2051,8 +2011,8 @@ public final class VulkanTextureRegistry {
      * The question this answers in a run's log is the one the audit raised: which levels did the announcement update,
      * and what does the sampler therefore read? {@code appliedLevels} is what went into the image,
      * {@code producerDepth} is how deep the producer's own chain went, and {@code mirrorLevels} is how many levels
-     * this image has. A level between {@code appliedLevels} and {@code producerDepth} - the case the
-     * {@code patchMipLevels=false} control produces - keeps the content the last whole upload or patch put there,
+     * this image has. A level between {@code appliedLevels} and {@code producerDepth} keeps the content
+     * the last whole upload or patch put there,
      * which is exactly what the GL texture holds for the same level after the same {@code glTexSubImage2D} call. A
      * level above {@code producerDepth} is outside the sprite's own chain and is not a staleness claim; the census
      * counts it separately and names the sampler's reach.
@@ -2798,14 +2758,6 @@ public final class VulkanTextureRegistry {
     /** {@return how many 1x1 mirrors the last invalidation left alone}. */
 
 
-    /**
-     * BH-23's measurement control: {@code -Dfacet.vulkan.samplerConfirmEarly=false} restores the pre-fix order, where
-     * the confirmation sat below the announcement block and an announced image that was consumed returned before it. The
-     * two legs' {@code samplerFilters=minFromRecord=} counts are what say whether any texture was actually skipped.
-     */
-    private static final boolean SAMPLER_CONFIRM_EARLY = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.samplerConfirmEarly", "true"));
-
     /** @param nearestFilter see {@link VulkanGlTexture#create(VulkanContext, int, int, boolean)} */
     public VulkanGlTexture get(int glTextureId, boolean nearestFilter) {
         if (glTextureId == 0) {
@@ -2826,11 +2778,9 @@ public final class VulkanTextureRegistry {
         // frame) could go its whole life without ever re-consulting the parameters the game sets after the upload.
         // Hoisting it costs one map lookup on a path that already does several, and the method itself returns
         // immediately when nothing moved.
-        if (SAMPLER_CONFIRM_EARLY) {
-            samplerEntry = this.entries.get(glTextureId);
-            if (samplerEntry != null) {
-                samplerEntry.texture.confirmSamplerStateFromRecord(glTextureId);
-            }
+        samplerEntry = this.entries.get(glTextureId);
+        if (samplerEntry != null) {
+            samplerEntry.texture.confirmSamplerStateFromRecord(glTextureId);
         }
         // The ownership path: when the upload hook has handed over the image this texture is being filled with, and the
         // mirrors are not copying GL's mip levels (which would need the readback), the mirror is built from those pixels.
@@ -2843,7 +2793,7 @@ public final class VulkanTextureRegistry {
             // pixels, and this lookup is then a plain hit.
             int current = announcedGenerationOfInt(glTextureId);
             int consumed = consumedGenerationOfInt(glTextureId);
-            Entry cachedEntry = SAMPLER_CONFIRM_EARLY ? samplerEntry : this.entries.get(glTextureId);
+            Entry cachedEntry = samplerEntry;
             if (current != 0 && current == consumed && cachedEntry != null) {
                 ANNOUNCED_SKIPS++;
                 HIT_CALLS++;
@@ -2868,13 +2818,8 @@ public final class VulkanTextureRegistry {
             }
         }
         // Nothing between the early lookup and here mutates the table unless an announcement was consumed.
-        Entry existing = SAMPLER_CONFIRM_EARLY && announced == null ? samplerEntry : this.entries.get(glTextureId);
+        Entry existing = announced == null ? samplerEntry : this.entries.get(glTextureId);
         if (existing != null) {
-            // The confirmation runs at the head of this method (BH-23) so the announcement path cannot skip it; with
-            // the measurement control off it runs here instead, which is the pre-fix order.
-            if (!SAMPLER_CONFIRM_EARLY) {
-                existing.texture.confirmSamplerStateFromRecord(glTextureId);
-            }
             if (!this.staleIds.isEmpty() && this.staleIds.remove(glTextureId)) {
                 if (canSkipReadback(glTextureId)) {
                     // The write that made this texture stale announced its pixels, and they are already in this image:

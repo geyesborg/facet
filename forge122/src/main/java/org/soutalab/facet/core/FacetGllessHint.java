@@ -2308,7 +2308,6 @@ public final class FacetGllessHint {
     }
 
     private static final boolean HINT_MATRIX_TRACE = DebugProps.bool("facet.vulkan.matrixTrace");
-    private static int hintMultiplyDumps;
     /**
      * {@code GL_MATRIX_MODE}, kept here as well as in the mirror.
      * <p>
@@ -2321,14 +2320,6 @@ public final class FacetGllessHint {
      */
     private static volatile int lastMatrixMode = 5888;
 
-    /**
-     * Mod-originated {@code glMultMatrix} stays parked behind a property. The caller test that used to decide it walked
-     * a stack per call and cost 4.05 -> 28.5 ms of warm frame; the flag the GlStateManager mixin sets for its own
-     * multMatrix replaced that walk, and re-measured with the cheap flag the route still costs: SuperSymmetry warm P50
-     * 2.54 -> 3.49 ms and ATM3 4.25 -> 6.07 ms, because each mod multiply also allocates a float view and multiplies
-     * the mirror. The route is correct and cheap to enable for a leg that needs it; it is not a default.
-     */
-    private static final boolean MOD_MATRIX_ROUTES = DebugProps.bool("facet.glless.modMatrixRoutes");
     /** The GlStateManager multMatrix kind, so its mirrored call is not applied twice. */
     public static final int MATRIX_MULT = 6;
     private static int hintMatrixDumps;
@@ -2351,85 +2342,6 @@ public final class FacetGllessHint {
             System.out.println("[Facet] FACET_HINT_MATRIXMODE mode=" + mode + " applied=" + (backend != null)
                     + " callers=[" + callers + "]");
         }
-    }
-
-    /**
-     * The raw {@code glMultMatrixf} native, from mod code.
-     * <p>
-     * Not routed for a long time, and the note above still applies to vanilla: the camera reaches glMultMatrix through
-     * {@code Project.gluPerspective}, which {@code GluProjectionMixin} already mirrors, and routing it too applied the
-     * projection twice. But the same refusal left every mod that builds its own matrices without a mirror:
-     * cam72cam's {@code RenderContext.multMatrix} (Immersive Railroading's item models) could not set a projection, and
-     * its stride-48 draw was refused with "the mirrored projection is the identity at draw time". The caller decides:
-     * a call from {@code net.minecraft*} is skipped, anything else is applied to the current matrix stack.
-     */
-    public static void glMultMatrixf(long pointer) {
-        if (!MOD_MATRIX_ROUTES || pointer == 0L || !modMatrixCaller()) {
-            return;
-        }
-        if (HINT_MATRIX_TRACE && hintMultiplyDumps < 12) {
-            hintMultiplyDumps++;
-            StringBuilder callers = new StringBuilder();
-            StackTraceElement[] trace = new Throwable().getStackTrace();
-            for (int i = 2; i < Math.min(trace.length, 9); i++) {
-                if (i > 2) callers.append(" <- ");
-                callers.append(trace[i].getClassName()).append('.').append(trace[i].getMethodName());
-                if (callers.length() > 150) break;
-            }
-            System.out.println("[Facet] FACET_HINT_MULTMATRIX m00="
-                    + org.lwjgl.system.MemoryUtil.memGetFloat(pointer) + " m11="
-                    + org.lwjgl.system.MemoryUtil.memGetFloat(pointer + 20L) + " callers=[" + callers + "]");
-        }
-        // No one-shot flag here: the stack already says whether this call is vanilla's (whose mirror ran) or a mod's.
-        // The flag was a second gate, and a stale set - a GlStateManager method whose native call never arrived - then
-        // skipped the next mod multiply, which is how the projection multiply went missing while its matrix-mode switch
-        // was applied.
-        vanillaMatrixCall = 0;
-        var backend = org.soutalab.facet.vulkan.FacetBackends.current();
-        if (backend != null) {
-            backend.matrixMode(lastMatrixMode);
-            backend.multiplyMatrix(org.lwjgl.system.MemoryUtil.memFloatBuffer(pointer, 16));
-        }
-    }
-
-    /** The {@code glMultMatrixd} native, narrowed to the float route. */
-    public static void glMultMatrixd(long pointer) {
-        if (!MOD_MATRIX_ROUTES || pointer == 0L || !modMatrixCaller()) {
-            return;
-        }
-        vanillaMatrixCall = 0;
-        var backend = org.soutalab.facet.vulkan.FacetBackends.current();
-        if (backend != null) {
-            backend.matrixMode(lastMatrixMode);
-            java.nio.FloatBuffer buffer = org.lwjgl.system.MemoryUtil.memAllocFloat(16);
-            try {
-                for (int i = 0; i < 16; i++) {
-                    buffer.put(i, (float) org.lwjgl.system.MemoryUtil.memGetDouble(pointer + (long) i * 8L));
-                }
-                backend.multiplyMatrix(buffer);
-            } finally {
-                org.lwjgl.system.MemoryUtil.memFree(buffer);
-            }
-        }
-    }
-
-    /**
-     * {@return whether the caller of the native is mod code rather than vanilla}, read from the first frame that is
-     * neither the JVM, LWJGL, nor this project. The distinction is the whole safety argument of the matrix routes: the
-     * vanilla paths are mirrored by mixins and must not be applied twice, while a mod's own matrices have no other
-     * mirror at all.
-     */
-    private static boolean modMatrixCaller() {
-        StackTraceElement[] trace = new Throwable().getStackTrace();
-        for (int i = 2; i < Math.min(trace.length, 8); i++) {
-            String type = trace[i].getClassName();
-            if (type.startsWith("java.") || type.startsWith("org.lwjgl.") || type.startsWith("org.soutalab.")
-                    || type.startsWith("org.taumc.")) {
-                continue;
-            }
-            return !(type.startsWith("net.minecraft.") || type.startsWith("net.minecraftforge."));
-        }
-        return false;
     }
 
     public static void glLoadIdentity() {

@@ -346,9 +346,14 @@ public final class Lane1Shaders {
             layout(location = 0) out vec4 outColor;
             void main() {
                 // Per-block tiling: the cell selects the sprite, the face-local coordinate wraps
-                // inside it (a greedy-merged face repeats its sprite once per block).
-                vec2 uv = (fragCell + fract(fragLocalUv)) / max(fog.atlasCells, vec2(1.0));
-                vec4 texel = texture(atlas, uv);
+                // inside it (a greedy-merged face repeats its sprite once per block). The fetch
+                // takes explicit gradients of the UNWRAPPED local coordinate: the implicit
+                // derivatives of fract() spike by a whole cell wherever a 2x2 quad straddles
+                // the wrap boundary, throwing just those quads to the deepest mip while their
+                // neighbours stay at mip 0-1 (the grass moire seat, NEON-SEAT-BUNDLE S6).
+                vec2 invCells = 1.0 / max(fog.atlasCells, vec2(1.0));
+                vec2 uv = (fragCell + fract(fragLocalUv)) * invCells;
+                vec4 texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * invCells, dFdy(fragLocalUv) * invCells);
                 if (texel.a < fog.alphaCutoff) discard;
                 // The lightmap is a 16x16 texel grid with u = block light, v = sky light
                 // (measured at Gate G1 with a self-calibrating ramp displayed through this

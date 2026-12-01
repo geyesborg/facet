@@ -1833,8 +1833,6 @@ public void setLastFrameReachedQueue(boolean reached) {
     /** {@code -Dfacet.vulkan.skipPresent=true}: record and submit, never present (isolation for the Wayland fault). */
     static final boolean SKIP_PRESENT = DebugProps.bool("facet.vulkan.skipPresent");
 
-    static final boolean SWAPCHAIN_PROBE = DebugProps.bool(VulkanContext.SWAPCHAIN_PROPERTY);
-
     /**
      * A real frame identity (audit S11).
      * <p>
@@ -2640,9 +2638,6 @@ public void setLastFrameReachedQueue(boolean reached) {
                 org.soutalab.facet.vulkan.FacetBackends.install(this.owner);
             }
 
-            if (SWAPCHAIN_PROBE) {
-                this.owner.runSwapchainProbe();
-            }
         }
     }
 
