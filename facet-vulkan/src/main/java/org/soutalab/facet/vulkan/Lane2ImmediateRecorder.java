@@ -18493,16 +18493,16 @@ this.frame.frameBufferOpen = false;
                 if (!colorBit && !depthBit) {
                     continue;
                 }
-                if (colorBit && facet$maskedQueuedClearAttachments(this.openPassRenderPass) > 0
-                        && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
+                int maskedAttachments = colorBit
+                        ? facet$maskedQueuedClearAttachments(this.openPassRenderPass) : 0;
+                if (maskedAttachments > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
                     // A partial channel mask cannot ride vkCmdClearAttachments - it would
                     // erase the channels GL masked off. The masked form draws the colour
                     // through a pipeline whose write mask is the channel mask, over the same
                     // extent, naming attachment 0 exactly as the native clear does; the depth
                     // half (if any) stays native beside it.
                     facet$maskedClearDraw().recordInPass(this.frame.commandBuffer, stack,
-                            this.openPassRenderPass,
-                            facet$maskedQueuedClearAttachments(this.openPassRenderPass), 0,
+                            this.openPassRenderPass, maskedAttachments, 0,
                             clear.channelMask, clear.rgba, 0, 0, w, h);
                     facet$restorePassViewportScissor(stack);
                     if (depthBit) {
@@ -18530,8 +18530,7 @@ this.frame.frameBufferOpen = false;
      * pass' own attachment count, so only the passes whose count this recorder knows take it:
      * a chain-pair pass answers its count, and every other window pass here is a one-colour
      * frame pass by construction (the native clear beside it names attachment 0 the same way).
-     * Package-private and static in shape so the rule can be pinned without a device - it is
-     * an instance read of two recorder facts, factored into
+     * The pure half of the rule is factored out so it can be pinned without a device:
      * {@link #facet$maskedClearAttachmentCount(boolean, int)}.
      */
     int facet$maskedQueuedClearAttachments(long renderPass) {
@@ -18581,6 +18580,11 @@ this.frame.frameBufferOpen = false;
      * values are emitted unconditionally here and the trackers stay truthful.
      */
     private void facet$restorePassViewportScissor(MemoryStack stack) {
+        if (this.passVpW <= 0 || this.passScW <= 0) {
+            // The trackers hold their never-matching sentinels: no pass state was ever set
+            // through them, so there is nothing to restore - the next group emits its own.
+            return;
+        }
         org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
         viewport.get(0).x(this.passVpX).y(this.passVpY).width(this.passVpW).height(this.passVpH)
                 .minDepth(0.0f).maxDepth(1.0f);
