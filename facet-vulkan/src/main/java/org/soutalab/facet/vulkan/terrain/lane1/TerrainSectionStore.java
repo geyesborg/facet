@@ -4,6 +4,7 @@ import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
+import org.soutalab.facet.vulkan.FramePassTimings;
 import org.soutalab.facet.vulkan.SectionQuadCensus;
 
 import java.lang.foreign.MemorySegment;
@@ -279,9 +280,18 @@ public final class TerrainSectionStore {
             axisCounts[layer] = geometry.axisLayer(layer).size();
             generalCounts[layer] = geometry.generalLayer(layer).size();
         }
+        int[] cornerLight = geometry.cornerLight();
         return doUpload(sectionX, sectionY, sectionZ, axisCounts, generalCounts,
-                geometry.mcEntityIds(), geometry.cornerLight(), geometry.midTexCoords(),
-                geometry.midBlock(), new LayerWriter() {
+                geometry.mcEntityIds(), geometry.midTexCoords(),
+                geometry.midBlock(), new LightWriter() {
+                    @Override
+                    public void writeLight(MemorySegment segment) {
+                        if (cornerLight.length > 0) {
+                            MemorySegment.copy(cornerLight, 0, segment, ValueLayout.JAVA_INT,
+                                    0L, cornerLight.length);
+                        }
+                    }
+                }, new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         List<PackedAxisQuad> axis = geometry.axisLayer(layer);
@@ -315,9 +325,38 @@ public final class TerrainSectionStore {
      */
     public synchronized SectionDesc uploadRaw(int sectionX, int sectionY, int sectionZ,
                                               SectionGeometryRaw raw, long timelineValue) {
+        // The light column writes as six bulk runs out of the carrier's per-layer
+        // arrays (earlyS7): no concatenated column is materialised on this path.
+        // A carrier holding no column writes nothing, exactly as the empty
+        // concatenated column's zero-length loop did.
+        LightWriter lightWriter;
+        if (!raw.hasCornerLight()) {
+            lightWriter = segment -> {
+            };
+        } else {
+            lightWriter = segment -> {
+                int cursor = 0;
+                for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                    int words = raw.axisCounts()[layer] * 2;
+                    if (words > 0) {
+                        MemorySegment.copy(raw.axisLight()[layer], 0, segment,
+                                ValueLayout.JAVA_INT, (long) cursor * 4L, words);
+                        cursor += words;
+                    }
+                }
+                for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                    int words = raw.generalCounts()[layer] * 2;
+                    if (words > 0) {
+                        MemorySegment.copy(raw.generalLight()[layer], 0, segment,
+                                ValueLayout.JAVA_INT, (long) cursor * 4L, words);
+                        cursor += words;
+                    }
+                }
+            };
+        }
         return doUpload(sectionX, sectionY, sectionZ, raw.axisCounts(), raw.generalCounts(),
-                raw.concatenatedAux(), raw.cornerLight(), raw.midTexCoords(),
-                raw.midBlockColumn(), new LayerWriter() {
+                raw.concatenatedAux(), raw.midTexCoords(),
+                raw.midBlockColumn(), lightWriter, new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         if (count == 0) {
@@ -349,10 +388,15 @@ public final class TerrainSectionStore {
         void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count);
     }
 
+    /** How one upload writes its per-corner light column into the light segment. */
+    private interface LightWriter {
+        void writeLight(MemorySegment segment);
+    }
+
     private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ,
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
-                                 int[] cornerLight, float[] midTexCoords, int[] midBlock,
-                                 LayerWriter writer, long timelineValue) {
+                                 float[] midTexCoords, int[] midBlock,
+                                 LightWriter lightWriter, LayerWriter writer, long timelineValue) {
         long key = sectionKey(sectionX, sectionY, sectionZ);
         int axisCount = axisCounts[0] + axisCounts[1] + axisCounts[2];
         int generalCount = generalCounts[0] + generalCounts[1] + generalCounts[2];
@@ -372,13 +416,24 @@ public final class TerrainSectionStore {
                 && quadTotal > 0;
         long midBlockBytes = wantsMidBlock ? (long) quadTotal * MID_BLOCK_BYTES_PER_QUAD : 0L;
 
-        long axisOffset = axisBytes == 0L ? 0L : axisRegion.allocate(axisBytes, AXIS_ALIGNMENT);
-        long generalOffset = generalBytes == 0L ? 0L : generalRegion.allocate(generalBytes, GENERAL_ALIGNMENT);
-        long auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
-        long lightOffset = lightBytes == 0L ? 0L : auxRegion.allocate(lightBytes, LIGHT_ALIGNMENT);
-        long midOffset = midBytes == 0L ? -1L : auxRegion.allocate(midBytes, MID_ALIGNMENT);
-        long midBlockOffset = midBlockBytes == 0L ? -1L
-                : auxRegion.allocate(midBlockBytes, MID_BLOCK_ALIGNMENT);
+        long axisOffset;
+        long generalOffset;
+        long auxOffset;
+        long lightOffset;
+        long midOffset;
+        long midBlockOffset;
+        FramePassTimings.begin("stSlabAlloc");
+        try {
+            axisOffset = axisBytes == 0L ? 0L : axisRegion.allocate(axisBytes, AXIS_ALIGNMENT);
+            generalOffset = generalBytes == 0L ? 0L : generalRegion.allocate(generalBytes, GENERAL_ALIGNMENT);
+            auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
+            lightOffset = lightBytes == 0L ? 0L : auxRegion.allocate(lightBytes, LIGHT_ALIGNMENT);
+            midOffset = midBytes == 0L ? -1L : auxRegion.allocate(midBytes, MID_ALIGNMENT);
+            midBlockOffset = midBlockBytes == 0L ? -1L
+                    : auxRegion.allocate(midBlockBytes, MID_BLOCK_ALIGNMENT);
+        } finally {
+            FramePassTimings.end("stSlabAlloc");
+        }
         if ((axisBytes > 0L && axisOffset < 0L) || (generalBytes > 0L && generalOffset < 0L)
                 || (auxBytes > 0L && auxOffset < 0L) || (lightBytes > 0L && lightOffset < 0L)
                 || (midBytes > 0L && midOffset < 0L)
@@ -441,13 +496,18 @@ public final class TerrainSectionStore {
                 : generalSpace.segment(generalOffset, generalBytes);
         int axisCursor = 0;
         int generalCursor = 0;
-        for (int layer = 0; layer < LAYER_COUNT; layer++) {
-            resident.layers[layer] = new LayerRange(axisCursor, axisCounts[layer],
-                    generalCursor, generalCounts[layer]);
-            writer.writeAxis(axisSegment, layer, axisCursor, axisCounts[layer]);
-            writer.writeGeneral(generalSegment, layer, generalCursor, generalCounts[layer]);
-            axisCursor += axisCounts[layer];
-            generalCursor += generalCounts[layer];
+        FramePassTimings.begin("stSlabWrite");
+        try {
+            for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                resident.layers[layer] = new LayerRange(axisCursor, axisCounts[layer],
+                        generalCursor, generalCounts[layer]);
+                writer.writeAxis(axisSegment, layer, axisCursor, axisCounts[layer]);
+                writer.writeGeneral(generalSegment, layer, generalCursor, generalCounts[layer]);
+                axisCursor += axisCounts[layer];
+                generalCursor += generalCounts[layer];
+            }
+        } finally {
+            FramePassTimings.end("stSlabWrite");
         }
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 instrument 2: read the just-written axis slab back and aggregate it by
@@ -470,38 +530,35 @@ public final class TerrainSectionStore {
             SectionQuadCensus.noteSlab(sectionX, sectionY, sectionZ, aggregation, axisCount);
             SectionQuadCensus.noteSlabShape(sectionX, sectionY, sectionZ, shapeAggregation);
         }
+        FramePassTimings.begin("stSlabWrite");
         int mcEntityBase = SectionDesc.NO_AUXILIARY;
         if (auxOffset >= 0L) {
             MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
-            for (int i = 0; i < mcEntityIds.length; i++) {
-                auxSegment.set(ValueLayout.JAVA_SHORT, (long) i * 2L, mcEntityIds[i]);
-            }
+            MemorySegment.copy(mcEntityIds, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
+                    mcEntityIds.length);
             mcEntityBase = (int) (auxOffset / 2L);
         }
         int lightDataBase = 0;
         if (lightBytes > 0L) {
             MemorySegment lightSegment = auxSpace.segment(lightOffset, lightBytes);
-            for (int i = 0; i < cornerLight.length; i++) {
-                lightSegment.set(ValueLayout.JAVA_INT, (long) i * 4L, cornerLight[i]);
-            }
+            lightWriter.writeLight(lightSegment);
             lightDataBase = (int) (lightOffset / 4L);
         }
         int midTexCoordBase = SectionDesc.NO_MID_TEXCOORD;
         if (midOffset >= 0L) {
             MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
-            for (int i = 0; i < midTexCoords.length; i++) {
-                midSegment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, midTexCoords[i]);
-            }
+            MemorySegment.copy(midTexCoords, 0, midSegment, ValueLayout.JAVA_FLOAT, 0L,
+                    midTexCoords.length);
             midTexCoordBase = (int) (midOffset / 8L);
         }
         int midBlockBase = SectionDesc.NO_MID_BLOCK;
         if (midBlockOffset >= 0L) {
             MemorySegment midBlockSegment = auxSpace.segment(midBlockOffset, midBlockBytes);
-            for (int i = 0; i < midBlock.length; i++) {
-                midBlockSegment.set(ValueLayout.JAVA_INT, (long) i * 4L, midBlock[i]);
-            }
+            MemorySegment.copy(midBlock, 0, midBlockSegment, ValueLayout.JAVA_INT, 0L,
+                    midBlock.length);
             midBlockBase = (int) (midBlockOffset / 4L);
         }
+        FramePassTimings.end("stSlabWrite");
         resident.desc = new SectionDesc(sectionX, sectionY, sectionZ, 0,
                 axisOffset, generalOffset, axisCount, generalCount, lightDataBase, mcEntityBase,
                 midTexCoordBase, midBlockBase);
@@ -516,7 +573,12 @@ public final class TerrainSectionStore {
         }
         cachedDescriptors = null;
         Resident previous = sections.put(key, resident);
-        sortedPut(resident);
+        FramePassTimings.begin("stSortedPut");
+        try {
+            sortedPut(resident);
+        } finally {
+            FramePassTimings.end("stSortedPut");
+        }
         if (previous != null) {
             releaseRanges(previous, timelineValue);
         }
@@ -570,9 +632,8 @@ public final class TerrainSectionStore {
                         long auxOffset = auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
                         if (auxOffset >= 0L) {
                             MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
-                            for (int i = 0; i < ids.length; i++) {
-                                auxSegment.set(ValueLayout.JAVA_SHORT, (long) i * 2L, ids[i]);
-                            }
+                            MemorySegment.copy(ids, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
+                                    ids.length);
                             resident.auxBytes = auxBytes;
                             resident.desc = withAux(resident.desc, (int) (auxOffset / 2L));
                             sortedPut(resident);
@@ -597,9 +658,8 @@ public final class TerrainSectionStore {
                         long midOffset = auxRegion.allocate(midBytes, MID_ALIGNMENT);
                         if (midOffset >= 0L) {
                             MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
-                            for (int i = 0; i < values.length; i++) {
-                                midSegment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, values[i]);
-                            }
+                            MemorySegment.copy(values, 0, midSegment, ValueLayout.JAVA_FLOAT, 0L,
+                                    values.length);
                             resident.midBytes = midBytes;
                             resident.desc = withMid(resident.desc, (int) (midOffset / 8L));
                             sortedPut(resident);
@@ -624,9 +684,8 @@ public final class TerrainSectionStore {
                         long offset = auxRegion.allocate(bytes, MID_BLOCK_ALIGNMENT);
                         if (offset >= 0L) {
                             MemorySegment segment = auxSpace.segment(offset, bytes);
-                            for (int i = 0; i < values.length; i++) {
-                                segment.set(ValueLayout.JAVA_INT, (long) i * 4L, values[i]);
-                            }
+                            MemorySegment.copy(values, 0, segment, ValueLayout.JAVA_INT, 0L,
+                                    values.length);
                             resident.midBlockBytes = bytes;
                             resident.desc = withMidBlock(resident.desc, (int) (offset / 4L));
                             sortedPut(resident);
