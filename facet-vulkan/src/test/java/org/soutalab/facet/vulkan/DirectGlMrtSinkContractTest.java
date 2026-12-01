@@ -32,12 +32,12 @@ class DirectGlMrtSinkContractTest {
 
     private static RenderTargetView view(long handle, int format) {
         return new RenderTargetView(handle, format,
-                RenderTargetView.LoadOp.LOAD, RenderTargetView.StoreOp.STORE);
+                ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE);
     }
 
     private static RenderTargetView noView() {
         return new RenderTargetView(0L, 0,
-                RenderTargetView.LoadOp.LOAD, RenderTargetView.StoreOp.STORE);
+                ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE);
     }
 
     @Test
