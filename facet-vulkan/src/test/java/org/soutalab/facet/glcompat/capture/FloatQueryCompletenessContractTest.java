@@ -2,9 +2,11 @@ package org.soutalab.facet.glcompat.capture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
@@ -34,8 +36,21 @@ final class FloatQueryCompletenessContractTest {
     private static final float SENTINEL = -777.25f;
     private static final double SENTINEL_D = -777.25;
 
+    /** The static query route reads the installed entry; install a bare one (the package's own idiom). */
+    @BeforeEach
+    void installEntry() throws Exception {
+        var ctor = DirectGlCaptureEntry.class.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
+        installed.setAccessible(true);
+        installed.set(null, ctor.newInstance());
+    }
+
     @AfterEach
-    void restoreCurrentAttribs() {
+    void uninstallEntryAndRestoreAttribs() throws Exception {
+        Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
+        installed.setAccessible(true);
+        installed.set(null, null);
         ShaderManager.setCurrentNormal(0.0f, 0.0f, 1.0f);
         ShaderManager.setCurrentTexCoord(0.0f, 0.0f, 0.0f, 1.0f);
     }
@@ -84,7 +99,6 @@ final class FloatQueryCompletenessContractTest {
             for (int i = 0; i < 8; i++) {
                 MemoryUtil.memPutDouble(address + (long) i * 8L, SENTINEL_D);
             }
-            DirectGlCaptureEntry.installed();
             DirectGlCaptureEntry.getFloats(GL_CURRENT_RASTER_COLOR, address, true);
             assertEquals(1.0, MemoryUtil.memGetDouble(address));
             assertEquals(1.0, MemoryUtil.memGetDouble(address + 8L));
@@ -112,7 +126,6 @@ final class FloatQueryCompletenessContractTest {
             for (int i = 0; i < components; i++) {
                 MemoryUtil.memPutFloat(address + (long) i * 4L, SENTINEL);
             }
-            DirectGlCaptureEntry.installed();
             DirectGlCaptureEntry.getFloats(pname, address, false);
             float[] out = new float[components];
             for (int i = 0; i < components; i++) {
