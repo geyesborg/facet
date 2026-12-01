@@ -28,6 +28,8 @@ public final class TerrainWorld {
     private FrustumPlanes shadowFrustum;
     private float shadowDistance;
     private long shadowFrameId = -1L;
+    private org.soutalab.facet.core.shader.ShadowCulling shadowCulling =
+            org.soutalab.facet.core.shader.ShadowCulling.DEFAULTS;
 
     public TerrainWorld(TerrainSectionStore store) {
         this.store = store;
@@ -122,5 +124,15 @@ public final class TerrainWorld {
 
     public synchronized boolean hasShadowView() {
         return shadowFrustum != null;
+    }
+
+    /** Installs the pack's shadow-pass culling directives for the coming shadow stage. */
+    public synchronized void setShadowCulling(
+            org.soutalab.facet.core.shader.ShadowCulling culling) {
+        this.shadowCulling = culling;
+    }
+
+    public synchronized org.soutalab.facet.core.shader.ShadowCulling shadowCulling() {
+        return shadowCulling;
     }
 }

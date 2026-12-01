@@ -142,7 +142,78 @@ class PackShadowSamplingContractTest {
             for (PackExecutionPlan.RenderTargetSpec spec : compiled.executionPlan().renderTargets()) {
                 assertFalse(spec.nearestFilter(),
                         "no directive declared: " + spec.name() + " must keep the default linear filtering");
+                assertTrue(spec.hardwareFiltering(),
+                        "no hardware filtering directive declared: " + spec.name()
+                                + " must keep the filtered default form");
             }
+        }
+    }
+
+    @Test
+    void declaredHardwareFilteringFalseReachesBothShadowTargetSpecs(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowHardwareFiltering = false;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertFalse(target(compiled, "shadowtex0").hardwareFiltering(),
+                    "shadowHardwareFiltering=false must mark the shadowtex0 spec non-filtered");
+            assertFalse(target(compiled, "shadowtex1").hardwareFiltering(),
+                    "the base directive applies to every depth sampler");
+            assertFalse(target(compiled, "shadowtex0").nearestFilter(),
+                    "hardware filtering is not the Nearest word: the plan flag stays off");
+            assertTrue(target(compiled, "shadowcolor0").hardwareFiltering(),
+                    "shadowcolor targets are not depth samplers and never carry the form");
+        }
+    }
+
+    @Test
+    void declaredHardwareFilteringTrueKeepsTheFilteredForm(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowHardwareFiltering = true;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(target(compiled, "shadowtex0").hardwareFiltering(),
+                    "shadowHardwareFiltering=true (both yardstick packs' declaration) keeps the filtered form");
+            assertTrue(target(compiled, "shadowtex1").hardwareFiltering());
+        }
+    }
+
+    @Test
+    void perSamplerHardwareFilteringOverrideHitsOnlyItsTarget(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowHardwareFiltering = true;
+                const bool shadowHardwareFiltering1 = false;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(target(compiled, "shadowtex0").hardwareFiltering(),
+                    "the base directive's true stands for shadowtex0");
+            assertFalse(target(compiled, "shadowtex1").hardwareFiltering(),
+                    "the per-sampler override disables filtering for shadowtex1 only");
+        }
+    }
+
+    @Test
+    void nearestAndHardwareFilteringAreIndependentSettings(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowtex0Nearest = true;
+                const bool shadowHardwareFiltering = false;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackExecutionPlan.RenderTargetSpec tex0 = target(compiled, "shadowtex0");
+            assertTrue(tex0.nearestFilter(), "the Nearest word still lands on its own flag");
+            assertFalse(tex0.hardwareFiltering(), "the hardware filtering word lands beside it");
+            PackExecutionPlan.RenderTargetSpec tex1 = target(compiled, "shadowtex1");
+            assertFalse(tex1.nearestFilter());
+            assertFalse(tex1.hardwareFiltering(),
+                    "the base hardware filtering directive reaches shadowtex1 as well");
         }
     }
 
@@ -182,6 +253,14 @@ class PackShadowSamplingContractTest {
                         "!nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name))"),
                 "the attachments seat must sample with the target's declared filtering,"
                         + " forced to NEAREST for integer formats (shadow hunt C4-07)");
+        assertTrue(executor.contains("!spec.hardwareFiltering()"),
+                "the attachments seat must fold a declared shadowHardwareFiltering=false"
+                        + " into the comparison sampler's nearest form");
+        assertTrue(executor.contains("RenderTargetSpec.Kind.SHADOW_MAP"),
+                "the hardware filtering fold applies to shadow map targets only");
+        assertTrue(executor.contains("shadowSampler && !nearest"),
+                "the fold is gated on the comparison (shadow sampler) binding form,"
+                        + " and the Nearest word keeps precedence");
     }
 
     private static String source(String relative) throws IOException {

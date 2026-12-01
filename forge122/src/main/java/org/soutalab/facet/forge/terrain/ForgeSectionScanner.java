@@ -66,6 +66,27 @@ public final class ForgeSectionScanner {
     private static final Chunk[][] CHUNKS = new Chunk[3][3];
     private static final BlockPos.MutableBlockPos POS = new BlockPos.MutableBlockPos();
 
+    // The fill's light fingerprint (earlyS7): computed at the end of every fill over
+    // the neighbourhood the fill itself gathered, in FacetTerrainDriver's chain, so
+    // the driver's build seat records the fingerprint of the data the build was
+    // issued from instead of re-walking the same light arrays out of the world.
+    // The presence scratch is part of the P1-4 working set: rebuilt per fill from
+    // the gathered storages and chunks.
+    private static final boolean[][][] STORAGE_PRESENT = new boolean[3][3][3];
+    private static final boolean[][] CHUNK_PRESENT = new boolean[3][3];
+    private static int lastFillFingerprint;
+
+    /**
+     * {@return the light fingerprint of the section the most recent {@link #fill}
+     * scanned, over that fill's gathered light arrays}. The chain and the values
+     * are FacetTerrainDriver's fingerprint contract exactly (see {@link
+     * #fingerprintFromGathered}); only the data source differs - the fill's own
+     * neighbourhood instead of a second world read.
+     */
+    static int lastFillFingerprint() {
+        return lastFillFingerprint;
+    }
+
     // D11-b P1-1: the tint column cache. Biome colours (grass, foliage, water) are a
     // function of the world column (wx, wz), so a section's 18x18 columns resolve each
     // tinted state at most once instead of once per cell; the entry key carries the
@@ -300,6 +321,114 @@ public final class ForgeSectionScanner {
         }
         tintNanosTotal += tintStats.tintNanos;
         tintCellsTotal += tintStats.tintCells;
+        for (int cx = 0; cx < 3; cx++) {
+            for (int cz = 0; cz < 3; cz++) {
+                CHUNK_PRESENT[cx][cz] = chunks[cx][cz] != null;
+                for (int sy = 0; sy < 3; sy++) {
+                    STORAGE_PRESENT[cx][cz][sy] = storages[cx][cz][sy] != null;
+                }
+            }
+        }
+        lastFillFingerprint = fingerprintFromGathered(CHUNK_PRESENT[1][1], CHUNK_PRESENT,
+                STORAGE_PRESENT, skyLightData, blockLightData,
+                (gx, gz, lx, lz) -> chunks[gx][gz].getHeightValue(lx, lz));
+    }
+
+    /** One chunk's height value at a local column, for {@link #fingerprintFromGathered}. */
+    interface HeightAt {
+        int height(int gridX, int gridZ, int localX, int localZ);
+    }
+
+    /**
+     * The driver's light fingerprint computed over a gathered neighbourhood instead
+     * of the live world: the same {@code hash * 31 + part} chain, the same part
+     * values ({@link FacetTerrainDriver#fingerprintWords} over a present array, 3
+     * for an absent one, the boundary strips through {@link
+     * FacetTerrainDriver#stripHash}, 7 per absent level, 11 for an absent neighbour
+     * chunk, the height strip once when any level beside the section is absent),
+     * and 0 when the centre chunk itself is absent. {@code skyLight}/{@code
+     * blockLight} are the gathered raw bytes in [cx][cz][sy] shape (null where the
+     * storage or its array is absent); {@code storagePresent} separates an absent
+     * storage (the 7 sentinel) from a present storage whose sky array is absent
+     * (the 3 part), which the byte arrays alone cannot express.
+     */
+    static int fingerprintFromGathered(boolean centerChunkPresent, boolean[][] chunkPresent,
+                                       boolean[][][] storagePresent, byte[][][][] skyLight,
+                                       byte[][][][] blockLight, HeightAt heights) {
+        if (!centerChunkPresent) {
+            return 0;
+        }
+        int hash = 1;
+        for (int sy = 0; sy < 3; sy++) {
+            if (!storagePresent[1][1][sy]) {
+                hash = hash * 31 + 7;
+                continue;
+            }
+            hash = hash * 31 + arrayPart(skyLight[1][1][sy]);
+            hash = hash * 31 + arrayPart(blockLight[1][1][sy]);
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) {
+                    continue;
+                }
+                hash = hash * 31 + neighborFromGathered(chunkPresent, storagePresent,
+                        skyLight, blockLight, heights, dx, dz);
+            }
+        }
+        return hash;
+    }
+
+    private static int neighborFromGathered(boolean[][] chunkPresent,
+                                            boolean[][][] storagePresent,
+                                            byte[][][][] skyLight, byte[][][][] blockLight,
+                                            HeightAt heights, int dx, int dz) {
+        int cx = dx + 1;
+        int cz = dz + 1;
+        if (!chunkPresent[cx][cz]) {
+            return 11;
+        }
+        int x0 = dx < 0 ? 15 : 0;
+        int x1 = dx > 0 ? 0 : 15;
+        int z0 = dz < 0 ? 15 : 0;
+        int z1 = dz > 0 ? 0 : 15;
+        int hash = 1;
+        boolean anyAbsent = false;
+        for (int sy = 0; sy < 3; sy++) {
+            if (!storagePresent[cx][cz][sy]) {
+                hash = hash * 31 + 7;
+                anyAbsent = true;
+                continue;
+            }
+            hash = hash * 31 + stripPart(skyLight[cx][cz][sy], x0, x1, z0, z1);
+            hash = hash * 31 + stripPart(blockLight[cx][cz][sy], x0, x1, z0, z1);
+        }
+        if (anyAbsent) {
+            hash = hash * 31 + heightStripFromGathered(heights, cx, cz, x0, x1, z0, z1);
+        }
+        return hash;
+    }
+
+    /** A whole light array's part: 3 when the array is absent, its word fingerprint otherwise. */
+    private static int arrayPart(byte[] data) {
+        return data == null ? 3 : FacetTerrainDriver.fingerprintWords(data);
+    }
+
+    /** A boundary strip's part: 3 when the array is absent, its strip hash otherwise. */
+    private static int stripPart(byte[] data, int x0, int x1, int z0, int z1) {
+        return data == null ? 3 : FacetTerrainDriver.stripHash(data, x0, x1, z0, z1);
+    }
+
+    /** The height strip's chain, over the gathered chunks' height values. */
+    private static int heightStripFromGathered(HeightAt heights, int gridX, int gridZ,
+                                               int x0, int x1, int z0, int z1) {
+        int hash = 1;
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
+                hash = hash * 31 + heights.height(gridX, gridZ, x, z);
+            }
+        }
+        return hash;
     }
 
     /**

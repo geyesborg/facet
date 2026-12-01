@@ -62,6 +62,13 @@ public class FacetTerrainParameters extends Parameters {
         return stream;
     }
 
+    @Override
+    public Parameters snapshot() {
+        FacetTerrainParameters copy = new FacetTerrainParameters(patch, copyTextureMap(), stream, separateAo);
+        copy.type = type;
+        return copy;
+    }
+
     /** Whether the fetch header takes the separate-AO colour form. */
     public boolean separateAo() {
         return separateAo;
