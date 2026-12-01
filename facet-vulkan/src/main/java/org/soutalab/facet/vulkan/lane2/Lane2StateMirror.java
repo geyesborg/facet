@@ -159,6 +159,43 @@ public final class Lane2StateMirror {
         publishKey();
     }
 
+    // -- the converter-owned key bits, written through for the raw routes ---------
+
+    /**
+     * A raw {@code glEnable}/{@code glDisable(GL_STENCIL_TEST)} outcome. The stencil
+     * bit is not this mirror's field - between excursions its only holder is the
+     * register key itself (see {@link #publishKey}) - so the write goes through to the
+     * key: the key is rebuilt with the one bit replaced and every other field carried
+     * from the current key, and the mirror gains no second copy of the bit. Without
+     * this route a raw enable never reached the key at all, so the next converter
+     * excursion seeded stencil off whatever the guest had set (state census B-7).
+     */
+    public void setStencilTestEnabled(boolean enabled) {
+        RenderStateKey current = this.register.key();
+        this.register.setKey(keyWith(current).stencilTestEnabled(enabled).build());
+    }
+
+    /** The {@code GL_COLOR_LOGIC_OP} twin of {@link #setStencilTestEnabled}. */
+    public void setLogicOpEnabled(boolean enabled) {
+        RenderStateKey current = this.register.key();
+        this.register.setKey(keyWith(current).logicOpEnabled(enabled).build());
+    }
+
+    /** A builder carrying every field of the given key, for single-bit write-throughs. */
+    private static RenderStateKey.Builder keyWith(RenderStateKey key) {
+        return new RenderStateKey.Builder()
+                .blendEnabled(key.blendEnabled())
+                .depthTestEnabled(key.depthTestEnabled())
+                .depthWriteEnabled(key.depthWriteEnabled())
+                .stencilTestEnabled(key.stencilTestEnabled())
+                .scissorTestEnabled(key.scissorTestEnabled())
+                .logicOpEnabled(key.logicOpEnabled())
+                .cullMode(key.cullMode())
+                .polygonMode(key.polygonMode())
+                .colorWriteMask(key.colorWriteMask())
+                .activeTextureUnit(key.activeTextureUnit());
+    }
+
     public void setDepthFunc(int glFunc) {
         this.depthFunc = glFunc;
     }

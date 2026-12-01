@@ -768,13 +768,19 @@ public final class ShaderFrameStateFeeder {
         // that name only.
         PackFrameEnvironment.ResolvedTexture atlasTexture = null;
         PackFrameEnvironment.ResolvedTexture lightmapTexture = null;
+        PackFrameEnvironment.ResolvedTexture atlasNormalsTexture = null;
+        PackFrameEnvironment.ResolvedTexture atlasSpecularTexture = null;
         if (org.soutalab.facet.vulkan.FacetBackends.current()
                 instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter backend) {
             atlasTexture = backend.facet$packAtlasTexture();
             lightmapTexture = backend.facet$packLightmapTexture();
+            atlasNormalsTexture = backend.facet$packAtlasNormalsTexture();
+            atlasSpecularTexture = backend.facet$packAtlasSpecularTexture();
         }
         final PackFrameEnvironment.ResolvedTexture atlas = atlasTexture;
         final PackFrameEnvironment.ResolvedTexture lightmap = lightmapTexture;
+        final PackFrameEnvironment.ResolvedTexture atlasNormals = atlasNormalsTexture;
+        final PackFrameEnvironment.ResolvedTexture atlasSpecular = atlasSpecularTexture;
 
         return new PackFrameEnvironment() {
             @Override
@@ -819,7 +825,8 @@ public final class ShaderFrameStateFeeder {
 
             @Override
             public Optional<ResolvedTexture> texture(String name) {
-                return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap);
+                return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap,
+                        atlasNormals, atlasSpecular);
             }
         };
     }

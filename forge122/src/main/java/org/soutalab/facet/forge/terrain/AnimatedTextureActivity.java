@@ -38,16 +38,29 @@ public final class AnimatedTextureActivity {
      * array is copied; an empty array retires the section's entry.
      */
     public void setSection(long sectionKey, int[] animatedTextureIndices) {
+        setSection(sectionKey, animatedTextureIndices,
+                animatedTextureIndices == null ? 0 : animatedTextureIndices.length);
+    }
+
+    /**
+     * The counted variant of {@link #setSection(long, int[])}: only the first
+     * {@code count} entries of {@code animatedTextureIndices} form the section's set.
+     * The driver hands over its reusable scratch array with the live count, so the
+     * single copy made here is the only copy on the registration path (earlyS7 - the
+     * old form copied twice: the driver sized a copy of the scratch, and this ledger
+     * cloned it again).
+     */
+    public void setSection(long sectionKey, int[] animatedTextureIndices, int count) {
         int[] previous = sections.remove(sectionKey);
         if (previous != null) {
             for (int index : previous) {
                 release(index);
             }
         }
-        if (animatedTextureIndices == null || animatedTextureIndices.length == 0) {
+        if (animatedTextureIndices == null || count <= 0) {
             return;
         }
-        int[] stored = animatedTextureIndices.clone();
+        int[] stored = Arrays.copyOf(animatedTextureIndices, count);
         sections.put(sectionKey, stored);
         for (int index : stored) {
             retain(index);
