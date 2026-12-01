@@ -2722,8 +2722,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 if (computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(device, computePipeline, null);
             });
             // The graphics pipelines this program baked stay in the cache keyed by its handle
-            // (PipelineKey.state.programHandle): evict them here and retire them with the same
-            // deferral, or they leak until the whole sink is torn down.
+            // (PipelineKey.state.programHandle): evict and retire them here, or they leak.
             var cacheIt = VulkanDirectGlSink.this.pipelineCache.entrySet().iterator();
             while (cacheIt.hasNext()) {
                 var entry = cacheIt.next();
