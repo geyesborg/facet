@@ -1274,6 +1274,16 @@ public final class FacetPackCompiler {
         return new PackExecutionPlan.PassViewport(data.scale(), data.viewportX(), data.viewportY());
     }
 
+    /**
+     * The single seat of flip parity (issue #429 §8-1(a)): the flip set of
+     * every flipping fullscreen pass (begin, prepare, deferred, composite)
+     * is decided here and nowhere else, as the DRAWBUFFERS outputs'
+     * implicit flips with the pack's explicit {@code flip.*} directives
+     * applied as absolute overrides. Compute passes hold no flip at all
+     * (§8-1(b)): a compute pass reads and writes its targets through the
+     * read-side image in place, so it takes no part in flip parity and
+     * {@code OrderedPass.ComputePass} carries no flip field.
+     */
     private static List<String> fullscreenFlips(ProgramSource source, List<String> outputs,
                                                 Set<String> renderTargetNames) {
         Set<String> flips = new LinkedHashSet<>(outputs);
@@ -1388,6 +1398,32 @@ public final class FacetPackCompiler {
                 }
                 if (cs.getIndirectPointer() != null) {
                     computeIndirectPointers.put(cs.getName(), cs.getIndirectPointer());
+                }
+                // Compute passes never flip (issue #429 §8-1(b)): a target
+                // one compute pass both samples and stores is read and
+                // written through the same read-side image, in place - the
+                // executor's storage path binds the read view and records
+                // the write on the read target. A pack expecting ping-pong
+                // here would read its own writes back, so the shape is
+                // named in the log instead of being flipped or refused.
+                for (String target : inputs) {
+                    if (outputs.contains(target)) {
+                        ShaderLogger.LOGGER.warn(
+                                "Compute pass {} binds target {} as both sampled and storage;"
+                                        + " compute passes do not ping-pong, so the target is"
+                                        + " treated as the same read image (in-place, no flip)",
+                                cs.getName(), target);
+                    }
+                }
+                // A flip.* directive addressed to a compute pass has no
+                // meaning - flip parity lives in fullscreenFlips alone -
+                // and is ignored rather than refused, with the ignore made
+                // visible here.
+                if (!directives.getExplicitFlips(cs.getName()).isEmpty()) {
+                    ShaderLogger.LOGGER.warn(
+                            "flip.* directives addressed to compute pass {} are unsupported"
+                                    + " and ignored; compute passes never flip",
+                            cs.getName());
                 }
                 // Every compute pass carries the compute-entry barrier,
                 // BEGIN included (EXE-02): the executor records frame setup
