@@ -559,6 +559,17 @@ final class DirectGlDrawAssembler {
                 break;
             }
             int count = buffer.shadow.getInt((int) at);
+            if (count == 0) {
+                // A zero-count indirect command is a defined no-op, not a failed draw:
+                // sparse command arrays are the indirect idiom (the guest sizes the
+                // drawcount to the array's capacity and leaves unoccupied slots at
+                // zero - fp2's multipass slot array is the proven shape, rerun #11:
+                // 280,700 of 281,750 drops were these slots). Skipping silently keeps
+                // the drop census and the profile Breach count for commands that were
+                // actually attempted. A negative read is an unsigned count above
+                // 2^31 - corrupt data, not a no-op - and still drops in assembleDraw.
+                continue;
+            }
             int instances = buffer.shadow.getInt((int) at + 4);
             int first = buffer.shadow.getInt((int) at + 8);
             int firstInstance = buffer.shadow.getInt((int) at + 12);
@@ -580,6 +591,11 @@ final class DirectGlDrawAssembler {
                 break;
             }
             int count = buffer.shadow.getInt((int) at);
+            if (count == 0) {
+                // Zero-count command: a defined no-op in a sparse indirect array,
+                // skipped without a drop or a Breach (see multiDrawArraysIndirect).
+                continue;
+            }
             int instances = buffer.shadow.getInt((int) at + 4);
             int firstIndex = buffer.shadow.getInt((int) at + 8);
             int baseVertex = buffer.shadow.getInt((int) at + 12);
@@ -749,7 +765,19 @@ final class DirectGlDrawAssembler {
             drawFirstVertex = indexed ? 0 : first;
             drawVertexOffset = baseVertex;
         } else {
-            span = repack(attribs, rangeStart, rangeCount);
+            // The repack copies - and bounds-checks - the source range the draw
+            // actually reads: for an indexed draw that is the index span shifted by
+            // baseVertex, [baseVertex + rangeStart, baseVertex + rangeStart +
+            // rangeCount). The streamed indices are rebased by rangeStart, so the
+            // span position of source vertex (baseVertex + index) is (index -
+            // rangeStart) and the draw's vertex offset is 0. The old form copied
+            // [rangeStart, rangeStart + rangeCount) and compensated with a vertex
+            // offset of (baseVertex - rangeStart): the rebase was subtracted twice,
+            // the bounds check validated a range the draw never read, and for any
+            // baseVertex != 0 draw (every live fp2 indirect command carries its
+            // slot's vertex base) the GPU addressed span positions the copy had
+            // never written. Unindexed draws have baseVertex 0 and are unchanged.
+            span = repack(attribs, rangeStart + baseVertex, rangeCount);
             if (span == null) {
                 noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
                         this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
@@ -759,7 +787,7 @@ final class DirectGlDrawAssembler {
                 return;
             }
             drawFirstVertex = 0;
-            drawVertexOffset = baseVertex - rangeStart;
+            drawVertexOffset = 0;
         }
         if (GlProbeDrawUvLog.enabled()) {
             this.pendingDrawUvLine = describeDrawUv(attribs, rangeStart, rangeCount);
@@ -1015,7 +1043,10 @@ final class DirectGlDrawAssembler {
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
                 ByteBuffer shadow = buffer.shadow.duplicate();
                 long src = attrib.offset() + (long) srcVertex * attrib.effectiveStride();
-                if (src + attrib.byteSize() > shadow.capacity()) {
+                // src < 0 is the same refusal as an overrun: the range start now
+                // carries baseVertex, which a guest may legally make negative
+                // (indices compensating), and a negative source is never readable.
+                if (src < 0 || src + attrib.byteSize() > shadow.capacity()) {
                     this.lastRepackAttribIndex = attrib.index();
                     this.lastRepackAttribBuffer = attrib.buffer();
                     this.lastRepackOffset = attrib.offset();
