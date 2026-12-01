@@ -1025,10 +1025,23 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                 long pipelineLayout) {
         RenderStateKey key = state.renderState();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+            // A program with a geometry stage carries it as the middle stage of
+            // the same pipeline - Vulkan's own shape for the stage, matching the
+            // interface the translator linked the three modules against. The
+            // input assembly topology is the draw's own: the geometry stage's
+            // declared input primitive must match the primitive the draw feeds,
+            // the same correspondence GL itself enforces between a geometry
+            // shader's input layout and the draw mode.
+            boolean hasGeometry = program.geometryModule != VK_NULL_HANDLE;
+            VkPipelineShaderStageCreateInfo.Buffer stages =
+                    VkPipelineShaderStageCreateInfo.calloc(hasGeometry ? 3 : 2, stack);
             stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(program.vertexModule).pName(stack.UTF8("main"));
-            stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT)
+            if (hasGeometry) {
+                stages.get(1).sType$Default().stage(VK_SHADER_STAGE_GEOMETRY_BIT)
+                        .module(program.geometryModule).pName(stack.UTF8("main"));
+            }
+            stages.get(hasGeometry ? 2 : 1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT)
                     .module(program.fragmentModule).pName(stack.UTF8("main"));
 
             VkVertexInputBindingDescription.Buffer bindings = null;
@@ -2257,12 +2270,29 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public long createProgram(SpirvModuleBundle bundle) {
             BackendCallCounters.noteLane3SinkCall();
+            if (bundle.hasGeometry()
+                    && !VulkanDirectGlSink.this.context.geometryShaderSupported()) {
+                // The ground-truth gate, on this device's own reported fact:
+                // the compiler refuses geometry programs against the published
+                // capabilities, and this check keeps a geometry stage from ever
+                // reaching pipeline creation on a device that did not enable
+                // the feature, whatever path the bundle arrived by. The throw
+                // is the store's counted PIPELINE_FAILED refusal at link time.
+                throw new IllegalStateException(
+                        "geometry shader stage unsupported: this device reports no geometryShader feature");
+            }
             ProgramRec rec = new ProgramRec();
             rec.vertexModule = createShaderModule(bundle.vertexWords());
             try {
                 rec.fragmentModule = createShaderModule(bundle.fragmentWords());
+                if (bundle.hasGeometry()) {
+                    rec.geometryModule = createShaderModule(bundle.geometryWords());
+                }
             } catch (RuntimeException | LinkageError failure) {
                 VK10.vkDestroyShaderModule(VulkanDirectGlSink.this.device, rec.vertexModule, null);
+                if (rec.fragmentModule != VK_NULL_HANDLE) {
+                    VK10.vkDestroyShaderModule(VulkanDirectGlSink.this.device, rec.fragmentModule, null);
+                }
                 throw failure;
             }
             long handle = VulkanDirectGlSink.this.nextProgramHandle++;
@@ -2302,11 +2332,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             // contract the descriptor-set frees already use.
             long vertexModule = rec.vertexModule;
             long fragmentModule = rec.fragmentModule;
+            long geometryModule = rec.geometryModule;
             long computePipeline = rec.computePipeline;
             VulkanDirectGlSink.this.context.facet$retireCleanup("Lane 3 program destroy", () -> {
                 VkDevice device = VulkanDirectGlSink.this.device;
                 if (vertexModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, vertexModule, null);
                 if (fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, fragmentModule, null);
+                if (geometryModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(device, geometryModule, null);
                 if (computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(device, computePipeline, null);
             });
             // The graphics pipelines this program baked stay in the cache keyed by its handle
@@ -2338,6 +2370,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             if (program.computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(this.device, program.computePipeline, null);
             if (program.vertexModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.vertexModule, null);
             if (program.fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.fragmentModule, null);
+            if (program.geometryModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.geometryModule, null);
         }
         this.programs.clear();
         for (long pool : this.samplerPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
@@ -2478,6 +2511,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final class ProgramRec {
         long vertexModule;
         long fragmentModule;
+        /** The geometry stage's module, or 0 when the program declares none. */
+        long geometryModule;
         long computePipeline;
         /** Latched when the lazy compute pipeline build failed; the dispatch refuses. */
         boolean computePipelineFailed;
