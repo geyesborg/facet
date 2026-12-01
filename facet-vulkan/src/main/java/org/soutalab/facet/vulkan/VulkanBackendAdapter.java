@@ -2075,6 +2075,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         return this.funnel.facet$readPixels(readFbo, x, y, width, height, format, type, address);
     }
 
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
+        return this.funnel.facet$readPixels(readFbo, x, y, width, height, format, type, address, capacity);
+    }
+
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address) {
         return this.funnel.facet$getTexImage(textureName, level, format, type, address);
     }
