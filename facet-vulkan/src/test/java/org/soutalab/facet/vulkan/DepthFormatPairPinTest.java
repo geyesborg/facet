@@ -217,8 +217,11 @@ class DepthFormatPairPinTest {
 
         String copyService = Files.readString(findRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/TextureCopyService.java"));
+        // The needle stays on one source line: a needle spanning a newline does not survive a CRLF
+        // checkout (the Windows CI job), and the trailing comma is what separates this overload -
+        // the one that takes the layouts - from the same-named one above it, whose line ends ")".
         String readback = methodSlice(copyService, "public float[] readDepthRectangle(long depthImage,"
-                + " int x, int y, int width, int height, int depthFormat,\n            int readLayout", 9000);
+                + " int x, int y, int width, int height, int depthFormat,", 9000);
         assertTrue(readback.contains("VulkanDepthFormat.hasStencil(depthFormat)"),
                 "the readback barriers follow the read image's format");
         assertTrue(readback.contains(".aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT)"),
