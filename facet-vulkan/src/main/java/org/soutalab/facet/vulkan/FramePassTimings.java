@@ -59,7 +59,16 @@ public final class FramePassTimings {
             // block entities the second injection renders inside the same bracket. `entGatherWalk` is the walk alone,
             // so `entGather - entGatherWalk` is the per-pass predicate pass over the gathered membership.
             "entGather", "entGatherWalk", "entCull", "entDraw", "entBlockEntities", "entSetTile",
-            "setupTerrain", "stGraph", "stEvents", "stAsync", "stPrepare", "stUpload", "stUpdate", "stVisible", "stReclaim", "sky", "terrainHandoff", "terrainRecord", "terrainSubmit", "recordPrepare",
+            "setupTerrain", "stGraph", "stEvents", "stAsync", "stPrepare", "stUpload", "stUpdate", "stVisible", "stReclaim",
+            // earlyS7 (2026-12-01): the setupTerrain split's second level, at the seams the Neon static
+            // analysis of the terrain CPU seats named. stLightFingerprint is the post-fill fingerprint
+            // recording and stBuildIssue the scheduler hand-off - the two spans of scheduleBuilds that
+            // sat outside every child bracket, charged to setupTerrain alone. The other four split
+            // stUpload's interior in the section store: stToRaw is the driver's carrier conversion
+            // (the concatenated columns), stSlabAlloc the regions' allocation calls, stSlabWrite the
+            // segment writes (the layer writers plus the four auxiliary columns), and stSortedPut the
+            // sorted residency insert. All six are inclusive INSIDE names: reported, never subtracted.
+            "stLightFingerprint", "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut", "sky", "terrainHandoff", "terrainRecord", "terrainSubmit", "recordPrepare",
             "recordBatch", "prepDescriptors", "prepBarriers", "prepBegin",
             // Item 673: recordPrepare's three brackets at their real seams, so the next census can name which
             // driver-visible call owns the fixed cost instead of re-measuring the aggregate. prepUniformCap is

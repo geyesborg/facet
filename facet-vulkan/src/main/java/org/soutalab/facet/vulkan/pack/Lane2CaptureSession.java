@@ -40,7 +40,21 @@ public final class Lane2CaptureSession {
             long textureView,
             long textureSampler,
             int entityId,
-            PackVertexRepack.DrawConstants constants) {
+            PackVertexRepack.DrawConstants constants,
+            boolean player,
+            int renderedItemId) {
+
+        /**
+         * The convenience form for payloads captured outside any bracket (model
+         * replay and test payloads): the player stamp reads false and the rendered
+         * item reads -1, "no item being rendered", exactly as empty brackets do.
+         */
+        public Payload(byte[] vertices, int formatId, int drawMode, float[] modelView,
+                       float[] projection, long textureView, long textureSampler,
+                       int entityId, PackVertexRepack.DrawConstants constants) {
+            this(vertices, formatId, drawMode, modelView, projection, textureView,
+                    textureSampler, entityId, constants, false, -1);
+        }
 
         /** How many source vertices the payload carries (bytes / the layout's stride). */
         public int vertexCount() {
