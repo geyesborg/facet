@@ -163,7 +163,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             case SUN -> !directives.renderSun();
             case MOON -> !directives.renderMoon();
             case STARS -> !directives.renderStars();
-            default -> false;
+            case NONE, SUNSET, VOID -> !directives.renderSkyDisc();
         };
     }
 

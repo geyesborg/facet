@@ -89,6 +89,28 @@ class PackSkyWeatherWindowContractTest {
                 sky(Lane2CaptureLedger.SkySubStage.NONE)));
     }
 
+    private static final PackSkyWeatherDirectives NO_SKY_DISC =
+            new PackSkyWeatherDirectives(true, true, true, false, true);
+
+    @Test
+    void skyDiscDirectiveDisablesTheDiscPartsOnly() {
+        // The disc itself: the dome and horizon plane (NONE), the sunset
+        // glow fan and the below-horizon void.
+        assertTrue(PackLane2Windows.skyInputDisabled(NO_SKY_DISC,
+                sky(Lane2CaptureLedger.SkySubStage.NONE)));
+        assertTrue(PackLane2Windows.skyInputDisabled(NO_SKY_DISC,
+                sky(Lane2CaptureLedger.SkySubStage.SUNSET)));
+        assertTrue(PackLane2Windows.skyInputDisabled(NO_SKY_DISC,
+                sky(Lane2CaptureLedger.SkySubStage.VOID)));
+        // The bodies on the disc keep their own toggles.
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_SKY_DISC,
+                sky(Lane2CaptureLedger.SkySubStage.SUN)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_SKY_DISC,
+                sky(Lane2CaptureLedger.SkySubStage.MOON)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_SKY_DISC,
+                sky(Lane2CaptureLedger.SkySubStage.STARS)));
+    }
+
     @Test
     void defaultsDisableNoSkyPart() {
         for (Lane2CaptureLedger.SkySubStage subStage
