@@ -1,3 +1,7 @@
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestListener
+import org.gradle.api.tasks.testing.TestResult
+
 plugins {
     `java-library`
     id("java-gradle-plugin") // so we can assign and ID to our plugin
@@ -18,6 +22,27 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // The same CI-evidence summary line as the main build (build-1122/build.gradle.kts): this plugin is a
+    // separate build, so that build's allprojects block never reaches it, and without this its executed
+    // count exists nowhere in CI evidence either. Format:
+    //   FACET TEST SUMMARY project=<name> task=<name> tests=<n> passed=<n> failed=<n> skipped=<n> result=<type>
+    val summaryProject = project.name
+    val summaryTask = name
+    addTestListener(object : TestListener {
+        override fun beforeSuite(suite: TestDescriptor) {}
+        override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+            if (suite.parent == null) {
+                println(
+                    "FACET TEST SUMMARY project=$summaryProject task=$summaryTask" +
+                        " tests=${result.testCount} passed=${result.successfulTestCount}" +
+                        " failed=${result.failedTestCount} skipped=${result.skippedTestCount}" +
+                        " result=${result.resultType}"
+                )
+            }
+        }
+        override fun beforeTest(testDescriptor: TestDescriptor) {}
+        override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {}
+    })
 }
 
 repositories {
