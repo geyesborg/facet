@@ -26,6 +26,16 @@ public interface PackTerrainDriver {
     /** Makes the shadow view the culling input for the shadow stage. The pose supplies the frustum origin. */
     void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum, float shadowDistance, long frameId);
 
+    /**
+     * Installs the pack's shadow-pass culling directives for this frame (the plan's
+     * {@link ShadowCulling}: the {@code shadow.culling} mode, the {@code frustum.culling}
+     * switch and the reversed mode's safe-zone radius). The executor calls this once per
+     * frame ahead of the shadow stage, alongside {@link #prepareShadowView}. Drivers whose
+     * culling seat does not consume the directives leave the default no-op.
+     */
+    default void prepareShadowCulling(ShadowCulling culling) {
+    }
+
     /** Records one terrain pass: binds the program and draws the culled sections for {@code kind}. */
     void recordTerrainPass(VulkanCommandStream cmd, TerrainPassKind kind,
                            TerrainStageProgram program, ActiveRenderTargets targets);

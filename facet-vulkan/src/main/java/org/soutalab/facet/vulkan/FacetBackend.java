@@ -494,6 +494,20 @@ public interface FacetBackend {
     }
 
     /**
+     * Opens the player bracket beside the entity-id bracket while the local player's own
+     * render call runs: the Lane 2 capture stamps the draws submitted until the matching
+     * {@link #popCurrentEntityPlayer()} as the player's, the fact the shadow window's
+     * {@code shadowPlayer} gate reads - the pack-space entity id cannot carry it, since
+     * the player has no id-map entry of its own.
+     */
+    default void pushCurrentEntityPlayer() {
+    }
+
+    /** Closes the innermost player bracket opened by {@link #pushCurrentEntityPlayer()}. */
+    default void popCurrentEntityPlayer() {
+    }
+
+    /**
      * Opens the rendered-item bracket around one first-person item render call: the
      * id - already resolved from the active pack's item.properties map by the caller -
      * that the Lane 2 capture stamps on every draw submitted until the matching
