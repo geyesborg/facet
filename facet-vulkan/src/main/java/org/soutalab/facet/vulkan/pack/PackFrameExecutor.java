@@ -7,6 +7,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
@@ -120,6 +121,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     private boolean sized;
     private int lastViewWidth;
     private int lastViewHeight;
+    /**
+     * The setup stage's execution state: the plan's SETUP passes are load-time
+     * work, dispatched on the first recorded frame and again whenever the
+     * frame extent changes (the state they initialise is extent-shaped), and
+     * skipped on every other frame. The extent they last ran at is part of
+     * the state, so a frame recorded at an unchanged extent never re-runs
+     * them and a resize always does.
+     */
+    private boolean setupDispatched;
+    private int setupExtentWidth = -1;
+    private int setupExtentHeight = -1;
     private final Map<Integer, List<String>> pendingSpansBySlot = new HashMap<>();
 
     public PackFrameExecutor(VulkanContext context, CompiledShaderPack pack,
@@ -194,7 +206,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // Fullscreen passes and compute passes: the plan carries no binding plan for them, so
         // the layout is reflected from the modules and named from the compiler's table.
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
-            if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass
+            if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass
+                    || pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass
+                    || pass instanceof PackExecutionPlan.OrderedPass.PreparePass
                     || pass instanceof PackExecutionPlan.OrderedPass.DeferredPass
                     || pass instanceof PackExecutionPlan.OrderedPass.CompositePass
                     || pass instanceof PackExecutionPlan.OrderedPass.FinalPass) {
@@ -376,7 +390,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             customImages.resize(cmd, swapchain.width(), swapchain.height());
             lastViewWidth = swapchain.width();
             lastViewHeight = swapchain.height();
-            if (!sized) {
+            if (!sized || !ssboArena.allocatedFor(swapchain.width(), swapchain.height())) {
+                // Relative SSBO sizes hang off the view extent, so a resize owes the
+                // arena the same recreation attachments and custom images get every
+                // frame above - allocating only on the first frame would leave every
+                // relative buffer at its first-frame size for the session.
                 ssboArena.allocate(swapchain.width(), swapchain.height());
                 sized = true;
             }
@@ -402,7 +420,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             // The Lane 2 windows draw through this executor for this frame: the
             // per-slot window rings reset here, under the frames-in-flight discipline.
             beginWindowFrame(slot);
-            windows.bind(this, slot, env);
+            // The pack's shadow content directives ride on the plan's shadow
+            // pass; the window consumes casters of a turned-off kind as
+            // skipped instead of drawing them. No shadow pass (or a pack
+            // without directives) leaves every caster kind on.
+            boolean shadowEntities = true;
+            boolean shadowBlockEntities = true;
+            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
+                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                    shadowEntities = shadowPass.renderEntities();
+                    shadowBlockEntities = shadowPass.renderBlockEntities();
+                }
+            }
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities);
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
@@ -443,35 +473,64 @@ public final class PackFrameExecutor implements AutoCloseable {
             stageQueryNames.clear();
         }
 
+        // The setup stage is due on the first recorded frame and on any frame
+        // whose extent differs from the extent setup last ran at; on every
+        // other frame its passes are skipped outright (not recorded, and not
+        // counted in the stage census below).
+        boolean setupDue = !setupDispatched
+                || lastViewWidth != setupExtentWidth
+                || lastViewHeight != setupExtentHeight;
+        boolean setupRanThisFrame = false;
         List<String> stagesRan = new ArrayList<>();
         int skippedFinalBefore = skippedFinalPasses;
         boolean finalDrawn = false;
         boolean centerDepthSampleRecorded = false;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
+                    && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
+                    && !setupDue) {
+                continue;
+            }
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
                 runComputePass(cmd, compute.name(), compute.barrier(),
                         compute.inputTargets(), compute.outputTargets(),
+                        compute.dispatch(),
                         slot, env, compute.stage()
                                 == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW
                                 ? PackStageSlice.SHADOW : PackStageSlice.FULLSCREEN);
+                if (compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP) {
+                    setupRanThisFrame = true;
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
+                runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
+                        begin.inputTargets(), begin.outputTargets(), begin.barrier(),
+                        slot, env, null, begin.flipTargets(), null, begin.viewport());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
+                runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
+                        shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
+                        slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                 runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
-                        slot, env, null, prepare.flipTargets(), prepare.viewport());
+                        slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
+                        prepare.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
                 applyBarrier(cmd, copy.barrier());
                 attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.HandPass hand) {
+                runHandStage(cmd, hand, slot, env);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
-                        slot, env, null, deferred.flipTargets(), deferred.viewport());
+                        slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
+                        deferred.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                 if (!centerDepthSampleRecorded) {
                     // The centre-depth sample (ledger R-171): the composite
@@ -483,7 +542,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
-                        slot, env, null, composite.flipTargets(), composite.viewport());
+                        slot, env, null, composite.flipTargets(), composite.blendSpec(),
+                        composite.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
                 if (!centerDepthSampleRecorded) {
                     // A plan whose first post-gbuffer stage is the final (no
@@ -496,7 +556,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
                         finalPass.program().orElse(null),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
-                        slot, env, swapchain, List.of(), finalPass.viewport())) {
+                        slot, env, swapchain, List.of(), finalPass.blendSpec(),
+                        finalPass.viewport())) {
                     finalDrawn = true;
                 } else {
                     // The stage was reached but its program is absent: the final write
@@ -508,6 +569,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
             recordStageSpan(stage, stageStartQuery, stageEndQuery);
+        }
+        if (setupRanThisFrame) {
+            // The frame recorded through its setup passes: setup is done at
+            // this extent until the extent changes. A frame that threw out of
+            // the pass loop never reaches here, so a failed setup stays due.
+            setupDispatched = true;
+            setupExtentWidth = lastViewWidth;
+            setupExtentHeight = lastViewHeight;
         }
         if (!centerDepthSampleRecorded) {
             // A plan with no composite or final stage still owes the series
@@ -594,6 +663,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {
         if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
             return switch (compute.stage()) {
+                case SETUP -> "setup";
                 case BEGIN -> "begin";
                 case SHADOW -> "shadow";
                 case PREPARE -> "prepare";
@@ -605,11 +675,20 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
             return "shadow";
         }
+        if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass) {
+            return "begin";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass) {
+            return "shadowcomp";
+        }
         if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass) {
             return "gbuffers";
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass) {
             return "depthcopy";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.HandPass) {
+            return "hand";
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass
                 || pass instanceof PackExecutionPlan.OrderedPass.DeferredPass) {
@@ -650,7 +729,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (TerrainPassKind kind : pass.terrainKinds()) {
             if (kind == TerrainPassKind.SHADOW_TRANSLUCENT && !windowDone) {
                 runShadowWindow(cmd, first ? clear : load, slot, env,
-                        first ? clearColorsOf(pass.outputTargets()) : null);
+                        first ? clearColorsOf(pass.outputTargets()) : null, pass);
                 first = false;
                 snapshotShadowDepth(cmd);
                 windowDone = true;
@@ -664,7 +743,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         if (!windowDone) {
             runShadowWindow(cmd, first ? clear : load, slot, env,
-                        first ? clearColorsOf(pass.outputTargets()) : null);
+                        first ? clearColorsOf(pass.outputTargets()) : null, pass);
             snapshotShadowDepth(cmd);
         }
     }
@@ -678,11 +757,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void runShadowWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
-                                 int slot, PackFrameEnvironment env, float[][] clearColors) {
+                                 int slot, PackFrameEnvironment env, float[][] clearColors,
+                                 PackExecutionPlan.OrderedPass.ShadowPass pass) {
         List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
-        terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
-                (x, y, z, typeId) -> entities.add(
-                        new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
+        if (pass.renderBlockEntities()) {
+            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
+                    (x, y, z, typeId) -> entities.add(
+                            new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             beginRendering(cmd, stack, targets, clearColors);
             try {
@@ -778,8 +860,50 @@ public final class PackFrameExecutor implements AutoCloseable {
         alternateOutputs.forEach(attachments::flip);
 
         // The depth snapshots (depthtex1 ahead of the deferred passes, depthtex2
-        // ahead of the composite passes) are plan records now (DepthCopyPass, T0-7):
+        // ahead of the hand pass) are plan records now (DepthCopyPass, T0-7):
         // the executor runs them at their plan positions, not as this stage's tail.
+    }
+
+    /**
+     * The hand stage (EXE-04): the hand window alone, over the G-buffer stage's
+     * attachment scope, seated by the plan between the depthtex2 snapshot and the
+     * composite passes - Iris defines depthtex2 as the depth before the hand is
+     * drawn, so the hand must not ride inside the translucent half the snapshot
+     * follows. The stage never clears: the hand accumulates over the translucent
+     * half's result. Feedback isolation mirrors the G-buffer stage's rule but is
+     * computed from the hand pass's own input list (the hand program's sampled
+     * targets): a target the hand both samples and writes goes to its alternate
+     * image and flips afterwards, every other output is written on its read
+     * image, where the scene it draws over lives.
+     */
+    private void runHandStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.HandPass pass,
+                              int slot, PackFrameEnvironment env) {
+        applyBarrier(cmd, pass.barrier());
+        for (String input : pass.inputTargets()) {
+            attachments.transitionReadToSampled(cmd, input);
+        }
+        List<String> alternateOutputs = pass.outputTargets().stream()
+                .filter(attachments::pingPong)
+                .filter(pass.inputTargets()::contains)
+                .toList();
+        for (String output : pass.outputTargets()) {
+            attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
+        }
+        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
+        runHandWindow(cmd, load, slot, env);
+        alternateOutputs.forEach(attachments::flip);
+    }
+
+    private void runHandWindow(VkCommandBuffer cmd, ActiveRenderTargets targets,
+                               int slot, PackFrameEnvironment env) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginRendering(cmd, stack, targets, null);
+            try {
+                env.lane2().drawMainHand(cmd, stageTarget("gbuffers", targets, slot));
+            } finally {
+                endRendering(cmd);
+            }
+        }
     }
 
     private void clearTargets(VkCommandBuffer cmd, ActiveRenderTargets targets, List<String> outputs) {
@@ -884,7 +1008,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (PackAttachments.isDepth(spec)) {
                 clearDepth = spec.clearColor()[0];
             } else {
-                clearColors[colorIndex++] = spec.clearColor();
+                clearColors[colorIndex++] = resolvedClearColor(spec);
             }
         }
         Consumer<TerrainStageProgram> binder =
@@ -954,6 +1078,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    PackExecutionPlan.BarrierSpec barrier,
                                    int slot, PackFrameEnvironment env,
                                    ActiveRenderTargets swapchain, List<String> flipTargets,
+                                   BlendStateSpec blendSpec,
                                    PackExecutionPlan.PassViewport viewport) {
         if (program == null) {
             return false;
@@ -989,7 +1114,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 cacheKey,
                 program.vertexWords(), program.fragmentWords(), null,
                 descriptors.pipelineLayout(key),
-                colorFormats, depthFormat, null,
+                // The pass' blend state, composed from its blend.* directives in
+                // draw-buffer order (audit EXE-03): the spec is widened to the
+                // attached colour count the same way the non-terrain path widens
+                // its own, so a scope attaching more colours than the program
+                // declares pads with no-write instead of reading past the spec.
+                // Before this the request hardwired null - the factory's opaque
+                // default - and every fullscreen draw overwrote opaquely.
+                colorFormats, depthFormat,
+                blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
                 false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
         long pipeline = pipelines.graphicsPipeline(request);
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1035,15 +1168,27 @@ public final class PackFrameExecutor implements AutoCloseable {
         int colorIndex = 0;
         for (String output : outputs) {
             if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
-                clearColors[colorIndex++] = attachments.spec(output).clearColor();
+                clearColors[colorIndex++] = resolvedClearColor(attachments.spec(output));
             }
         }
         return clearColors;
     }
 
+    /**
+     * The clear colour a target actually clears with this frame: a fog-cleared
+     * target (the Iris default for {@code colortex0} with no pack directive)
+     * resolves against the frame state's fog colour; every other target uses
+     * its spec colour unchanged.
+     */
+    private float[] resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec) {
+        var fog = pack.frameState().fogColor();
+        return spec.resolvedClearColor(fog.x(), fog.y(), fog.z());
+    }
+
     private void runComputePass(VkCommandBuffer cmd, String passName,
                                 PackExecutionPlan.BarrierSpec barrier,
                                 List<String> inputs, List<String> outputs,
+                                PackExecutionPlan.OrderedPass.ComputeDispatch dispatch,
                                 int slot, PackFrameEnvironment env,
                                 PackStageSlice slice) {
         applyBarrier(cmd, barrier);
@@ -1074,6 +1219,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return;
             }
         }
+        // The pack's workGroups directive fixes the group counts outright:
+        // the local size and the frame extent play no part in them.
+        if (dispatch instanceof PackExecutionPlan.OrderedPass.ComputeDispatch.Absolute absolute) {
+            vkCmdDispatch(cmd,
+                    Math.max(1, absolute.groupsX()),
+                    Math.max(1, absolute.groupsY()),
+                    Math.max(1, absolute.groupsZ()));
+            return;
+        }
         int[] localSize = SpirvReflection.reflect(words).computeLocalSize();
         int localX = localSize != null ? Math.max(localSize[0], 1) : 1;
         int localY = localSize != null ? Math.max(localSize[1], 1) : 1;
@@ -1083,9 +1237,17 @@ public final class PackFrameExecutor implements AutoCloseable {
             extentX = attachments.width(outputs.get(0));
             extentY = attachments.height(outputs.get(0));
         }
+        // workGroupsRender covers a fraction of the same extent the cover
+        // default uses; with no directive the fraction is the whole extent.
+        double scaleX = 1.0;
+        double scaleY = 1.0;
+        if (dispatch instanceof PackExecutionPlan.OrderedPass.ComputeDispatch.Relative relative) {
+            scaleX = relative.scaleX();
+            scaleY = relative.scaleY();
+        }
         vkCmdDispatch(cmd,
-                Math.max(1, (extentX + localX - 1) / localX),
-                Math.max(1, (extentY + localY - 1) / localY),
+                Math.max(1, (int) Math.ceil(extentX * scaleX / localX)),
+                Math.max(1, (int) Math.ceil(extentY * scaleY / localY)),
                 1);
     }
 
@@ -1145,7 +1307,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     /**
      * Resolves every descriptor of one program against this frame's state: the pack uniform
      * block, the plan's targets by name, pack custom textures, environment textures (atlas,
-     * lightmap), and the SSBO arena in declared-index order for storage buffers.
+     * lightmap), and the SSBO arena for storage buffers - by the binding number the shader
+     * itself declared, which is the pack's buffer-object index.
      */
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env,
@@ -1155,8 +1318,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (info == null) {
             return writes;
         }
-        List<Integer> ssboIndices = ssboArena.declaredIndices();
-        int ssboOrder = 0;
         org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers = null;
         boolean fetchBuffersResolved = false;
         for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
@@ -1191,11 +1352,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 binding.binding(), uniforms.bufferHandle(),
                                 uniforms.stageOffset(slot, slice), uniforms.blockSizeBytes()));
                 case STORAGE_BUFFER -> {
-                    long buffer = 0L;
-                    if (!ssboIndices.isEmpty()) {
-                        int index = ssboIndices.get(Math.min(ssboOrder, ssboIndices.size() - 1));
-                        buffer = ssboArena.bufferHandle(index);
-                    }
+                    // The arena is indexed by the pack's buffer-object index, and
+                    // that index is the binding number the shader declared for the
+                    // block (layout(binding = N)) - the compiled module carries it
+                    // as this descriptor's binding. Resolve by the declared number,
+                    // never by the order storage bindings appear in this program:
+                    // two programs declaring the same buffers in different orders
+                    // must still read and write the same arena slots.
+                    long buffer = ssboArena.bufferHandle(binding.binding());
                     if (buffer == 0L) {
                         // Every declared storage binding is written: an arena
                         // with no buffer for the index (or no arena at all)
@@ -1205,7 +1369,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                     }
                     writes.add(PackDescriptorManager.Write.storageBuffer(
                             binding.binding(), buffer, 0L, VK_WHOLE_SIZE));
-                    ssboOrder++;
                 }
                 case SAMPLER -> writes.add(PackDescriptorManager.Write.samplerOnly(
                         binding.binding(),
@@ -1294,6 +1457,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                     return PackDescriptorManager.Write.sampledImage(binding.binding(),
                             resolved.get().imageView());
                 }
+                // The atlas's PBR companions: no PBR mirror exists in the
+                // backend, so the executor's constant defaults answer them
+                // (a real supply through the environment above wins). They
+                // are supplies, not falls - they never reach the census.
+                if (PackFrameEnvironment.isNormalsTextureName(name)) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            textures.flatNormals().imageView());
+                }
+                if (PackFrameEnvironment.isSpecularTextureName(name)) {
+                    return PackDescriptorManager.Write.sampledImage(binding.binding(),
+                            textures.zeroSpecular().imageView());
+                }
             }
             noteImageFallback(name, false);
             return PackDescriptorManager.Write.sampledImage(binding.binding(),
@@ -1320,9 +1495,15 @@ public final class PackFrameExecutor implements AutoCloseable {
             // colour images and a prefix test bound them compare samplers, while
             // plain sampler2D declarations of shadowtex* got them too (diagnosis
             // T0-5f). Render targets clamp: REPEAT wrapped blur/bloom/SSR/shadow
-            // sampling across the screen and shadow-map edges.
+            // sampling across the screen and shadow-map edges. The filter follows
+            // the plan: a target the pack declared nearest-filtered (the shadow
+            // buffers' *Nearest directives, baked into the spec at compile time)
+            // samples without blur.
+            boolean nearest = pack.executionPlan().targetNamed(name)
+                    .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
+                    .orElse(false);
             long sampler = textures.sampler(
-                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true),
+                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(!nearest, true),
                     shadowSampler);
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
                     attachments.readView(name), sampler);
@@ -1344,6 +1525,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (resolved.isPresent()) {
                 return PackDescriptorManager.Write.combinedImage(binding.binding(),
                         resolved.get().imageView(), resolved.get().sampler());
+            }
+            // The atlas's PBR companions, as in the sampled branch: the
+            // executor's constant defaults answer them after the
+            // environment, so they never count as falls.
+            if (PackFrameEnvironment.isNormalsTextureName(name)) {
+                PackTextures.TextureImage normals = textures.flatNormals();
+                return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                        normals.imageView(), normals.sampler());
+            }
+            if (PackFrameEnvironment.isSpecularTextureName(name)) {
+                PackTextures.TextureImage specular = textures.zeroSpecular();
+                return PackDescriptorManager.Write.combinedImage(binding.binding(),
+                        specular.imageView(), specular.sampler());
             }
         }
         noteImageFallback(name, false);
@@ -1384,6 +1578,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (dummyStorageBuffer == null) {
             dummyStorageBuffer = new PackGpuBuffer(context.physicalDevice(), context.device(),
                     256L, PackGpuBuffer.USAGE_STORAGE);
+            // Zero-filled at construction, like every other SSBO seat: the
+            // dummy's contents are the deterministic zero a pack reads for an
+            // undeclared binding, and vkAllocateMemory alone leaves them undefined.
+            dummyStorageBuffer.mapped().fill((byte) 0);
         }
         return dummyStorageBuffer.bufferHandle();
     }

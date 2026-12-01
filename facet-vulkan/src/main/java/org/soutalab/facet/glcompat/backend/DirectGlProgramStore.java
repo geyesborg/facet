@@ -297,7 +297,11 @@ final class DirectGlProgramStore {
         }
         if (compiled.ok() && this.shell.sink() != null) {
             try {
-                rec.sinkHandle = this.shell.sink().shaderOps().createProgram(compiled.bundle());
+                // A compute program takes the sink's compute seat: the graphics seat would
+                // build vertex/fragment modules from a bundle that carries neither.
+                rec.sinkHandle = compiled.compute()
+                        ? this.shell.sink().shaderOps().createComputeProgram(compiled.bundle()).handle()
+                        : this.shell.sink().shaderOps().createProgram(compiled.bundle());
                 if (rec.sinkHandle == 0) throw new IllegalStateException("invalid converter program handle");
                 this.shell.sink().shaderOps().registerProgramAttribs(rec.sinkHandle, attribDescs(compiled));
                 this.shell.sink().shaderOps().registerProgramResources(rec.sinkHandle, compiled.samplers().size(), compiled.fragmentOutputs());

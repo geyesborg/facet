@@ -992,6 +992,9 @@ final class CopyReadSide {
                         funnel.textureRegistry, funnel.directGlAttachmentSlab);
                 org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR
                         .setSink(funnel.directGlSink);
+                // The frame bridge's converter seat: the machinery's pass
+                // begins close this sink's held main instance through it.
+                DirectGlFrameBridge.registerConverterSink(funnel.directGlSink);
             }
         }
         return funnel.textureRegistry;
