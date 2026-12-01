@@ -177,12 +177,12 @@ class ShaderFrameStateFeederFrustumTest {
 
             Vector3f forward = new Matrix4f(rawModelView).invert()
                     .transformDirection(new Vector3f(0f, 0f, -1f));
-            double eyeX = state.cameraPosition.x;
-            double eyeY = state.cameraPosition.y;
-            double eyeZ = state.cameraPosition.z;
+            // The normalized gbufferModelView consumes eye-relative
+            // positions, so the frustum's frame is centred on the eye: the
+            // point ten blocks ahead of the eye is (forward * 10) here.
             for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
                 float ahead = frustum.signedDistance(plane,
-                        eyeX + forward.x * 10.0, eyeY + forward.y * 10.0, eyeZ + forward.z * 10.0);
+                        forward.x * 10.0, forward.y * 10.0, forward.z * 10.0);
                 assertTrue(ahead > 0.0f,
                         camera.name() + ": plane " + plane + " rejects a point ahead of the eye by "
                                 + ahead);
@@ -190,7 +190,7 @@ class ShaderFrameStateFeederFrustumTest {
             float worstBehind = Float.POSITIVE_INFINITY;
             for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
                 worstBehind = Math.min(worstBehind, frustum.signedDistance(plane,
-                        eyeX - forward.x * 10.0, eyeY - forward.y * 10.0, eyeZ - forward.z * 10.0));
+                        -forward.x * 10.0, -forward.y * 10.0, -forward.z * 10.0));
             }
             assertTrue(worstBehind < 0.0f,
                     camera.name() + ": a point behind the eye is inside every plane");
