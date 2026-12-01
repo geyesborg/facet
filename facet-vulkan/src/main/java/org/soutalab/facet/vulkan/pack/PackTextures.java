@@ -12,6 +12,7 @@ import org.lwjgl.vulkan.VkImageMemoryBarrier;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.lwjgl.vulkan.VkSamplerCreateInfo;
+import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.model.TextureType;
 import org.soutalab.facet.shader.model.InternalTextureFormat;
 import org.soutalab.facet.shader.model.PixelFormat;
@@ -30,6 +31,7 @@ import java.io.IOException;
 import java.lang.foreign.ValueLayout;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -178,6 +180,41 @@ final class PackTextures implements AutoCloseable {
         return FALLBACK_NAME_UNRESOLVED.get();
     }
 
+    // The raw-refusal census (bug hunt 9, BH9-1): a raw custom texture whose
+    // declared shape cannot be materialised byte-for-byte is answered with
+    // the shared 1x1 white fallback, but the refusal is recorded here under
+    // the texture's name with its reason, and both readings print on the
+    // FACET_VERIFY summary. The old silent fallback registered the name as
+    // resolved, so the defect never appeared in any instrument.
+    private static final AtomicLong RAW_REFUSALS = new AtomicLong();
+    /** How many refused names the census keeps (the count itself is unbounded). */
+    private static final int RAW_REFUSAL_NAME_CAP = 16;
+    private static final List<String> RAW_REFUSAL_NAMES =
+            Collections.synchronizedList(new ArrayList<>());
+
+    /** Notes one raw texture's refusal, under its name, with the reason it cannot upload. */
+    static void noteRawRefusal(String name, String reason) {
+        RAW_REFUSALS.incrementAndGet();
+        synchronized (RAW_REFUSAL_NAMES) {
+            if (RAW_REFUSAL_NAMES.size() < RAW_REFUSAL_NAME_CAP) {
+                RAW_REFUSAL_NAMES.add(name + " (" + reason + ")");
+            }
+        }
+        ShaderLogger.LOGGER.warn("Refusing raw pack texture '{}': {}", name, reason);
+    }
+
+    /** How many raw custom textures have been refused at upload. */
+    static long rawRefusals() {
+        return RAW_REFUSALS.get();
+    }
+
+    /** The refused raw textures' names with their reasons (the first few, in refusal order). */
+    static List<String> rawRefusalNames() {
+        synchronized (RAW_REFUSAL_NAMES) {
+            return List.copyOf(RAW_REFUSAL_NAMES);
+        }
+    }
+
     /** How many falls match no supply seat (a binding with no recorded name, above all). */
     static long fallbackOther() {
         return FALLBACK_OTHER.get();
@@ -312,7 +349,7 @@ final class PackTextures implements AutoCloseable {
             if (data instanceof CustomTextureData.PngData png) {
                 target.put(entry.getKey(), uploadPng(png));
             } else if (data instanceof CustomTextureData.RawData raw) {
-                target.put(entry.getKey(), uploadRaw(raw));
+                target.put(entry.getKey(), uploadRaw(entry.getKey(), raw));
             } else if (data instanceof CustomTextureData.LightmapMarker) {
                 // No pixels to upload: the name is recorded so the executor can
                 // answer it with the frame environment's lightmap.
@@ -811,20 +848,53 @@ final class PackTextures implements AutoCloseable {
         }
     }
 
-    private TextureImage uploadRaw(CustomTextureData.RawData raw) {
+    private TextureImage uploadRaw(String name, CustomTextureData.RawData raw) {
         // Raw pack textures upload in their declared internal format and their
         // own declared dimensions (the data subclass carries them). The bytes
         // are materialised only when the declared client arrangement is the
         // image format's texel layout, byte for byte - or the one widening the
         // GL fill rule defines (see rawUploadBytes). Every other arrangement
-        // resolves to the fallback rather than a malformed image, as before.
+        // resolves to the fallback rather than a malformed image - but the
+        // refusal is recorded by name in the raw-refusal census (bug hunt 9,
+        // BH9-1) instead of whitening silently.
         RawShape shape = rawShape(raw);
         byte[] upload = rawUploadBytes(raw, shape);
         if (upload == null) {
+            noteRawRefusal(name, rawRefusalReason(raw, shape));
             return fallback();
         }
         return uploadRgba(shape.type(), shape.width(), shape.height(), shape.depth(), upload,
                 raw.getInternalFormat().getVkFormat(), raw.getFilteringData(), null);
+    }
+
+    /**
+     * Why one raw declaration cannot be materialised, for the refusal census:
+     * the gates of {@link #rawUploadBytes} re-checked in order, naming the
+     * first that fails. Diagnostic only - the upload decision itself stays
+     * with rawUploadBytes.
+     */
+    private static String rawRefusalReason(CustomTextureData.RawData raw, RawShape shape) {
+        InternalTextureFormat internal = raw.getInternalFormat();
+        FormatLayout layout = formatLayout(internal.getVkFormat());
+        if (layout == null) {
+            return "no texel layout for the Vulkan format of " + internal;
+        }
+        if (raw.getPixelFormat() != internal.getPixelFormat()) {
+            return "declared pixel format " + raw.getPixelFormat()
+                    + " is not the internal format's " + internal.getPixelFormat();
+        }
+        if (!pixelTypeMatchesFormat(internal.getVkFormat(), raw.getPixelType(), layout)) {
+            return "pixel type " + raw.getPixelType()
+                    + " does not read the bytes as " + internal + " stores them";
+        }
+        long texels = (long) shape.width() * shape.height() * shape.depth();
+        if (texels <= 0) {
+            return "declared dimensions must be positive, got "
+                    + shape.width() + "x" + shape.height() + "x" + shape.depth();
+        }
+        return "content is " + raw.getContent().length
+                + " bytes but the declared shape " + shape.width() + "x" + shape.height()
+                + "x" + shape.depth() + " in " + internal + " needs a different length";
     }
 
     /** The resolved shape of one raw texture: its texture type and extents. */

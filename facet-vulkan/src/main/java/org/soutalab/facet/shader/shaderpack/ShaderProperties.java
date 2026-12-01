@@ -394,46 +394,31 @@ public class ShaderProperties {
 				final TextureStage stage = optionalTextureStage.get();
 
 				if (parts.length > 1) {
-					// Raw texture - create internal sampler name and store mapping
+					// Raw texture: parsed with the same tolerant form as the
+					// customTexture. path (parseTextureDefinition) - every token is
+					// case-normalised, and an unknown format or a non-numeric size
+					// logs and drops only this one directive. This branch used to
+					// parse with throwing lookups and uncaught number parsing, so
+					// one bad raw line (or a lowercase format name the tolerant
+					// path accepts) threw out of the properties constructor and
+					// killed the whole pack load (bug hunt 9, BH9-2 seat 1).
+					TextureDefinition definition = parseTextureDefinition(key, value);
+					if (!(definition instanceof TextureDefinition.RawDefinition rawDefinition)) {
+						return;
+					}
+
 					String newSamplerName = "customtex" + customTexAmount;
 					customTexAmount++;
-					TextureType type = null;
-
-					// Raw texture handling based on number of parts
-					if (parts.length == 6) {
-						// 1D texture handling
-						type = TextureType.TEXTURE_1D;
-						irisCustomTextures.put(newSamplerName, new TextureDefinition.RawDefinition(parts[0],
-							TextureType.valueOf(parts[1].toUpperCase(Locale.ROOT)),
-							InternalTextureFormat.fromString(parts[2]).orElseThrow(IllegalArgumentException::new),
-							Integer.parseInt(parts[3]), 0, 0,
-							PixelFormat.fromString(parts[4]).orElseThrow(IllegalArgumentException::new),
-							PixelType.fromString(parts[5]).orElseThrow(IllegalArgumentException::new)));
-					} else if (parts.length == 7) {
-						// 2D texture handling
-						type = TextureType.valueOf(parts[1].toUpperCase(Locale.ROOT));
-						irisCustomTextures.put(newSamplerName, new TextureDefinition.RawDefinition(parts[0],
-							TextureType.valueOf(parts[1].toUpperCase(Locale.ROOT)),
-							InternalTextureFormat.fromString(parts[2]).orElseThrow(IllegalArgumentException::new),
-							Integer.parseInt(parts[3]), Integer.parseInt(parts[4]), 0,
-							PixelFormat.fromString(parts[5]).orElseThrow(IllegalArgumentException::new),
-							PixelType.fromString(parts[6]).orElseThrow(IllegalArgumentException::new)));
-					} else if (parts.length == 8) {
-						// 3D texture handling
-						type = TextureType.TEXTURE_3D;
-						irisCustomTextures.put(newSamplerName, new TextureDefinition.RawDefinition(parts[0],
-							TextureType.valueOf(parts[1].toUpperCase(Locale.ROOT)),
-							InternalTextureFormat.fromString(parts[2]).orElseThrow(IllegalArgumentException::new),
-							Integer.parseInt(parts[3]), Integer.parseInt(parts[4]), Integer.parseInt(parts[5]),
-							PixelFormat.fromString(parts[6]).orElseThrow(IllegalArgumentException::new),
-							PixelType.fromString(parts[7]).orElseThrow(IllegalArgumentException::new)));
-					} else {
-						ShaderLogger.LOGGER.warn("Unknown texture directive for " + key + ": " + value);
-					}
-
-					if (type != null) {
-						customTexturePatching.put(new Tri<>(samplerName, type, stage), newSamplerName);
-					}
+					irisCustomTextures.put(newSamplerName, rawDefinition);
+					// The patch key's type keeps this handler's arity-derived
+					// shape: 1D for the 6-part form, 3D for the 8-part form, the
+					// declared target for the 7-part form.
+					TextureType type = switch (parts.length) {
+						case 6 -> TextureType.TEXTURE_1D;
+						case 8 -> TextureType.TEXTURE_3D;
+						default -> rawDefinition.getTarget();
+					};
+					customTexturePatching.put(new Tri<>(samplerName, type, stage), newSamplerName);
 					return;
 				}
 
@@ -638,6 +623,16 @@ public class ShaderProperties {
 	private static void handleTwoArgDirective(String prefix, String key, String value, BiConsumer<String, String> handler) {
 		if (key.startsWith(prefix)) {
             final int endOfPassIndex = key.indexOf(".", prefix.length());
+			// A key with no second segment (texture.<stage> alone) has no
+			// sampler argument: log and skip this one directive instead of
+			// letting substring throw StringIndexOutOfBoundsException out of
+			// the properties constructor and killing the whole pack load
+			// (bug hunt 9, BH9-2 seat 2).
+			if (endOfPassIndex < 0) {
+				ShaderLogger.LOGGER.warn("Malformed directive key " + "\"" + key + "\""
+						+ " (expected " + prefix + "<stage>.<name>), ignoring: " + value);
+				return;
+			}
             final String stage = key.substring(prefix.length(), endOfPassIndex);
             final String sampler = key.substring(endOfPassIndex + 1);
 
