@@ -81,7 +81,14 @@ public final class Lane2CaptureLedger {
         /** The window's per-frame staging (vertex bytes or uniform slices) ran out. */
         STAGING_OVERFLOW,
         /** The pack's own directives turned this input's kind off for the stage. */
-        DISABLED_BY_DIRECTIVE
+        DISABLED_BY_DIRECTIVE,
+        /**
+         * An entity caster beyond the pack's entity shadow distance
+         * ({@code entityShadowDistanceMul} scaled base distance): the caster
+         * is real and enabled, but too far from the viewpoint to enter the
+         * shadow map (issue #442).
+         */
+        DISTANCE_CULLED
     }
 
     /**
