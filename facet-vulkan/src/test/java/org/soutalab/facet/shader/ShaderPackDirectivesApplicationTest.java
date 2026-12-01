@@ -62,7 +62,9 @@ class ShaderPackDirectivesApplicationTest {
         // The qualified key wins over the bare one for the same program.
         assertEquals(0.5f, composite.getViewportScale().scale());
         assertEquals(Optional.of(BlendModeOverride.OFF), composite.getBlendModeOverride());
-        assertEquals(Map.of(0, false), composite.getExplicitFlips());
+        // Key form follows the name-keyed explicit-flip contract (hunt O-2):
+        // the same directive and value, keyed by the canonical target name.
+        assertEquals(Map.of("colortex0", false), composite.getExplicitFlips());
 
         ProgramDirectives terrain = overworld.getGbuffersTerrain().orElseThrow().getDirectives();
         assertTrue(terrain.getAlphaTestOverride().isPresent());
