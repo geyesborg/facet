@@ -1,5 +1,6 @@
 package org.soutalab.facet.core.shader;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -282,6 +283,62 @@ class PackVertexRepackTest {
         ByteBuffer out = out(result);
         assertEquals(0.5f, out.getFloat(0), 0.0f);
         assertEquals(0.5f, out.getFloat(4), 0.0f);
+    }
+
+    @Test
+    void quadStreamDropsTheIncompleteFinalQuadAndCountsTheTail() {
+        // GL draws the complete quads of a QUADS stream and drops the incomplete
+        // final one; the pre-fix code refused the whole draw (-1) whenever the
+        // count was not a multiple of four (issue #435).
+        assertEquals(6, PackVertexRepack.topologyVertexCount(7, 4));
+        assertEquals(6, PackVertexRepack.topologyVertexCount(7, 6));
+        assertEquals(12, PackVertexRepack.topologyVertexCount(7, 9));
+        assertEquals(-1, PackVertexRepack.topologyVertexCount(7, 3));
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {99f, 99f, 99f}, {98f, 98f, 98f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}, {9f, 9f}, {9f, 9f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}};
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 6,
+                PackVertexRepack.GL_QUADS, List.of(VERTEX4, COLOR4, UV0), 0, NONE);
+        assertNotNull(result);
+        // One complete quad expands to six vertices; the two tail vertices are
+        // counted as dropped, not drawn and not a refusal.
+        assertEquals(6, result.vertexCount());
+        assertEquals(2, result.droppedTailVertices());
+        // The emitted stream is byte-identical to the four-vertex draw of the
+        // same quad: the tail leaves no trace in the output.
+        float[][] quadPos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f}};
+        float[][] quadUv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
+        byte[][] quadNrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127}};
+        var quadOnly = PackVertexRepack.repackExpanded(
+                itemVertices(quadPos, quadUv, quadNrm), 4, 4,
+                PackVertexRepack.GL_QUADS, List.of(VERTEX4, COLOR4, UV0), 0, NONE);
+        assertNotNull(quadOnly);
+        assertEquals(0, quadOnly.droppedTailVertices());
+        assertArrayEquals(quadOnly.vertices(), result.vertices());
+    }
+
+    @Test
+    void midTexCoordCentroidCoversTheCompleteQuadsOfATailedStream() {
+        // The centroid condition follows the truncated range: a tailed quad
+        // stream still reports the complete quad's centroid, unpolluted by the
+        // dropped tail's coordinates (issue #435 acceptance).
+        float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {1f, 1f, 0f}, {0f, 1f, 0f},
+                {99f, 99f, 99f}, {98f, 98f, 98f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}, {9f, 9f}, {9f, 9f}};
+        byte[][] nrm = {{0, 0, 127}, {0, 0, 127}, {0, 0, 127}, {0, 0, 127},
+                {0, 0, 127}, {0, 0, 127}};
+        var mid = new PackVertexRepack.Attribute("mc_midTexCoord", 2,
+                PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemVertices(pos, uv, nrm), 4, 6,
+                PackVertexRepack.GL_QUADS, List.of(mid), 0, NONE);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        for (int v = 0; v < result.vertexCount(); v++) {
+            assertEquals(0.5f, out.getFloat(v * result.strideBytes()), 0.0f);
+            assertEquals(0.5f, out.getFloat(v * result.strideBytes() + 4), 0.0f);
+        }
     }
 
     @Test
