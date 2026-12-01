@@ -92,7 +92,7 @@ public final class ShaderFrameStateFeeder {
         // angle itself; their rotation is built on it directly.
         float packAngle = packScalarAngle(celestial);
         state.sunAngle = packAngle;
-        state.shadowAngle = packAngle;
+        state.shadowAngle = packShadowAngle(packAngle);
         state.skyAngle = packAngle;
         // The raw angle rides on the state beside its pack form: the
         // environment's shadow camera math contracts on the raw angle (see
@@ -260,6 +260,19 @@ public final class ShaderFrameStateFeeder {
     static float packScalarAngle(float celestialAngle) {
         float shifted = celestialAngle + 0.25f;
         return shifted - (float) Math.floor(shifted);
+    }
+
+    /**
+     * The {@code shadowAngle} the packs consume, from the pack scalar angle:
+     * the Iris fold (CelestialUniforms.getShadowAngle) - the angle of the
+     * shadow-casting body within its own half cycle, always in [0, 0.5). By
+     * day the body is the sun and the value is the scalar itself; by night the
+     * moon takes over and the second half cycle folds back onto the first, so
+     * a night scalar in [0.5, 1.0) reads as its distance past midnight
+     * (hunt H1-02).
+     */
+    static float packShadowAngle(float packAngle) {
+        return packAngle < 0.5f ? packAngle : packAngle - 0.5f;
     }
 
     /**

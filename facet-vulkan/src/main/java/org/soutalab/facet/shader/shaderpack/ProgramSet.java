@@ -303,6 +303,12 @@ public class ProgramSet {
 					packDirectiveHolder.processDirective(directive);
 				}
 			});
+
+			// The comment directives (/* SHADOWRES:2048 */ and kin) ride the same
+			// sources: the pack-level holders registered comment consumers for
+			// them, and without this pass those registrations never saw input
+			// (hunt H3-09).
+			source.getFragmentSource().ifPresent(packDirectiveHolder::processCommentDirectives);
 		}
 
 		packDirectives.getRenderTargetDirectives().getRenderTargetSettings().forEach((index, settings) ->
