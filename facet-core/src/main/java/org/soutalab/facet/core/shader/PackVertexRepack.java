@@ -450,10 +450,10 @@ public final class PackVertexRepack {
                 // The quad's own centroid where the draw is a quad stream (the value the
                 // attribute names); the vertex's own coordinate everywhere else. The
                 // centroid is computed once per quad and cached in the call's work:
-                // all six expanded vertices of a quad read the same two floats.
-                // The gate is >= 4, not a multiple of 4 (audit #435): expansion only
-                // emits vertices of complete quads, so the centroid is well-defined
-                // for every emitted vertex even when the stream's tail vertices form
+                // all six expanded vertices of a quad read the same two floats. The
+                // gate is vertexCount >= 4 (audit435's form): expansion only emits
+                // vertices of complete quads, so the centroid is well-defined for
+                // every emitted vertex even when the stream's tail vertices form
                 // no quad and are dropped.
                 if (drawMode == GL_QUADS && vertexCount >= 4) {
                     int quad = sourceVertex / 4;
