@@ -11940,6 +11940,14 @@ this.frame.frameBufferOpen = false;
                 || this.groupChange.facet$fogMoved()) {
             return false;
         }
+        // BH12-1: the texgen eye rows are group state for the texgen layout alone - captured once at open into
+        // currentGroupTexGen and pushed once per group as its texMatrix - so a batch offered after they moved
+        // must not merge either. The slow predicate splits on this term; this gate compared every other term
+        // and not this one, so consecutive texgen batches that differ only in the rows (the end portal's
+        // parallax layers are the named population) fast-merged and drew with the first batch's rows.
+        if (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved()) {
+            return false;
+        }
         // BH-05: a moved light payload splits only a lit group - the enable is in the state key already.
         if (this.currentGroupState.length > 8 && this.currentGroupState[8] != 0
                 && this.immediateState.lightGeneration() != this.currentGroupLightGeneration) {
