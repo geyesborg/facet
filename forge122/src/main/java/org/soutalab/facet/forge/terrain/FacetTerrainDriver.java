@@ -1563,8 +1563,15 @@ public final class FacetTerrainDriver {
             if (!future.isDone()) {
                 continue;
             }
-            it.remove();
+            // The key is taken before the remove, not after: a fastutil entry is a
+            // live view of its table slot, and the iterator's remove invalidates it
+            // (its index becomes -1), so getLongKey() after the remove throws
+            // ArrayIndexOutOfBoundsException. While pending was a java.util.HashMap
+            // the entry was a detached node and this order was harmless; item 22's
+            // fastutil conversion made it a deterministic crash on the first
+            // completed build the drain touched (2026-12-01, both fixtures).
             long k = entry.getLongKey();
+            it.remove();
             pendingSinceMillis.remove(k);
             int buildGeneration = pendingBuildGenerations.remove(k);
             if (future.isCancelled()) {
