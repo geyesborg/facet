@@ -150,6 +150,7 @@ public abstract class RenderGlobalAnchorMixin {
                 for (var te : this.setTileEntities) {
                     if (te.shouldRenderInPass(pass)) {
                         TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                        facet$driver().noteMainPassBlockEntityDriven(te);
                     }
                 }
                 TileEntityRendererDispatcher.instance.drawBatch(pass);
@@ -157,12 +158,50 @@ public abstract class RenderGlobalAnchorMixin {
         }
         org.soutalab.facet.vulkan.FramePassTimings.end("entSetTile");
 
+        facet$shadowSupplySweep(partialTicks, pass);
+
         this.mc.entityRenderer.disableLightmap();
         this.mc.profiler.endSection();
         // Cancelling returns before the method's own RETURN, so the "entities" bracket opened at HEAD would never close
         // and the entity pass would land in the world pass's unnamed remainder.
         org.soutalab.facet.vulkan.FramePassTimings.end("entities");
         ci.cancel();
+    }
+
+    /**
+     * The shadow supply sweep (R-176 Slice 2, ruling (a)): at the end of the
+     * block-entity drive, while the lightmap and both dispatchers' state are
+     * still this frame's, drive the block entities inside the shadow frustum
+     * that the main drive did not drive, so the pack's shadow window receives
+     * their casters. The gate is the ruling's three conditions - an open Lane 2
+     * capture (the coordinator's read plus the seated session the windows will
+     * consume), a plan whose shadow pass asks for casters, and the frame state
+     * fed - and every condition failing is an immediate return, so a pack-less
+     * or capture-less pass pays one null check. The drive runs inside the
+     * session's sweep bracket (its captures register shadow-only and
+     * short-circuit out of the fixed path) and under a matrix push/pop, even
+     * though the sweep deliberately rewrites no matrix: the bracket is the
+     * ruling's protection against a renderer that does.
+     */
+    private void facet$shadowSupplySweep(float partialTicks, int pass) {
+        org.soutalab.facet.vulkan.pack.Lane2CaptureSession session =
+                org.soutalab.facet.vulkan.pack.ShaderPackRuntime.seatCaptureSession();
+        if (session == null || !org.soutalab.facet.vulkan.FrameCoordinator.captureActiveAny()) {
+            return;
+        }
+        ICamera shadowCamera = org.soutalab.facet.forge.ui.ShaderPackAccess.shadowSupplyCameraOrNull();
+        if (shadowCamera == null) {
+            return;
+        }
+        session.beginShadowSupplySweep();
+        net.minecraft.client.renderer.GlStateManager.pushMatrix();
+        try {
+            facet$driver().renderShadowSupplyBlockEntities(
+                    shadowCamera, partialTicks, pass, this.setTileEntities, session);
+        } finally {
+            net.minecraft.client.renderer.GlStateManager.popMatrix();
+            session.endShadowSupplySweep();
+        }
     }
 
     private final EntityGatherer celeritas$entityGatherer = new EntityGatherer();

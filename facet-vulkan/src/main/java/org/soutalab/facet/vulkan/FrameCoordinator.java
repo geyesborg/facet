@@ -470,6 +470,16 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private long lastCaptureShadowBeGathered;
     private long lastCaptureShadowBeDrawn;
     /**
+     * The last settled session's shadow supply sweep census (R-176 Slice 2):
+     * frustum hits, the hits the main pass had already driven, the hits the
+     * sweep drove itself, and the sweep's isolated failures - snapshotted at
+     * the same settle seat as the shadow block-entity pair above.
+     */
+    private long lastCaptureShadowSweepHits;
+    private long lastCaptureShadowSweepMainDriven;
+    private long lastCaptureShadowSweepDriven;
+    private long lastCaptureShadowSweepFailures;
+    /**
      * The last <em>successfully</em> settled session's ledger counters and shadow
      * census pair, snapshotted at the same settle seat (hunt Q-4): the last-settled
      * snapshot above is overwritten by failed settles too, so when a run's final
@@ -616,6 +626,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.lastCaptureCounters = session.ledger().counters();
         this.lastCaptureShadowBeGathered = session.shadowGatheredBlockEntities();
         this.lastCaptureShadowBeDrawn = session.shadowBlockEntityCastersDrawn();
+        this.lastCaptureShadowSweepHits = session.shadowSweepFrustumHits();
+        this.lastCaptureShadowSweepMainDriven = session.shadowSweepMainDriven();
+        this.lastCaptureShadowSweepDriven = session.shadowSweepDriven();
+        this.lastCaptureShadowSweepFailures = session.shadowSweepFailures();
         if (packSucceeded) {
             this.lastSucceededCaptureCounters = this.lastCaptureCounters;
             this.lastSucceededCaptureShadowBeGathered = this.lastCaptureShadowBeGathered;
@@ -671,6 +685,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
 
     /** The last settled session's drawn shadow block-entity casters (T1-1 (1f)). */
     long lastCaptureShadowBeDrawn() { return this.lastCaptureShadowBeDrawn; }
+
+    /** The last settled session's shadow supply sweep frustum hits (R-176 Slice 2). */
+    long lastCaptureShadowSweepHits() { return this.lastCaptureShadowSweepHits; }
+
+    /** The last settled session's sweep hits the main pass had already driven (R-176 Slice 2). */
+    long lastCaptureShadowSweepMainDriven() { return this.lastCaptureShadowSweepMainDriven; }
+
+    /** The last settled session's sweep-driven block entities (R-176 Slice 2). */
+    long lastCaptureShadowSweepDriven() { return this.lastCaptureShadowSweepDriven; }
+
+    /** The last settled session's isolated shadow supply sweep failures (R-176 Slice 2). */
+    long lastCaptureShadowSweepFailures() { return this.lastCaptureShadowSweepFailures; }
 
     long packTemplateFrames() { return this.packTemplateFrames; }
 

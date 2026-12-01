@@ -70,6 +70,10 @@ public final class Lane2CaptureSession {
     private final List<Payload> payloads = new ArrayList<>();
     private long shadowGatheredBlockEntities;
     private long shadowBlockEntityCastersDrawn;
+    private long shadowSweepFrustumHits;
+    private long shadowSweepMainDriven;
+    private long shadowSweepDriven;
+    private long shadowSweepFailures;
     private boolean shadowSupplySweepActive;
 
     public Lane2CaptureSession(long frameId) {
@@ -170,6 +174,56 @@ public final class Lane2CaptureSession {
 
     public long shadowBlockEntityCastersDrawn() {
         return shadowBlockEntityCastersDrawn;
+    }
+
+    /**
+     * One block entity the shadow supply sweep (R-176 Slice 2) found inside the
+     * shadow frustum: it passed the pass predicate and the renderer check and
+     * its render box intersects the shadow camera's frustum. The hits split
+     * into {@link #shadowSweepMainDriven()} (the main pass already drove them;
+     * the sweep must not drive them again) and {@link #shadowSweepDriven()}
+     * (the sweep drove them itself); a hit whose drive threw lands in
+     * {@link #shadowSweepFailures()} instead of the driven count, so
+     * hits == mainDriven + driven + drive-failures holds per sweep (the
+     * failure count additionally carries render boxes that threw when read,
+     * which never become hits).
+     */
+    public void noteShadowSweepFrustumHit() {
+        this.shadowSweepFrustumHits++;
+    }
+
+    public long shadowSweepFrustumHits() {
+        return shadowSweepFrustumHits;
+    }
+
+    /** One sweep hit the main pass had already driven this pass (see {@link #noteShadowSweepFrustumHit()}). */
+    public void noteShadowSweepMainDriven() {
+        this.shadowSweepMainDriven++;
+    }
+
+    public long shadowSweepMainDriven() {
+        return shadowSweepMainDriven;
+    }
+
+    /** One sweep hit the sweep drove itself (see {@link #noteShadowSweepFrustumHit()}). */
+    public void noteShadowSweepDriven() {
+        this.shadowSweepDriven++;
+    }
+
+    public long shadowSweepDriven() {
+        return shadowSweepDriven;
+    }
+
+    /**
+     * One sweep drive that threw (or whose render box threw when read): the
+     * failure is isolated to that one block entity, the sweep continues.
+     */
+    public void noteShadowSweepFailure() {
+        this.shadowSweepFailures++;
+    }
+
+    public long shadowSweepFailures() {
+        return shadowSweepFailures;
     }
 
     /** Seals the capture: no more inputs; the windows may consume. */

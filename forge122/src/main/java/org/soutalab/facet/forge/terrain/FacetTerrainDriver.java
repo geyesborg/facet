@@ -31,7 +31,10 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -244,6 +247,22 @@ public final class FacetTerrainDriver {
             new HashMap<>();
     /** Tile entities the section index cannot early-out (see {@link #tileEntitiesBySection}). */
     private final List<TileEntity> unsectionedTileEntities = new ArrayList<>();
+    /**
+     * The block entities the current pass' main drive has already rendered -
+     * the shadow supply sweep's exclusion set (R-176 ruling (d)): identity is
+     * the only exact key (one block entity issues many draw calls, and the
+     * capture ledger in facet-core cannot hold Minecraft objects), so the set
+     * is identity-based and frame-local: {@link #renderBlockEntities} clears
+     * it at the head of every pass and records each drive into it, the mixin
+     * seat records its {@code setTileEntities} drives through
+     * {@link #noteMainPassBlockEntityDriven}, and the sweep adds its own
+     * drives as it makes them, so a block entity supplied twice in one pass -
+     * by two candidate sources, or by the main drive and the sweep - is driven
+     * exactly once. Nothing is allocated per frame beyond the set's own
+     * growth; it is emptied, never rebuilt.
+     */
+    private final Set<TileEntity> mainDrivenBlockEntities =
+            Collections.newSetFromMap(new IdentityHashMap<>());
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
@@ -565,6 +584,7 @@ public final class FacetTerrainDriver {
         tileEntitiesBySection.clear();
         tileEntitySectionBoxes.clear();
         unsectionedTileEntities.clear();
+        mainDrivenBlockEntities.clear();
         tileEntityPopulation = 0;
         tileEntityIndexBuilt = false;
         dirty.clear();
@@ -1870,6 +1890,12 @@ public final class FacetTerrainDriver {
             return;
         }
         int pass = net.minecraftforge.client.MinecraftForgeClient.getRenderPass();
+        // A new pass' block-entity drive begins here: the shadow supply
+        // sweep's driven set starts empty, and this drive - plus the mixin
+        // seat's setTileEntities drives, recorded through
+        // noteMainPassBlockEntityDriven - fills it before the sweep reads it
+        // at the end of the same renderEntities call.
+        mainDrivenBlockEntities.clear();
         TileEntityRendererDispatcher.instance.preDrawBatch();
         if (!tileEntityIndexBuilt
                 || tileEntityPopulation != world.loadedTileEntityList.size()) {
@@ -1877,6 +1903,7 @@ public final class FacetTerrainDriver {
                 if (te.shouldRenderInPass(pass)
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                    mainDrivenBlockEntities.add(te);
                     TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                 }
             }
@@ -1889,6 +1916,7 @@ public final class FacetTerrainDriver {
                 for (TileEntity te : entry.getValue()) {
                     if (te.shouldRenderInPass(pass)
                             && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                        mainDrivenBlockEntities.add(te);
                         TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                     }
                 }
@@ -1896,10 +1924,204 @@ public final class FacetTerrainDriver {
             for (TileEntity te : unsectionedTileEntities) {
                 if (te.shouldRenderInPass(pass)
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                    mainDrivenBlockEntities.add(te);
                     TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                 }
             }
         }
         TileEntityRendererDispatcher.instance.drawBatch(pass);
+    }
+
+    /**
+     * Records one block entity the main pass drove outside
+     * {@link #renderBlockEntities} - the mixin seat's {@code setTileEntities}
+     * loop - into the shadow supply sweep's driven set.
+     */
+    public void noteMainPassBlockEntityDriven(TileEntity te) {
+        mainDrivenBlockEntities.add(te);
+    }
+
+    /** One shadow supply sweep's census: frustum hits, split by who drove them, and failures. */
+    public record ShadowSweepOutcome(long frustumHits, long mainDriven, long driven, long failures) {
+        static final ShadowSweepOutcome ZERO = new ShadowSweepOutcome(0L, 0L, 0L, 0L);
+    }
+
+    /** The sweep's drive seam: renders one block entity through the vanilla dispatcher. */
+    @FunctionalInterface
+    interface BlockEntityDrive {
+        void render(TileEntity te);
+    }
+
+    /**
+     * The shadow supply sweep (R-176 Slice 2, ruling (a)/(c)/(d)): drives,
+     * through the vanilla dispatcher and under the caller's sweep bracket, the
+     * block entities inside the shadow frustum that this pass' main drive did
+     * not drive - the casters whose geometry the pack's shadow window can only
+     * consume if somebody issues the draw, which the game's own pass never
+     * does for casters outside its frustum. The drive form is the main pass'
+     * own ({@code render(te, partialTicks, -1)}): the dispatcher's own
+     * distance cutoff (64 m by default) stays in force, and the matrices and
+     * dispatcher viewer state stay at the main viewpoint - only the culling
+     * camera differs. Every drive is isolated per block entity: a throwing
+     * renderer costs that one caster its shadow, never the frame.
+     * <p>
+     * Candidates come from the same live index the main drive walks (with the
+     * same full-walk fallback while the index does not describe the loaded
+     * population), plus the mixin seat's extra candidates (RenderGlobal's
+     * {@code setTileEntities}). A candidate counts as a frustum hit when it
+     * passes the pass predicate and the renderer check and its render box
+     * intersects the shadow frustum; the census is noted into the capture
+     * session beside the outcome. A candidate supplied by two sources is
+     * driven exactly once (the driven set is marked before the drive); the
+     * census attributes a doubly-supplied hit to the main side, as the set
+     * cannot tell a sweep mark from a main mark after the fact - the
+     * exactly-once drive, the invariant that matters, is exact.
+     *
+     * @param session the open capture session the census is noted into, or
+     *                null to count only into the returned outcome
+     */
+    public ShadowSweepOutcome renderShadowSupplyBlockEntities(
+            ICamera shadowCamera, float partialTicks, int pass,
+            Iterable<TileEntity> extraCandidates,
+            org.soutalab.facet.vulkan.pack.Lane2CaptureSession session) {
+        boolean[] batchOpen = {false};
+        ShadowSweepOutcome outcome = sweepShadowSupply(shadowCamera, pass, extraCandidates,
+                session, te -> {
+                    if (!batchOpen[0]) {
+                        TileEntityRendererDispatcher.instance.preDrawBatch();
+                        batchOpen[0] = true;
+                    }
+                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                });
+        if (batchOpen[0]) {
+            TileEntityRendererDispatcher.instance.drawBatch(pass);
+        }
+        return outcome;
+    }
+
+    /** The sweep over this driver's live index; the drive is injected so the contract tests can record it. */
+    ShadowSweepOutcome sweepShadowSupply(ICamera shadowCamera, int pass,
+                                         Iterable<TileEntity> extraCandidates,
+                                         org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+                                         BlockEntityDrive drive) {
+        if (world == null) {
+            return ShadowSweepOutcome.ZERO;
+        }
+        ShadowSweep sweep = new ShadowSweep(shadowCamera, pass, mainDrivenBlockEntities, session, drive);
+        if (!tileEntityIndexBuilt
+                || tileEntityPopulation != world.loadedTileEntityList.size()) {
+            sweep.considerWalked(world.loadedTileEntityList);
+        } else {
+            for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
+                net.minecraft.util.math.AxisAlignedBB sectionBox =
+                        tileEntitySectionBoxes.get(entry.getKey());
+                if (sectionBox != null && !shadowCamera.isBoundingBoxInFrustum(sectionBox)) {
+                    continue;
+                }
+                sweep.considerIndexed(entry.getValue());
+            }
+            sweep.considerIndexed(unsectionedTileEntities);
+        }
+        if (extraCandidates != null) {
+            sweep.considerWalked(extraCandidates);
+        }
+        return sweep.outcome();
+    }
+
+    /**
+     * One sweep's per-candidate accounting (R-176 Slice 2): the pass
+     * predicate, the renderer check (for the candidate sources that do not
+     * guarantee one), the shadow frustum test, the driven set's
+     * exactly-once mark, and the isolated drive. Kept apart from the driver
+     * so the contract tests can run the whole discipline over stub block
+     * entities with a recording drive.
+     */
+    static final class ShadowSweep {
+        private final ICamera shadowCamera;
+        private final int pass;
+        private final Set<TileEntity> drivenSet;
+        private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession session;
+        private final BlockEntityDrive drive;
+        private long frustumHits;
+        private long mainDriven;
+        private long driven;
+        private long failures;
+
+        ShadowSweep(ICamera shadowCamera, int pass, Set<TileEntity> drivenSet,
+                    org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+                    BlockEntityDrive drive) {
+            this.shadowCamera = shadowCamera;
+            this.pass = pass;
+            this.drivenSet = drivenSet;
+            this.session = session;
+            this.drive = drive;
+        }
+
+        /** Candidates the section index supplies: membership already proves a renderer exists. */
+        void considerIndexed(Iterable<TileEntity> candidates) {
+            for (TileEntity te : candidates) {
+                consider(te, false);
+            }
+        }
+
+        /** Candidates from a raw walk: the renderer check is the walker's own, as in the main drive. */
+        void considerWalked(Iterable<TileEntity> candidates) {
+            for (TileEntity te : candidates) {
+                consider(te, true);
+            }
+        }
+
+        private void consider(TileEntity te, boolean requireRenderer) {
+            if (!te.shouldRenderInPass(pass)) {
+                return;
+            }
+            if (requireRenderer
+                    && TileEntityRendererDispatcher.instance.getRenderer(te) == null) {
+                return;
+            }
+            net.minecraft.util.math.AxisAlignedBB box;
+            try {
+                box = te.getRenderBoundingBox();
+            } catch (Throwable failure) {
+                // A box that throws when read cannot be frustum-tested; the
+                // failure is this one block entity's, counted and isolated.
+                noteFailure();
+                return;
+            }
+            if (box == null || !shadowCamera.isBoundingBoxInFrustum(box)) {
+                return;
+            }
+            frustumHits++;
+            if (session != null) {
+                session.noteShadowSweepFrustumHit();
+            }
+            if (!drivenSet.add(te)) {
+                mainDriven++;
+                if (session != null) {
+                    session.noteShadowSweepMainDriven();
+                }
+                return;
+            }
+            try {
+                drive.render(te);
+                driven++;
+                if (session != null) {
+                    session.noteShadowSweepDriven();
+                }
+            } catch (Throwable failure) {
+                noteFailure();
+            }
+        }
+
+        private void noteFailure() {
+            failures++;
+            if (session != null) {
+                session.noteShadowSweepFailure();
+            }
+        }
+
+        ShadowSweepOutcome outcome() {
+            return new ShadowSweepOutcome(frustumHits, mainDriven, driven, failures);
+        }
     }
 }
