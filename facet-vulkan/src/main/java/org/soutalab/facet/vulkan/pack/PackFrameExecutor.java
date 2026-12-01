@@ -130,7 +130,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final List<PackFrameEnvironment.ShadowBlockEntity> shadowGatherScratch =
             new ArrayList<>();
     private final Map<String, Long> stageHandlesScratch = new LinkedHashMap<>();
-    private final List<PackDescriptorManager.Write> writesScratch = new ArrayList<>();
+    private final ArrayList<PackDescriptorManager.Write> writesScratch = new ArrayList<>();
 
     // GPU stage timings: one timestamp pool, 2 queries per stage boundary per slot.
     private static final int MAX_STAGE_QUERIES = 32;
@@ -1558,7 +1558,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             String programKey, int slot, PackFrameEnvironment env,
             WindowDrawOverrides overrides, PackStageSlice slice) {
         ProgramInfo info = programs.get(programKey);
-        List<PackDescriptorManager.Write> writes = writesScratch;
+        ArrayList<PackDescriptorManager.Write> writes = writesScratch;
         writes.clear();
         if (info == null) {
             return writes;
