@@ -373,8 +373,8 @@ public class IrisFunctions {
 				// TODO flaot vector lerp
 
 				// TODO: glsl has vecn step(float edge, vecn x)
-				IrisFunctions.<II2IFunction>addVectorizable("edge", (edge, x) -> (x < edge) ? 0 : 1);
-				IrisFunctions.<FF2FFunction>add("edge", (edge, x) -> (x < edge) ? 0 : 1);
+				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
+				IrisFunctions.<FF2FFunction>add("step", (edge, x) -> (x < edge) ? 0 : 1);
 				// TODO float vector step
 				// TODO: smooth step
 			}

@@ -26,6 +26,7 @@ import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.BlendFactor;
 import org.soutalab.facet.core.shader.BlendOp;
 import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.nio.LongBuffer;
@@ -71,7 +72,8 @@ final class PackPipelineFactory implements AutoCloseable {
             boolean depthTest,
             boolean depthWrite,
             boolean cullBack,
-            int topology) {
+            int topology,
+            DepthCompareOp depthCompareOp) {
     }
 
     private final VulkanContext context;
@@ -144,6 +146,12 @@ final class PackPipelineFactory implements AutoCloseable {
                     + "' declares " + colorFormats.size() + " colour attachments " + colorFormats
                     + " but its blend spec covers " + blendSpec.attachmentCount()
                     + "; the spec must cover every colour attachment (see BlendStateSpec.covering)");
+        }
+        if (request.depthCompareOp() == null) {
+            throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                    + "' carries no depth comparison; the comparison is spec-carried"
+                    + " (DepthCompareOp.DEFAULT where a program resolves no other value)"
+                    + " and a missing one must fail here, not at the driver");
         }
     }
 
@@ -413,7 +421,7 @@ final class PackPipelineFactory implements AutoCloseable {
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                             .depthTestEnable(request.depthTest())
                             .depthWriteEnable(request.depthWrite())
-                            .depthCompareOp(VK_COMPARE_OP_LESS)
+                            .depthCompareOp(depthCompareOp(request.depthCompareOp()))
                             .depthBoundsTestEnable(false)
                             .stencilTestEnable(false);
 
@@ -661,6 +669,19 @@ final class PackPipelineFactory implements AutoCloseable {
             case REVERSE_SUBTRACT -> VK_BLEND_OP_REVERSE_SUBTRACT;
             case MIN -> VK_BLEND_OP_MIN;
             case MAX -> VK_BLEND_OP_MAX;
+        };
+    }
+
+    static int depthCompareOp(DepthCompareOp op) {
+        return switch (op) {
+            case NEVER -> VK_COMPARE_OP_NEVER;
+            case LESS -> VK_COMPARE_OP_LESS;
+            case EQUAL -> VK_COMPARE_OP_EQUAL;
+            case LESS_OR_EQUAL -> VK_COMPARE_OP_LESS_OR_EQUAL;
+            case GREATER -> VK_COMPARE_OP_GREATER;
+            case NOT_EQUAL -> VK_COMPARE_OP_NOT_EQUAL;
+            case GREATER_OR_EQUAL -> VK_COMPARE_OP_GREATER_OR_EQUAL;
+            case ALWAYS -> VK_COMPARE_OP_ALWAYS;
         };
     }
 

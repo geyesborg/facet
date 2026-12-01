@@ -3,6 +3,8 @@ package org.soutalab.facet.vulkan;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The one layout whose stride and pipeline width disagree, and the rule that fixes it without a second stride.
@@ -36,6 +38,33 @@ class VulkanImmediateFormatsLayoutTest {
         assertEquals(-1, VulkanImmediateFormats.alphaOffset(VulkanImmediateFormats.COMBINE4));
         assertEquals(-1, VulkanImmediateFormats.alphaOffset(0));
         assertEquals(-1, VulkanImmediateFormats.alphaOffset(99));
+    }
+
+    /**
+     * BH-29: the lighting payload attaches to exactly the layouts that carry a consumable
+     * normal - ITEM and the four textured-family normal layouts. Every other layout stays
+     * outside the set, which is the payload rule's protective half: a payload on POSITION
+     * (the sky dome) overwrote its fog block and drew it as a flat saturated band.
+     */
+    @Test
+    void carriesNormalNamesExactlyTheLitCapableLayouts() {
+        assertTrue(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.ITEM));
+        assertTrue(VulkanImmediateFormats.carriesNormal(
+                VulkanImmediateFormats.POSITION_TEX_COLOR_NORMAL));
+        assertTrue(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.POSITION_TEX_NORMAL));
+        assertTrue(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.POSITION_NORMAL));
+        assertTrue(VulkanImmediateFormats.carriesNormal(
+                VulkanImmediateFormats.POSITION_TEX_NORMAL_FLOAT));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.POSITION_COLOR));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.POSITION_TEX_COLOR));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.BLOCK));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.PARTICLE));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.POSITION_TEX));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.POSITION));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.POSITION_COLOR_TEXGEN));
+        assertFalse(VulkanImmediateFormats.carriesNormal(VulkanImmediateFormats.COMBINE4));
+        assertFalse(VulkanImmediateFormats.carriesNormal(0));
+        assertFalse(VulkanImmediateFormats.carriesNormal(99));
     }
 
     @Test

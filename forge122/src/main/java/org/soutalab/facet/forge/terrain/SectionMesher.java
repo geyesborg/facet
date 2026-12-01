@@ -54,6 +54,8 @@ public final class SectionMesher {
     private final long[] leaves = new long[WORDS];
     private final long[] mergeable = new long[WORDS];
     private final long[] noGreedy = new long[WORDS];
+    /** Cells whose state carries baked-model (general) quads; gates {@link #emitGeneralQuads}. */
+    private final long[] generalCells = new long[WORDS];
     private final long[] shifted = new long[WORDS];
     private final long[] mask = new long[WORDS];
     private final long[] singles = new long[WORDS];
@@ -75,6 +77,10 @@ public final class SectionMesher {
     private final float[] spriteRect = new float[4];
     /** Scratch cell coordinates for the corner-light sampling of an axis rectangle. */
     private final int[] cornerCell = new int[3];
+    /** Scratch cell coordinates of the greedy rectangle currently being emitted. */
+    private final int[] greedyCell = new int[3];
+    /** Scratch cell coordinates of the merge-key grid cell currently being filled. */
+    private final int[] gridCell = new int[3];
 
     /** Meshes one snapshot into {@code out} (reset first). */
     public void mesh(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options, MeshBuffers out) {
@@ -158,6 +164,7 @@ public final class SectionMesher {
         java.util.Arrays.fill(leaves, 0L);
         java.util.Arrays.fill(mergeable, 0L);
         java.util.Arrays.fill(noGreedy, 0L);
+        java.util.Arrays.fill(generalCells, 0L);
 
         int[] states = snapshot.states();
         for (int i = 0; i < WorldSectionSnapshot.VOLUME; i++) {
@@ -183,6 +190,9 @@ public final class SectionMesher {
             }
             if (data.noGreedyWhenPack(state)) {
                 noGreedy[word] |= bit;
+            }
+            if (data.generalQuadCount(state) > 0) {
+                generalCells[word] |= bit;
             }
         }
     }
@@ -450,12 +460,11 @@ public final class SectionMesher {
                             gridUsed[(v + dv) * 16 + u + du] = true;
                         }
                     }
-                    int[] cell = new int[3];
-                    cell[axis] = a;
-                    cell[uAxis] = u;
-                    cell[vAxis] = v;
+                    greedyCell[axis] = a;
+                    greedyCell[uAxis] = u;
+                    greedyCell[vAxis] = v;
                     emitQuad(snapshot, data, options, out, dir, layer,
-                            cell[0], cell[1], cell[2], width, height);
+                            greedyCell[0], greedyCell[1], greedyCell[2], width, height);
                 }
             }
         }
@@ -466,7 +475,7 @@ public final class SectionMesher {
                            int dir, int axis, int uAxis, int vAxis, int slice) {
         java.util.Arrays.fill(gridFilled, false);
         java.util.Arrays.fill(gridUsed, false);
-        int[] cell = new int[3];
+        int[] cell = gridCell;
         cell[axis] = slice + 1;
         for (int v = 0; v < WorldSectionSnapshot.INNER; v++) {
             for (int u = 0; u < WorldSectionSnapshot.INNER; u++) {
@@ -522,21 +531,30 @@ public final class SectionMesher {
         int axis = TerrainDirs.AXIS[dir];
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
-        int[] cell = {cellX, cellY, cellZ};
         int snapIndex = WorldSectionSnapshot.index(cellX + 1, cellY + 1, cellZ + 1);
         int state = snapshot.stateAt(snapIndex);
         countPath(state, true);
 
-        int[] corner = new int[3];
-        corner[axis] = TerrainDirs.NEGATIVE[dir] ? cell[axis] : cell[axis] + 1;
-        corner[uAxis] = cell[uAxis];
-        corner[vAxis] = cell[vAxis];
+        // The corner sits on the face plane along the face axis (the cell's min side
+        // for a negative-facing face, its max side otherwise) and on the rectangle's
+        // min corner along U/V. Plain locals: this used to allocate two int[3] per
+        // emitted quad (earlyS7 rank 6).
+        int cornerX = cellX;
+        int cornerY = cellY;
+        int cornerZ = cellZ;
+        if (axis == 0) {
+            cornerX = TerrainDirs.NEGATIVE[dir] ? cellX : cellX + 1;
+        } else if (axis == 1) {
+            cornerY = TerrainDirs.NEGATIVE[dir] ? cellY : cellY + 1;
+        } else {
+            cornerZ = TerrainDirs.NEGATIVE[dir] ? cellZ : cellZ + 1;
+        }
 
         int tint = snapshot.tintAt(snapIndex, data.faceTintIndex(state, dir));
         int flags = tint != WorldSectionSnapshot.NO_TINT ? PackedAxisQuad.FLAG_TINT_PRESENT : 0;
         int cellKey = data.faceCell(state, dir);
         PackedAxisQuad quad = PackedAxisQuad.of(
-                corner[0], corner[1], corner[2],
+                cornerX, cornerY, cornerZ,
                 axis, TerrainDirs.NEGATIVE[dir],
                 extentU, extentV,
                 data.faceTexture(state, dir),
@@ -843,108 +861,130 @@ public final class SectionMesher {
     }
 
     private void emitGeneralQuads(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out) {
-        for (int y = 1; y <= WorldSectionSnapshot.INNER; y++) {
-            for (int z = 1; z <= WorldSectionSnapshot.INNER; z++) {
-                for (int x = 1; x <= WorldSectionSnapshot.INNER; x++) {
-                    int i = WorldSectionSnapshot.index(x, y, z);
-                    int state = snapshot.stateAt(i);
-                    if (state == BlockFaceData.AIR || data.isAir(state)) {
-                        continue;
-                    }
-                    int count = data.generalQuadCount(state);
-                    if (count == 0) {
-                        continue;
-                    }
-                    int layer = data.layer(state);
-                    boolean liquid = data.isLiquid(state);
-                    for (int q = 0; q < count; q++) {
-                        data.readGeneralQuad(state, q, quadView);
-                        // Facing culling (D11-a candidate A-2): a quad baked for one facing
-                        // is dropped when the neighbouring cell in that direction occludes
-                        // the opposite side - the buried faces of full cubes that escaped
-                        // the axis path and of ordinary models, which the pre-D11-a emitter
-                        // wrote out unconditionally (six 84 B quads per buried cell).
-                        // Same-material thinning (C-3) rides in the same test: liquid
-                        // interiors and same-state breakables, which occludes() never sees.
-                        int cullFace = quadView.cullFace;
-                        if (cullFace >= 0 && cullFace < TerrainDirs.COUNT
-                                && generalQuadCulled(data, state,
-                                        snapshot.stateAt(i + WorldSectionSnapshot.offset(cullFace)),
-                                        cullFace)) {
-                            continue;
-                        }
-                        // Light sampling (L-1a; synthesis ruling 2026-11-29, form (b)):
-                        // a quad baked for a facing takes the light of the cell that
-                        // facing points into - the vanilla BlockModelRenderer rule -
-                        // and its corner fields sample around that same cell, while an
-                        // internal quad (cullFace -1: cross plants, flowers, the
-                        // null-facing pool) takes its own cell's light with flat corner
-                        // fields (dir -1; the directional difference is the record's
-                        // baked shade word). The pre-fix form derived the cell from the
-                        // quad normal's dominant axis instead, so a cross quad on a
-                        // slope read the (sky=0, block=0) interior of the hill its
-                        // diagonal normal pointed into and rendered pitch black.
-                        int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace : -1;
-                        int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
-                        int sky = snapshot.skyLightAt(lightIndex);
-                        int block = snapshot.blockLightAt(lightIndex);
-                        int lightWord = (sky * 17) | ((block * 17) << 8);
-                        // A liquid's quads take the resolved tint even without a model
-                        // tint index: vanilla's fluid renderer applies the block colour
-                        // handlers to fluids unconditionally, and a liquid's model quads
-                        // never carry a tint index for the model path to see.
-                        int tint = snapshot.tintAt(i, liquid ? 0 : quadView.tintIndex);
-                        int flags = tint == WorldSectionSnapshot.NO_TINT ? 0 : tintFlags(tint);
-                        for (int c = 0; c < 4; c++) {
-                            generalPositions[c * 3] = quadView.positions[c * 3] + (x - 1);
-                            generalPositions[c * 3 + 1] = quadView.positions[c * 3 + 1] + (y - 1);
-                            generalPositions[c * 3 + 2] = quadView.positions[c * 3 + 2] + (z - 1);
-                        }
-                        generalCornerFields(snapshot, data, lightIndex, faceDir,
-                                data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
-                        // mc_midTexCoord (Q8): the average of the quad's four corner atlas
-                        // UVs - the corners' sprite-local UVs composed with the sprite's
-                        // atlas rectangle, the same composition the vertex stage applies.
-                        float midU = 0.0f;
-                        float midV = 0.0f;
-                        if (out.midEnabled()) {
-                            data.spriteRect(quadView.textureIndex, spriteRect);
-                            float localU = 0.0f;
-                            float localV = 0.0f;
-                            for (int c = 0; c < 4; c++) {
-                                localU += GeneralQuad.unpackUvU(quadView.uvPacked[c]);
-                                localV += GeneralQuad.unpackUvV(quadView.uvPacked[c]);
-                            }
-                            midU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
-                            midV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
-                        }
-                        // mc_Entity rides the general path too: the column covers both
-                        // quad kinds in the corner-light numbering, so a general quad's
-                        // id is its own block's - the value a pack's Integrated PBR /
-                        // block-id branch reads for non-cube geometry.
-                        short aux = out.auxEnabled() ? data.mcEntityId(state) : 0;
-                        if (out.midBlockEnabled()) {
-                            // at_midBlock from the quad's own block-local corners
-                            // (quadView positions are block-local; the section-local
-                            // copies in generalPositions differ by the cell origin).
-                            int emission = data.lightValue(state);
-                            for (int c = 0; c < 4; c++) {
-                                midBlockFields[c] = packMidBlockLocal(
-                                        quadView.positions[c * 3],
-                                        quadView.positions[c * 3 + 1],
-                                        quadView.positions[c * 3 + 2], emission);
-                            }
-                        }
-                        out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
-                                lightWord, quadView.normalPacked, flags, quadView.uvPacked,
-                                quadView.shade, quadView.alpha,
-                                cornerFields[0] | (cornerFields[1] << 16),
-                                cornerFields[2] | (cornerFields[3] << 16), midU, midV,
-                                aux, midBlockFields);
-                        countPath(state, false);
-                    }
+        // Gated on the generalCells board buildBoards raises (earlyS7 rank 6): the
+        // ungated form walked all 4,096 inner cells of every section to find the
+        // handful whose state carries baked-model quads. The bits are walked in
+        // ascending index order, which is exactly the old (y, z, x) loop's visit
+        // order - the index layout is x + 18 * (z + 18 * y) - so the emission
+        // order, and with it the translucent layer's insertion order, is unchanged.
+        for (int w = 0; w < WORDS; w++) {
+            long bits = generalCells[w];
+            while (bits != 0L) {
+                int bit = Long.numberOfTrailingZeros(bits);
+                bits &= bits - 1;
+                int i = (w << 6) + bit;
+                if (i >= WorldSectionSnapshot.VOLUME) {
+                    continue;
+                }
+                int x = i % WorldSectionSnapshot.SIZE;
+                int z = (i / WorldSectionSnapshot.SIZE) % WorldSectionSnapshot.SIZE;
+                int y = i / (WorldSectionSnapshot.SIZE * WorldSectionSnapshot.SIZE);
+                if (!WorldSectionSnapshot.isInner(x, y, z)) {
+                    continue;
+                }
+                emitGeneralCell(snapshot, data, out, x, y, z, i);
+            }
+        }
+    }
+
+    /** Emits every baked-model quad of one inner cell; the body of the pre-gate loop, unchanged. */
+    private void emitGeneralCell(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out,
+                                 int x, int y, int z, int i) {
+        int state = snapshot.stateAt(i);
+        if (state == BlockFaceData.AIR || data.isAir(state)) {
+            return;
+        }
+        int count = data.generalQuadCount(state);
+        if (count == 0) {
+            return;
+        }
+        int layer = data.layer(state);
+        boolean liquid = data.isLiquid(state);
+        for (int q = 0; q < count; q++) {
+            data.readGeneralQuad(state, q, quadView);
+            // Facing culling (D11-a candidate A-2): a quad baked for one facing
+            // is dropped when the neighbouring cell in that direction occludes
+            // the opposite side - the buried faces of full cubes that escaped
+            // the axis path and of ordinary models, which the pre-D11-a emitter
+            // wrote out unconditionally (six 84 B quads per buried cell).
+            // Same-material thinning (C-3) rides in the same test: liquid
+            // interiors and same-state breakables, which occludes() never sees.
+            int cullFace = quadView.cullFace;
+            if (cullFace >= 0 && cullFace < TerrainDirs.COUNT
+                    && generalQuadCulled(data, state,
+                            snapshot.stateAt(i + WorldSectionSnapshot.offset(cullFace)),
+                            cullFace)) {
+                continue;
+            }
+            // Light sampling (L-1a; synthesis ruling 2026-11-29, form (b)):
+            // a quad baked for a facing takes the light of the cell that
+            // facing points into - the vanilla BlockModelRenderer rule -
+            // and its corner fields sample around that same cell, while an
+            // internal quad (cullFace -1: cross plants, flowers, the
+            // null-facing pool) takes its own cell's light with flat corner
+            // fields (dir -1; the directional difference is the record's
+            // baked shade word). The pre-fix form derived the cell from the
+            // quad normal's dominant axis instead, so a cross quad on a
+            // slope read the (sky=0, block=0) interior of the hill its
+            // diagonal normal pointed into and rendered pitch black.
+            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace : -1;
+            int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
+            int sky = snapshot.skyLightAt(lightIndex);
+            int block = snapshot.blockLightAt(lightIndex);
+            int lightWord = (sky * 17) | ((block * 17) << 8);
+            // A liquid's quads take the resolved tint even without a model
+            // tint index: vanilla's fluid renderer applies the block colour
+            // handlers to fluids unconditionally, and a liquid's model quads
+            // never carry a tint index for the model path to see.
+            int tint = snapshot.tintAt(i, liquid ? 0 : quadView.tintIndex);
+            int flags = tint == WorldSectionSnapshot.NO_TINT ? 0 : tintFlags(tint);
+            for (int c = 0; c < 4; c++) {
+                generalPositions[c * 3] = quadView.positions[c * 3] + (x - 1);
+                generalPositions[c * 3 + 1] = quadView.positions[c * 3 + 1] + (y - 1);
+                generalPositions[c * 3 + 2] = quadView.positions[c * 3 + 2] + (z - 1);
+            }
+            generalCornerFields(snapshot, data, lightIndex, faceDir,
+                    data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
+            // mc_midTexCoord (Q8): the average of the quad's four corner atlas
+            // UVs - the corners' sprite-local UVs composed with the sprite's
+            // atlas rectangle, the same composition the vertex stage applies.
+            float midU = 0.0f;
+            float midV = 0.0f;
+            if (out.midEnabled()) {
+                data.spriteRect(quadView.textureIndex, spriteRect);
+                float localU = 0.0f;
+                float localV = 0.0f;
+                for (int c = 0; c < 4; c++) {
+                    localU += GeneralQuad.unpackUvU(quadView.uvPacked[c]);
+                    localV += GeneralQuad.unpackUvV(quadView.uvPacked[c]);
+                }
+                midU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
+                midV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
+            }
+            // mc_Entity rides the general path too: the column covers both
+            // quad kinds in the corner-light numbering, so a general quad's
+            // id is its own block's - the value a pack's Integrated PBR /
+            // block-id branch reads for non-cube geometry.
+            short aux = out.auxEnabled() ? data.mcEntityId(state) : 0;
+            if (out.midBlockEnabled()) {
+                // at_midBlock from the quad's own block-local corners
+                // (quadView positions are block-local; the section-local
+                // copies in generalPositions differ by the cell origin).
+                int emission = data.lightValue(state);
+                for (int c = 0; c < 4; c++) {
+                    midBlockFields[c] = packMidBlockLocal(
+                            quadView.positions[c * 3],
+                            quadView.positions[c * 3 + 1],
+                            quadView.positions[c * 3 + 2], emission);
                 }
             }
+            out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
+                    lightWord, quadView.normalPacked, flags, quadView.uvPacked,
+                    quadView.shade, quadView.alpha,
+                    cornerFields[0] | (cornerFields[1] << 16),
+                    cornerFields[2] | (cornerFields[3] << 16), midU, midV,
+                    aux, midBlockFields);
+            countPath(state, false);
         }
     }
 
@@ -986,17 +1026,12 @@ public final class SectionMesher {
      * when the same fluid continues above.
      */
     private void emitFluids(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out) {
-        int[] fluids = snapshot.fluids();
-        boolean any = false;
-        for (int f : fluids) {
-            if (f != 0) {
-                any = true;
-                break;
-            }
-        }
-        if (!any) {
+        // The snapshot's flag is exact (setFluid is the array's only writer), so the
+        // no-fluid fast path no longer scans all 5,832 entries for a first non-zero.
+        if (!snapshot.hasFluids()) {
             return;
         }
+        int[] fluids = snapshot.fluids();
         for (int y = 1; y <= WorldSectionSnapshot.INNER; y++) {
             for (int z = 1; z <= WorldSectionSnapshot.INNER; z++) {
                 for (int x = 1; x <= WorldSectionSnapshot.INNER; x++) {
