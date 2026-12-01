@@ -30,6 +30,7 @@ public final class SwapchainCreateArguments {
 
     public static final int USAGE_TRANSFER_SRC = 0x00000001;
     public static final int USAGE_TRANSFER_DST = 0x00000002;
+    public static final int USAGE_SAMPLED = 0x00000004;
     public static final int USAGE_COLOR_ATTACHMENT = 0x00000010;
 
     public static final int ALPHA_OPAQUE = 0x00000001;
@@ -222,7 +223,8 @@ public final class SwapchainCreateArguments {
             }
             result.usage = USAGE_COLOR_ATTACHMENT
                     | (surface.supportedUsage & USAGE_TRANSFER_DST)
-                    | (surface.supportedUsage & USAGE_TRANSFER_SRC);
+                    | (surface.supportedUsage & USAGE_TRANSFER_SRC)
+                    | (surface.supportedUsage & USAGE_SAMPLED);
             result.droppedUsage = ((surface.supportedUsage & USAGE_TRANSFER_DST) == 0 ? "TRANSFER_DST " : "")
                     + ((surface.supportedUsage & USAGE_TRANSFER_SRC) == 0 ? "TRANSFER_SRC" : "");
             result.droppedUsage = result.droppedUsage.trim();

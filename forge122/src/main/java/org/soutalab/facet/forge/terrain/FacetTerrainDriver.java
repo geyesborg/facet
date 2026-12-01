@@ -1910,14 +1910,16 @@ public final class FacetTerrainDriver {
             projection[i] = projBuf.get(i);
             modelView[i] = mvBuf.get(i);
         }
-        // The pose paired with these matrices is the model-view's own
-        // viewpoint, derived from the matrix (R2-6); the arguments' feet
-        // position is only the fallback for a frame whose matrix was never
-        // written.
+        // Vanilla's ActiveRenderInfo.MODELVIEW (built by EntityRenderer.orientCamera)
+        // carries NO world translation - only local terms (the 0.05 nudge, pitch/yaw
+        // rotations, the -eyeHeight drop and any third-person boom). viewpointFromModelView
+        // therefore yields the camera's world-axis offset from the entity's feet, not an
+        // absolute world coordinate; compose feet + offset so terrain stays anchored to
+        // the player's world position (matching ShaderFrameStateFeeder's cameraPosition).
         double[] viewpoint = viewpointFromModelView(modelView);
-        double originX = viewpoint != null ? viewpoint[0] : cameraX;
-        double originY = viewpoint != null ? viewpoint[1] : cameraY;
-        double originZ = viewpoint != null ? viewpoint[2] : cameraZ;
+        double originX = viewpoint != null ? cameraX + viewpoint[0] : cameraX;
+        double originY = viewpoint != null ? cameraY + viewpoint[1] : cameraY;
+        double originZ = viewpoint != null ? cameraZ + viewpoint[2] : cameraZ;
         backend.facet$lane1DrawLayer(ordinal, projection, modelView, originX, originY, originZ);
     }
 
