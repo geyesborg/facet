@@ -1442,12 +1442,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     + " rect=" + x + "," + y + " " + width + "x" + height
                     + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
         }
-        String pboRefusal = TextureCaptureStore.pixelBufferRefusal(this.pixelPackBuffer, address, "glReadPixels");
-        if (pboRefusal != null) {
-            if (this.pixelBufferRefusals < 8) {
-                this.pixelBufferRefusals++;
-                System.out.println("[Facet] FACET_PBO_REFUSED " + pboRefusal);
-            }
+        if (this.pixelPackBuffer > 0) {
+            serveReadPixelsIntoPackBuffer(x, y, width, height, format, type, address);
             this.readPixelsCalls++;
             return;
         }
@@ -1467,6 +1463,61 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             if (readPixelsRefusals < 8) {
                 readPixelsRefusals++;
                 System.out.println("[Facet] FACET_READ_PIXELS failed: " + error);
+            }
+        }
+    }
+
+    /** The bounded FACET_PBO_REFUSED note: the first few refusals are logged, all are counted here. */
+    private void notePboRefusal(String refusal) {
+        if (this.pixelBufferRefusals < 8) {
+            this.pixelBufferRefusals++;
+            System.out.println("[Facet] FACET_PBO_REFUSED " + refusal);
+        }
+    }
+
+    /**
+     * A {@code glReadPixels} with {@code GL_PIXEL_PACK_BUFFER} bound: the address argument is an
+     * offset into the bound buffer, and the destination is that buffer's recorded storage - the
+     * same resolution {@link #serveGetTexImage} makes for its pack form. The offset is never
+     * dereferenced as a client pointer (the audit #360 refusal this replaces); it is resolved
+     * against the buffer's recorded size and the backend's capacity form carries the bound to
+     * the write seat, so a rectangle that does not fit is a counted refusal, never a write past
+     * the storage's end. A bound buffer with no recorded storage, or an offset outside its
+     * recorded size, is likewise a counted refusal - nothing is zero-filled in its place.
+     * Content only the GPU holds stays the backend's refusal, exactly as the client-pointer
+     * form answers it. A served readback is a write to the buffer's content, so the storage's
+     * generation is bumped: adopted copies of the buffer read as stale, and a following map of
+     * the buffer (which returns this same storage) observes the pixels.
+     */
+    private void serveReadPixelsIntoPackBuffer(int x, int y, int width, int height, int format, int type, long offset) {
+        ByteBuffer storage = GlsmBufferState.current().storage(this.pixelPackBuffer);
+        int logicalSize = storage == null ? 0
+                : BufferStorageRecord.current().logicalSizeOf(this.pixelPackBuffer, storage.capacity());
+        long capacity = storage == null ? -1L : TextureCaptureStore.packReadbackCapacity(logicalSize, offset);
+        if (capacity < 0L) {
+            notePboRefusal("glReadPixels with a pixel pack buffer bound (buffer=" + this.pixelPackBuffer
+                    + " offset=" + offset + "): " + (storage == null
+                            ? "the bound buffer has no recorded storage to resolve the offset against"
+                            : "the offset is outside the buffer's recorded size " + logicalSize));
+            return;
+        }
+        try {
+            boolean served = vulkanBackend() != null
+                    && vulkanBackend().facet$readPixels(FramebufferBindings.current().readFramebuffer(),
+                            x, y, width, height, format, type, MemoryUtil.memAddress(storage) + offset, capacity);
+            if (served) {
+                GlsmBufferState.current().noteStorageWrite(this.pixelPackBuffer);
+            } else if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS refused into pack buffer=" + this.pixelPackBuffer
+                        + " offset=" + offset + " rect=" + x + "," + y + " " + width + "x" + height
+                        + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
+            }
+        } catch (RuntimeException | LinkageError error) {
+            if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS failed into pack buffer=" + this.pixelPackBuffer
+                        + ": " + error);
             }
         }
     }

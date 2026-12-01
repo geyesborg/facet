@@ -26,6 +26,7 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
+import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.*;
 
@@ -422,6 +423,101 @@ final class DirectGlFramebufferController {
 
     public void readPixels(int x, int y, int width, int height, int format, int type,
                            long pixelBufferOffset) {
+        // With a pixel pack buffer bound, the offset addresses the bound buffer's shadow, not
+        // memory: the readback this face produces (the ByteBuffer form's answer, which is the
+        // documented zero answer for content only the GPU holds) is written there, bounded by
+        // the shadow's recorded end. No bound buffer, no shadow, an unmeasurable format/type,
+        // or a range past the end is a counted refusal instead of the silent no-op this was.
+        Integer bufferId = this.shell.resourceStore.boundBuffers.get(GL_PIXEL_PACK_BUFFER);
+        DirectGlRecords.Buffer rec = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        long bytes = readPixelsTransferBytes(width, height, format, type);
+        if (rec == null || rec.shadow == null || bytes < 0L
+                || BufferStorageRecord.mapRangeOffset(pixelBufferOffset, bytes, rec.shadow.capacity()) < 0L) {
+            DirectGlRefusalCensus.note(TARGET_INCOMPATIBLE,
+                    "glReadPixels into pixel pack buffer " + bufferId + " at offset " + pixelBufferOffset
+                            + " is not servable (bound buffer, shadow or range missing)");
+            return;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        view.position((int) pixelBufferOffset);
+        view.limit((int) (pixelBufferOffset + bytes));
+        this.shell.resourceStore.getTexImage(GL_TEXTURE_2D, 0, format, type, view.slice());
+    }
+
+    private static final int GL_PIXEL_PACK_BUFFER = 0x88EB;
+
+    /**
+     * {@return the bytes a {@code glReadPixels} transfer occupies} under the default pixel-store
+     * state (row length = width, alignment divides every served row), or -1 for a format/type
+     * whose size this face does not measure. Packed types carry one pixel per word or short;
+     * the rest are component count times the component size.
+     */
+    static long readPixelsTransferBytes(int width, int height, int format, int type) {
+        if (width <= 0 || height <= 0) {
+            return -1L;
+        }
+        long bytesPerPixel;
+        switch (type) {
+            case 0x8033: // GL_UNSIGNED_SHORT_4_4_4_4
+            case 0x8034: // GL_UNSIGNED_SHORT_5_5_5_1
+            case 0x8D99: // GL_UNSIGNED_SHORT_5_6_5
+                bytesPerPixel = 2L;
+                break;
+            case 0x8035: // GL_UNSIGNED_INT_8_8_8_8
+            case 0x8367: // GL_UNSIGNED_INT_8_8_8_8_REV
+            case 0x8368: // GL_UNSIGNED_INT_10_10_10_2
+            case 0x8D9F: // GL_UNSIGNED_INT_2_10_10_10_REV
+                bytesPerPixel = 4L;
+                break;
+            default:
+                int components;
+                switch (format) {
+                    case 0x1906: // GL_ALPHA
+                    case 0x1902: // GL_DEPTH_COMPONENT
+                    case 0x1802: // GL_STENCIL_INDEX
+                    case 0x8D94: // GL_RED
+                    case 0x8227: // GL_RG_INTEGER (component count only; the integer formats share it)
+                        components = 1;
+                        break;
+                    case 0x8228: // GL_RG
+                    case 0x1901: // GL_LUMINANCE_ALPHA
+                    case 0x84F9: // GL_DEPTH_STENCIL
+                        components = 2;
+                        break;
+                    case 0x1907: // GL_RGB
+                    case 0x80E0: // GL_BGR
+                        components = 3;
+                        break;
+                    case 0x1908: // GL_RGBA
+                    case 0x80E1: // GL_BGRA
+                        components = 4;
+                        break;
+                    default:
+                        return -1L;
+                }
+                long componentBytes;
+                switch (type) {
+                    case 0x1400: // GL_BYTE
+                    case 0x1401: // GL_UNSIGNED_BYTE
+                        componentBytes = 1L;
+                        break;
+                    case 0x1402: // GL_SHORT
+                    case 0x1403: // GL_UNSIGNED_SHORT
+                    case 0x140B: // GL_HALF_FLOAT
+                        componentBytes = 2L;
+                        break;
+                    case 0x1404: // GL_INT
+                    case 0x1405: // GL_UNSIGNED_INT
+                    case 0x1406: // GL_FLOAT
+                        componentBytes = 4L;
+                        break;
+                    default:
+                        return -1L;
+                }
+                bytesPerPixel = components * componentBytes;
+                break;
+        }
+        return (long) width * (long) height * bytesPerPixel;
     }
 
     public int genRenderbuffers() {
