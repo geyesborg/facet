@@ -296,7 +296,10 @@ class PackTextureResolutionContractTest {
         assertEquals(Optional.empty(),
                 PackFrameEnvironment.resolveOutsidePlan("normals", atlas, lightmap, null, null));
         assertEquals(Optional.empty(),
-                PackFrameEnvironment.resolveOutsidePlan("specular", atlas, lightmap, null, specular),
+                PackFrameEnvironment.resolveOutsidePlan("normals", atlas, lightmap, null, specular),
+                "one kind's supply does not invent the other's");
+        assertEquals(Optional.empty(),
+                PackFrameEnvironment.resolveOutsidePlan("specular", atlas, lightmap, normals, null),
                 "one kind's supply does not invent the other's");
         assertEquals(Optional.empty(),
                 PackFrameEnvironment.resolveOutsidePlan("normals", atlas, lightmap),
