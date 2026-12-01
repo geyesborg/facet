@@ -81,6 +81,8 @@ final class DirectGlExecutorTest {
         final Map<Long, ByteBuffer> bufferBytes = new HashMap<>();
         final Map<Long, int[]> textureSizes = new HashMap<>();
         final List<long[]> textureWrites = new ArrayList<>();
+        final List<Long> mipmapGenerations = new ArrayList<>();
+        final Map<Long, Integer> textureMaxLevels = new HashMap<>();
         final List<Draw> draws = new ArrayList<>();
         final List<ExtendedFixedState> extendedStates = new ArrayList<>();
         final Map<Long, AttribDesc[]> programAttribs = new HashMap<>();
@@ -137,6 +139,16 @@ final class DirectGlExecutorTest {
                                          MemorySegment pixels) {
                     textureWrites.add(new long[] {textureId, level, x, y, width, height,
                             pixels == null ? -1 : pixels.byteSize()});
+                }
+
+                @Override
+                public void generateMipmap(long textureId) {
+                    mipmapGenerations.add(textureId);
+                }
+
+                @Override
+                public void setTextureMaxLevel(long textureId, int maxLevel) {
+                    textureMaxLevels.put(textureId, maxLevel);
                 }
 
                 @Override

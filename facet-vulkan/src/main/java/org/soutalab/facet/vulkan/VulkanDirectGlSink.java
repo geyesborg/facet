@@ -1871,8 +1871,36 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             BackendCallCounters.noteLane3SinkCall();
             TextureRec rec = textureRecs.get(textureId);
             VulkanGlTexture texture = textures.existing((int) textureId);
-            if (level == 0 && rec != null && rec.depth == null && texture != null && pixels != null) {
+            if (rec == null || rec.depth != null || texture == null || pixels == null) {
+                return;
+            }
+            if (level == 0) {
                 texture.uploadPatchFromPixels(width, height, x, y, pixels.asByteBuffer());
+            } else if (level > 0) {
+                // BH11-5: a guest's own mip level used to fall on the floor here -
+                // the level == 0 guard was the whole body - so a texture whose
+                // levels the guest supplied sampled a chain generated from
+                // level 0 (or nothing) instead of its own data.
+                texture.uploadGuestMipLevel(level, x, y, width, height, pixels.asByteBuffer());
+            }
+        }
+
+        @Override
+        public void generateMipmap(long textureId) {
+            BackendCallCounters.noteLane3SinkCall();
+            TextureRec rec = textureRecs.get(textureId);
+            VulkanGlTexture texture = textures.existing((int) textureId);
+            if (rec != null && rec.depth == null && texture != null) {
+                texture.generateMipChainFromLevel0();
+            }
+        }
+
+        @Override
+        public void setTextureMaxLevel(long textureId, int maxLevel) {
+            BackendCallCounters.noteLane3SinkCall();
+            VulkanGlTexture texture = textures.existing((int) textureId);
+            if (texture != null) {
+                texture.setGuestMaxLevel(maxLevel);
             }
         }
 

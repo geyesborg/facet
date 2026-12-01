@@ -382,6 +382,25 @@ public final class VulkanGlTexture {
      */
     private int deepestOwnLevel;
     /**
+     * Which levels a DirectGL guest wrote directly, one flag per level, through
+     * {@link #uploadGuestMipLevel} (BH11-5). The patch path's provenance cannot
+     * answer for these writes - a guest glTexImage2D at level 3 is not a patch,
+     * and the whole-image bookkeeping a single-level copy lands would claim
+     * levels it never touched - so the sampler-reach decision for guest levels
+     * reads this array instead: reach follows the contiguous guest prefix, and
+     * only once level 0's coverage is complete.
+     */
+    private boolean[] guestLevelWritten = new boolean[0];
+    /**
+     * The guest's GL_TEXTURE_MAX_LEVEL as the converter forwarded it, or -1 when
+     * it never set one. Caps the reach {@link #uploadGuestMipLevel} raises to;
+     * the sampler's reach only ever rises, so a cap that arrives after a raise
+     * cannot lower it again - the same one-way shape the rest of this class
+     * keeps for reach.
+     */
+    private int guestMaxLevelCap = -1;
+    private int guestLevelRefusalLogs;
+    /**
      * Which tiles of level 0 have been written, so a tiled upload counts as a full initialization.
      *
      * <p>Measured in the 268-mod E2E pack: its block atlas is 8192x8192 (the pack's resource pack plus every mod's
@@ -2230,6 +2249,192 @@ public final class VulkanGlTexture {
         // have been replaced wholesale (audit A06).
         invalidateUploadCache();
         return true;
+    }
+
+    /** Records the guest's GL_TEXTURE_MAX_LEVEL cap for this texture's sampler reach (BH11-5). */
+    public void setGuestMaxLevel(int maxLevel) {
+        this.guestMaxLevelCap = Math.max(0, maxLevel);
+    }
+
+    /**
+     * Writes one region of one mip level above 0 from a DirectGL guest's own
+     * pixels, in that level's own coordinates (BH11-5).
+     * <p>
+     * A guest glTexImage2D / glTexSubImage2D at level L carries the level's own
+     * extent and offsets, which the patch path cannot express - it derives every
+     * level's region by shifting a level-0 region - so the write rides the
+     * single-level copy the captured-mip path already uses. The sampler's reach
+     * then follows the contiguous guest prefix (levels 1..k the guest itself
+     * wrote, over a complete level 0), capped by the guest's own
+     * GL_TEXTURE_MAX_LEVEL where it set one: content the guest supplied is what
+     * GL samples, and a level beyond a gap in the guest's own chain is not
+     * content, exactly as in {@link #applyCapturedMipLevels}.
+     *
+     * @return whether the region was written; a region outside the level, a
+     *         level the image does not have, or a short buffer is refused by
+     *         name (a capped log line) rather than throwing into the guest's
+     *         call, which is where GL would have answered with an error
+     */
+    public boolean uploadGuestMipLevel(int level, int x, int y, int pixelWidth, int pixelHeight,
+                                       java.nio.ByteBuffer rgba) {
+        requireOwned("a guest mip level upload");
+        int levelWidth = level >= 1 && level < 31 ? Math.max(1, this.width >> level) : 0;
+        int levelHeight = level >= 1 && level < 31 ? Math.max(1, this.height >> level) : 0;
+        if (level < 1 || level >= this.mipLevels || rgba == null || pixelWidth <= 0 || pixelHeight <= 0
+                || x < 0 || y < 0 || x + pixelWidth > levelWidth || y + pixelHeight > levelHeight
+                || rgba.remaining() < (long) pixelWidth * pixelHeight * BYTES_PER_PIXEL) {
+            if (this.guestLevelRefusalLogs < 4) {
+                this.guestLevelRefusalLogs++;
+                System.out.println("[Facet] FACET_GUEST_MIP_LEVEL_REFUSED level=" + level + " region="
+                        + pixelWidth + "x" + pixelHeight + " at " + x + "," + y + " image=" + this.width
+                        + "x" + this.height + " levels=" + this.mipLevels + " texel=" + this.encodeLabel
+                        + " (the guest's level write does not fit the mirror level; nothing was written)");
+            }
+            return false;
+        }
+        copyMipLevelToImage(rgba, pixelWidth, pixelHeight, level, x, y);
+        if (this.guestLevelWritten.length < this.mipLevels) {
+            this.guestLevelWritten = java.util.Arrays.copyOf(this.guestLevelWritten, this.mipLevels);
+        }
+        this.guestLevelWritten[level] = true;
+        if (this.fullContentArrived) {
+            int prefix = 0;
+            for (int l = 1; l < this.mipLevels && this.guestLevelWritten[l]; l++) {
+                prefix = l;
+            }
+            if (prefix > 0) {
+                this.deepestOwnLevel = Math.max(this.deepestOwnLevel, prefix);
+                int reach = this.guestMaxLevelCap < 0 ? prefix
+                        : Math.min(prefix, this.guestMaxLevelCap);
+                if (reach > 0) {
+                    setSamplerReach(reach);
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Regenerates this image's mip chain from its level 0, on the guest's
+     * glGenerateMipmap (BH11-5).
+     * <p>
+     * {@link #recordMipChain} cannot serve here: it is recorded inside a whole
+     * upload, where level 0 is known to sit in TRANSFER_DST_OPTIMAL and the
+     * levels above it are the upload's own business. A guest's generate call
+     * arrives between draws, with every level in whatever layout the last
+     * operation left it - so this recording takes each level from its recorded
+     * layout, blits down the chain, and returns the whole chain to the
+     * sampling layout in one range barrier, the shape
+     * {@link #copyMipLevelToImage} keeps for a single level. The generated
+     * chain keeps this class's generated-chain sampler policy (the reach a
+     * whole-image write leaves), which {@link #setSamplerReach}'s contract
+     * already states; what changes is that the levels now hold content derived
+     * from the current level 0 instead of whatever they were left with.
+     */
+    public void generateMipChainFromLevel0() {
+        requireOwned("a mip chain generation");
+        if (this.mipLevels <= 1 || this.width <= 0 || this.height <= 0) {
+            return;
+        }
+        if (this.levelWrites.length == 0 || this.levelWrites[0] == 0) {
+            return; // level 0 holds nothing to generate from
+        }
+        if (context.facet$textureUploadServiceOrNull() != null) {
+            context.facet$drainTextureUploads();
+        }
+        if (this.deferredCount > 0) {
+            submitPatchBatch(); // a deferred animation copy must not land after this generation
+        }
+        journalNote("blitChain", 0, 0, this.width, this.height, this.mipLevels);
+        VkCommandBuffer commandBuffer = context.beginCommands();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+            recordGuestLevelBarrier(barrier, 0, levelLayout(0), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_TRANSFER_READ_BIT);
+            vkCmdPipelineBarrier(commandBuffer, SAMPLING_STAGES | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+            setLevelLayout(0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            int levelWidth = this.width;
+            int levelHeight = this.height;
+            for (int level = 1; level < this.mipLevels; level++) {
+                int nextWidth = Math.max(1, levelWidth / 2);
+                int nextHeight = Math.max(1, levelHeight / 2);
+                recordGuestLevelBarrier(barrier, level, levelLayout(level),
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT);
+                vkCmdPipelineBarrier(commandBuffer, SAMPLING_STAGES | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+                setLevelLayout(level, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+                VkImageBlit.Buffer blit = VkImageBlit.calloc(1, stack);
+                blit.get(0).srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(level - 1)
+                        .baseArrayLayer(0).layerCount(1);
+                blit.get(0).srcOffsets().get(0).set(0, 0, 0);
+                blit.get(0).srcOffsets().get(1).set(levelWidth, levelHeight, 1);
+                blit.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(level)
+                        .baseArrayLayer(0).layerCount(1);
+                blit.get(0).dstOffsets().get(0).set(0, 0, 0);
+                blit.get(0).dstOffsets().get(1).set(nextWidth, nextHeight, 1);
+                vkCmdBlitImage(commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_LINEAR);
+
+                recordGuestLevelBarrier(barrier, level, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT);
+                vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+                setLevelLayout(level, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                levelWidth = nextWidth;
+                levelHeight = nextHeight;
+            }
+            // Every level now sits in TRANSFER_SRC_OPTIMAL, so one range barrier
+            // returns the chain to the sampling layout - the ending recordMipChain
+            // relies on, reached here from arbitrary starting layouts.
+            barrier.get(0).sType$Default()
+                    .srcAccessMask(VK_ACCESS_TRANSFER_READ_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                    .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(image);
+            barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, this.mipLevels, 0, 1);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, SAMPLING_STAGES, 0,
+                    null, null, barrier);
+        } finally {
+            this.outstandingUploadToken = context.facet$submitDeferred(commandBuffer, 0L);
+            noteDeferredToken(org.soutalab.facet.vulkan.CrashBreadcrumbs.DEFERRED_UPLOAD);
+        }
+        for (int level = 0; level < this.mipLevels; level++) {
+            setLevelLayout(level, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        this.currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        this.lastBlitGeneration = this.generation;
+        for (int level = 1; level < this.mipLevels; level++) {
+            MipLevelWriteCensus.noteWrite(level, (long) Math.max(1, this.width >> level)
+                    * Math.max(1, this.height >> level) * BYTES_PER_PIXEL);
+        }
+    }
+
+    /**
+     * One level's barrier for the guest-facing recordings above: from the
+     * layout the level is recorded in (UNDEFINED names no source accesses) to
+     * the layout the recording needs, with the broad source mask
+     * {@link #copyMipLevelToImage} keeps - a broader mask only orders more.
+     */
+    private void recordGuestLevelBarrier(VkImageMemoryBarrier.Buffer barrier, int level, int oldLayout,
+                                         int newLayout, int dstAccess) {
+        barrier.get(0).sType$Default()
+                .srcAccessMask(oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0
+                        : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT
+                                | VK_ACCESS_TRANSFER_WRITE_BIT)
+                .dstAccessMask(dstAccess)
+                .oldLayout(oldLayout)
+                .newLayout(newLayout)
+                .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                .image(image);
+        barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1);
+        BackendCallCounters.noteBarrier();
     }
 
     /** Only clear a newly allocated, explicitly sized image before any of its levels have received data. */
