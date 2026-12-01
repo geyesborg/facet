@@ -166,6 +166,7 @@ class MaskedClearContractTest {
         float[] rgba = new float[] {0.25F, 0.5F, 0.75F, 1.0F};
         state.reserveCarried(0x4100, rgba, 1.0D, 5, 77L, 0x1);
         assertEquals(0x1, state.carriedChannelMask());
+        state.noteQueuedCarried();
 
         // The reservation is spent at record time (facet$takeCarriedMainClear drops it,
         // resetting the mask to full) while the group still carries the clear: the rescue
