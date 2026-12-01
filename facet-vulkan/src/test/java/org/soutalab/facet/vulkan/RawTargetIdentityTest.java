@@ -7,8 +7,6 @@ import static org.junit.jupiter.api.Assertions.*;
 /** The raw-framebuffer and colour-texture identity spaces cannot meet each other or a framebuffer object's own. */
 class RawTargetIdentityTest {
     @Test void defaultKeysDepthFreeByTheColourTexture() {
-        assertTrue(RenderTargetRegistry.RAW_TEXTURE_IDENTITY,
-                "the texture keying is the default since the #440 fix; =false is the opt-out");
         assertEquals(RenderTargetRegistry.rawColorTextureIdentity(42),
                 RenderTargetRegistry.rawTargetIdentity(7, 42),
                 "a depth-free raw framebuffer is keyed by its colour texture");

@@ -378,40 +378,6 @@ public final class Lane2ImmediateRecorder {
     /** Host-side state bracket for pack terrain executions; see {@link PackStageStateGuard}. */
     final PackStageStateGuard packStageStateGuard = new PackStageStateGuard();
 
-    static final boolean PACK_TERRAIN_PROGRAMS =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.packTerrainPrograms", "true"));
-
-    /**
-     * The item 328 rebuild discipline, applied to the pack route's shadow stage (shadow-diff-1): when on,
-     * a shadow-stage batch rebuild that the frame's {@link TerrainFrameBudget} allowance does not cover is
-     * deferred and the stored batch is drawn as-is (last-good reuse), instead of the pack route's usual
-     * unconditional retire-and-rebuild. Off by default - the pack route then behaves exactly as before,
-     * and the budget is never consulted or noted from this path.
-     */
-    static final boolean PACK_SHADOW_REBUILD_BUDGET =
-            DebugProps.bool("facet.vulkan.packShadowRebuildBudget");
-
-    /**
-     * The Angelica (Iris) shadow result-cache shape, applied to the pack route's shadow stage
-     * (alpha-shadow-cache-form; supersedes the alpha-shadow-interval record-skipping shape as the
-     * replacement candidate): when on via {@code -Dfacet.vulkan.packShadowCache}, a recorded shadow
-     * stage's terrain result - the chain pair's colour slots plus its depth - is blit-copied into a
-     * dedicated snapshot chain pair ({@code ShadowRenderTargets.captureTerrainSnapshot} in the Angelica
-     * reference). A later shadow stage whose gate passes restores the snapshot into the live pair with
-     * the reverse copies ({@code restoreTerrainSnapshot}) and returns without recording terrain, so the
-     * presentation of the capture instant is held explicitly in the snapshot images and re-presented -
-     * unlike the interval shape, which simply left the live pair unsampled-over and let any other writer
-     * of the pair disturb the "cached" map. The redraw gate is Angelica's pair of conditions: the sun's
-     * rotation since the capture reaching {@code 0.03} degrees (the {@code ShadowGraphGate} threshold,
-     * scaled by elevation) or the snapshot's age exceeding 250 ms (at most four terrain redraws a
-     * second), plus the caster-set condition from the same relay list: the shadow camera having moved
-     * a block or more since the capture (a new shadow list's worth of casters). Entity and other non-terrain casters are never part of the snapshot: they are recorded by
-     * their own paths after the terrain stage, fresh every frame, over the restored terrain map. Off by
-     * default - the state below is then never touched and the stage records exactly as before.
-     */
-    static final boolean PACK_SHADOW_CACHE =
-            DebugProps.bool("facet.vulkan.packShadowCache");
-
     /** Angelica's snapshot age cap: a snapshot older than this is never restored (250 ms). */
     static final long PACK_SHADOW_CACHE_MAX_AGE_NANOS = 250_000_000L;
 
@@ -1339,17 +1305,6 @@ public final class Lane2ImmediateRecorder {
     boolean matricesDirty = true;
 
 
-    /**
-     * Whether the immediate path takes the projection and model-view matrices from the state mirror instead of reading
-     * them from OpenGL. Now the default: the two were compared and agree exactly (matrixMirrorDelta proj:0.0 view:0.0)
-     * and the frames are pixel-identical (mean absolute difference 0.000 against the GL-reading path), so the GL read
-     * is one dependency the native path no longer needs. The property stays so a run can put the read back for
-     * comparison - {@code -Dfacet.vulkan.mirroredMatrices=false}.
-     */
-    static final boolean MIRRORED_MATRICES =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.mirroredMatrices", "true"));
-
-
     /** Largest absolute element difference seen between the mirrored matrices and the ones read from OpenGL. */
     float mirroredModelViewDelta = -1.0f;
 
@@ -1430,20 +1385,6 @@ public final class Lane2ImmediateRecorder {
      * mirror was kept because there is no GL" from "the mirror was dropped and the draw had nothing".
      */
     int textureInvalidationsKeptGlless;
-
-    /**
-     * Whether a GL-less invalidation keeps the mirror instead of marking it for a re-read that cannot happen.
-     * <p>
-     * The behaviour is the default; the switch exists as a measurement control, not as a way to run the renderer. The
-     * question the panel's absence raised is whether format 6 draws nothing because their mirror is empty or because
-     * the colourless pipeline reads the vertex buffer with the wrong layout, and both candidates moved between the
-     * 12:52 run and this one. Two runs of one jar with only this flag apart separate them: with {@code false} the
-     * invalidation takes the same path it took before the GL-less branch existed
-     * ({@code VulkanTextureRegistry.invalidate} plus the direct atlas/light-map refresh), so a picture that still
-     * shows the panel answers "the mirror path was not the missing piece" and names the pipeline as the cause.
-     */
-    static final boolean GLESS_KEEPS_INVALIDATIONS =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.glessKeepsInvalidations", "true"));
 
     /** Readbacks that were skipped because the announced pixels had already been applied to the sampled image. */
     int readbackSkippedAfterAnnouncement;
@@ -1564,9 +1505,8 @@ public final class Lane2ImmediateRecorder {
     /**
      * Presents where the present-time drain opened the unified frame buffer and the buffer was
      * still open at the {@code lastFrameReachedQueue} gate - the B4 exposure census: those drained
-     * groups were not queued, so they missed that present. Structurally zero while
-     * {@link #PRESENT_DRAIN_FINISH_GUARD} is on; a nonzero count names a guard-off run (or a
-     * wiring regression) rather than a silent lag.
+     * groups were not queued, so they missed that present. Structurally zero while the post-drain
+     * finish runs; a nonzero count names a wiring regression rather than a silent lag.
      */
     long presentDrainUnfinished;
 
@@ -1602,14 +1542,6 @@ public final class Lane2ImmediateRecorder {
      * from "the model path drew it and the chain read an image it had not reached yet".
      */
     long lastChainInputRecordedBatches = -1L;
-
-    /**
-     * Lab switch for the one ordering change this task makes: register the chain's reported input image before the
-     * preflight that judges it. Default on; {@code -Dfacet.vulkan.chainPreflightAdoption=false} restores the old
-     * order in the same jar, which is the A/B the chain's {@code postChains} counter is read against.
-     */
-    static final boolean CHAIN_PREFLIGHT_ADOPTION =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.chainPreflightAdoption", "true"));
 
     /** The framebuffer identity of the last bind the game made, i.e. what it is rendering into now. */
     long currentFramebufferIdentity;
@@ -2481,19 +2413,6 @@ public final class Lane2ImmediateRecorder {
      * so a test against it stayed true for a whole screen session. See {@link #facet$frameSerial()}.
      */
     long lastDrawnOffTargetPresent = -1L;
-
-    /**
-     * OPT-09/BH-36: the terrain indirect path, on unless asked off with {@code -Dfacet.vulkan.indirectTerrain=false}.
-     * <p>
-     * The acceptance the plan names - identical submitted geometry and transparent order against the direct path -
-     * was taken on the r213-indirect leg (frames=100/189, scene=terrain, AMD RX 6400): every batch offered went
-     * indirect (offers=1725 calls=1725 draws=37162 fallbacks=0), the fixture's presented-image gate passed, and the
-     * device's device contract line reports multiDrawIndirect=true. The path still declines a batch whose index
-     * source is not uniform (BH-02's rule) or a device without the feature, and this flag remains for a leg that
-     * wants the direct path back.
-     */
-    static final boolean TERRAIN_INDIRECT_ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.indirectTerrain", "true"));
 
     /**
      * E10-a's shadow-generation census (item 723, {@link VulkanGpuTerrainCensus}): created
@@ -3772,23 +3691,6 @@ public final class Lane2ImmediateRecorder {
             System.getProperty("facet.vulkan.immediateColorMask", "true"));
 
     /**
-     * {@code -Dfacet.vulkan.groupScissor=false} restores the pre-fix shape of the clip rule for a measurement leg:
-     * the rectangle is read from the live stub record when the group is flushed, and a change of it does not close the
-     * group. Default on (the fix), so the shipped behaviour is the captured rectangle plus the boundary.
-     */
-    static final boolean GROUP_SCISSOR = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.groupScissor", "true"));
-
-    /**
-     * BH-04's colour half as a measurement control: {@code -Dfacet.vulkan.groupColour=false} stops the current colour
-     * from closing a group, which is the pre-fix shape. The fixture's own probe (two POSITION batches, one red and one
-     * green, identical otherwise) then merges and the second is drawn with the first colour, so the two legs differ in
-     * the right rectangle and nowhere else.
-     */
-    static final boolean GROUP_COLOUR = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.groupColour", "true"));
-
-    /**
      * How the game's {@code glScissor} box becomes the image's rows.
      * <p>
      * The shared frame image is stored bottom-up - the present blit reads it back to front to leave the swapchain
@@ -3897,27 +3799,8 @@ public final class Lane2ImmediateRecorder {
     }
 
     /**
-     * {@code -Dfacet.vulkan.terrainToDepthTarget=true}: draw a terrain pass into the bound framebuffer's chain pair
-     * when that pair renders into the <em>shared depth image</em> the framebuffer's depth texture owns (item 332).
-     * <p>
-     * A different question from {@link #TERRAIN_TO_BOUND_TARGET}, which asks only "is a non-main framebuffer bound and
-     * is a pair at the window's extent there" (GTCEu's bloom layer). This one asks about the depth: an Iris shadow
-     * pass's terrain has to land in the depth image the shadow family shares, because that image is what the
-     * pre-translucent depth copy reads and what the shadow samplers expect - drawing into the frame image leaves the
-     * store's source image unwritten, which is the residual {@code SHADOW-NATIVE-DESIGN} §6 names. The routing rule is
-     * pure function {@link #facet$routeTerrainToDepthTarget} and the extent it uses is the pair's own, never the
-     * window's.
-     * <p>
-     * Off by default, and the whole route - the pass, its clear, the window's depth preservation and every census line
-     * - lives inside the switch, so the default build records the same commands it did before this item. On lands with
-     * the acceptance leg; making it the default is a separate item after that measurement.
-     */
-    static final boolean TERRAIN_TO_DEPTH_TARGET =
-            DebugProps.bool("facet.vulkan.terrainToDepthTarget");
-
-    /**
      * Item 537, the terrain shadow lookup: {@code -Dfacet.vulkan.terrainShadow} (default true, and inert unless
-     * {@link #TERRAIN_TO_DEPTH_TARGET} routes a shadow pass). A shader pack's sun shadow is computed by its gbuffers
+     * the depth-target route routes a shadow pass). A shader pack's sun shadow is computed by its gbuffers
      * terrain program, which this backend does not run - the terrain is drawn by the built-in terrain shaders, also
      * into the shadow target when the route is on. So the frame's routed pass is captured here (its light-space
      * matrix, Vulkan projection x model-view, and the depth texture it drew into) and every later non-routed terrain
@@ -4331,10 +4214,6 @@ public final class Lane2ImmediateRecorder {
      * groups are flushed, and format 2 is exactly the composite this changes. It now draws {@code POSITION_COLOR} and
      * passes with this on and off, so the property stays covered.
      */
-    /** Off by default: present the frame from the composite batch instead of letting GL blit it. */
-    static final boolean PRESENT_FROM_COMPOSITE =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.presentFromComposite", "true"));
-
     /**
      * How many indices a window may hold before the accept path flushes it. 32768 since 2026-11-06: two same-jar A/Bs
      * against 8192 (l10flush 4 pairs: p50 0.941, p95 0.937; l26flush 5 pairs: p50 0.988, p95 0.995, p99 0.995, tick
@@ -4343,22 +4222,6 @@ public final class Lane2ImmediateRecorder {
      */
     static final int IMMEDIATE_FLUSH_INDICES = 32768;
 
-    /**
-     * Flight A1, off by default: a retained acceptance's indices stay out of {@code pendingImmediateIndices}.
-     * <p>
-     * The counter exists to bound the geometry a window holds - the transient geometry's consumption of the
-     * window's arena and index buffer. A retained group consumes none of that: it is recorded by binding its
-     * own device mesh out of the retained-geometry cache and drawing indexed from it, so its index count is a
-     * nominal value with no relation to the window's capacity. Counting it anyway made the retained traffic
-     * the threshold's main tripper - the flight-c4 census measured the size flush inside a retained acceptance
-     * at 95.2% of the cloud acceptance bracket - so each cloud cell's second colour-mask pass flushed the
-     * window mid-acceptance. With this on, the accept path skips the addition for a retained group and stamps
-     * the group {@link ImmediateGroup#indexFlushExempt}; the draw-side subtraction, the flush-end recompute
-     * and the abort re-adds all read the stamp, so the counter's three adjustment sites stay in agreement.
-     * Read once at class init, like the other per-run switches here.
-     */
-    static final boolean RETAINED_INDEX_FLUSH_EXEMPT =
-            DebugProps.bool("facet.vulkan.retainedIndexFlushExempt");
 
     /**
      * Per-call isolation/inspection switches, read once at class init: each of these was re-queried through
@@ -4369,9 +4232,6 @@ public final class Lane2ImmediateRecorder {
             Integer.getInteger("facet.vulkan.refuseImmediateFormat", -1).intValue();
 
     static final boolean REFUSE_TERRAIN_PASS = DebugProps.bool("facet.vulkan.refuseTerrainPass");
-
-    static final boolean GAME_CLEAR_LATCH =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.gameClearLatch", "true"));
 
     static final int PRESENTED_DUMP_EVERY =
             HarnessConfig.integer("presentedDumpEvery", 40);
@@ -4952,11 +4812,6 @@ public final class Lane2ImmediateRecorder {
     final float[] glModelView = new float[16];
 
 
-    /** A/B-only switch for proving the exact same JAR fixes deferred font-state ordering. Default on. */
-    static final boolean FONT_DRAW_STATE_BOUNDARY_ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.fontDrawStateBoundary", "true"));
-
-
     /**
      * A draw-state change is a boundary for the coalesced font run, exactly like a matrix change is: the run's quads
      * were appended under the old state and the group's capture reads the live one at submit, so a run that outlives
@@ -4972,9 +4827,6 @@ public final class Lane2ImmediateRecorder {
      * cache misses too, and a no-op must not split a run.
      */
     void facet$fontDrawStateBoundary() {
-        if (!FONT_DRAW_STATE_BOUNDARY_ENABLED) {
-            return;
-        }
         // The GlStateManager setters call this on their own cache misses, ~4,000 times a frame, and 9 of those calls
         // have a run to submit. With neither a pending run nor glyphs held by the capture, the flush would run its
         // pre-flush hook (which finds nothing), find nothing pending and return - so the answer is known without
@@ -5897,73 +5749,10 @@ public final class Lane2ImmediateRecorder {
         // announcement that arrives with the upload is the new content.
         // Textures are uploaded while the game registers them, which is before any frame target exists, so the
         // registry's image is the only source of pixels for the uploads that matter.
-        // The control switch is what separates the two candidate causes of a missing format-6 draw; see
-        // GLESS_KEEPS_INVALIDATIONS.
-        if (GLESS_KEEPS_INVALIDATIONS) {
-            this.textureInvalidationsKeptGlless++;
-            // The upload hook announces the image it just wrote, so the raw-write check owes this texture nothing.
-            facet$noteMirrorCurrent(glTextureId);
-            facet$reportGllessInvalidation(glTextureId);
-            return;
-        }
-        if (this.textureRegistry != null) {
-            this.textureRegistry.invalidate(glTextureId);
-        }
-        // The terrain atlas and the light map are held directly rather than through the registry, so an animation that
-        // re-uploads one of them would leave this renderer drawing the old content forever (audit S16). They are refreshed
-        // here, in place, which keeps their view and generation - and therefore every descriptor key - unchanged.
-        if (this.owner.atlasTexture != null && glTextureId == this.atlasSourceGlId) {
-            try {
-                // The announcement first: if the write that triggered this invalidation handed its pixels over, the mirror can
-                // be filled from them and the readback is unnecessary - which is the whole stream this path was. The backlog
-                // check is what keeps an over-budget texture from starving here: while any glTexSubImage2D patch waits
-                // unapplied, skipping the re-read would leave those writes on the floor forever - the case that held the
-                // E2E atlas's mirror at the announced 40% while 37,143 captured patches sat pending.
-                if (this.textureRegistry != null && this.textureRegistry.canSkipReadback(glTextureId)
-                        && !VulkanTextureRegistry.captureStore().textureHasPendingPatches(glTextureId, 0)) {
-                    // The write that invalidated this mirror handed its pixels over, and they went into this image.
-                    this.textureRegistry.consumeReadback(glTextureId);
-                    this.textureStats.noteDirectMirrorFromAnnouncement();
-                    this.readbackSkippedAfterAnnouncement++;
-                } else if (this.textureRegistry != null
-                        && !VulkanTextureRegistry.captureStore().textureHasPendingPatches(glTextureId, 0)
-                        && this.textureRegistry.applyAnnouncedTo(this.owner.atlasTexture, glTextureId)) {
-                    this.textureStats.noteDirectMirrorFromAnnouncement();
-                } else {
-                    this.owner.atlasTexture.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D);
-                    if (this.textureRegistry != null) {
-                        this.textureRegistry.markFullyInitialized(glTextureId);
-                    }
-                }
-                this.directMirrorRefreshes++;
-            } catch (RuntimeException | LinkageError error) {
-                this.reports.record("atlas re-upload failed: " + describe(error));
-            }
-        }
-        if (this.lightmapTexture != null && glTextureId == this.lightmapSourceGlId) {
-            try {
-                if (this.textureRegistry != null && this.textureRegistry.canSkipReadback(glTextureId)) {
-                    this.textureRegistry.consumeReadback(glTextureId);
-                    this.textureStats.noteDirectMirrorFromAnnouncement();
-                    this.readbackSkippedAfterAnnouncement++;
-                } else if (this.textureRegistry != null
-                        && this.textureRegistry.applyAnnouncedTo(this.lightmapTexture, glTextureId)) {
-                    this.textureStats.noteDirectMirrorFromAnnouncement();
-                } else {
-                    this.lightmapTexture.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D);
-                    if (this.textureRegistry != null) {
-                        this.textureRegistry.markFullyInitialized(glTextureId);
-                    }
-                }
-                this.directMirrorRefreshes++;
-            } catch (RuntimeException | LinkageError error) {
-                this.reports.record("light map re-upload failed: " + describe(error));
-            }
-        }
-        if (this.textureRegistry != null) {
-            this.textureRegistry.origin(this.lastInvalidationOrigin);
-        }
-        this.immediateTextureInvalidations++;
+        this.textureInvalidationsKeptGlless++;
+        // The upload hook announces the image it just wrote, so the raw-write check owes this texture nothing.
+        facet$noteMirrorCurrent(glTextureId);
+        facet$reportGllessInvalidation(glTextureId);
     }
 
 
@@ -6775,7 +6564,7 @@ public final class Lane2ImmediateRecorder {
     }
 
 
-    /**
+    /*
      * Whether the ordering flush a {@code glClear} asks for can be skipped because the clear's own image has no
      * pending draws.
      * <p>
@@ -6797,14 +6586,11 @@ public final class Lane2ImmediateRecorder {
      * recorded). Two identities share an image and must be treated as one: the main identity and identity 0 both draw
      * into the frame image ({@code routeLabelForBinding}); every other non-main identity owns its own chain pair.
      */
-    static final boolean CLEAR_SKIP_FLUSH =
-            DebugProps.bool("facet.vulkan.clearSkipFlush", true);
-
 
     /** Clear-order flushes skipped because the clear's own image had no pending draws. */
     long clearOrderSkipped;
 
-    /** {@return clear-order flushes skipped by {@link #CLEAR_SKIP_FLUSH}}, so the window saving can be priced. */
+    /** {@return clear-order flushes skipped}, so the window saving can be priced. */
     public long clearOrderSkippedFlushes() {
         return this.clearOrderSkipped;
     }
@@ -6856,7 +6642,7 @@ public final class Lane2ImmediateRecorder {
             this.immediateStatistics.noteClearOrderFlushes();
             return;
         }
-        if (CLEAR_SKIP_FLUSH && !facet$clearNeedsOrderingFlush()) {
+        if (!facet$clearNeedsOrderingFlush()) {
             this.clearOrderSkipped++;
             this.immediateStatistics.noteClearOrderFlushes();
             return;
@@ -6868,8 +6654,8 @@ public final class Lane2ImmediateRecorder {
     }
 
 
-    /**
-     * {@code -Dfacet.vulkan.mainClearInQueue}: carry the main framebuffer's {@code glClear} in the draw queue.
+    /*
+     * Carry the main framebuffer's {@code glClear} in the draw queue.
      * <p>
      * The clear-order flush exists for one rule (audit S10): what the renderer already accepted has to reach the image
      * before the clear erases it. For the main framebuffer that rule was implemented by <em>submitting</em> the pending
@@ -6895,15 +6681,11 @@ public final class Lane2ImmediateRecorder {
      * overlay groups are still queued for the main image, so {@link #facet$clearNeedsOrderingFlush} answers
      * true and the clear opens the frame-boundary drain window hud-leg-676 measured (drainWindows 1.0 a frame,
      * its time inside the world-side flush). Carried, that clear rides the last of those groups instead and
-     * the drain's window is the next window's in-pass draw. {@code =false} restores the pre-carry route
-     * exactly. The edge the original default-off left open - a carried clear whose group is discarded before
-     * it is drawn - is closed by {@link #facet$rescueCarriedMainClearsFromDrop}: the discard hands the
-     * clear back to the stub's pending mask, so the latch applies it as it would have had it never been
-     * carried.
+     * the drain's window is the next window's in-pass draw. The edge the original default-off left open
+     * - a carried clear whose group is discarded before it is drawn - is closed by
+     * {@link #facet$rescueCarriedMainClearsFromDrop}: the discard hands the clear back to the stub's
+     * pending mask, so the latch applies it as it would have had it never been carried.
      */
-    static final boolean MAIN_CLEAR_IN_QUEUE =
-            DebugProps.bool("facet.vulkan.mainClearInQueue", true);
-
 
     /** Main-framebuffer clears carried by the queue instead of by a window of their own. */
     long mainClearsQueued;
@@ -6933,12 +6715,11 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
-     * {@return whether the main framebuffer's clear can ride the queue}, the predicate behind
-     * {@link #MAIN_CLEAR_IN_QUEUE}.
+     * {@return whether the main framebuffer's clear can ride the queue}.
      * <p>
      * Every term is a reason the queue cannot carry it:
      * <ul>
-     * <li>the switch is off, or the mask names neither colour nor depth (nothing to carry);</li>
+     * <li>the mask names neither colour nor depth (nothing to carry);</li>
      * <li>a window is being recorded - the bridge's GL state restore must not recurse into the queue;</li>
      * <li>a scissor is active - {@code vkCmdClearAttachments} is clipped by it, and GL's {@code glClear} is clipped by
      *     the same rectangle, so the two agree only when the rectangle is the whole attachment. The measured scene
@@ -6949,9 +6730,6 @@ public final class Lane2ImmediateRecorder {
      * </ul>
      */
     boolean facet$queueCanCarryMainClear(int mask) {
-        if (!MAIN_CLEAR_IN_QUEUE) {
-            return false;
-        }
         if ((mask & CLEAR_ORDER_MASK) == 0) {
             this.mainClearRefusedNoMask++;
             return false;
@@ -6974,7 +6752,7 @@ public final class Lane2ImmediateRecorder {
             this.mainClearRefusedNoTarget++;
             return false;
         }
-        if (COALESCE_RAW_WRITES && !this.pendingRawWrites.isEmpty()) {
+        if (!this.pendingRawWrites.isEmpty()) {
             this.mainClearRefusedRawWrites++;
             return false;
         }
@@ -7176,8 +6954,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
-     * {@return whether the clear about to be issued needs the ordering flush}, the predicate behind
-     * {@link #CLEAR_SKIP_FLUSH}.
+     * {@return whether the clear about to be issued needs the ordering flush}.
      * <p>
      * It answers the same question {@link #facet$gameClear} answers when the clear reaches the stub, and it answers it
      * from the same state: the stub's current draw framebuffer, resolved to an object identity the same way (the raw
@@ -7188,7 +6965,7 @@ public final class Lane2ImmediateRecorder {
         if (offTargetTarget() == null) {
             return true; // the GL bridge has no pair queue: the flush is the only ordering there is
         }
-        if (COALESCE_RAW_WRITES && !this.pendingRawWrites.isEmpty()) {
+        if (!this.pendingRawWrites.isEmpty()) {
             // The flush also records the coalesced texture copies. Skipping would move them past the clear, and a copy
             // into the very texture the clear covers is an ordering the queue does not express.
             return true;
@@ -7442,7 +7219,6 @@ public final class Lane2ImmediateRecorder {
         target.retireChainPair(identity);
         this.targetRegistry.forgetChainPair(identity);
         this.framebufferIdentityIsMain.remove(identity);
-        this.rawDeletedAttachmentTargets.remove(Long.valueOf(identity));
     }
 
 
@@ -7450,20 +7226,11 @@ public final class Lane2ImmediateRecorder {
     final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.util.Set<Long>> rawOrphanedTargets =
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.util.Set<Long>>();
 
-    final java.util.Set<Long> rawDeletedAttachmentTargets = new java.util.HashSet<>();
-
     public void facet$rawAttachmentTextureDeleted(int framebuffer) {
         // Under the texture identity the image belongs to the texture, and its deletion is handled by rawTextureDeleted.
-        if (RenderTargetRegistry.RAW_TEXTURE_IDENTITY) return;
-        long identity = RenderTargetRegistry.rawFramebufferIdentity(framebuffer);
-        GllessFrameTarget target = offTargetTarget();
-        if (target != null && target.chainPairExists(identity)) {
-            this.rawDeletedAttachmentTargets.add(Long.valueOf(identity));
-        }
     }
 
     public void facet$rawAttachmentChanged(int framebuffer) {
-        this.rawDeletedAttachmentTargets.remove(Long.valueOf(RenderTargetRegistry.rawFramebufferIdentity(framebuffer)));
         // The attach is also a registration: a framebuffer whose binds the raw-bind report never saw (GLSM's binds
         // go through its own state cache, and a bind made before this backend existed reports to nothing) still
         // needs its identity recorded and its pair borrowing the shared depth before the pass that draws into it.
@@ -7838,29 +7605,11 @@ public final class Lane2ImmediateRecorder {
     int rawAttachRelatchLogs;
 
     public void facet$rawFramebufferDeleted(int framebuffer, int colorTexture) {
-        if (framebuffer == 0 || this.frame.gpuStalled || this.context.facet$isDeviceLost()) return;
         // Deleting a framebuffer leaves its texture alive in GL; under the texture identity the image stays with it.
-        if (RenderTargetRegistry.RAW_TEXTURE_IDENTITY) return;
-        long identity = RenderTargetRegistry.rawFramebufferIdentity(framebuffer);
-        GllessFrameTarget target = offTargetTarget();
-        if (target == null || !target.chainPairExists(identity)) return;
-        if (this.rawDeletedAttachmentTargets.remove(Long.valueOf(identity))) {
-            facet$forgetDeletedFramebuffer(identity);
-            return;
-        }
-        if (colorTexture == 0) colorTexture = this.publishedTextures.colorTextureName(identity);
-        // No recorded name is not proof that the old texture was deleted; keep the image until teardown.
-        if (colorTexture == 0) return;
-        java.util.Set<Long> orphans = this.rawOrphanedTargets.get(colorTexture);
-        if (orphans == null) {
-            orphans = new java.util.HashSet<Long>();
-            this.rawOrphanedTargets.put(colorTexture, orphans);
-        }
-        orphans.add(Long.valueOf(identity));
     }
 
     public void facet$rawTextureDeleted(int texture) {
-        if (RenderTargetRegistry.RAW_TEXTURE_IDENTITY && texture != 0 && !this.frame.gpuStalled
+        if (texture != 0 && !this.frame.gpuStalled
                 && !this.context.facet$isDeviceLost()) {
             long identity = RenderTargetRegistry.rawColorTextureIdentity(texture);
             GllessFrameTarget target = offTargetTarget();
@@ -9432,11 +9181,6 @@ public final class Lane2ImmediateRecorder {
                 org.soutalab.facet.vulkan.VulkanDynamicMesh.abSkipDraw = skipArm;
             }
         }
-        if (PUSH_BLOCK_CACHE && this.pushBlocks.size() >= PUSH_BLOCK_LIMIT) {
-            // The map is full: start over at a frame boundary, where no group is holding a reference to a block.
-            this.pushBlocks.clear();
-            this.pushBlockClears++;
-        }
         this.immediateStatistics.setFrameAccepted(0);
         this.frameDrawn = 0;
         reportOutOfDateState();
@@ -10357,7 +10101,7 @@ public final class Lane2ImmediateRecorder {
 
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode, NativeGeometryBuffer retained) {
-        if (COALESCE_RAW_WRITES && !this.pendingRawWrites.isEmpty() && !this.immediateWindowBusy) {
+        if (!this.pendingRawWrites.isEmpty() && !this.immediateWindowBusy) {
             // A batch is about to be accepted, and a pending copy has to be recorded before any draw that samples its
             // texture. That is a property of the texture, not of the acceptance: the first form of this branch flushed
             // and applied on *every* offer while anything was pending, which is one window for each offer in a mod's
@@ -10366,11 +10110,7 @@ public final class Lane2ImmediateRecorder {
             // textures the offering batch did not sample. The gate below asks the question the rule actually needs -
             // does this batch sample a texture whose copy is still pending - and the copies left pending are recorded
             // at the next flush, after the groups queued before them, which is the order the rule asks for.
-            if (!RAW_WRITE_SAMPLE_GATE) {
-                this.rawWriteGateFlushes++;
-                facet$flushPendingForGlDrawCause(GlDrawWindowCensus.CAUSE_RAW_WRITE_GATE);
-                facet$applyPendingRawWrites();
-            } else if (facet$pendingRawWriteSamples(formatId)) {
+            if (facet$pendingRawWriteSamples(formatId)) {
                 this.rawWriteGateFlushes++;
                 facet$flushPendingForGlDrawCause(GlDrawWindowCensus.CAUSE_RAW_WRITE_GATE);
                 facet$applyPendingRawWrites();
@@ -10580,7 +10320,7 @@ public final class Lane2ImmediateRecorder {
             return true;
         }
         facet$offerStage(3);
-        if (formatId == 2 && PRESENT_FROM_COMPOSITE && (this.targetRegistry.currentIsMain()
+        if (formatId == 2 && (this.targetRegistry.currentIsMain()
                 || facet$samplesBoundFramebufferColor(this.immediateState.boundTextureName()))) {
             // The audit's S17: this layout is not only the screen composite. `Framebuffer.func_178038_a` uses it to blend
             // an overlay *into* a framebuffer as well, and GUI, outlines, offscreen passes and postprocessing share it -
@@ -10797,7 +10537,7 @@ public final class Lane2ImmediateRecorder {
                 }
             }
             long matrixCopyStart = BATCH_TIMINGS ? System.nanoTime() : 0;
-            if (MIRRORED_MATRICES && this.matricesDirty) {
+            if (this.matricesDirty) {
                 // peekMatrix: matrix() returns a sixteen-float copy that is fed straight to arraycopy here - an
                 // allocation made only to be copied again. The stack's own array is the same sixteen floats.
                 //
@@ -11063,7 +10803,7 @@ public final class Lane2ImmediateRecorder {
             // and that method builds an array.
             boolean liveScissorApplies = this.rasterState.scissorTest()
                     && this.rasterState.scissorCalled();
-            boolean scissorMoved = GROUP_SCISSOR && this.currentImmediateMesh != null
+            boolean scissorMoved = this.currentImmediateMesh != null
                     && !this.groupChange.facet$sameScissor(liveScissorApplies);
             if (scissorMoved) {
                 this.immediateStatistics.noteScissorBoundarySplits();
@@ -11133,7 +10873,7 @@ public final class Lane2ImmediateRecorder {
                     this.mergeRefusal("descriptor");
                 } else if (matrixMoved) {
                     this.mergeRefusal("matrix");
-                } else if (GROUP_COLOUR && (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+                } else if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
                         && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers()) {
                     this.mergeRefusal("colour");
                 } else if (affineRelevant && this.groupChange.facet$textureAffineMoved()) {
@@ -11171,7 +10911,7 @@ public final class Lane2ImmediateRecorder {
                     // a glColor change used to be drawn with the previous colour. Compared only for the formats that
                     // take the colour from the mirror and only when the mirror has a value, which is exactly when the
                     // capture below reads it.
-                    || (GROUP_COLOUR && (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+                    || ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
                             && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers())
                     // BH-04, the other two halves: the texture affine and the fog are per-draw state as well, and both
                     // are captured once when the group opens. A batch offered after either changed used to be appended
@@ -11198,7 +10938,7 @@ public final class Lane2ImmediateRecorder {
                         false,
                         !this.currentGroupPreTransformed
                                 && !java.util.Arrays.equals(this.currentGroupModelView, this.glModelView),
-                        GROUP_COLOUR && (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+                        (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
                                 && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers(),
                         this.groupChange.facet$textureAffineMoved(), this.groupChange.facet$fogMoved(), lightParamsMoved));
                 // A new matrix pair means a new group: mixing them is what placed geometry off-screen.
@@ -11248,7 +10988,7 @@ public final class Lane2ImmediateRecorder {
                 // Flight A1: the group's accounting stamp is decided here, where the retained offer is in
                 // hand - a retained offer always opens its own group (the split predicate above), so this is
                 // the one place the accept addition below and the close-side stamp take the same fact from.
-                this.currentGroupIndexFlushExempt = RETAINED_INDEX_FLUSH_EXEMPT && retained != null;
+                this.currentGroupIndexFlushExempt = false;
                 this.currentGroupViewportValues = currentViewport();
                 this.currentPreparedImmediate = prepared;
                 System.arraycopy(this.glProjection, 0, this.currentGroupProjection, 0, 16);
@@ -12514,13 +12254,13 @@ this.frame.frameBufferOpen = false;
             return false;
         }
         // BH-09: the clip rectangle is per-draw state, compared against the group's opening capture.
-        if (GROUP_SCISSOR && !this.groupChange.facet$sameScissor(
+        if (!this.groupChange.facet$sameScissor(
                 this.rasterState.scissorTest()
                         && this.rasterState.scissorCalled())) {
             return false;
         }
         // BH-04: the current colour is group state for the colourless layouts (and for 9, the same rule as the slow path).
-        if (GROUP_COLOUR && (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+        if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
                 && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers()) {
             return false;
         }
@@ -13490,30 +13230,6 @@ this.frame.frameBufferOpen = false;
     /** GL names up to this bound are tracked in the per-name arrays above. */
     static final int RAW_WRITE_TRACKED_IDS = 1 << 16;
 
-    /**
-     * Lab switch: {@code -Dfacet.vulkan.coalesceRawWrites=true} records a raw write ordered against queued work as a
-     * pending copy instead of flushing a window for it. The copies are recorded after the queued groups they must
-     * follow (at the next window flush, or at the first batch that samples them), so several writes between two windows
-     * cost one window instead of one each. Measured: raw-write flushes are about seventeen a frame on a world scene and
-     * a mod's bloom copies several framebuffers into textures before drawing any of them.
-     */
-    static final boolean COALESCE_RAW_WRITES =
-            !"false".equals(System.getProperty("facet.vulkan.coalesceRawWrites", "true"));
-
-    /**
-     * On by default: a pending coalesced copy is applied before a batch only when that batch samples the copy's
-     * texture. {@code -Dfacet.vulkan.rawWriteSampleGate=false} restores the unconditional flush, which is the
-     * comparison arm for the window count this gate is meant to remove.
-     * <p>
-     * The rule the unconditional form was serving is "the copy must be recorded before any draw that samples it". A
-     * batch that samples a different texture cannot see the copy, so flushing for it buys nothing and costs a window:
-     * the copies stay pending, the groups queued before them are recorded at the next flush, and the copies are
-     * recorded after those groups - which is the order the rule asks for. The two textures a batch can sample are the
-     * bound one and, for the lightmapped layouts, the lightmap.
-     */
-    static final boolean RAW_WRITE_SAMPLE_GATE =
-            !"false".equals(System.getProperty("facet.vulkan.rawWriteSampleGate", "true"));
-
     /** How many offers the gate let through without a flush, and how many it still flushed for. */
     long rawWriteGateSkips;
 
@@ -13552,7 +13268,7 @@ this.frame.frameBufferOpen = false;
 
     /** Records every pending raw write after the queued groups already recorded; called once those are in the buffer. */
     void facet$applyPendingRawWrites() {
-        if (!COALESCE_RAW_WRITES || this.pendingRawWrites.isEmpty()) {
+        if (this.pendingRawWrites.isEmpty()) {
             return;
         }
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
@@ -13656,14 +13372,11 @@ this.frame.frameBufferOpen = false;
         // into a texture it samples later.
         if (facet$queuedWorkSamples(texture)) {
             facet$noteFlushSite(5);
-            if (COALESCE_RAW_WRITES) {
-                // Ordered against queued work: record the write and let the next point that records those groups copy
-                // it after them. The serial is marked applied by the caller; a later write replaces this entry, and the
-                // upload reads the texture's newest captured content either way.
-                this.pendingRawWrites.put(texture, new PendingRawWrite(mirror));
-                return true;
-            }
-            facet$flushPendingForGlDrawCause(GlDrawWindowCensus.CAUSE_RAW_WRITE_GATE);
+            // Ordered against queued work: record the write and let the next point that records those groups copy
+            // it after them. The serial is marked applied by the caller; a later write replaces this entry, and the
+            // upload reads the texture's newest captured content either way.
+            this.pendingRawWrites.put(texture, new PendingRawWrite(mirror));
+            return true;
         }
         try {
             mirror.uploadFromGlTexture(texture, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D);
@@ -14297,7 +14010,7 @@ this.frame.frameBufferOpen = false;
      * {@code flushImmediateWindow} confirms a window. Save/restore scoping is the
      * {@code facet$bindFromRawRegister} pattern: the stamp names the innermost entrance and cannot leak
      * onto a later, unrelated flush. The stamp is maintained whether or not the census is counting: the
-     * E2 exemption ({@link #GL_DRAW_EXEMPT}) reads the same stamp on the shipping path, while the census'
+     * E2 exemption reads the same stamp on the shipping path, while the census'
      * own counting stays gated inside {@link GlDrawWindowCensus#noteWindow}.
      */
     int pendingGlDrawCause = GlDrawWindowCensus.CAUSE_OTHER;
@@ -14312,19 +14025,9 @@ this.frame.frameBufferOpen = false;
 
 
     /**
-     * The E2 exemption (alpha): an ordering flush whose boundary the GL-less stub does not need opens no
-     * window - the pending groups stay queued and are drawn by the next window for their target, in queue
-     * order. On by default on the alpha line; {@code -Dfacet.vulkan.glDrawExempt=false} restores the
-     * pre-exemption path exactly. Which causes are exempt, and why those are the safe ones, is written at
-     * {@link #facet$glDrawExemptApplies}.
-     */
-    static final boolean GL_DRAW_EXEMPT =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.glDrawExempt", "true"));
-
-
     /**
-     * Guard for the E2 {@link #GL_DRAW_EXEMPT} unbind edge, default ON since the probe proof
-     * (lanechat #8232: the frozen jar with {@code -Dfacet.vulkan.glDrawExempt=false} alone presented
+     * Guard for the E2 exemption's unbind edge, default ON since the probe proof
+     * (lanechat #8232: the frozen jar with the exemption alone off presented
      * the GUI again): leaving the main framebuffer for the default framebuffer
      * ({@code bindFramebuffer(0L, false)} from {@code Framebuffer.unbindFramebuffer}) is not exempted,
      * so main-target HUD/GUI groups are flushed before {@code currentIdentity()} switches
@@ -14334,24 +14037,6 @@ this.frame.frameBufferOpen = false;
      */
     static final boolean PRESENT_UNBIND_FLUSH_GUARD =
             !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.presentUnbindFlushGuard", "true"));
-
-
-    /**
-     * Guard for {@link PresentSwapchain}'s present-time drain ordering, default ON since the B4
-     * harm proof (OVERHAUL-B4-HARM-2026-11-26: with the guard off, groups drained by
-     * {@code flushPendingBeforeGlDraw()} stay recorded in the open unified frame buffer, so they
-     * mechanically miss the present that drained them - one frame late on the composite path, and
-     * on the direct-present path potentially drawn into an already-presented, already-released
-     * borrowed image). When enabled, {@code facet$finishFrameBuffer()} is called after
-     * {@code flushPendingBeforeGlDraw()} inside {@code facet$presentFrameBody()} so any groups
-     * drained there are ended and queued before {@code lastFrameReachedQueue} and
-     * {@code swapchain.presentImage()}. Opt out with
-     * {@code -Dfacet.vulkan.presentDrainFinishGuard=false} (comparison legs only). The flag
-     * itself is retired by the R-07 present-submit slice, which makes the post-drain finish
-     * unconditional.
-     */
-    static final boolean PRESENT_DRAIN_FINISH_GUARD =
-            DebugProps.bool("facet.vulkan.presentDrainFinishGuard", true);
 
 
     /** Set across {@code bindFramebuffer(0L, false)} while leaving the main framebuffer. */
@@ -14641,7 +14326,7 @@ this.frame.frameBufferOpen = false;
         // are the game's own world draws over the pack's final and are dropped here,
         // before the exemption below can hold them for a later window of this frame.
         facet$dropPackWindowMainGroups();
-        if (GL_DRAW_EXEMPT && !(this.frame.commandState != null && this.frame.commandState.inRenderPass())
+        if (!(this.frame.commandState != null && this.frame.commandState.inRenderPass())
                 && facet$glDrawExemptApplies()) {
             // The E2 exemption: this boundary does not need the ordering, so no window opens and the
             // groups stay queued for the next window of their own target. The open group was already
@@ -16959,37 +16644,11 @@ this.frame.frameBufferOpen = false;
                         // The multi-target pass for this tuple: attachment count is part of render-pass
                         // compatibility, so neither the frame pass nor the one-colour chain pass can stand in
                         // for it, and the pipelines that draw here are the ones built against it (the
-                        // mod-program cache keys on the render pass). When this framebuffer also carries a
-                        // depth attachment (such as Iris G-buffer/shadow MRT passes), preserve depth with the
-                        // load/store frame variant instead of the discard-depth chain pass, which would clear
-                        // and discard depthtex0/shadowtex0.
-                        passRenderPass = facet$preserveWindowDepth(TERRAIN_TO_DEPTH_TARGET, windowDepthRecord != null)
-                                ? frameVariantRenderPass(windowColorCount, pairClass)
-                                : chainPairRenderPass(windowColorCount, pairClass);
+                        // mod-program cache keys on the render pass).
+                        passRenderPass = chainPairRenderPass(windowColorCount, pairClass);
                         offTarget.recordChainPairColorAcquire(chainIdentityValue, this.frame.commandBuffer);
                         framebuffer = framebufferCache().chainPairMulti(passRenderPass, offTarget,
                                 windowColorCount, this.targetWidth, this.targetHeight);
-                    } else if (TERRAIN_TO_DEPTH_TARGET && windowDepthRecord != null) {
-                        // Item 332: a window whose framebuffer records a depth texture carries depth, and the routed
-                        // terrain pass has just written into the shared depth image this pair borrows. The
-                        // discard-depth chain pass would CLEAR it (a fast clear) and then drop what this window's
-                        // draws wrote (DONT_CARE), so a copy later in the frame would serve an empty image - the pair
-                        // looks attached and the depth is gone. The frame pass loads and stores instead (passRenderPass
-                        // keeps the frame pass it was initialised with); render-pass compatibility compares formats,
-                        // samples and attachment references, not load and store ops, so the same pipelines draw here.
-                        // Bounded census, because this is the branch the design review's §2.5 risk is measured by.
-                        // (Item 419: e611cb5's separate CHAIN_PAIR_DISCARD_DEPTH arm is not carried over - on current
-                        // main that arm is the final else below, generalised by pairClass, the constant being pinned.)
-                        framebuffer = ensureChainPairFramebuffer(passRenderPass);
-                        if (this.pairWindowPreserveDepthLogs < 8) {
-                            this.pairWindowPreserveDepthLogs++;
-                            long[] keptExtent = offTarget.chainPairExtent(chainIdentityValue);
-                            System.out.println("[Facet] FACET_PAIR_WINDOW_PRESERVE_DEPTH identity=0x"
-                                    + Long.toHexString(chainIdentityValue) + " extent="
-                                    + (keptExtent == null ? "none" : keptExtent[0] + "x" + keptExtent[1])
-                                    + " colors=" + windowColorCount + " frame=" + this.frame.frameId
-                                    + " site=" + this.immediateDrawSite);
-                        }
                     } else {
                         passRenderPass = chainPairRenderPass(pairClass);
                         framebuffer = ensureChainPairFramebuffer(passRenderPass);
@@ -17750,7 +17409,7 @@ this.frame.frameBufferOpen = false;
             // scissor-off part of the frame; this slice removes the engine rule itself). The late case is
             // still counted, so the summary keeps saying how often a group closes into a scissor it did not
             // open under - the counter stays as the instrument, the application is gone.
-            if (!this.currentGroupScissorEnabled && GROUP_SCISSOR
+            if (!this.currentGroupScissorEnabled
                     && this.rasterState.scissorTest()
                     && this.rasterState.scissorCalled()) {
                 this.immediateStatistics.noteScissorLateCapturedGroups();
@@ -18006,14 +17665,6 @@ this.frame.frameBufferOpen = false;
      */
     static final boolean PRESENT_PATCH_TRACE = DebugProps.bool("facet.vulkan.presentPatch");
 
-    /**
-     * Whether the present drains the bound target's pending immediate work before it blits, matching GL's
-     * swap-point ordering. {@code -Dfacet.vulkan.presentFlushPending=false} keeps the old defer-to-the-next-
-     * boundary behaviour for comparison legs.
-     */
-    static final boolean PRESENT_FLUSH_PENDING =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.presentFlushPending", "true"));
-
     /** How many presents report the patch line; {@code -Dfacet.vulkan.presentPatchLines}. */
     static final int PRESENT_PATCH_LINES =
             Integer.getInteger("facet.vulkan.presentPatchLines", 8).intValue();
@@ -18205,7 +17856,7 @@ this.frame.frameBufferOpen = false;
      * The one place the conditions live, so the predicate and the census line that explains a refusal cannot disagree
      * about which condition failed. The conditions, in the order they are asked:
      * <ol>
-     *   <li>{@code enabled} - the lab switch; off in the default build by design (see {@link #TERRAIN_TO_DEPTH_TARGET}).</li>
+     *   <li>{@code enabled} - the route switch the caller passes; the production caller passes it off.</li>
      *   <li>{@code !currentIsMain} - a main-target pass belongs to the frame image and to no pair.</li>
      *   <li>{@code !depthIsMainDepth} - the depth texture is not the game framebuffer's own. A deferred pipeline
      *       attaches the main depth texture to every one of its gbuffer framebuffers, so those framebuffers present
@@ -18296,143 +17947,6 @@ this.frame.frameBufferOpen = false;
     }
 
 
-    /**
-     * Decides, records and reports the terrain pass' routed attachment (item 332).
-     * <p>
-     * Returns null when the pass draws into the frame image, which is every pass of the default build (the switch is
-     * the first thing asked). Otherwise the pass attaches the bound framebuffer's chain pair, and this method has
-     * already recorded everything that has to happen outside the pass: the clear the game asked for (once per frame
-     * per identity, with the shared depth's own once-per-frame guard) and the pair's acquire. The begin, the draws and
-     * the hand-back stay with the caller, which is where the pass' own extent lives.
-     *
-     * @return {@code {framebuffer, identity, depthKey, width, height, depthTexture}} for the routed pass, null to draw
-     *         into the frame
-     */
-    long[] facet$routeTerrainPassToDepthTarget(String passName, long renderPass) {
-        if (!TERRAIN_TO_DEPTH_TARGET) {
-            // The default build reaches nothing below this line: no lookup, no barrier, no census.
-            return null;
-        }
-        GllessFrameTarget owner = offTargetTarget();
-        long identity = this.targetRegistry.currentIdentity();
-        int[] depthRecord = facet$depthTextureForTarget(identity);
-        long depthKey = depthRecord == null ? 0L
-                : RenderTargetRegistry.rawColorTextureIdentity(depthRecord[0]);
-        long[] pairExtent = owner == null ? null : owner.chainPairExtent(identity);
-        boolean pairExists = pairExtent != null;
-        int pairWidth = pairExists ? (int) pairExtent[0] : 0;
-        int pairHeight = pairExists ? (int) pairExtent[1] : 0;
-        int depthWidth = depthRecord == null ? 0 : depthRecord[1];
-        int depthHeight = depthRecord == null ? 0 : depthRecord[2];
-        boolean shared = owner != null && depthKey != 0L && owner.chainPairUsesSharedDepth(identity, depthKey);
-        int colors = owner == null ? 0 : owner.chainPairColorCount(identity);
-        // The main-depth fact (item 419, defect 1 of item 408): the depth texture the game framebuffer itself owns.
-        // FramebufferMixin reports the framebuffer object's own depth field on every bind, and where that field
-        // holds a name it is the fact - but it does not always hold one: a pipeline that attaches its own depth
-        // texture at GL level never writes the Java field (measured on the Demonica fixture, 2026-11-20: the field
-        // read -1 for the whole run while the pipeline's depth texture was the name every gbuffer record carried,
-        // so the comparison below could never answer true). For that case the name is read from the publication
-        // record for the game framebuffer's own identity instead - the same record layer that answered for the
-        // candidate above, so both sides of the comparison live in one naming system. The stub layer of
-        // facet$depthTextureForTarget is not used for this: at judgment time it answers for the target bound
-        // now, which is the candidate itself. A deferred pipeline attaches the main depth texture to all of its
-        // gbuffer framebuffers, which is what made them indistinguishable from the shadow family by shape alone.
-        // The game's own publication record can still be empty, on a stack that publishes depths for raw
-        // framebuffers only (measured on the same fixture: resolved stayed 0 while the gbuffer records carried
-        // the depth). The resolution then asks the two name-keyed records about the game framebuffer itself:
-        // the publication for its raw identity ({@code 1<<40 | name}), and the stub's attachment record for its
-        // GL name. Both name this framebuffer's own depth attachment - the same fact the field was meant to
-        // carry, read from the records that actually hold it.
-        int notedDepth = this.gameFramebufferDepthTexture;
-        int gameRecordDepth = this.gameFramebufferIdentity == 0L
-                || this.gameFramebufferIdentity == Long.MIN_VALUE ? 0
-                : this.publishedTextures.depthTexture(this.gameFramebufferIdentity);
-        int gameRawDepth = 0;
-        int gameStubDepth = 0;
-        if (this.gameFramebufferObjectName > 0) {
-            gameRawDepth = this.publishedTextures.depthTexture(
-                    RenderTargetRegistry.rawFramebufferIdentity(this.gameFramebufferObjectName));
-            gameStubDepth = FramebufferAttachmentTable.current().depthTexture(this.gameFramebufferObjectName);
-        }
-        int mainDepthTexture = notedDepth > 0 ? notedDepth
-                : gameRecordDepth > 0 ? gameRecordDepth
-                : gameRawDepth > 0 ? gameRawDepth
-                : gameStubDepth;
-        boolean depthIsMainDepth = depthRecord != null && mainDepthTexture > 0
-                && depthRecord[0] == mainDepthTexture;
-        String refusal = facet$depthTargetRefusal(TERRAIN_TO_DEPTH_TARGET, this.targetRegistry.currentIsMain(),
-                depthIsMainDepth, identity, pairExists, pairWidth, pairHeight, depthWidth, depthHeight, shared,
-                colors);
-        // Item 419, defect 1: the other half of the pair. The refusal census names the outcome but neither of
-        // the two values compared, so a main-depth candidate that routes anyway leaves no trace of why. Print
-        // the pair - the candidate's recorded depth texture against the noted game depth - with the judging
-        // instance and the verdict: the first candidates, and any candidate judged after the noted value moved
-        // (adoption and resizes move it mid-run), bounded overall.
-        if (depthRecord != null) {
-            boolean notedMoved = this.gameFramebufferDepthTexture != this.depthJudgeLastNoted;
-            if ((this.depthJudgeLogs < 64 || notedMoved) && this.depthJudgeLogs < 128) {
-                this.depthJudgeLogs++;
-                this.depthJudgeLastNoted = this.gameFramebufferDepthTexture;
-                System.out.println("[Facet] FACET_DEPTH_JUDGE backend=0x"
-                        + Integer.toHexString(System.identityHashCode(this))
-                        + " pass=" + passName + " identity=0x" + Long.toHexString(identity)
-                        + " record0=" + depthRecord[0] + " via=" + depthRecord[3]
-                        + " noted=" + this.gameFramebufferDepthTexture
-                        + " resolved=" + mainDepthTexture
-                        + " grec=" + gameRecordDepth + " gname=" + this.gameFramebufferObjectName
-                        + " graw=" + gameRawDepth + " gstub=" + gameStubDepth
-                        + " mainDepth=" + depthIsMainDepth
-                        + " refusal=" + (refusal == null ? "route" : refusal)
-                        + " frame=" + this.frame.frameId);
-            }
-        }
-        if (refusal != null) {
-            // Named, not silent: "the pass stayed on the frame image" and "the pair had no room for it" look the same
-            // in every other line this run prints.
-            if (this.terrainDepthTargetRefusalLogs < 12) {
-                this.terrainDepthTargetRefusalLogs++;
-                System.out.println("[Facet] FACET_TERRAIN_DEPTH_TARGET_REFUSED reason=" + refusal
-                        + " pass=" + passName + " identity=0x" + Long.toHexString(identity)
-                        + " pair=" + pairWidth + "x" + pairHeight + " depth=" + depthWidth + "x" + depthHeight
-                        + " depthTexture=" + (depthRecord == null ? 0 : depthRecord[0])
-                        + " colors=" + colors + " frame=" + this.frame.frameId);
-            }
-            return null;
-        }
-        long pairFramebuffer;
-        try {
-            pairFramebuffer = ensureChainPairFramebuffer(renderPass);
-        } catch (RuntimeException error) {
-            // R9 of the design review: a pair whose views are gone (retired by a depth-texture reallocation between the
-            // decision and here) makes the framebuffer cache refuse - a null attachment is a validation error and a
-            // driver crash. The pass stays on the frame image and the reason is counted.
-            if (this.terrainDepthTargetRefusalLogs < 12) {
-                this.terrainDepthTargetRefusalLogs++;
-                System.out.println("[Facet] FACET_TERRAIN_DEPTH_TARGET_REFUSED reason=no-framebuffer pass=" + passName
-                        + " identity=0x" + Long.toHexString(identity) + " error=" + describe(error));
-            }
-            return null;
-        }
-        if (pairFramebuffer == 0L) {
-            if (this.terrainDepthTargetRefusalLogs < 12) {
-                this.terrainDepthTargetRefusalLogs++;
-                System.out.println("[Facet] FACET_TERRAIN_DEPTH_TARGET_REFUSED reason=no-framebuffer pass=" + passName
-                        + " identity=0x" + Long.toHexString(identity) + " frame=" + this.frame.frameId);
-            }
-            return null;
-        }
-        if (this.terrainDepthTargetLogs < 12) {
-            this.terrainDepthTargetLogs++;
-            System.out.println("[Facet] FACET_TERRAIN_DEPTH_TARGET pass=" + passName + " identity=0x"
-                    + Long.toHexString(identity) + " extent=" + pairWidth + "x" + pairHeight
-                    + " depthTexture=" + depthRecord[0]
-                    + " via=" + (depthRecord[3] == 0 ? "record" : "stub-bound-" + depthRecord[3])
-                    + " shared=true colors=" + colors + " frame=" + this.frame.frameId);
-        }
-        facet$consumeRoutedTargetClear(owner, identity, depthKey);
-        owner.recordChainPairAttachAcquire(identity, depthKey, this.frame.commandBuffer);
-        return new long[] {pairFramebuffer, identity, depthKey, pairWidth, pairHeight, depthRecord[0]};
-    }
 
 
     /**
@@ -18870,9 +18384,9 @@ this.frame.frameBufferOpen = false;
      * reading a false as if it had been asked for.
      */
 
-    /** {@return whether the clear-attribution latch is enabled for this process}, defaulting to on. */
+    /** {@return whether the clear-attribution latch is enabled for this process}. */
     static boolean facet$gameClearLatchEnabled() {
-        return GAME_CLEAR_LATCH;
+        return true;
     }
 
 
@@ -19106,7 +18620,7 @@ this.frame.frameBufferOpen = false;
         // frame buffer may still be mid-pass for a different target: only a fresh buffer or an open frame buffer
         // between passes may carry the image-level clear. An in-pass clear for another target's pass latches as
         // before (rare: the clear-order flush draws for the pass's own target, which the in-pass arm above covers).
-        if (GAME_CLEAR_STANDALONE && !this.immediateWindowBusy && !this.frame.commandState.inRenderPass()
+        if (!this.immediateWindowBusy && !this.frame.commandState.inRenderPass()
                 && (!this.frame.commandState.recording() || this.frame.frameBufferOpen)) {
             GllessFrameTarget pairOwner = offTargetTarget();
             if (pairOwner != null && pairOwner.chainPairColorImage(identity) != 0L) {
@@ -19649,10 +19163,9 @@ this.frame.frameBufferOpen = false;
     int modelMeshBuiltCaptureVersion = -1;
 
 
-    /** Whether the model meshes are built from the captured display lists (lab switch: off leaves GL drawing them). */
-    // On by default since the staged acceptance: two scenes, both GPUs, the model draw inside the default's own
-    // run-to-run floor (the spider scene's floor is 0 pixels and the effect 20 of 921600). -Dfacet.vulkan.modelMeshBuild=false
-    // and -Dfacet.vulkan.modelDraw=false restore the previous behaviour.
+    // The model meshes are built from the captured display lists and drawn natively: two scenes, both
+    // GPUs, the model draw inside the default's own run-to-run floor (the spider scene's floor is 0
+    // pixels and the effect 20 of 921600).
     /** Long like the batch counter: one measured session draws models in the same six-figure volume. */
     static long modelDraws;
 
@@ -19763,17 +19276,6 @@ this.frame.frameBufferOpen = false;
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
 
-
-    /**
-     * Whether the per-group push block is memoised: {@code -Dfacet.vulkan.pushBlockCache=true}, off by default.
-     * <p>
-     * The recording half of the immediate path is 0.95 ms a frame for ~330 groups, and two measurements narrowed it to
-     * our own Java work: skipping every {@code vkCmdDrawIndexed} changed the frame by nothing, so the draw calls are
-     * not the cost, and 95.9% of the batches repeat byte-identically frame to frame. What repeats is the block itself -
-     * the combined matrix, the fog rows, the colour and the light-map coordinates, ~40 float writes plus a 4x4 product
-     * per group. Memoising it by the group's inputs replaces that with a 216-byte copy.
-     */
-    static final boolean PUSH_BLOCK_CACHE = DebugProps.bool("facet.vulkan.pushBlockCache");
 
     /**
      * {@code -Dfacet.vulkan.frameSignature=true}: per-frame batch-traffic hash, for the "could a recording be reused"
@@ -21018,25 +20520,12 @@ this.frame.frameBufferOpen = false;
 
     /** {@return whether the native model draw experiment is enabled}. */
     public static boolean modelDrawEnabled() {
-        return MODEL_DRAW;
+        return true;
     }
 
 
     /** Draws only this display list, for isolating one list (0 = all). */
     static final int MODEL_ONLY_LIST = Integer.getInteger("facet.vulkan.modelDrawOnlyList", 0).intValue();
-
-
-    /**
-     * Whether captured display lists are drawn natively.
-     * <p>
-     * On by default since the staged acceptance: the entity scene (frozen creeper/zombie/spider/enderman in the view
-     * cone, captureEntities keeping the live frame) measures the native draw at 0.35 % on AMD and 0.16 % on Intel, at
-     * or below the GL replay baseline the same scene takes (1.15 % on AMD) - the texture-ownership work that fixed the
-     * light map's delivery is what made the models light correctly. A list whose capture or build fails returns false
-     * and the GL replay is not cancelled, so the fallback is the replay that used to run anyway.
-     * {@code -Dfacet.vulkan.modelDraw=false} restores the previous behaviour.
-     */
-    static final boolean MODEL_DRAW = DebugProps.bool("facet.vulkan.modelDraw", true);
 
 
     /**
@@ -21071,16 +20560,6 @@ this.frame.frameBufferOpen = false;
     static int[] textureSize(int texture) {
         return CopyReadSide.textureSize(texture);
     }
-
-    /**
-     * Mid-frame clear ordering for a framebuffer whose draws the S10 flush already submitted: on, the clear is
-     * recorded against the pair image in its own submission (queue order puts it after those draws); off, it
-     * latches for the pair's next pass-begin (the pre-standalone behaviour, which leaves the readback observing
-     * the uncleared image). Lab switch for A/B attribution.
-     */
-    static final boolean GAME_CLEAR_STANDALONE =
-            !DebugProps.bool("facet.vulkan.disableGameClearStandalone");
-
 
     /**
      * Maps an OpenGL blend factor onto its Vulkan equivalent.
@@ -22791,8 +22270,8 @@ this.frame.frameBufferOpen = false;
                 if (PUSH_COMPONENT_CENSUS) {
                     facet$notePushComponents(group);
                 }
-                long pushBlockKey = PUSH_BLOCK_CACHE ? facet$pushBlockKey(group) : 0L;
-                boolean pushBlockCached = PUSH_BLOCK_CACHE && facet$copyPushBlock(pushBlockKey, push);
+                long pushBlockKey = 0L;
+                boolean pushBlockCached = false;
                 if (!pushBlockCached) {
                 // The fill below is left unindented inside this guard on purpose: it is ninety lines of column writes
                 // whose offsets are the shader contract, and re-indenting them would bury that contract in the diff.
@@ -22910,9 +22389,6 @@ this.frame.frameBufferOpen = false;
                 } else {
                     facet$writeLitFogPush(group, push);
                 }
-                }
-                if (PUSH_BLOCK_CACHE && !pushBlockCached) {
-                    facet$storePushBlock(pushBlockKey, push);
                 }
                 if (skyGroup && SKY_NO_FOG) {
                     push.putFloat(156, 0.0f); // u_FogParams.w: 0 = mode NONE
@@ -23538,12 +23014,6 @@ this.frame.frameBufferOpen = false;
         // which is legal and rasterizes nothing.
         int[] clip = group.scissorBox;
         boolean clipEnabled = group.scissorEnabled;
-        if (!GROUP_SCISSOR) {
-            // The measurement control: the pre-fix shape read the live record here, so a group that spanned a
-            // rectangle change was clipped by whatever the game had set by the time the group was flushed.
-            clip = this.rasterState.scissorBox();
-            clipEnabled = clip != null && this.rasterState.scissorTest();
-        }
         int[] rect = facet$viewportScissorRect(viewport, clip, clipEnabled, areaWidth, areaHeight);
         int x0 = rect[0];
         int y = rect[1];

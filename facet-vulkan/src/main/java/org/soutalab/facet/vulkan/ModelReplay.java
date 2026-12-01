@@ -83,7 +83,7 @@ final class ModelReplay {
         if (VulkanDiagnostics.withinLimit(b.modelEntryLogs, 8)) {
             b.modelEntryLogs++;
             System.out.println("[Facet] FACET_MODEL_ENTRY list=" + listId + " texture=" + boundTextureId
-                    + " modelDraw=" + b.MODEL_DRAW + " targetKnown=" + b.targetRegistry.targetKnown()
+                    + " modelDraw=" + Lane2ImmediateRecorder.modelDrawEnabled() + " targetKnown=" + b.targetRegistry.targetKnown()
                     + " frame=" + b.frame.frameId);
         }
         if (VulkanDiagnostics.enabled()) {
@@ -108,7 +108,7 @@ final class ModelReplay {
                 VulkanDynamicMesh looked = b.owner.modelGeometry.meshFor(listId);
                 System.out.println("[Facet] FACET_MODEL_OFFTARGET list=" + listId + " texture=" + boundTextureId
                         + " target=" + callTarget + " main=" + b.targetRegistry.mainIdentity()
-                        + " modelDraw=" + b.MODEL_DRAW + " frameTargetKnown=" + b.targetRegistry.targetKnown()
+                        + " modelDraw=" + Lane2ImmediateRecorder.modelDrawEnabled() + " frameTargetKnown=" + b.targetRegistry.targetKnown()
                         + " meshes=" + (b.owner.modelGeometry.modelMeshes() == null ? -1 : b.owner.modelGeometry.modelMeshes().size())
                         + " inTable=" + (looked != null) + " verts=" + (looked == null ? -1 : looked.vertexCount()));
             }
@@ -120,7 +120,7 @@ final class ModelReplay {
                         + " lastRefusal=[" + b.modelLastRefusal + "]");
             }
         }
-        if (!b.MODEL_DRAW || !b.targetRegistry.targetKnown()) {
+        if (!Lane2ImmediateRecorder.modelDrawEnabled() || !b.targetRegistry.targetKnown()) {
             return false;
         }
         if (b.MODEL_ONLY_LIST != 0 && listId != b.MODEL_ONLY_LIST) {

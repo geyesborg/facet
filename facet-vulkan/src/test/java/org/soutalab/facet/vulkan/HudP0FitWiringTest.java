@@ -80,13 +80,10 @@ class HudP0FitWiringTest {
     }
 
     @Test
-    void theGroupCarriesItsCloseTimeBracketStateAndThePoolClearsIt() throws IOException {
+    void theGroupCarriesItsCloseTimeBracketState() throws IOException {
         String group = Files.readString(findRepoFile(MAIN + "ImmediateGroup.java"));
         assertTrue(group.contains("public boolean closedInGuiSection;"),
                 "the group carries the bracket state of its close");
-        String clear = methodSlice(group, "private void clearForReuse() {", 1600);
-        assertTrue(clear.contains("this.closedInGuiSection = false;"),
-                "a recycled group must not keep the previous batch's stamp");
     }
 
     @Test

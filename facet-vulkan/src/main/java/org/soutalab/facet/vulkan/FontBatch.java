@@ -415,9 +415,6 @@ public final class FontBatch {
      * quoted by past acceptances byte for byte. The font census line carries this count instead.
      */
     private long atlasAggregatedSegments;
-    /** Property switch for the atlas aggregation: {@code =false} restores the per-page run keying for A/B work. */
-    private static final boolean ATLAS_AGGREGATION =
-            DebugProps.bool("facet.vulkan.fontAtlasAggregation", true);
     private long appendNanos;
     /**
      * Degenerate separator vertices inserted between glyphs of a strip run (see {@link #facet$fontAppend}): the
@@ -537,7 +534,7 @@ public final class FontBatch {
             // format (id 2, LegacyImmediateCapture.FORMAT_POSITION_TEX_COLOR) carries UVs at a fixed offset -
             // 12 bytes of position, then U and V - so only it can be rewritten; anything else keeps its key.
             FontAtlasRemap remap = null;
-            if (ATLAS_AGGREGATION && formatId == 2) {
+            if (formatId == 2) {
                 remap = view.atlasRemap(texture);
                 if (remap != null) {
                     texture = remap.atlasTexture;

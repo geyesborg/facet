@@ -1,17 +1,13 @@
 package org.soutalab.facet.vulkan;
 
 /**
- * The switch-on arm of the raw-texture-identity contract (item 365, audit section 6 M-B), run in a
- * forked JVM: {@link RenderTargetRegistry#RAW_TEXTURE_IDENTITY} is a static final read at class
- * initialisation, so the property {@code -Dfacet.vulkan.rawFboTextureIdentity=true} must be set
- * before the class loads, which the in-process JUnit JVM cannot do after the fact.
- * {@link RawTextureIdentityContractTest} forks this main with the property set and requires the
- * PASS line plus exit code 0.
+ * The raw-texture-identity contract scenario (item 365, audit section 6 M-B), also run in a forked
+ * JVM: {@link RawTextureIdentityContractTest} forks this main and requires the PASS line plus exit
+ * code 0.
  * <p>
  * The scenario is Xaero's atlas rollover as M-A established it statically: one framebuffer whose
- * colour attachment is swapped between two atlas textures. Under the switch each texture owns its
- * own identity, so binding the second texture must not evict the first texture's reverse lookup -
- * the exact loss the default mode documents (and the contract test pins) for the same sequence.
+ * colour attachment is swapped between two atlas textures. Each texture owns its own identity, so
+ * binding the second texture must not evict the first texture's reverse lookup.
  */
 final class RawTextureIdentityForkMain {
 
@@ -40,8 +36,6 @@ final class RawTextureIdentityForkMain {
     }
 
     static void run() {
-        check(RenderTargetRegistry.RAW_TEXTURE_IDENTITY,
-                "fork must run with -Dfacet.vulkan.rawFboTextureIdentity=true");
         long identityA = RenderTargetRegistry.rawTargetIdentity(FRAMEBUFFER, ATLAS_A);
         long identityB = RenderTargetRegistry.rawTargetIdentity(FRAMEBUFFER, ATLAS_B);
         check(identityA != identityB, "switch on: the two atlas textures own distinct identities");

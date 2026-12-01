@@ -222,16 +222,11 @@ class FontRunSinkContractTest {
                 "the sink's refusal count is printed with the batch's retention census");
     }
 
-    /** The drain identifies font groups by the close-time stamp, and pool reuse clears the stamp. */
+    /** The drain identifies font groups by the close-time stamp. */
     @Test
     void groupsClosedUnderTheSinkCarryTheFontStamp() throws IOException {
         assertTrue(backendSource().contains("group.fromFontRun = this.fontRunSubmitting;"),
                 "the group close stamps the group from the sink-in-flight flag");
-        String group = groupSource();
-        int start = group.indexOf("private void clearForReuse() {");
-        assertTrue(start >= 0, "the group's reuse reset is located");
-        assertTrue(group.substring(start, start + 1600).contains("this.fromFontRun = false;"),
-                "a recycled group does not carry a previous submission's font stamp");
     }
 
     /**

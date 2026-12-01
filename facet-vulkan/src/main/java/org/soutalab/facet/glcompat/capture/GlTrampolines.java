@@ -109,13 +109,6 @@ public final class GlTrampolines {
     // ---- FFM upcalls -----------------------------------------------------------------
 
     /**
-     * {@code -Dfacet.glstub.ffm=false} forces every trampoline onto the libffi path. The default is FFM:
-     * LWJGL's runtime binder turns the same SAM + CIF into a {@code java.lang.foreign} upcall, which the steady
-     * JFR showed paying a fraction of the legacy path's libffi closure plus per-argument pointer dereferences.
-     */
-    private static final boolean FFM_UPCALLS = !"false".equals(System.getProperty("facet.glstub.ffm", "true"));
-
-    /**
      * {@return whether the signature can ride the FFM upcall}: the FFM path shares the uniform long-argument SAM, so
      * it can only carry calls whose every argument the ABI puts in a general-purpose register. Float and double
      * arguments live in the SSE registers - a long-typed parameter reads the wrong slot (the glClearColor colour that
@@ -124,9 +117,6 @@ public final class GlTrampolines {
      * all-pointer signature already reads general-purpose registers correctly.
      */
     static boolean facet$ffmCompatible(byte[] args) {
-        if (!FFM_UPCALLS) {
-            return false;
-        }
         for (byte arg : args) {
             if (arg == GlFunctionTable.A_FLOAT || arg == GlFunctionTable.A_DOUBLE) {
                 return false;

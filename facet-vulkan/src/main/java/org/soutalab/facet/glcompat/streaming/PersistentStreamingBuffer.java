@@ -31,7 +31,7 @@ public final class PersistentStreamingBuffer {
     }
 
     public static PersistentStreamingBuffer createOrNull(int capacity) {
-        return createOrNull(capacity, DebugProps.bool("facet.glcompat.forceOrphanStreaming"));
+        return createOrNull(capacity, false);
     }
 
     public static PersistentStreamingBuffer createOrNull(int capacity, boolean forceOrphan) {
@@ -40,7 +40,7 @@ public final class PersistentStreamingBuffer {
 
     /** Creates a streaming buffer whose fence polls are attributed to the supplied owner. */
     public static PersistentStreamingBuffer createOrNull(int capacity, FenceSource fenceSource) {
-        return createOrNull(capacity, DebugProps.bool("facet.glcompat.forceOrphanStreaming"), fenceSource);
+        return createOrNull(capacity, false, fenceSource);
     }
 
     private static PersistentStreamingBuffer createOrNull(int capacity, boolean forceOrphan, FenceSource fenceSource) {

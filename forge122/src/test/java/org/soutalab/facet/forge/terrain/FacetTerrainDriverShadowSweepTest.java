@@ -1,17 +1,22 @@
 package org.soutalab.facet.forge.terrain;
 
 import net.minecraft.client.renderer.culling.ICamera;
+import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.math.AxisAlignedBB;
+import net.minecraftforge.fml.client.registry.ClientRegistry;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.pack.Lane2CaptureSession;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -26,6 +31,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (the gate-off shape) the sweep is pure no-op. The drive is a recording
  * seam here - the production drive is the vanilla dispatcher's own render,
  * whose batch bracket the seat test pins in the driver source.
+ *
+ * <p>The walked path additionally runs over a snapshot taken at walk start:
+ * the production sources are live foreign collections (the world's loaded
+ * list, RenderGlobal's {@code setTileEntities}) and the walk calls arbitrary
+ * mod code, which may load or unload tile entities mid-walk - the R-122
+ * defect, observed on this sweep with a pack active (leg-r121-calib,
+ * 2026-12-02). The last two tests pin that discipline, and a source pin
+ * holds the seat's shape.
  */
 class FacetTerrainDriverShadowSweepTest {
 
@@ -192,5 +205,135 @@ class FacetTerrainDriverShadowSweepTest {
         assertEquals(0L, session.shadowSweepFrustumHits());
         assertEquals(0L, session.shadowSweepDriven());
         assertEquals(0L, session.shadowSweepFailures());
+    }
+
+    /** A walked candidate that records every pass-predicate call and can run a hook inside the first one. */
+    private static final class PassHookTileEntity extends TileEntity {
+        private final List<TileEntity> considered;
+        private Runnable hook = () -> {
+        };
+
+        PassHookTileEntity(List<TileEntity> considered) {
+            this.considered = considered;
+        }
+
+        void onFirstPass(Runnable hook) {
+            this.hook = hook;
+        }
+
+        @Override
+        public AxisAlignedBB getRenderBoundingBox() {
+            return INSIDE;
+        }
+
+        @Override
+        public boolean shouldRenderInPass(int pass) {
+            considered.add(this);
+            Runnable run = hook;
+            hook = () -> {
+            };
+            run.run();
+            return true;
+        }
+    }
+
+    @Test
+    void walkedWalkSurvivesGuestCodeMutatingTheSourceMidWalk() {
+        // The pass predicate is the first guest code the walked path calls on
+        // each candidate. A mod that loads/unloads tile entities there (the
+        // same re-entrancy the drive's renderers have) mutates the live
+        // source during the walk: on the pre-fix live iteration the next
+        // iterator step throws ConcurrentModificationException.
+        List<TileEntity> considered = new ArrayList<>();
+        PassHookTileEntity first = new PassHookTileEntity(considered);
+        PassHookTileEntity second = new PassHookTileEntity(considered);
+        PassHookTileEntity third = new PassHookTileEntity(considered);
+        PassHookTileEntity addedMidWalk = new PassHookTileEntity(considered);
+        List<TileEntity> source = new ArrayList<>(List.of(first, second, third));
+        first.onFirstPass(() -> {
+            source.remove(third);
+            source.add(addedMidWalk);
+        });
+        FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
+                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, te -> {
+                });
+
+        assertDoesNotThrow(() -> sweep.considerWalked(source));
+
+        assertEquals(List.of(first, second, third), considered,
+                "the visited population is the walk-start one, in order - "
+                        + "the removed candidate is still visited, the added one waits");
+        assertEquals(List.of(first, second, addedMidWalk), source,
+                "the mutation really happened during the walk");
+    }
+
+    /** A walked candidate with a registered renderer, so the walked path's renderer check passes. */
+    private static final class RegisteredStubTileEntity extends StubTileEntity {
+        RegisteredStubTileEntity() {
+            super(INSIDE, true);
+        }
+    }
+
+    @Test
+    void walkedDriveThatLoadsAndUnloadsMidWalkCannotBreakTheSweep() {
+        // The production shape of the observed crash: the drive renders a
+        // block entity and the renderer loads one tile entity and unloads
+        // another, mutating the live source (in production the world's
+        // loaded list) under the walk.
+        ClientRegistry.bindTileEntitySpecialRenderer(RegisteredStubTileEntity.class,
+                new TileEntitySpecialRenderer<TileEntity>() {
+                    @Override
+                    public void render(TileEntity te, double x, double y, double z,
+                                       float partialTicks, int destroyStage, float alpha) {
+                    }
+                });
+        RegisteredStubTileEntity first = new RegisteredStubTileEntity();
+        RegisteredStubTileEntity second = new RegisteredStubTileEntity();
+        RegisteredStubTileEntity third = new RegisteredStubTileEntity();
+        RegisteredStubTileEntity addedMidWalk = new RegisteredStubTileEntity();
+        List<TileEntity> source = new ArrayList<>(List.of(first, second, third));
+        List<TileEntity> drives = new ArrayList<>();
+        FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
+                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, te -> {
+                    drives.add(te);
+                    if (drives.size() == 1) {
+                        source.remove(third);
+                        source.add(addedMidWalk);
+                    }
+                });
+
+        assertDoesNotThrow(() -> sweep.considerWalked(source));
+
+        assertEquals(List.of(first, second, third), drives,
+                "every walk-start candidate is driven exactly once, in order");
+        FacetTerrainDriver.ShadowSweepOutcome outcome = sweep.outcome();
+        assertEquals(3L, outcome.frustumHits());
+        assertEquals(3L, outcome.driven());
+        assertEquals(0L, outcome.failures());
+        assertEquals(List.of(first, second, addedMidWalk), source,
+                "the mutation really happened during the walk");
+    }
+
+    @Test
+    void walkedPathSnapshotsBeforeConsidering() throws Exception {
+        String source = readMainSource(
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        int seat = source.indexOf("void considerWalked(");
+        assertTrue(seat >= 0, "the walked entry point was not found");
+        String body = source.substring(seat, source.indexOf("\n        }", seat));
+        int snapshot = body.indexOf("snapshot.add(te)");
+        int consider = body.indexOf("consider(te, true)");
+        assertTrue(snapshot >= 0 && consider > snapshot,
+                "considerWalked builds the walk-start snapshot before considering any candidate");
+        assertEquals(-1, body.indexOf("for (TileEntity te : candidates) {\n                consider"),
+                "no direct live-source iteration into consider remains");
+    }
+
+    private static String readMainSource(String relative) throws Exception {
+        Path moduleRelative = Path.of("src/main/java", relative);
+        if (Files.exists(moduleRelative)) {
+            return Files.readString(moduleRelative);
+        }
+        return Files.readString(Path.of("forge122/src/main/java", relative));
     }
 }

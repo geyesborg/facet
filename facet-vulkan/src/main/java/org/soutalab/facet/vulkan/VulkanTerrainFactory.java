@@ -13,20 +13,9 @@ import java.util.List;
  * renders the world.
  */
 public final class VulkanTerrainFactory {
-    /**
-     * {@code auto} (default), {@code true} or {@code false}.
-     * <p>
-     * {@code auto} and {@code true} both create the Vulkan renderer unconditionally (all terrain and
-     * non-terrain passes are handled natively by Vulkan). {@code false} disables renderer creation
-     * for startup diagnostics; no OpenGL fallback exists.
-     */
-    public static final String ENABLE_PROPERTY = "facet.vulkanTerrain";
 
     private VulkanTerrainFactory() {
     }
-
-    /** Resolved once: both factory entry points ask the same startup question. */
-    private static final String ENABLE_SETTING = System.getProperty(ENABLE_PROPERTY, "auto");
 
     /**
      * Creates the renderer at window creation, so the menu, the loading screens and every GUI-only frame have someone
@@ -42,15 +31,6 @@ public final class VulkanTerrainFactory {
      * Fail-closed like the world path: a stated reason and {@code null} rather than a half-created renderer.
      */
     public static FacetBackend createForWindow(List<String> reasons) {
-        String setting = ENABLE_SETTING;
-        if ("false".equalsIgnoreCase(setting)) {
-            reasons.add("Vulkan terrain is disabled by -D" + ENABLE_PROPERTY + "=false");
-            return null;
-        }
-        if (!"auto".equalsIgnoreCase(setting) && !"true".equalsIgnoreCase(setting)) {
-            reasons.add("Unknown -D" + ENABLE_PROPERTY + " value '" + setting + "'; Vulkan renderer not created");
-            return null;
-        }
         String availabilityProblem = VulkanContext.availabilityProblem();
         if (availabilityProblem != null) {
             reasons.add(availabilityProblem);

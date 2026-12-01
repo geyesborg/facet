@@ -251,22 +251,6 @@ public final class VulkanGlTexture {
         this.encodeLabel = glTextureId;
     }
 
-    /**
-     * GL names whose readback supply is suppressed, as {@code id,id}; for measurement only.
-     * <p>
-     * A directly held texture is filled by both the announcement and the readback, so "is the announcement path alone
-     * enough" cannot be asked while the readback covers for it. Naming a texture here makes the announcement its only
-     * source, which is the configuration the light map's black terrain was found in: with it set, the light map's mirror
-     * held only the announced pixels, the terrain sampled black before the producer's shape fix and the correct band
-     * after it. Nothing but a diagnostic run sets it, and the pixels it withholds are exactly the ones the announcement
-     * already carries. It is not a way to run the renderer - while the directly held textures are supplied through the
-     * readback the same condition is reached by re-pointing that supply, and once it is gone this switch has no work left.
-     */
-    private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet suppressedReadbackIds =
-            parseIds(System.getProperty("facet.vulkan.suppressReadbackIds"));
-    /** Uploads whose readback was suppressed, so a run says whether the property took effect. */
-    private static long suppressedReadbacks;
-
     private static it.unimi.dsi.fastutil.ints.IntOpenHashSet parseIds(String spec) {
         it.unimi.dsi.fastutil.ints.IntOpenHashSet ids = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
         if (spec == null || spec.isEmpty()) {
@@ -1736,16 +1720,6 @@ public final class VulkanGlTexture {
         }
         long facet$uploadStart = System.nanoTime();
         final int facet$uploadGlId = glTextureId;
-        if (suppressedReadbackIds.contains(glTextureId)) {
-            // Diagnostic only; see suppressedReadbackIds. Counted before the upload counters so a suppressed call is not
-            // reported as a transfer that happened, and named once so a run's log says the property took effect.
-            suppressedReadbacks++;
-            if (suppressedReadbacks == 1) {
-                System.out.println("[Facet] FACET_READBACK_SUPPRESSED glTexture=" + glTextureId
-                        + " (diagnostic: the announcement is this mirror's only source)");
-            }
-            return;
-        }
         try {
         requireOwned("an upload from a GL texture");
         // Where the pixels come from: there is no context to read back, so they come from the upload the game itself

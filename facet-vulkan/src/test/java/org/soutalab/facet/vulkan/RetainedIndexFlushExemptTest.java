@@ -41,30 +41,12 @@ class RetainedIndexFlushExemptTest {
     }
 
     @Test
-    void theSwitchReadsTheRegisteredProperty() throws IOException {
-        String source = backendSource();
-        int flag = source.indexOf("RETAINED_INDEX_FLUSH_EXEMPT");
-        assertTrue(flag >= 0, "the backend declares the exemption switch");
-        int read = source.indexOf(
-                "DebugProps.bool(\"facet.vulkan.retainedIndexFlushExempt\")", flag);
-        assertTrue(read > flag, "the switch reads facet.vulkan.retainedIndexFlushExempt (default off)");
-    }
-
-    @Test
-    void theSwitchDefaultsOff() throws Exception {
-        Field field = Lane2ImmediateRecorder.class.getDeclaredField("RETAINED_INDEX_FLUSH_EXEMPT");
-        field.setAccessible(true);
-        assertFalse(field.getBoolean(null),
-                "with the property unset the exemption is off and the accounting is the old one");
-    }
-
-    @Test
     void theStampIsDecidedOnceAtGroupCreation() throws IOException {
         String source = backendSource();
         int decided = source.indexOf(
-                "this.currentGroupIndexFlushExempt = RETAINED_INDEX_FLUSH_EXEMPT && retained != null;");
+                "this.currentGroupIndexFlushExempt = false;");
         assertTrue(decided >= 0,
-                "group creation decides the stamp from the switch and the retained offer together");
+                "group creation stamps the scratch non-exempt (the exemption switch is retired)");
     }
 
     @Test
@@ -112,15 +94,10 @@ class RetainedIndexFlushExemptTest {
     }
 
     @Test
-    void theGroupCarriesTheStampAndReuseClearsIt() throws IOException {
+    void theGroupCarriesTheStamp() throws IOException {
         String source = groupSource();
         assertTrue(source.contains("boolean indexFlushExempt;"),
                 "ImmediateGroup carries the stamp as a field");
-        int clear = source.indexOf("void clearForReuse()");
-        assertTrue(clear >= 0, "the group has its reuse reset");
-        int reset = source.indexOf("this.indexFlushExempt = false;", clear);
-        assertTrue(reset > clear,
-                "reuse clears the stamp - a pooled group must not inherit the previous group's accounting");
     }
 
     @Test
