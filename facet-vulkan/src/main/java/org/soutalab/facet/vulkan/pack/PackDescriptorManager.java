@@ -151,7 +151,7 @@ final class PackDescriptorManager implements AutoCloseable {
         this.windowDemand = windowDrawDemand;
         if (windowPools[index] != 0L) {
             if (windowPoolCapacities[index] < windowPoolMaxSets(windowDrawDemand)) {
-                vkDestroyDescriptorPool(context.device(), windowPools[index], 0);
+                vkDestroyDescriptorPool(context.device(), windowPools[index], null);
                 windowPools[index] = 0L;
                 windowPoolCapacities[index] = 0;
             } else {
