@@ -1575,7 +1575,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 case SAMPLER -> writes.add(PackDescriptorManager.Write.samplerOnly(
                         binding.binding(),
-                        textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true), false)));
+                        textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true), false,
+                                samplerMipChain(name, info.textureStage))));
                 case COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE ->
                         writes.add(imageWrite(binding, name,
                                 info.shadowByBinding.getOrDefault(binding.binding(), false),
@@ -1600,6 +1601,31 @@ public final class PackFrameExecutor implements AutoCloseable {
             return buffers.auxColumn();
         }
         return buffers.textureRects();
+    }
+
+    /**
+     * Whether the supply answering {@code name} carries a mip chain - the
+     * input of the sampler LOD pin (issue #429 section 8-4) at the seats that
+     * resolve a sampler without resolving its image in the same write (the
+     * standalone SAMPLER bindings). A render target answers with its own
+     * chain state; a custom image and a custom texture are single-level by
+     * construction, so their samplers pin to level 0. A name none of these
+     * answer keeps the full reach: the environment's supplies carry their own
+     * sampler semantics, and what a separate sampler is paired with inside
+     * the shader is not visible at this seat.
+     */
+    private boolean samplerMipChain(String name,
+            org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
+        if (name == null) {
+            return true;
+        }
+        if (attachments.has(name)) {
+            return attachments.hasMipChain(name);
+        }
+        if (customImages.has(name)) {
+            return false;
+        }
+        return textures.customForStage(textureStage, name) == null;
     }
 
     /**
@@ -1773,7 +1799,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
                             !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
                             true),
-                    shadowSampler);
+                    shadowSampler, attachments.hasMipChain(name));
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
                     attachments.readView(name), sampler);
         }
@@ -1781,7 +1807,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             long sampler = textures.sampler(
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
                             !PackCustomImages.isIntegerFormat(customImages.formatOf(name)), true),
-                    shadowSampler);
+                    shadowSampler, false);
             return PackDescriptorManager.Write.combinedImageGeneral(binding.binding(),
                     customImages.view(name), sampler);
         }
@@ -1810,7 +1836,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // A shadow-declared binding that still reaches the fallback keeps a
         // comparison sampler: the shader's sampling form requires one at the draw.
         long fallbackSampler = shadowSampler
-                ? textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(false, true), true)
+                ? textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(false, true), true, false)
                 : fallback.sampler();
         return PackDescriptorManager.Write.combinedImage(binding.binding(),
                 fallback.imageView(), fallbackSampler);

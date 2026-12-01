@@ -345,6 +345,17 @@ final class PackAttachments implements AutoCloseable {
         return targets.get(name).read().sampledView;
     }
 
+    /**
+     * Whether the named target's sampled view spans a generated mip chain -
+     * the ground truth the sampler LOD pin reads (issue #429 section 8-4):
+     * only a target the plan declared mipmap-enabled carries levels past 0,
+     * and only those levels are ever written (by the mip generation blits).
+     */
+    boolean hasMipChain(String name) {
+        Target target = targets.get(name);
+        return target != null && target.mipLevels > 1;
+    }
+
     boolean pingPong(String name) {
         Target target = targets.get(name);
         return target != null && target.spec.pingPong();
