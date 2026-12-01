@@ -30,6 +30,12 @@ import java.util.Arrays;
  * the shader-side derivation from the geometric normal, which could not express
  * {@code shade: false} model elements (vanilla cross plants: factor 1.0, where the derived
  * form applied the west/east 0.6 to their 45-degree normals).
+ * <p>
+ * The shade word's second byte (bits 8..15) is the baked vertex-colour alpha byte of the same
+ * quad, captured alongside the shade: FaceBakery writes 255, Forge's BakedFluid writes the
+ * fluid colour's alpha, and a mod baker may write any value. It is the alpha a shaderpack
+ * sees as the terrain vertex colour's alpha (WATER-02: the pre-fix fetch hardcoded 1.0 and
+ * crushed the translucency of quads whose baker wrote a real alpha). Bits 16..31 stay zero.
  */
 public final class GeneralQuad {
 
@@ -38,11 +44,14 @@ public final class GeneralQuad {
     /** Byte offset of the first per-corner packed UV word. */
     public static final long UV_PACKED_OFFSET = 64L;
 
-    /** Byte offset of the shade word (the baked directional shade byte, 0..255). */
+    /** Byte offset of the shade word (shade byte at bits 0..7, baked alpha byte at bits 8..15). */
     public static final long SHADE_OFFSET = 80L;
 
     /** The shade byte of a quad that carries no baked shade: no darkening (255 / 255). */
     public static final int NO_SHADE = 255;
+
+    /** The alpha byte of a quad that carries no baked alpha: fully opaque (255 / 255). */
+    public static final int NO_ALPHA = 255;
 
     /**
      * The canonical full-sprite UV assignment in corner order - corner 0..3 map to
@@ -74,6 +83,7 @@ public final class GeneralQuad {
     private final int flags;
     private final int[] uvPacked;
     private final int shade;
+    private final int alpha;
 
     /**
      * @param positions 12 floats: corner 0..3, each (x, y, z) in section-local space. Copied.
@@ -100,9 +110,23 @@ public final class GeneralQuad {
      * @param shade     the baked directional shade byte (0..255, {@link #NO_SHADE} = none):
      *                  the value FaceBakery wrote into the quad's vertex colour, or the
      *                  per-facing table value for geometry built without a baked quad.
+     *                  The baked alpha defaults to {@link #NO_ALPHA} (opaque).
      */
     public GeneralQuad(float[] positions, int textureIndex, int lightWord, int normalPacked, int flags,
                        int[] uvPacked, int shade) {
+        this(positions, textureIndex, lightWord, normalPacked, flags, uvPacked, shade, NO_ALPHA);
+    }
+
+    /**
+     * @param positions 12 floats: corner 0..3, each (x, y, z) in section-local space. Copied.
+     * @param uvPacked  4 packed UV words, one per corner (see {@link #packUv}). Copied.
+     * @param shade     the baked directional shade byte (0..255, {@link #NO_SHADE} = none).
+     * @param alpha     the baked vertex-colour alpha byte (0..255, {@link #NO_ALPHA} =
+     *                  opaque): the alpha byte of the same baked vertex colour the shade came
+     *                  from, or 255 for geometry built without a baked quad.
+     */
+    public GeneralQuad(float[] positions, int textureIndex, int lightWord, int normalPacked, int flags,
+                       int[] uvPacked, int shade, int alpha) {
         if (positions == null || positions.length != 12) {
             throw new IllegalArgumentException("positions must be exactly 12 floats (4 corners x xyz)");
         }
@@ -112,6 +136,9 @@ public final class GeneralQuad {
         if (shade < 0 || shade > 255) {
             throw new IllegalArgumentException("shade must be a byte value 0..255: " + shade);
         }
+        if (alpha < 0 || alpha > 255) {
+            throw new IllegalArgumentException("alpha must be a byte value 0..255: " + alpha);
+        }
         this.positions = positions.clone();
         this.textureIndex = textureIndex;
         this.lightWord = lightWord;
@@ -119,6 +146,7 @@ public final class GeneralQuad {
         this.flags = flags;
         this.uvPacked = uvPacked.clone();
         this.shade = shade;
+        this.alpha = alpha;
     }
 
     /**
@@ -208,6 +236,11 @@ public final class GeneralQuad {
         return shade;
     }
 
+    /** The baked vertex-colour alpha byte (0..255; {@link #NO_ALPHA} = opaque). */
+    public int alpha() {
+        return alpha;
+    }
+
     /** The 4 packed UV words, one per corner (a copy; the quad stays immutable). */
     public int[] uvPacked() {
         return uvPacked.clone();
@@ -225,7 +258,7 @@ public final class GeneralQuad {
         segment.set(ValueLayout.JAVA_INT, offset + 56L, normalPacked);
         segment.set(ValueLayout.JAVA_INT, offset + 60L, flags);
         MemorySegment.copy(uvPacked, 0, segment, ValueLayout.JAVA_INT, offset + UV_PACKED_OFFSET, 4);
-        segment.set(ValueLayout.JAVA_INT, offset + SHADE_OFFSET, shade);
+        segment.set(ValueLayout.JAVA_INT, offset + SHADE_OFFSET, shade | (alpha << 8));
     }
 
     public static GeneralQuad readFrom(MemorySegment segment, long offset) {
@@ -233,13 +266,15 @@ public final class GeneralQuad {
         MemorySegment.copy(segment, ValueLayout.JAVA_FLOAT, offset, positions, 0, 12);
         int[] uvPacked = new int[4];
         MemorySegment.copy(segment, ValueLayout.JAVA_INT, offset + UV_PACKED_OFFSET, uvPacked, 0, 4);
+        int shadeWord = segment.get(ValueLayout.JAVA_INT, offset + SHADE_OFFSET);
         return new GeneralQuad(positions,
                 segment.get(ValueLayout.JAVA_INT, offset + 48L),
                 segment.get(ValueLayout.JAVA_INT, offset + 52L),
                 segment.get(ValueLayout.JAVA_INT, offset + 56L),
                 segment.get(ValueLayout.JAVA_INT, offset + 60L),
                 uvPacked,
-                segment.get(ValueLayout.JAVA_INT, offset + SHADE_OFFSET));
+                shadeWord & 0xFF,
+                (shadeWord >>> 8) & 0xFF);
     }
 
     @Override
@@ -252,7 +287,7 @@ public final class GeneralQuad {
         }
         return textureIndex == quad.textureIndex && lightWord == quad.lightWord
                 && normalPacked == quad.normalPacked && flags == quad.flags
-                && shade == quad.shade
+                && shade == quad.shade && alpha == quad.alpha
                 && Arrays.equals(positions, quad.positions)
                 && Arrays.equals(uvPacked, quad.uvPacked);
     }
@@ -266,6 +301,7 @@ public final class GeneralQuad {
         result = 31 * result + flags;
         result = 31 * result + Arrays.hashCode(uvPacked);
         result = 31 * result + shade;
+        result = 31 * result + alpha;
         return result;
     }
 }
