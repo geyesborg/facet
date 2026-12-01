@@ -86,6 +86,8 @@ final class BackendDiagnostics {
         long skippedShadow = counters.skippedShadow().values().stream()
                 .mapToLong(Long::longValue).sum();
         return "[captured=" + counters.captured()
+                + ",capturedMain=" + counters.capturedMain()
+                + ",capturedShadowOnly=" + counters.capturedShadowOnly()
                 + ",byKind=" + counters.capturedByKind()
                 + ",byProgram=" + counters.capturedByProgram()
                 + ",drawnMain=" + counters.drawnMain()
@@ -93,6 +95,7 @@ final class BackendDiagnostics {
                 + ",skippedMain=" + skippedMain + counters.skippedMain()
                 + ",skippedShadow=" + skippedShadow + counters.skippedShadow()
                 + ",unconsumedMain=" + counters.unconsumedMain()
+                + ",unconsumedShadow=" + counters.unconsumedShadow()
                 + ",duplicates=" + counters.duplicateConsume()
                 + ",unmatched=" + counters.unmatchedConsume()
                 + ",beforeSeal=" + counters.consumeBeforeSeal()
@@ -692,6 +695,19 @@ final class BackendDiagnostics {
                 // drawn, beside the capture ledger it was settled with.
                 + " shadowBeGathered=" + frame.lastCaptureShadowBeGathered()
                 + " shadowBeDrawn=" + frame.lastCaptureShadowBeDrawn()
+                // The last settled session's shadow supply sweep census
+                // (R-176 Slice 2): frustum hits split into the ones the main
+                // pass already drove and the ones the sweep supplied itself.
+                + " shadowSweepHits=" + frame.lastCaptureShadowSweepHits()
+                + " shadowSweepMainDriven=" + frame.lastCaptureShadowSweepMainDriven()
+                + " shadowSweepDriven=" + frame.lastCaptureShadowSweepDriven()
+                + " shadowSweepFailures=" + frame.lastCaptureShadowSweepFailures()
+                // The entity twin of the sweep census above (R-176 Slice 3):
+                // shadow-camera hits split the same way, failures apart.
+                + " shadowEntitySweepHits=" + frame.lastCaptureShadowEntitySweepHits()
+                + " shadowEntitySweepMainDriven=" + frame.lastCaptureShadowEntitySweepMainDriven()
+                + " shadowEntitySweepDriven=" + frame.lastCaptureShadowEntitySweepDriven()
+                + " shadowEntitySweepFailures=" + frame.lastCaptureShadowEntitySweepFailures()
                 // The last successfully settled session's pair of readings (hunt
                 // Q-4): a failed final frame overwrites the last-settled capture
                 // above, so the last good frame's breakdown is printed separately
@@ -1866,8 +1882,13 @@ final class BackendDiagnostics {
                 + " displayListReplaysPassOpen=" + org.soutalab.facet.vulkan.VulkanDisplayListCensus.replaysWithPassOpen()
                 + " displayListReplaysPassClosed=" + org.soutalab.facet.vulkan.VulkanDisplayListCensus.replaysWithPassClosed()
                 + " prepareDescriptorFailures=" + funnel.prepareDescriptorFailures
+                + " unknownIdentityMirrorFallbacks=" + funnel.unknownIdentityMirrorFallbacks
                 + " lastPrepareFailure=" + funnel.lastPrepareFailure
+                + " slotPublishRefusals=" + funnel.slotPublishRefusals
+                + " publishFrameTextureRefusals=" + funnel.publishFrameTextureRefusals
                 + " groupsQueued=" + funnel.immediateGroups.size()
+                + " publishFrameDepthTextureRefusals=" + funnel.publishFrameDepthTextureRefusals
+                + " publishRegistryRefusals=" + funnel.publishRegistryRefusals
                 + " groupsRecorded=" + frame.recordedImmediateGroups.size()
                 + " groupsRetired=" + frame.retiredImmediateGroups.size()
                 + " groupsStaleTargetGeneration=" + funnel.immediateStatistics.groupsStaleTargetGeneration()

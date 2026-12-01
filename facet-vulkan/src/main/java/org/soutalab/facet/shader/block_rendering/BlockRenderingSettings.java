@@ -15,6 +15,7 @@ import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.shader.shaderpack.IdMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.BlockEntry;
 import org.soutalab.facet.shader.shaderpack.materialmap.BlockRenderType;
+import org.soutalab.facet.shader.shaderpack.materialmap.FlatteningMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 
 import java.util.Collections;
@@ -70,6 +71,7 @@ public final class BlockRenderingSettings {
         Object2IntOpenHashMap<NamespacedId> defaultIds = new Object2IntOpenHashMap<>();
         defaultIds.defaultReturnValue(UNMAPPED_ID);
 
+        boolean flattenModernIds = !idMap.hasLegacySection();
         for (var entry : idMap.getBlockProperties().int2ObjectEntrySet()) {
             int shaderId = entry.getIntKey();
             List<BlockEntry> entries = entry.getValue();
@@ -77,18 +79,17 @@ public final class BlockRenderingSettings {
                 continue;
             }
             for (BlockEntry be : entries) {
-                NamespacedId id = be.getId();
-                if (be.getMetas().isEmpty()) {
-                    defaultIds.putIfAbsent(id, shaderId);
-                } else {
-                    Int2IntMap m = metaMap.computeIfAbsent(id, k -> {
-                        Int2IntOpenHashMap map = new Int2IntOpenHashMap();
-                        map.defaultReturnValue(UNMAPPED_ID);
-                        return map;
-                    });
-                    for (int meta : be.getMetas()) {
-                        m.putIfAbsent(meta, shaderId);
+                List<BlockEntry> legacyEntries = (flattenModernIds
+                        && be.getMetas().isEmpty()
+                        && "minecraft".equals(be.getId().getNamespace()))
+                        ? FlatteningMap.toLegacy(be.getId().getName(), be.getStateProperties())
+                        : null;
+                if (legacyEntries != null && !legacyEntries.isEmpty()) {
+                    for (BlockEntry legacy : legacyEntries) {
+                        registerBlockEntry(legacy, shaderId, defaultIds, metaMap);
                     }
+                } else {
+                    registerBlockEntry(be, shaderId, defaultIds, metaMap);
                 }
             }
         }
@@ -96,8 +97,19 @@ public final class BlockRenderingSettings {
         Map<NamespacedId, TerrainPassKind> passOverrides = new Object2ObjectOpenHashMap<>();
         for (var entry : idMap.getBlockRenderTypeMap().entrySet()) {
             TerrainPassKind kind = mapRenderType(entry.getValue());
-            if (kind != null) {
-                passOverrides.put(entry.getKey(), kind);
+            if (kind == null) {
+                continue;
+            }
+            NamespacedId id = entry.getKey();
+            List<BlockEntry> legacyEntries = (flattenModernIds && "minecraft".equals(id.getNamespace()))
+                    ? FlatteningMap.toLegacy(id.getName())
+                    : null;
+            if (legacyEntries != null && !legacyEntries.isEmpty()) {
+                for (BlockEntry legacy : legacyEntries) {
+                    passOverrides.putIfAbsent(legacy.getId(), kind);
+                }
+            } else {
+                passOverrides.put(id, kind);
             }
         }
 
@@ -112,6 +124,26 @@ public final class BlockRenderingSettings {
         return new BlockRenderingSettings(
                 metaMap, defaultIds, passOverrides, entityMap, itemMap,
                 ambientOcclusionLevel, disableDirectionalShading, useSeparateAo, writeStainedGlassDepth);
+    }
+
+    private static void registerBlockEntry(
+            BlockEntry be,
+            int shaderId,
+            Object2IntOpenHashMap<NamespacedId> defaultIds,
+            Map<NamespacedId, Int2IntMap> metaMap) {
+        NamespacedId id = be.getId();
+        if (be.getMetas().isEmpty()) {
+            defaultIds.putIfAbsent(id, shaderId);
+        } else {
+            Int2IntMap m = metaMap.computeIfAbsent(id, k -> {
+                Int2IntOpenHashMap map = new Int2IntOpenHashMap();
+                map.defaultReturnValue(UNMAPPED_ID);
+                return map;
+            });
+            for (int meta : be.getMetas()) {
+                m.putIfAbsent(meta, shaderId);
+            }
+        }
     }
 
     @Nullable

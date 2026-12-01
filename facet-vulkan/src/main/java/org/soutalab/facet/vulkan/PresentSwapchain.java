@@ -466,6 +466,14 @@ final class PresentSwapchain {
             facet$noteBorrowBypass("extent");
             return;
         }
+        // 6. The Lane 1 sampled-texel capture is armed (P21 section 3.3): the capture fragment
+        //    reads gl_FragCoord as an SSBO texel address, and the borrowed image's display-order
+        //    rows would mirror the captured band. The diagnostic keeps the owned image and the
+        //    composed present while it is armed - it is a leg instrument, never a shipping frame.
+        if (org.soutalab.facet.vulkan.terrain.lane1.SampledTexelCapture.armed()) {
+            facet$noteBorrowBypass("sample-capture");
+            return;
+        }
         target.borrowNextPresentImage(frame.context.presentEngine(), (int) (frame.frameId & 1L));
         // The borrow's fatal verdict (DP-16): the call's boolean used to be the only output, so an
         // out-of-date or lost-surface acquire latched nothing here - the rebuild the composed
@@ -1246,8 +1254,29 @@ final class PresentSwapchain {
      * pair, which is the moment both facts are true: the identity being drawn is known, and the image its draws land in
      * is the pair.
      */
+    /**
+     * {@return the reason this publication's arguments refuse it}, or {@code null} when the
+     * publication may proceed: {@code name-zero} and {@code image-zero} can only arrive past
+     * the recorder doors' own loud refusals (an internal inconsistency), while
+     * {@code extent-nonpositive} is a state a caller can legitimately be in - the slot-0 and
+     * extra-slot doors resolve an unreported extent to the target's size, which is still 0
+     * before the first frame entry sizes it. Static and pure so the split is pinned without
+     * a device.
+     */
+    static String facet$publishFrameTextureRefusal(int glTextureName, long image, int width, int height) {
+        if (glTextureName == 0) {
+            return "name-zero";
+        }
+        if (image == 0L) {
+            return "image-zero";
+        }
+        return width <= 0 || height <= 0 ? "extent-nonpositive" : null;
+    }
+
     void facet$publishFrameTexture(int glTextureName, long image, long view, int width, int height) {
-        if (glTextureName == 0 || image == 0L || width <= 0 || height <= 0) {
+        String refusal = facet$publishFrameTextureRefusal(glTextureName, image, width, height);
+        if (refusal != null) {
+            funnel.facet$notePublishFrameTextureRefusal(glTextureName, image, width, height, refusal);
             return;
         }
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
@@ -1260,6 +1289,7 @@ final class PresentSwapchain {
         }
         VulkanGlTexture published = seatOwner.facet$registry().publishExternalImage(glTextureName, image, view, width, height);
         if (published == null) {
+            funnel.facet$notePublishRegistryRefusal(glTextureName, image, width, height, false);
             return;
         }
         funnel.publishedTextures.putPublished(glTextureName, published);
@@ -1300,9 +1330,40 @@ final class PresentSwapchain {
      * wrapper's moves back into it. No pair identity is recorded: the pair owner map names colour images only,
      * and the stale-name prune reads the store for depth names instead.
      */
+    /**
+     * {@return the reason this depth publication's arguments refuse it}, or {@code null}
+     * when the publication may proceed, in the source guard's own order:
+     * {@code name-zero}, {@code image-zero}, {@code view-zero}, {@code depthkey-zero},
+     * {@code extent-nonpositive}. Every arm can only arrive past the recorder door's own
+     * loud refusals - {@code facet$publishDepthFromSharedStore} checks the image, the view,
+     * the extent record and the layout record with named reasons before calling, and the
+     * depth key it passes is {@code RenderTargetRegistry.rawColorTextureIdentity}, a
+     * synthesized identity that is never zero - so each one counted is an internal
+     * inconsistency, not a state a caller can legitimately be in. Static and pure so the
+     * split is pinned without a device.
+     */
+    static String facet$publishFrameDepthTextureRefusal(int glTextureName, long image, long view,
+            long depthKey, int width, int height) {
+        if (glTextureName == 0) {
+            return "name-zero";
+        }
+        if (image == 0L) {
+            return "image-zero";
+        }
+        if (view == 0L) {
+            return "view-zero";
+        }
+        if (depthKey == 0L) {
+            return "depthkey-zero";
+        }
+        return width <= 0 || height <= 0 ? "extent-nonpositive" : null;
+    }
+
     void facet$publishFrameDepthTexture(int glTextureName, long image, long view, int width, int height,
             int declaredLayout, long depthKey) {
-        if (glTextureName == 0 || image == 0L || view == 0L || depthKey == 0L || width <= 0 || height <= 0) {
+        String refusal = facet$publishFrameDepthTextureRefusal(glTextureName, image, view, depthKey, width, height);
+        if (refusal != null) {
+            funnel.facet$notePublishFrameDepthTextureRefusal(glTextureName, image, width, height, refusal);
             return;
         }
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
@@ -1317,6 +1378,7 @@ final class PresentSwapchain {
         VulkanGlTexture published = seatOwner.facet$registry().publishExternalDepthImage(glTextureName, image, view,
                 width, height, declaredLayout);
         if (published == null) {
+            funnel.facet$notePublishRegistryRefusal(glTextureName, image, width, height, true);
             return;
         }
         funnel.publishedTextures.putPublished(glTextureName, published);
@@ -1732,6 +1794,14 @@ final class PresentSwapchain {
                                     : seatOwner.facet$registry().publishExternalDepthImage(name, live, liveView,
                                             liveExtent[0], liveExtent[1], liveLayout);
                 } else {
+                    // The name went stale because its pair was recreated, and a recreated pair's
+                    // image is born UNDEFINED: the wrapper below is marked as a pair image, whose
+                    // descriptor declares GENERAL, so the pair's one-time bootstrap completes
+                    // before the name is re-pointed at the fresh image - the first-publication
+                    // discipline, owed at republish too (VUID-vkCmdDraw-None-09600). A name whose
+                    // image merely moved seats republishes a transitioned image and pays nothing.
+                    offTarget.initializeChainPairColorForSampling(owner,
+                            this.publishedFrameImageSlots.get(name));
                     republished = seatOwner.facet$registry().publishExternalImage(name, live,
                             offTarget.chainPairColorViewAt(owner, this.publishedFrameImageSlots.get(name)),
                             funnel.targetWidth, funnel.targetHeight);
@@ -1830,6 +1900,11 @@ final class PresentSwapchain {
                     continue;
                 }
                 if (slotImage != 0L && slotView != 0L) {
+                    // The prune's republish discipline, owed here too: following a recreation
+                    // means pointing the name at an image born UNDEFINED, and the wrapper below
+                    // declares GENERAL for it - the bootstrap completes first, and is a no-op
+                    // when the slot's image was already transitioned.
+                    liveTarget.initializeChainPairColorForSampling(identity, nameSlot);
                     VulkanGlTexture republished = seatOwner.facet$registry().publishExternalImage(name,
                             slotImage, slotView, funnel.targetWidth, funnel.targetHeight);
                 if (republished != null) {

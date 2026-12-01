@@ -283,9 +283,14 @@ public class IncludeGraph {
 	private void detectCycle() {
 		List<AbsolutePackPath> cycle = new ArrayList<>();
 		Set<AbsolutePackPath> visited = new HashSet<>();
+		Set<AbsolutePackPath> completed = new HashSet<>();
 
 		for (AbsolutePackPath start : nodes.keySet()) {
-			if (exploreForCycles(start, cycle, visited)) {
+			if (completed.contains(start)) {
+				continue;
+			}
+
+			if (exploreForCycles(start, cycle, visited, completed)) {
 				AbsolutePackPath lastFilePath = null;
 
 				StringBuilder error = new StringBuilder();
@@ -300,12 +305,16 @@ public class IncludeGraph {
 					int lineNumber = -1;
 
 					for (Map.Entry<Integer, AbsolutePackPath> include : lastFile.getIncludes().entrySet()) {
-						if (include.getValue() == node) {
+						if (include.getValue().equals(node)) {
 							lineNumber = include.getKey() + 1;
 						}
 					}
 
-					String badLine = lastFile.getLines().get(lineNumber - 1);
+					// The chain comes from the DFS stack, so consecutive entries are real
+					// #include edges and the lookup above always lands. The guard only keeps
+					// a future mismatch from turning the cycle report itself into a crash.
+					String badLine = lineNumber >= 1 && lineNumber <= lastFile.getLines().size()
+						? lastFile.getLines().get(lineNumber - 1) : "";
 
 					String detailMessage = node.equals(start) ? "final #include in cycle" : "#include involved in cycle";
 
@@ -333,14 +342,25 @@ public class IncludeGraph {
 		}
 	}
 
-	private boolean exploreForCycles(AbsolutePackPath frontier, List<AbsolutePackPath> path, Set<AbsolutePackPath> visited) {
-		if (visited.contains(frontier)) {
+	/**
+	 * Three-colour DFS. {@code visiting} is the grey set (nodes on the current stack);
+	 * {@code completed} is the black set (nodes whose subtree is proven acyclic). A black
+	 * node is never re-entered, so a DAG-shaped include graph costs O(V + E) instead of
+	 * re-exploring shared subgraphs exponentially.
+	 */
+	private boolean exploreForCycles(AbsolutePackPath frontier, List<AbsolutePackPath> path,
+									 Set<AbsolutePackPath> visiting, Set<AbsolutePackPath> completed) {
+		if (completed.contains(frontier)) {
+			return false;
+		}
+
+		if (visiting.contains(frontier)) {
 			path.add(frontier);
 			return true;
 		}
 
 		path.add(frontier);
-		visited.add(frontier);
+		visiting.add(frontier);
 
 		for (AbsolutePackPath included : nodes.get(frontier).getIncludes().values()) {
 			if (!nodes.containsKey(included)) {
@@ -348,13 +368,14 @@ public class IncludeGraph {
 				continue;
 			}
 
-			if (exploreForCycles(included, path, visited)) {
+			if (exploreForCycles(included, path, visiting, completed)) {
 				return true;
 			}
 		}
 
 		path.remove(path.size() - 1);
-		visited.remove(frontier);
+		visiting.remove(frontier);
+		completed.add(frontier);
 
 		return false;
 	}

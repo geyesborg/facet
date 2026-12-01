@@ -162,7 +162,7 @@ FOLLOWUP_ZERO = (
     "postChainUnsupportedRefusals=0 chainInputFlushFailures=0 framebufferHintFailures=0 "
     "nativeCompositeRefusals=0 modRefusals=0 "
     "modRefusalsByReason[compile_failed=0 unsupported_stage=0 no_frame=0 target_incompatible=0 "
-    "feedback=0 sampler_unbound=0 descriptor_exhausted=0 pipeline_failed=0] "
+    "feedback=0 sampler_unbound=0 descriptor_exhausted=0 pipeline_failed=0 frame_ring_exhausted=0] "
     "nativePassExecRefusals=0 nativePassCompileRefusals=0 "
     "stageGate[terrainPipelines=on failures=0 trips=0] "
     "facet/offerDeaths[swallowed=0 noData=0 noAddress=0] "
@@ -226,7 +226,8 @@ class FollowupWiringTest(unittest.TestCase):
 
     def test_each_lane3_refusal_is_parsed_even_without_a_nonzero_total(self):
         keys = ("compile_failed", "unsupported_stage", "no_frame", "target_incompatible",
-                "feedback", "sampler_unbound", "descriptor_exhausted", "pipeline_failed")
+                "feedback", "sampler_unbound", "descriptor_exhausted", "pipeline_failed",
+                "frame_ring_exhausted")
         for key in keys:
             with self.subTest(reason=key):
                 healthy = f"{key}=0"

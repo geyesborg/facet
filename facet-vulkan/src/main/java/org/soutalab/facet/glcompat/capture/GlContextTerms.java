@@ -40,6 +40,9 @@ public final class GlContextTerms {
     /** GL_CONTEXT_CORE_PROFILE_BIT, the one bit of GL_CONTEXT_PROFILE_MASK a core context sets. */
     public static final int CORE_PROFILE_BIT = 0x00000001;
 
+    /** GL_CONTEXT_COMPATIBILITY_PROFILE_BIT, the bit a compatibility context sets. */
+    public static final int COMPATIBILITY_PROFILE_BIT = 0x00000002;
+
     /** The backed cap for a core-profile context: the highest version this design claims (see class doc). */
     private static final int CORE_CAP_MAJOR = 3;
     private static final int CORE_CAP_MINOR = 3;
@@ -121,12 +124,15 @@ public final class GlContextTerms {
         }
 
         /**
-         * {@return the GL_CONTEXT_PROFILE_MASK value for these terms, or a negative value when the terms
-         * make no profile claim} - the default (compatibility, 3.0) terms predate the profile concept, so
-         * the query keeps falling through to whatever answered it before this class existed.
+         * {@return the GL_CONTEXT_PROFILE_MASK value for these terms} - every terms value this
+         * class can produce is 3.3, and profiles exist from 3.2 on, so every terms makes its
+         * claim: the core bit for a core context, the compatibility bit otherwise. (Before
+         * issue #438 the compatibility terms claimed nothing and the query fell through to a
+         * 0 answer - a mask of 0 for a 3.3 compatibility context is a spec violation: the
+         * compatibility bit is required.)
          */
         public int profileMask() {
-            return this.coreProfile ? CORE_PROFILE_BIT : -1;
+            return this.coreProfile ? CORE_PROFILE_BIT : COMPATIBILITY_PROFILE_BIT;
         }
     }
 

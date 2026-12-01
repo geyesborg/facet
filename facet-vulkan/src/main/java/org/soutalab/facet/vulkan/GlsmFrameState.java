@@ -52,6 +52,13 @@ public final class GlsmFrameState {
         public float blue;
         public float alpha;
         public double depth = 1.0D;
+        /**
+         * The glColorMask channel mask (R=1, G=2, B=4, A=8) the latest colour-naming folded
+         * clear was issued under; moves under the same per-buffer rule as the colour fields.
+         * The buffer mask cannot carry it, and the application seats need it to choose
+         * between the native clear and the masked form.
+         */
+        public int channelMask = 0xF;
         /** The raw GL framebuffer name bound when the (latest folded) clear was issued. */
         public int issueDrawFbo;
         /** How many issued clears this record carries. */
@@ -65,6 +72,7 @@ public final class GlsmFrameState {
             copy.blue = this.blue;
             copy.alpha = this.alpha;
             copy.depth = this.depth;
+            copy.channelMask = this.channelMask;
             copy.issueDrawFbo = this.issueDrawFbo;
             copy.issues = this.issues;
             return copy;
@@ -73,12 +81,19 @@ public final class GlsmFrameState {
         /** Folds one more issued clear into this record, under the per-buffer snapshot rule. */
         void fold(int mask, float red, float green, float blue, float alpha, double depth,
                   int issueDrawFbo) {
+            fold(mask, red, green, blue, alpha, depth, issueDrawFbo, 0xF);
+        }
+
+        /** Folds one more issued clear, carrying the channel mask it was issued under. */
+        void fold(int mask, float red, float green, float blue, float alpha, double depth,
+                  int issueDrawFbo, int channelMask) {
             this.mask |= mask;
             if ((mask & 0x4000) != 0) {
                 this.red = red;
                 this.green = green;
                 this.blue = blue;
                 this.alpha = alpha;
+                this.channelMask = channelMask;
             }
             if ((mask & 0x0100) != 0) {
                 this.depth = depth;
@@ -148,6 +163,8 @@ public final class GlsmFrameState {
         private double carriedDepth;
         private int carriedDrawFbo;
         private long carriedGroupIdentity;
+        /** The channel mask the reserved carried clear was issued under (R=1, G=2, B=4, A=8). */
+        private int carriedChannelMask = 0xF;
 
         /** Colour-clear ownership, the registry's rule moved verbatim (slot is the key). */
         private long clearFrame = -1L;
@@ -174,13 +191,19 @@ public final class GlsmFrameState {
          */
         public void latch(long identity, int mask, float red, float green, float blue,
                           float alpha, double depth, int issueDrawFbo) {
+            latch(identity, mask, red, green, blue, alpha, depth, issueDrawFbo, 0xF);
+        }
+
+        /** Latches a clear, carrying the channel mask it was issued under. */
+        public void latch(long identity, int mask, float red, float green, float blue,
+                          float alpha, double depth, int issueDrawFbo, int channelMask) {
             PendingClear entry = this.pending.get(identity);
             if (entry == null) {
                 entry = new PendingClear();
                 entry.depth = depth;
                 this.pending.put(identity, entry);
             }
-            entry.fold(mask, red, green, blue, alpha, depth, issueDrawFbo);
+            entry.fold(mask, red, green, blue, alpha, depth, issueDrawFbo, channelMask);
             this.issuedTotal++;
             this.routeCounts[ClearRoute.LATCH.ordinal()]++;
         }
@@ -257,6 +280,12 @@ public final class GlsmFrameState {
          */
         public void reserveCarried(int mask, float[] rgba, double depth, int drawFbo,
                                    long groupIdentity) {
+            reserveCarried(mask, rgba, depth, drawFbo, groupIdentity, 0xF);
+        }
+
+        /** Records the reservation, carrying the channel mask the clear was issued under. */
+        public void reserveCarried(int mask, float[] rgba, double depth, int drawFbo,
+                                   long groupIdentity, int channelMask) {
             this.carriedMask = mask;
             this.carriedRgba[0] = rgba[0];
             this.carriedRgba[1] = rgba[1];
@@ -265,6 +294,7 @@ public final class GlsmFrameState {
             this.carriedDepth = depth;
             this.carriedDrawFbo = drawFbo;
             this.carriedGroupIdentity = groupIdentity;
+            this.carriedChannelMask = channelMask;
         }
 
         /** {@return the mask of the reserved carried clear}, or 0 when none is reserved. */
@@ -288,9 +318,15 @@ public final class GlsmFrameState {
             return this.carriedDrawFbo;
         }
 
+        /** {@return the channel mask the reserved carried clear was issued under}. */
+        public int carriedChannelMask() {
+            return this.carriedChannelMask;
+        }
+
         /** Drops the reservation (consumed by the take handshake, or never consumed). */
         public void clearCarried() {
             this.carriedMask = 0;
+            this.carriedChannelMask = 0xF;
         }
 
         /**
@@ -323,13 +359,25 @@ public final class GlsmFrameState {
          */
         public void rescueCarriedToPending(long mainIdentity, int mask, float[] rgba,
                                            double depth) {
+            rescueCarriedToPending(mainIdentity, mask, rgba, depth, this.carriedChannelMask);
+        }
+
+        /**
+         * The rescue with the channel mask taken from the carried clear itself: the
+         * reservation is spent at record time (see {@code facet$takeCarriedMainClear}), so by
+         * the time a discard rescues the clear, the reservation no longer holds its mask -
+         * the {@code QueuedClear} riding the group does.
+         */
+        public void rescueCarriedToPending(long mainIdentity, int mask, float[] rgba,
+                                           double depth, int channelMask) {
             PendingClear entry = this.pending.get(mainIdentity);
             if (entry == null) {
                 entry = new PendingClear();
                 entry.depth = depth;
                 this.pending.put(mainIdentity, entry);
             }
-            entry.fold(mask, rgba[0], rgba[1], rgba[2], rgba[3], depth, this.carriedDrawFbo);
+            entry.fold(mask, rgba[0], rgba[1], rgba[2], rgba[3], depth, this.carriedDrawFbo,
+                    channelMask);
             if (this.carriedOutstanding > 0L) {
                 this.carriedOutstanding--;
             }

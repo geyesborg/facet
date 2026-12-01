@@ -27,6 +27,7 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.*;
 
@@ -681,6 +682,10 @@ final class DirectGlDrawAssembler {
             case GL_LINE_STRIP, GL_LINE_LOOP -> PrimitiveTopology.LINE_STRIP;
             case GL_TRIANGLE_STRIP -> PrimitiveTopology.TRIANGLE_STRIP;
             case GL_TRIANGLE_FAN -> PrimitiveTopology.TRIANGLE_FAN;
+            case GL_LINES_ADJACENCY -> PrimitiveTopology.LINES_ADJACENCY;
+            case GL_LINE_STRIP_ADJACENCY -> PrimitiveTopology.LINE_STRIP_ADJACENCY;
+            case GL_TRIANGLES_ADJACENCY -> PrimitiveTopology.TRIANGLES_ADJACENCY;
+            case GL_TRIANGLE_STRIP_ADJACENCY -> PrimitiveTopology.TRIANGLE_STRIP_ADJACENCY;
             default -> PrimitiveTopology.TRIANGLES;
         };
     }
@@ -1022,6 +1027,19 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.NONPOSITIVE_COUNT);
             return;
         }
+        if (topologyOf(mode).isAdjacency()
+                && !PackCompilerCapabilities.deviceOrDefault().supportsGeometryShader()) {
+            // A WITH_ADJACENCY pipeline is only valid when the device enabled the
+            // geometryShader feature (the same published fact the shader compiler's
+            // geometry gate reads). Serving the draw anyway would hand the sink a
+            // topology the device never agreed to - a validation error, not a draw -
+            // so the draw is refused here, counted under a reason that names the
+            // missing feature. A device that published no capabilities yet cannot
+            // have a sink either (the NO_SINK check above), and the publication's
+            // pre-device default is the spec floor this gate also reads for compiles.
+            noteDrop(DirectGlDropCensus.Reason.ADJACENCY_REQUIRES_GEOMETRY_SHADER);
+            return;
+        }
         if (instanceCount > 1 && hasDivisorAttrib()) {
             // The sink's vertex input is per-vertex only, so an enabled divisor
             // attribute falls out of the layout resolvedAttribs builds and the shader
@@ -1056,23 +1074,37 @@ final class DirectGlDrawAssembler {
             GlProbeDiscriminatorLog.playbackLine(playback.toString());
         }
         for (ResolvedAttrib attrib : attribs) {
-            // Readiness goes through the store's lazy sync: a buffer whose data arrived
-            // while no sink was connected holds a shadow but no sink buffer, and the gate
-            // is where that sync is owed (glprobe (b) seat A). A failure is noted with
-            // the failing attribute as its census context, read after the sync attempt
-            // so the ring records the post-sync state.
-            if (attrib.buffer() == 0 || !this.shell.resourceStore.ensureBufferInSink(attrib.buffer())) {
+            // Readiness is shadow readiness. Every arrangement below reads the
+            // attribute bytes from the store's shadows - the repack copies them
+            // CPU-side into the stream ring, and the canonical span describes
+            // them in place - so the gate owes the shadow, not the sink copy.
+            // Only the canonical arrangement binds a source buffer's sink copy,
+            // so only it owes the sink sync (glprobe (b) seat A: a buffer whose
+            // data arrived while no sink was connected is synced at this point of
+            // need). The gate used to sync every attribute buffer into the sink,
+            // which created a full sink copy nothing ever bound on every
+            // non-canonical draw - fp2's 41 MB bake storage took exactly that
+            // ride on each repack draw (shadow-diff-sync amendment, 2026-12-01).
+            // A failure is noted with the failing attribute as its census context.
+            DirectGlRecords.Buffer rec = attrib.buffer() == 0 ? null
+                    : this.shell.resourceStore.recordWithShadow(attrib.buffer());
+            if (rec == null || rec.shadow == null) {
                 noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY, attrib.index(), attrib.buffer());
                 return;
             }
         }
-        this.shell.programStore.flushUniforms(program);
-        this.shell.stateTracker.pushExtendedState();
-
         int canonicalStride = 0;
         for (ResolvedAttrib attrib : attribs) {
             canonicalStride += attrib.byteSize();
         }
+        boolean canonical = isCanonical(attribs, canonicalStride);
+        if (canonical && !this.shell.resourceStore.ensureBufferInSink(attribs.get(0).buffer())) {
+            noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY,
+                    attribs.get(0).index(), attribs.get(0).buffer());
+            return;
+        }
+        this.shell.programStore.flushUniforms(program);
+        this.shell.stateTracker.pushExtendedState();
         // The layout both arrangements below produce, handed to the sink with the span so
         // the pipeline's vertex input describes the data, not the shader's declarations.
         java.util.Map<Integer, String> declaredTypes = declaredTypesOf(program);
@@ -1102,7 +1134,6 @@ final class DirectGlDrawAssembler {
             return;
         }
 
-        boolean canonical = isCanonical(attribs, canonicalStride);
         VertexBindingSpan span;
         int drawFirstVertex;
         int drawVertexOffset;

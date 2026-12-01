@@ -4,7 +4,8 @@ package org.soutalab.facet.vulkan.batch;
  * Flat primitive-array storage for the frame's deferred draw items (new-architecture design
  * section 2.2). One item is the 32-byte {@code DrawItem} of the design - sort key, vertex offset,
  * first quad, quad count, instance-data index, texture slot - kept in parallel arrays so capturing
- * thousands of small draws allocates nothing per item. The store is reused across frames:
+ * thousands of small draws allocates nothing per item. The stage-3 distance key rides as one
+ * more parallel column ({@link #distanceKey(int)}). The store is reused across frames:
  * {@link #clear()} only resets the size.
  *
  * <p>Threading: render thread only, like the capture path it serves.
@@ -31,6 +32,7 @@ public final class DrawItemStore {
     private int[] instanceDataIndices;
     private int[] textureSlots;
     private int[] flags;
+    private int[] distanceKeys;
     private int size;
 
     public DrawItemStore() {
@@ -46,10 +48,17 @@ public final class DrawItemStore {
         this.instanceDataIndices = new int[capacity];
         this.textureSlots = new int[capacity];
         this.flags = new int[capacity];
+        this.distanceKeys = new int[capacity];
     }
 
     public int append(long sortKey, int vertexOffset, int firstQuad, int quadCount,
                       int instanceDataIndex, int textureSlot, int itemFlags) {
+        return append(sortKey, vertexOffset, firstQuad, quadCount, instanceDataIndex,
+                textureSlot, itemFlags, DrawSortKey.NO_DISTANCE);
+    }
+
+    public int append(long sortKey, int vertexOffset, int firstQuad, int quadCount,
+                      int instanceDataIndex, int textureSlot, int itemFlags, int distanceKey) {
         if (this.size == this.sortKeys.length) {
             grow();
         }
@@ -61,6 +70,7 @@ public final class DrawItemStore {
         this.instanceDataIndices[index] = instanceDataIndex;
         this.textureSlots[index] = textureSlot;
         this.flags[index] = itemFlags;
+        this.distanceKeys[index] = distanceKey;
         return index;
     }
 
@@ -73,6 +83,7 @@ public final class DrawItemStore {
         this.instanceDataIndices = java.util.Arrays.copyOf(this.instanceDataIndices, capacity);
         this.textureSlots = java.util.Arrays.copyOf(this.textureSlots, capacity);
         this.flags = java.util.Arrays.copyOf(this.flags, capacity);
+        this.distanceKeys = java.util.Arrays.copyOf(this.distanceKeys, capacity);
     }
 
     public int size() {
@@ -109,5 +120,15 @@ public final class DrawItemStore {
 
     public int flags(int index) {
         return this.flags[index];
+    }
+
+    /**
+     * The item's 16-bit quantized camera distance ({@link DrawSortKey#quantizeDistanceSquared}),
+     * or {@link DrawSortKey#NO_DISTANCE} when the item carries none. Only world-space ordered
+     * items carry one (translucent sorting ruling, Candidate A stage 3); it is read only by
+     * the ranking in {@link ImmediateBatcher#endFrame()}.
+     */
+    public int distanceKey(int index) {
+        return this.distanceKeys[index];
     }
 }
