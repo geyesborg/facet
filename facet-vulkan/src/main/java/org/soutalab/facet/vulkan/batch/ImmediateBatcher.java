@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan.batch;
 
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
 
@@ -199,15 +198,16 @@ public final class ImmediateBatcher {
         DrawKeyRadixSort.sort(order, this.rankPrimary, this.rankSecondary, size,
                 this.sortScratch, this.sortBuckets);
 
-        int[] pipelineKeys = new int[size];
-        int[] indexCounts = new int[size];
-        int[] instanceCounts = new int[size];
-        int[] firstIndices = new int[size];
-        int[] vertexOffsets = new int[size];
-        int[] firstInstances = new int[size];
-        int[] textureSlots = new int[size];
-        int[] stateKeys = new int[size];
-        boolean[] textureInRecord = new boolean[size];
+        planWorkspaceFor(size);
+        int[] pipelineKeys = this.planPipelineKeys;
+        int[] indexCounts = this.planIndexCounts;
+        int[] instanceCounts = this.planInstanceCounts;
+        int[] firstIndices = this.planFirstIndices;
+        int[] vertexOffsets = this.planVertexOffsets;
+        int[] firstInstances = this.planFirstInstances;
+        int[] textureSlots = this.planTextureSlots;
+        int[] stateKeys = this.planStateKeys;
+        boolean[] textureInRecord = this.planTextureInRecord;
         int entries = 0;
         for (int n = 0; n < size; n++) {
             int item = order[n];
@@ -249,14 +249,41 @@ public final class ImmediateBatcher {
             entries++;
         }
         BatchPlan plan = new BatchPlan(
-                Arrays.copyOf(pipelineKeys, entries), Arrays.copyOf(indexCounts, entries),
-                Arrays.copyOf(instanceCounts, entries), Arrays.copyOf(firstIndices, entries),
-                Arrays.copyOf(vertexOffsets, entries), Arrays.copyOf(firstInstances, entries),
-                Arrays.copyOf(textureSlots, entries), Arrays.copyOf(stateKeys, entries),
-                Arrays.copyOf(textureInRecord, entries),
-                size);
+                pipelineKeys, indexCounts, instanceCounts, firstIndices,
+                vertexOffsets, firstInstances, textureSlots, stateKeys,
+                textureInRecord, entries, size);
         this.ring = null;
         return plan;
+    }
+
+    // The plan output workspace, kept across frames like the ranking workspace below and
+    // grown the same way: the old form allocated all nine arrays (and then a second set of
+    // exact-size copies for the plan) on every frame. The plan is a view over these
+    // arrays' [0, entries) slice - see BatchPlan's contract.
+    private int[] planPipelineKeys;
+    private int[] planIndexCounts;
+    private int[] planInstanceCounts;
+    private int[] planFirstIndices;
+    private int[] planVertexOffsets;
+    private int[] planFirstInstances;
+    private int[] planTextureSlots;
+    private int[] planStateKeys;
+    private boolean[] planTextureInRecord;
+
+    private void planWorkspaceFor(int size) {
+        if (this.planPipelineKeys == null || this.planPipelineKeys.length < size) {
+            int capacity = Math.max(size,
+                    this.planPipelineKeys == null ? 1024 : this.planPipelineKeys.length * 2);
+            this.planPipelineKeys = new int[capacity];
+            this.planIndexCounts = new int[capacity];
+            this.planInstanceCounts = new int[capacity];
+            this.planFirstIndices = new int[capacity];
+            this.planVertexOffsets = new int[capacity];
+            this.planFirstInstances = new int[capacity];
+            this.planTextureSlots = new int[capacity];
+            this.planStateKeys = new int[capacity];
+            this.planTextureInRecord = new boolean[capacity];
+        }
     }
 
     /**

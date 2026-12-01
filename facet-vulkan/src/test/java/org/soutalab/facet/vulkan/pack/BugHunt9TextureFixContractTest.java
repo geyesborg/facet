@@ -33,8 +33,12 @@ import com.google.common.collect.ImmutableList;
  * The bug-hunt-9 fix contract. BH9-1: a raw custom texture uploads in its
  * declared shape - target kind, dimensions and byte layout all come from the
  * declaration, never from a square-root guess over the content length - and a
- * declaration whose bytes cannot be copied verbatim is refused by name into
- * the raw-refusal census instead of silently whitening. BH9-2: a malformed
+ * declaration whose bytes cannot be materialised is refused by name into the
+ * raw-refusal census instead of silently whitening. (Merge-up composition:
+ * the upload machinery pinned here is main's landed rawShape/rawUploadBytes
+ * form, which also widens RGB into RGBA storage under the GL fill rule; the
+ * branch's verbatim-only plan was absorbed into that form, and the refusal
+ * census is the branch's net-new seat wired onto it.) BH9-2: a malformed
  * texture directive (unknown or lowercase format token, non-numeric size, a
  * segment-less key, a trailing-colon resource value) drops only its own line
  * with a log record; the pack as a whole still loads.
@@ -56,90 +60,108 @@ class BugHunt9TextureFixContractTest {
     void nonSquare2dUploadsAtItsDeclaredShape() {
         // 256x64 RGBA8: the old square guess read the 16384 texels as 128x128
         // and row-scrambled the image.
-        PackTextures.RawUploadPlan plan = PackTextures.planRawUpload(raw2d(256, 64, 256 * 64 * 4,
-                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE));
-        assertTrue(plan.accepted(), "a declared non-square RGBA8 shape uploads: " + plan.refusal());
-        assertEquals(TextureType.TEXTURE_2D, plan.type());
-        assertEquals(256, plan.width());
-        assertEquals(64, plan.height());
-        assertEquals(1, plan.depth());
+        CustomTextureData.RawData2D raw = raw2d(256, 64, 256 * 64 * 4,
+                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE);
+        PackTextures.RawShape shape = PackTextures.rawShape(raw);
+        assertEquals(new PackTextures.RawShape(TextureType.TEXTURE_2D, 256, 64, 1), shape);
+        assertNotNull(PackTextures.rawUploadBytes(raw, shape),
+                "a declared non-square RGBA8 shape uploads whole");
     }
 
     @Test
     void oneDimensionalLutKeepsItsKindAndWidth() {
         // The old form uploaded a 256-entry LUT as a 16x16 2D image under a
         // sampler1D declaration.
-        PackTextures.RawUploadPlan plan = PackTextures.planRawUpload(
-                new CustomTextureData.RawData1D(new byte[256 * 4], FILTERING,
-                        InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE, 256));
-        assertTrue(plan.accepted(), "a declared 1D shape uploads: " + plan.refusal());
-        assertEquals(TextureType.TEXTURE_1D, plan.type());
-        assertEquals(256, plan.width());
-        assertEquals(1, plan.height());
+        CustomTextureData.RawData1D lut = new CustomTextureData.RawData1D(new byte[256 * 4],
+                FILTERING, InternalTextureFormat.RGBA8, PixelFormat.RGBA,
+                PixelType.UNSIGNED_BYTE, 256);
+        PackTextures.RawShape shape = PackTextures.rawShape(lut);
+        assertEquals(new PackTextures.RawShape(TextureType.TEXTURE_1D, 256, 1, 1), shape);
+        assertNotNull(PackTextures.rawUploadBytes(lut, shape),
+                "a declared 1D shape uploads as a 1D image");
     }
 
     @Test
     void threeDimensionalAndRectangleKeepTheirKinds() {
-        PackTextures.RawUploadPlan volume = PackTextures.planRawUpload(
-                new CustomTextureData.RawData3D(new byte[4 * 4 * 4 * 4], FILTERING,
-                        InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE,
-                        4, 4, 4));
-        assertTrue(volume.accepted(), "a declared 3D shape uploads: " + volume.refusal());
-        assertEquals(TextureType.TEXTURE_3D, volume.type());
-        assertEquals(4, volume.depth());
+        CustomTextureData.RawData3D volume = new CustomTextureData.RawData3D(
+                new byte[4 * 4 * 4 * 4], FILTERING, InternalTextureFormat.RGBA8,
+                PixelFormat.RGBA, PixelType.UNSIGNED_BYTE, 4, 4, 4);
+        assertEquals(new PackTextures.RawShape(TextureType.TEXTURE_3D, 4, 4, 4),
+                PackTextures.rawShape(volume));
+        assertNotNull(PackTextures.rawUploadBytes(volume, PackTextures.rawShape(volume)),
+                "a declared 3D shape uploads");
 
-        PackTextures.RawUploadPlan rect = PackTextures.planRawUpload(
-                new CustomTextureData.RawDataRect(new byte[100 * 50 * 4], FILTERING,
-                        InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE,
-                        100, 50));
-        assertTrue(rect.accepted(), "a declared rectangle shape uploads: " + rect.refusal());
-        assertEquals(TextureType.TEXTURE_RECTANGLE, rect.type());
-        assertEquals(100, rect.width());
-        assertEquals(50, rect.height());
+        CustomTextureData.RawDataRect rect = new CustomTextureData.RawDataRect(
+                new byte[100 * 50 * 4], FILTERING, InternalTextureFormat.RGBA8,
+                PixelFormat.RGBA, PixelType.UNSIGNED_BYTE, 100, 50);
+        assertEquals(new PackTextures.RawShape(TextureType.TEXTURE_RECTANGLE, 100, 50, 1),
+                PackTextures.rawShape(rect));
+        assertNotNull(PackTextures.rawUploadBytes(rect, PackTextures.rawShape(rect)),
+                "a declared rectangle shape uploads");
     }
 
     @Test
     void nonRgba8FormatsUploadWhenTheLayoutMatches() {
         // Every one of these went 1x1 white under the old RGBA8-only gate.
-        PackTextures.RawUploadPlan r8 = PackTextures.planRawUpload(raw2d(64, 32, 64 * 32,
-                InternalTextureFormat.R8, PixelFormat.RED, PixelType.UNSIGNED_BYTE));
-        assertTrue(r8.accepted(), "R8 uploads: " + r8.refusal());
+        CustomTextureData.RawData2D r8 = raw2d(64, 32, 64 * 32,
+                InternalTextureFormat.R8, PixelFormat.RED, PixelType.UNSIGNED_BYTE);
+        assertNotNull(PackTextures.rawUploadBytes(r8, PackTextures.rawShape(r8)),
+                "R8 uploads");
 
-        PackTextures.RawUploadPlan halfFloat = PackTextures.planRawUpload(raw2d(8, 8, 8 * 8 * 8,
-                InternalTextureFormat.RGBA16F, PixelFormat.RGBA, PixelType.HALF_FLOAT));
-        assertTrue(halfFloat.accepted(), "RGBA16F uploads: " + halfFloat.refusal());
+        CustomTextureData.RawData2D halfFloat = raw2d(8, 8, 8 * 8 * 8,
+                InternalTextureFormat.RGBA16F, PixelFormat.RGBA, PixelType.HALF_FLOAT);
+        assertNotNull(PackTextures.rawUploadBytes(halfFloat, PackTextures.rawShape(halfFloat)),
+                "RGBA16F uploads");
 
-        PackTextures.RawUploadPlan floatR = PackTextures.planRawUpload(raw2d(16, 16, 16 * 16 * 4,
-                InternalTextureFormat.R32F, PixelFormat.RED, PixelType.FLOAT));
-        assertTrue(floatR.accepted(), "R32F uploads: " + floatR.refusal());
+        CustomTextureData.RawData2D floatR = raw2d(16, 16, 16 * 16 * 4,
+                InternalTextureFormat.R32F, PixelFormat.RED, PixelType.FLOAT);
+        assertNotNull(PackTextures.rawUploadBytes(floatR, PackTextures.rawShape(floatR)),
+                "R32F uploads");
 
-        PackTextures.RawUploadPlan packed = PackTextures.planRawUpload(raw2d(4, 4, 4 * 4 * 2,
-                InternalTextureFormat.RGB565, PixelFormat.RGB, PixelType.UNSIGNED_SHORT_5_6_5));
-        assertTrue(packed.accepted(), "a packed layout uploads: " + packed.refusal());
+        CustomTextureData.RawData2D packed = raw2d(4, 4, 4 * 4 * 2,
+                InternalTextureFormat.RGB565, PixelFormat.RGB, PixelType.UNSIGNED_SHORT_5_6_5);
+        assertNotNull(PackTextures.rawUploadBytes(packed, PackTextures.rawShape(packed)),
+                "a packed layout uploads");
     }
 
     @Test
-    void layoutMismatchIsRefusedNotScrambled() {
-        // RGB data (3 bytes/texel) into the RGBA8-aliased RGB8 storage
-        // (4 bytes/texel): the bytes cannot be copied verbatim.
-        PackTextures.RawUploadPlan plan = PackTextures.planRawUpload(raw2d(4, 4, 4 * 4 * 3,
-                InternalTextureFormat.RGB8, PixelFormat.RGB, PixelType.UNSIGNED_BYTE));
-        assertFalse(plan.accepted(), "a layout the storage cannot take verbatim is refused");
-        assertTrue(plan.refusal().contains("cannot be copied verbatim"),
-                "the refusal names the reason: " + plan.refusal());
+    void rgbIntoRgbaStorageWidensWithTheGlFillRule() {
+        // RGB data (3 bytes/texel) into the RGBA8-aliased RGB8 storage: the
+        // branch's verbatim-only plan refused this declaration; main's landed
+        // form widens it under the GL fill rule (missing alpha is 1), which
+        // the merge-up kept. The widened bytes are pinned here instead.
+        CustomTextureData.RawData2D raw = raw2d(2, 1, 2 * 3,
+                InternalTextureFormat.RGB8, PixelFormat.RGB, PixelType.UNSIGNED_BYTE);
+        byte[] upload = PackTextures.rawUploadBytes(raw, PackTextures.rawShape(raw));
+        assertNotNull(upload, "RGB widens into RGBA storage");
+        assertEquals(2 * 4, upload.length);
+        assertEquals((byte) 0xFF, upload[3], "the gained alpha is opaque");
+        assertEquals((byte) 0xFF, upload[7], "the gained alpha is opaque");
+    }
+
+    @Test
+    void swappedComponentOrderIsRefusedNotScrambled() {
+        // BGRA client bytes against an RGBA internal format: the declared
+        // arrangement is not the format's own pixel format, so the bytes
+        // cannot be taken as the format's texels.
+        CustomTextureData.RawData2D raw = raw2d(4, 4, 4 * 4 * 4,
+                InternalTextureFormat.RGBA8, PixelFormat.BGRA, PixelType.UNSIGNED_BYTE);
+        assertNull(PackTextures.rawUploadBytes(raw, PackTextures.rawShape(raw)),
+                "a swapped component order is refused");
     }
 
     @Test
     void contentLengthAndDimensionsAreValidated() {
-        PackTextures.RawUploadPlan shortContent = PackTextures.planRawUpload(raw2d(64, 64, 100,
-                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE));
-        assertFalse(shortContent.accepted(), "content shorter than the declared shape is refused");
-        assertTrue(shortContent.refusal().contains("declared shape needs"),
-                "the refusal names both lengths: " + shortContent.refusal());
+        CustomTextureData.RawData2D shortContent = raw2d(64, 64, 100,
+                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE);
+        assertNull(PackTextures.rawUploadBytes(shortContent,
+                        PackTextures.rawShape(shortContent)),
+                "content shorter than the declared shape is refused");
 
-        PackTextures.RawUploadPlan zeroWidth = PackTextures.planRawUpload(raw2d(0, 64, 0,
-                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE));
-        assertFalse(zeroWidth.accepted(), "a non-positive dimension is refused");
+        CustomTextureData.RawData2D zeroWidth = raw2d(0, 64, 0,
+                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE);
+        assertNull(PackTextures.rawUploadBytes(zeroWidth, PackTextures.rawShape(zeroWidth)),
+                "a non-positive dimension is refused");
     }
 
     @Test
@@ -161,16 +183,18 @@ class BugHunt9TextureFixContractTest {
     }
 
     @Test
-    void uploadRawPlansFromTheDeclaration() throws IOException {
+    void uploadRawDerivesFromTheDeclaration() throws IOException {
         String textures = source("org/soutalab/facet/vulkan/pack/PackTextures.java");
-        assertTrue(textures.contains("RawUploadPlan plan = planRawUpload(raw);"),
-                "uploadRaw derives its shape from the declaration's plan");
+        assertTrue(textures.contains("RawShape shape = rawShape(raw);"),
+                "uploadRaw derives its shape from the declaration");
+        assertTrue(textures.contains("byte[] upload = rawUploadBytes(raw, shape);"),
+                "uploadRaw materialises the declared bytes from the shape");
         assertFalse(textures.contains("Math.sqrt"),
                 "the square-root shape guess is gone");
         assertTrue(textures.contains("uploadRaw(entry.getKey(), raw)"),
                 "the load seat passes the texture's name for the census");
-        assertTrue(textures.contains("noteRawRefusal(name, plan.refusal())"),
-                "a refused plan is recorded by name before falling back");
+        assertTrue(textures.contains("noteRawRefusal(name, rawRefusalReason(raw, shape))"),
+                "a refused declaration is recorded by name before falling back");
     }
 
     // ---------------------------------------------------------------- BH9-2

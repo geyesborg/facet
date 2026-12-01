@@ -12,7 +12,11 @@ import java.util.Optional;
  * false}, negation and boolean composition ({@code FXAA && !RETRO_FILTER}), and
  * numeric comparisons over string options ({@code COLORED_LIGHTING == 0},
  * {@code SHADOW_QUALITY == -1}) with an option or a literal on either side of
- * the operator ({@code OPT_A == OPT_B}, {@code 0 < OPT}). Option values resolve
+ * the operator ({@code OPT_A == OPT_B}, {@code 0 < OPT}). The preprocessor
+ * form {@code defined(NAME)} (or {@code defined NAME}) tests whether the pack
+ * declares the option at all, whatever its value. A sign in front of an
+ * option reference negates its numeric value ({@code -OPT}); a sign is an
+ * operator, never part of an identifier. Option values resolve
  * through the declared defaults: an option the user never changed reads as the
  * value the pack declared for it. An identifier the option set does not define
  * evaluates to false: a gate can only be opened by an option the pack itself
@@ -177,6 +181,25 @@ public final class ProgramEnablement {
 				Double literal = parseNumber();
 				return literal == null ? null : new Operand(literal, literal != 0.0);
 			}
+			if ((first == '-' || first == '+') && pos + 1 < input.length()
+					&& (Character.isLetter(input.charAt(pos + 1)) || input.charAt(pos + 1) == '_')) {
+				// A signed option reference: -OPT negates the option's numeric
+				// value. The sign is an operator, never part of the name —
+				// scanning it into the identifier would look up an option
+				// called "-OPT" that no pack declares and read the gate as off.
+				boolean negate = first == '-';
+				pos++;
+				Operand operand = parseIdentifierOperand();
+				if (operand == null || !negate || operand.numeric() == null) {
+					return operand;
+				}
+				double negated = -operand.numeric();
+				return new Operand(negated, negated != 0.0);
+			}
+			return parseIdentifierOperand();
+		}
+
+		private Operand parseIdentifierOperand() {
 			String identifier = parseIdentifier();
 			if (identifier == null) {
 				return null;
@@ -187,7 +210,44 @@ public final class ProgramEnablement {
 			if ("false".equals(identifier)) {
 				return new Operand(0.0, false);
 			}
+			if ("defined".equals(identifier)) {
+				return parseDefinedOperand();
+			}
 			return new Operand(numericValue(identifier), booleanValue(identifier));
+		}
+
+		/**
+		 * {@code defined(NAME)} / {@code defined NAME}: the gate a pack writes
+		 * when a pass exists only for packs that declare an option at all,
+		 * whatever its value. "Declared" mirrors the preprocessor: the
+		 * option set knows the name, or a value was supplied for it.
+		 */
+		private Operand parseDefinedOperand() {
+			skipWhitespace();
+			String target;
+			if (pos < input.length() && input.charAt(pos) == '(') {
+				pos++;
+				target = parseIdentifier();
+				skipWhitespace();
+				if (pos >= input.length() || input.charAt(pos) != ')') {
+					return null;
+				}
+				pos++;
+			} else {
+				target = parseIdentifier();
+			}
+			if (target == null) {
+				return null;
+			}
+			boolean defined = isDefined(target);
+			return new Operand(defined ? 1.0 : 0.0, defined);
+		}
+
+		private boolean isDefined(String name) {
+			return values.getOptionSet().getBooleanOptions().containsKey(name)
+					|| values.getOptionSet().getStringOptions().containsKey(name)
+					|| values.getBooleanValue(name) != OptionalBoolean.DEFAULT
+					|| values.getStringValue(name).isPresent();
 		}
 
 		private boolean booleanValue(String name) {
@@ -245,7 +305,7 @@ public final class ProgramEnablement {
 			int start = pos;
 			while (pos < input.length()) {
 				char c = input.charAt(pos);
-				if (Character.isLetterOrDigit(c) || c == '_' || c == '.' || c == '-') {
+				if (Character.isLetterOrDigit(c) || c == '_' || c == '.') {
 					pos++;
 				} else {
 					break;

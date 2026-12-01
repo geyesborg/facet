@@ -23,6 +23,7 @@ public final class FacetTerrainTransformer {
     private static final Pattern NORMAL_PATTERN = Pattern.compile("\\b(?:gl_Normal|vaNormal|iris_Normal)\\b");
     private static final Pattern TANGENT_PATTERN = Pattern.compile("\\bat_tangent\\b");
     private static final Pattern MID_TEX_PATTERN = Pattern.compile("\\b(?:mc_midTexCoord|gl_MultiTexCoord3)\\b");
+    private static final Pattern MID_BLOCK_PATTERN = Pattern.compile("\\bat_midBlock\\b");
 
     private FacetTerrainTransformer() {
     }
@@ -39,7 +40,8 @@ public final class FacetTerrainTransformer {
         boolean normal = NORMAL_PATTERN.matcher(vertexSource).find();
         boolean tangent = TANGENT_PATTERN.matcher(vertexSource).find();
         boolean midTexCoord = MID_TEX_PATTERN.matcher(vertexSource).find();
-        return new TerrainVertexRequirements(mcEntity, normal, tangent, midTexCoord);
+        boolean midBlock = MID_BLOCK_PATTERN.matcher(vertexSource).find();
+        return new TerrainVertexRequirements(mcEntity, normal, tangent, midTexCoord, midBlock);
     }
 
     /**
@@ -62,10 +64,23 @@ public final class FacetTerrainTransformer {
         return FacetTerrainFetch.headerGlsl(generalStream);
     }
 
+    /**
+     * The header for a parameter set: its quad stream's variant, in the separate-AO
+     * colour form when the pack's directives (carried on the parameters) ask for it.
+     */
+    public static String terrainVertexHeader(Parameters parameters) {
+        return FacetTerrainFetch.headerGlsl(generalStream(parameters), separateAo(parameters));
+    }
+
     /** The quad stream a parameter set targets; AXIS for anything not terrain-shaped. */
     public static boolean generalStream(Parameters parameters) {
         return parameters instanceof FacetTerrainParameters terrain
                 && terrain.stream() == FacetTerrainParameters.Stream.GENERAL;
+    }
+
+    /** Whether a parameter set asks for the separate-AO fetch header form. */
+    public static boolean separateAo(Parameters parameters) {
+        return parameters instanceof FacetTerrainParameters terrain && terrain.separateAo();
     }
 
     public static void transform(Transformer transformer, Parameters parameters, int glslVersion) {
