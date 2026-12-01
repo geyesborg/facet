@@ -152,6 +152,20 @@ public class TransformPatcher {
     }
 
     /**
+     * The attributes patch with the pack's texture map (hunt H3-05 evidence 1):
+     * catalog programs (entities / hand / shadow / sky / weather / dh) patch
+     * through here, and without the map their stage's custom-texture sampler
+     * renames never fire.
+     */
+    public static Map<PatchShaderType, String> patchAttributes(
+            String vertex, String geometry, String fragment, InputAvailability inputs,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
+        return transform(vertex, geometry, null, null, fragment,
+                new AttributeParameters(Patch.ATTRIBUTES, geometry != null,
+                        false, inputs, ShaderInstancing.NONE, false, textureMap));
+    }
+
+    /**
      * The attributes patch with an explicit instancing contract (the weather feed contract's
      * {@code ShaderInstancing.WEATHER} variant). The pack compiler's registered default
      * {@code gbuffers_weather} stays on {@link #patchAttributes} (instancing NONE - the
@@ -188,8 +202,22 @@ public class TransformPatcher {
             String vertex, String geometry, String fragment,
             Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
             FacetTerrainParameters.Stream stream) {
+        return patchFacetTerrain(vertex, geometry, fragment, textureMap, stream, false);
+    }
+
+    /**
+     * As {@link #patchFacetTerrain(String, String, String, Object2ObjectMap,
+     * FacetTerrainParameters.Stream)}, with the pack directives' separate-AO form: the
+     * fetch header then carries the AO factor in {@code facet_Color}'s alpha instead of
+     * baking it into the rgb product.
+     */
+    public static Map<PatchShaderType, String> patchFacetTerrain(
+            String vertex, String geometry, String fragment,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+            FacetTerrainParameters.Stream stream,
+            boolean separateAo) {
         return transform(vertex, geometry, null, null, fragment,
-                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream));
+                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream, separateAo));
     }
 
     public static Map<PatchShaderType, String> patchComposite(String vertex, String geometry, String fragment) {

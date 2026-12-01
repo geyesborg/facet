@@ -260,6 +260,25 @@ public abstract class EntityRendererMixin {
         }
     }
 
+    /**
+     * The pack's fog re-sample seat (hunt H1-09): {@code func_78468_a} is
+     * {@code setupFog}, which the world pass runs after the camera transform -
+     * and therefore after the frame-state feed at the camera setup's return -
+     * has set this frame's GL fog state. Re-sampling the fog facts here, before
+     * anything in the pass renders, replaces the previous frame's fog the feed
+     * read with this frame's. Guarded like the feed seat: a re-sample must
+     * never break the frame, and its failures are counted, not silent.
+     */
+    @Inject(method = "func_78468_a", at = @At("RETURN"), require = 0)
+    private void facet$refreshPackFogAtFogSetup(int startCoords, float partialTicks,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        try {
+            org.soutalab.facet.forge.ui.ShaderPackAccess.onFogSetupComplete();
+        } catch (Throwable failure) {
+            org.soutalab.facet.forge.ui.ShaderPackAccess.noteFogFeedFailure(failure);
+        }
+    }
+
     @Inject(method = "func_78479_a", at = @At("RETURN"), require = 0)
     private void facet$seedMirrorAtCameraSetup(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {

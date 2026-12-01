@@ -136,10 +136,17 @@ public final class ShaderPackAccess {
             clearTerrainPackSeats();
         }
         if (applied) {
-            FacetConfig cfg = config();
-            cfg.shaders.shaderPackOptionOverrides.clear();
-            cfg.shaders.shaderPackOptionOverrides.putAll(rt.pendingOptionValues());
-            cfg.save();
+            // Persist the pending values under the pack they were made for, and
+            // only that pack's entry: writing them into a pack-independent map
+            // replays them into every other pack on its next activation (BH8-2).
+            String packName = rt.activePackName();
+            if (packName != null && !packName.isEmpty()) {
+                FacetConfig cfg = config();
+                java.util.Map<String, String> saved = cfg.shaders.optionOverridesFor(packName);
+                saved.clear();
+                saved.putAll(rt.pendingOptionValues());
+                cfg.save();
+            }
         }
         return applied;
     }
@@ -190,7 +197,8 @@ public final class ShaderPackAccess {
             return true;
         }
         rt.pendingOptionValues().clear();
-        rt.pendingOptionValues().putAll(cfg.shaders.shaderPackOptionOverrides);
+        rt.pendingOptionValues().putAll(
+                cfg.shaders.shaderPackOptionOverrides.getOrDefault(wanted, java.util.Map.of()));
         boolean activated = rt.activate(wanted);
         if (activated && rt.compiledPack() != null) {
             // T1-2f: the terrain face table packs mc_Entity through this pack's
@@ -309,6 +317,7 @@ public final class ShaderPackAccess {
 
     /** Swallowed camera-feed failures: counted and logged like the pass-end seat's. */
     private static final AtomicLong cameraFeedFailures = new AtomicLong();
+    private static final AtomicLong fogFeedFailures = new AtomicLong();
 
     /**
      * The camera-feed seat's failure notification (the T1-5a pattern): the feed
@@ -363,15 +372,25 @@ public final class ShaderPackAccess {
             if (!rt.packActive()) {
                 return;
             }
+            // Dimension supply (R-203): the pack follows the world's dimension.
+            // A recompile swaps the compiled pack, so its terrain seats are
+            // re-supplied exactly as an activation through syncSelection does.
+            if (rt.noteDimension(ShaderFrameStateFeeder.dimensionNameOf(mc.world))
+                    && rt.compiledPack() != null) {
+                FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+                FacetTerrainDriver.setPackVertexRequirements(
+                        rt.compiledPack().terrainPrograms().vertexRequirements());
+            }
+            if (!rt.packActive()) {
+                return;
+            }
         }
         passPartialTicks = partialTicks;
         // The pack's own constants ride on the frame state, refreshed here from the
         // compiled pack; the feeder consumes them when the feed runs.
         org.soutalab.facet.shader.uniforms.ShaderFrameState state =
                 rt.compiledPack().frameState();
-        float[] packConstants = packShadowConstants(rt.compiledPack());
-        state.sunPathRotation = packConstants[0];
-        state.shadowDistance = packConstants[1];
+        refreshShadowConstants(rt.compiledPack(), state);
         passFeedPending = true;
         // The native frame seat lives on ShaderPackRuntime (the forge module cannot name
         // LWJGL types); the frame owner opens it there for the duration of one frame.
@@ -407,25 +426,103 @@ public final class ShaderPackAccess {
             }
         }
         // Feed the pack's frame state from the live world, seat or no seat.
-        ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks);
+        float[] halfLives = packSmoothingHalfLives(rt.compiledPack());
+        ShaderFrameStateFeeder.fill(mc, rt.compiledPack().frameState(), partialTicks,
+                halfLives[0], halfLives[1], halfLives[2]);
     }
 
     /**
-     * The active pack's shadow constants, {sunPathRotation degrees, shadow distance}:
-     * the overworld program set's directives, the same source the runtime reads the
-     * shadow extent from. A pack whose directives cannot be read falls back to the
-     * directive defaults (no rotation, the pre-directive 160 extent).
+     * The fog setup's return (hunt H1-09): the camera-setup feed above ran
+     * before the host set this frame's fog (in the world pass, the fog colour
+     * update and the fog setup follow the camera transform), so the fog facts
+     * it sampled were the previous frame's. This seat re-samples just the fog
+     * now that the setup has run; the pass renders nothing before it, so the
+     * state the executor consumes later in the same pass carries this frame's
+     * fog. A frame with no active pack does nothing.
      */
-    private static float[] packShadowConstants(
+    public static void onFogSetupComplete() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.world == null || mc.getRenderViewEntity() == null) {
+            return;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+            if (!rt.packActive()) {
+                return;
+            }
+        }
+        ShaderFrameStateFeeder.fillFog(rt.compiledPack().frameState());
+    }
+
+    /** Records a fog re-sample failure the mixin seat swallowed (cf. the camera feed). */
+    public static void noteFogFeedFailure(Throwable failure) {
+        long count = fogFeedFailures.incrementAndGet();
+        if (count == 1L) {
+            LOGGER.error("Shader pack fog re-sample failed; the frame continues"
+                    + " with the camera-setup fog reading", failure);
+        } else if (count % 600L == 0L) {
+            LOGGER.warn("Shader pack fog re-sample has failed {} times", count, failure);
+        }
+    }
+
+    /** How many fog re-sample failures the mixin seat has swallowed. */
+    public static long fogFeedFailures() {
+        return fogFeedFailures.get();
+    }
+
+    /**
+     * Refreshes the frame state's shadow constants from the active pack: the sun
+     * path rotation plus the shadow directives' camera shape (distance, fov, near
+     * and far planes, snapping interval) - the compiled dimension's program set
+     * directives, the same source the runtime reads the shadow extent from. A pack
+     * whose directives cannot be read falls back to the directive defaults (no
+     * rotation, the pre-directive 160 extent, orthographic, 0.05 / 256 planes,
+     * interval 2) - with the failure logged, not swallowed (Q-3).
+     */
+    private static void refreshShadowConstants(
+            org.soutalab.facet.shader.compiler.CompiledShaderPack compiled,
+            org.soutalab.facet.shader.uniforms.ShaderFrameState state) {
+        try {
+            var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
+                    .getPackDirectives();
+            var shadow = directives.getShadowDirectives();
+            state.sunPathRotation = directives.getSunPathRotation();
+            state.shadowDistance = shadow.getDistance();
+            state.shadowFov = shadow.getFov();
+            state.shadowNearPlane = shadow.getNearPlane();
+            state.shadowFarPlane = shadow.getFarPlane();
+            state.shadowIntervalSize = shadow.getIntervalSize();
+        } catch (RuntimeException e) {
+            LOGGER.warn("Failed to read shadow constants for dimension '{}', "
+                    + "falling back to the directive defaults", compiled.dimensionName(), e);
+            state.sunPathRotation = 0.0f;
+            state.shadowDistance = 160.0f;
+            state.shadowFov = null;
+            state.shadowNearPlane = 0.05f;
+            state.shadowFarPlane = 256.0f;
+            state.shadowIntervalSize = 2.0f;
+        }
+    }
+
+    /**
+     * The active pack's smoothing halflives, {wetness, dryness, eyeBrightness}
+     * in seconds: the compiled dimension's program set directives, the same
+     * source the runtime reads the shadow constants from. A pack whose
+     * directives cannot be read falls back to the directive defaults (the
+     * PackDirectives constructor's 600 / 200 / 10).
+     */
+    private static float[] packSmoothingHalfLives(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
         try {
-            var directives = compiled.sourcePack().getProgramSet("overworld")
+            var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
                     .getPackDirectives();
             return new float[] {
-                    directives.getSunPathRotation(),
-                    directives.getShadowDirectives().getDistance()};
+                    directives.getWetnessHalfLife(),
+                    directives.getDrynessHalfLife(),
+                    directives.getEyeBrightnessHalfLife()};
         } catch (RuntimeException e) {
-            return new float[] {0.0f, 160.0f};
+            return new float[] {600.0f, 200.0f, 10.0f};
         }
     }
 

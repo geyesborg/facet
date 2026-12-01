@@ -46,8 +46,9 @@ import org.soutalab.facet.vulkan.FramebufferBindings;
  * buffer. Either way the sink sees exactly one span per draw, as its contract fixes.
  * <p>
  * Known limits: {@code readPixels}/{@code getTexImage} answer zeros for content only the GPU holds, instanced
- * attributes (divisor &gt; 0) are fetched per-vertex, and compute programs are refused by the
- * inherited shader compiler.
+ * attributes (divisor &gt; 0) are not carried in the vertex layout - an instanced draw that
+ * uses one is refused and counted in the drop census - and compute programs are refused by
+ * the inherited shader compiler.
  */
 final class DirectGlRuntime {
 
@@ -81,6 +82,7 @@ final class DirectGlRuntime {
     static final int GL_BLEND = 0x0BE2;
     static final int GL_DEPTH_TEST = 0x0B71;
     static final int GL_CULL_FACE = 0x0B44;
+    static final int GL_POLYGON_OFFSET_FILL = 0x8037;
     static final int GL_SCISSOR_TEST = 0x0C11;
     static final int GL_STENCIL_TEST = 0x0B90;
     static final int GL_COLOR_LOGIC_OP = 0x0BF2;
@@ -156,6 +158,7 @@ final class DirectGlRuntime {
             // Forget them at the swap; the outgoing sink's buffers are its own
             // to reap.
             this.drawAssembler.forgetStreamBuffers();
+            this.stateTracker.invalidatePushedExtendedState();
         }
         this.sink = sink;
     }

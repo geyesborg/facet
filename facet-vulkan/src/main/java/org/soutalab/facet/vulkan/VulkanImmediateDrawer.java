@@ -19,8 +19,9 @@ import org.lwjgl.opengl.GL11;
  * the lists itself ({@code expandIndices}) behind a 512-slot cache of {@code int[]} arrays; both are gone, and
  * what remains here is the mode-acceptance authority the offer paths consult.
  * <p>
- * Modes that have no Vulkan equivalent in this renderer (points, lines) are refused with a reason rather than
- * drawing something wrong.
+ * Modes that have no Vulkan equivalent in this renderer are refused with a reason rather than
+ * drawing something wrong. Lines and points both have equivalents now: the pipelines carry a
+ * line-list and a point-list variant, chosen by bits on the group's state key.
  */
 public final class VulkanImmediateDrawer {
 
@@ -32,6 +33,11 @@ public final class VulkanImmediateDrawer {
         return glMode == GL11.GL_LINES || glMode == GL11.GL_LINE_STRIP || glMode == GL11.GL_LINE_LOOP;
     }
 
+    /** {@return whether this is the point primitive mode, which the point pipeline can draw}. */
+    public static boolean isPointMode(int glMode) {
+        return glMode == GL11.GL_POINTS;
+    }
+
     /** {@return a human-readable reason why a mode is not drawable here, or null when it is} */
     public static String unsupportedReason(int glMode) {
         switch (glMode) {
@@ -41,13 +47,12 @@ public final class VulkanImmediateDrawer {
             case GL11.GL_TRIANGLE_STRIP:
             case GL11.GL_QUAD_STRIP:
             case GL11.GL_POLYGON:
+            case GL11.GL_POINTS:
                 return null;
             case GL11.GL_LINES:
             case GL11.GL_LINE_STRIP:
             case GL11.GL_LINE_LOOP:
                 return "line primitives are not implemented in the Vulkan terrain renderer yet";
-            case GL11.GL_POINTS:
-                return "point primitives are not implemented in the Vulkan terrain renderer yet";
             default:
                 return "unknown draw mode " + glMode;
         }

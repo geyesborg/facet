@@ -6,6 +6,7 @@ import com.google.common.collect.ImmutableSet;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
 import org.soutalab.facet.shader.shaderpack.OptionalBoolean;
+import org.soutalab.facet.shader.shaderpack.PackShadowDirectives;
 import org.soutalab.facet.shader.shaderpack.include.AbsolutePackPath;
 import org.soutalab.facet.shader.shaderpack.option.values.OptionValues;
 import org.soutalab.facet.shader.shaderpack.parsing.ParsedString;
@@ -88,44 +89,51 @@ public final class OptionAnnotatedSource {
 	// TODO: Use an immutable list type
 	private final ImmutableMap<String, IntList> booleanDefineReferences;
 
-	private static final ImmutableSet<String> VALID_CONST_OPTION_NAMES = ImmutableSet.of(
-			"shadowMapResolution",
-			"shadowDistance",
-			"shadowDistanceRenderMul",
-			"entityShadowDistanceMul",
-			"shadowIntervalSize",
-			"generateShadowMipmap",
-			"generateShadowColorMipmap",
-			"shadowHardwareFiltering",
-			"shadowHardwareFiltering0",
-			"shadowHardwareFiltering1",
-			"shadowtex0Mipmap",
-			"shadowtexMipmap",
-			"shadowtex1Mipmap",
-			"shadowcolor0Mipmap",
-			"shadowColor0Mipmap",
-			"shadowcolor1Mipmap",
-			"shadowColor1Mipmap",
-			"shadowtex0Nearest",
-			"shadowtexNearest",
-			"shadow0MinMagNearest",
-			"shadowtex1Nearest",
-			"shadow1MinMagNearest",
-			"shadowcolor0Nearest",
-			"shadowColor0Nearest",
-			"shadowColor0MinMagNearest",
-			"shadowcolor1Nearest",
-			"shadowColor1Nearest",
-			"shadowColor1MinMagNearest",
-			"wetnessHalflife",
-			"drynessHalflife",
-			"eyeBrightnessHalflife",
-			"centerDepthHalflife",
-			"sunPathRotation",
-			"ambientOcclusionLevel",
-			"superSamplingLevel",
-			"noiseTextureResolution"
-	);
+	private static final ImmutableSet<String> VALID_CONST_OPTION_NAMES = validConstOptionNames();
+
+	private static ImmutableSet<String> validConstOptionNames() {
+		ImmutableSet.Builder<String> names = ImmutableSet.builder();
+		names.add(
+				"shadowMapResolution",
+				"shadowDistance",
+				"shadowDistanceRenderMul",
+				"entityShadowDistanceMul",
+				"shadowIntervalSize",
+				"generateShadowMipmap",
+				"generateShadowColorMipmap",
+				"shadowHardwareFiltering",
+				"shadowtexMipmap",
+				"shadowtexNearest",
+				"voxelDistance",
+				"wetnessHalflife",
+				"drynessHalflife",
+				"eyeBrightnessHalflife",
+				"centerDepthHalflife",
+				"sunPathRotation",
+				"ambientOcclusionLevel",
+				"superSamplingLevel",
+				"noiseTextureResolution"
+		);
+		// The per-buffer names are generated for every buffer the directive layer
+		// reads (PackShadowDirectives walks MAX_SHADOW_COLOR_BUFFERS_IRIS buffers
+		// and builds exactly these names). This list used to be written out by hand
+		// and stopped at index 1, so a pack declaring e.g. shadowcolor2Mipmap as a
+		// configurable const was rejected here while the directive layer read the
+		// name - the option could never take effect (BH8-4). Generating the names
+		// from the same bound keeps the two layers from drifting apart again.
+		for (int i = 0; i < PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS; i++) {
+			names.add("shadowHardwareFiltering" + i);
+			names.add("shadowtex" + i + "Mipmap");
+			names.add("shadowcolor" + i + "Mipmap");
+			names.add("shadowColor" + i + "Mipmap");
+			names.add("shadowtex" + i + "Nearest");
+			names.add("shadow" + i + "MinMagNearest");
+			names.add("shadowcolor" + i + "Nearest");
+			names.add("shadowColor" + i + "Nearest");
+			names.add("shadowColor" + i + "MinMagNearest");
+		}
+		return names.build();
+	}
 
 	public OptionAnnotatedSource(final String source) {
 		// Match any valid newline sequence
