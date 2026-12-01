@@ -97,7 +97,7 @@ class PackLane2ShadowRebaseContractTest {
         // The frame boundary is bind(): the next frame composes afresh from
         // its own views. (The executor and environment are beside the point
         // here - bind only stamps the frame's binding state.)
-        windows.bind(null, 0, null, true, true);
+        windows.bind(null, 0, null, true, true, -1.0f);
         float[] recomposed = windows.composeShadowRebase(SHADOW_VIEW_2, FRAME_VIEW_2);
         assertArrayEquals(perDrawComposition(SHADOW_VIEW_2, FRAME_VIEW_2), recomposed, 0.0f);
         assertEquals(2, windows.shadowRebaseComputations(),
