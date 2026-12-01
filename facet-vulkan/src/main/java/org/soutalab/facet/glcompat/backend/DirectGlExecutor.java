@@ -1200,6 +1200,10 @@ public final class DirectGlExecutor {
         return this.runtime.stateTracker.getError();
     }
 
+    public void recordError(int error) {
+        this.runtime.stateTracker.recordError(error);
+    }
+
     public long fenceSync(int condition, int flags) {
         return this.runtime.stateTracker.fenceSync(condition, flags);
     }
