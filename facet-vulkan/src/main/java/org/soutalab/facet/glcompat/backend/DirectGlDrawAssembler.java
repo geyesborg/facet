@@ -105,6 +105,25 @@ final class DirectGlDrawAssembler {
     }
 
     /**
+     * An indirect-originated draw the repack's bounds check refused on extent: the
+     * draw is still dropped (it submits nothing) and still counts in the dropped
+     * total, but the census records it as an indirect extent skip - no profile
+     * Breach - because the command's range past the shadow's current extent is a
+     * not-yet-baked slot the guest's GPU culling pass gates off in real GL
+     * (FP2-MIRROR-LAG-DERIVATION-2026-12-01 §5.1). The extent fields ride along
+     * exactly as a repack_failed note's do, so the skip stays attributable.
+     */
+    private void noteIndirectExtentSkip() {
+        this.droppedDraws++;
+        DirectGlDropCensus.noteIndirectExtentSkip(this.boundVertexArray,
+                this.shell.programStore.currentProgram,
+                this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
+                this.lastRepackOffset, this.lastRepackStride,
+                this.lastRepackShadowCapacity, this.lastRepackRangeStart,
+                this.lastRepackRangeCount);
+    }
+
+    /**
      * Counts a draw the executor's own entry refused outright - an entry this backend
      * does not serve at all (instanced arrays draws, indirect-count draws). The refusal
      * lands in the same total and reason census as every assembler drop, with this
@@ -769,7 +788,7 @@ final class DirectGlDrawAssembler {
             int instances = buffer.shadow.getInt((int) at + 4);
             int first = buffer.shadow.getInt((int) at + 8);
             int firstInstance = buffer.shadow.getInt((int) at + 12);
-            assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance);
+            assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance, true);
         }
     }
 
@@ -797,7 +816,7 @@ final class DirectGlDrawAssembler {
             int baseVertex = buffer.shadow.getInt((int) at + 12);
             int firstInstance = buffer.shadow.getInt((int) at + 16);
             assembleDraw(mode, 0, count, true, type,
-                    (long) firstIndex * typeSize(type), null, instances, baseVertex, firstInstance);
+                    (long) firstIndex * typeSize(type), null, instances, baseVertex, firstInstance, true);
         }
     }
 
@@ -843,10 +862,27 @@ final class DirectGlDrawAssembler {
     /**
      * The one draw path every draw variant funnels into: resolve the program, the canonical
      * vertex span (direct or re-packed), the index span, the render target, and submit.
+     * Direct entry points arrive here; only the two indirect decoders pass
+     * {@code indirectOriginated} through the overload below.
      */
     private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
                               long indexOffset, ByteBuffer clientIndices, int instanceCount,
                               int baseVertex, int firstInstance) {
+        assembleDraw(mode, first, count, indexed, indexType, indexOffset, clientIndices,
+                instanceCount, baseVertex, firstInstance, false);
+    }
+
+    /**
+     * {@code indirectOriginated} marks a draw decoded from an indirect command buffer
+     * (the two {@code multiDraw*Indirect} decoders). It changes exactly one verdict:
+     * a repack bounds-check refusal on extent is an indirect extent skip, not a
+     * {@code repack_failed} Breach - the command names a not-yet-baked arena slot
+     * that real GL's GPU culling gates off (see {@link #noteIndirectExtentSkip()}).
+     * Every other refusal keeps its reason regardless of origin.
+     */
+    private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
+                              long indexOffset, ByteBuffer clientIndices, int instanceCount,
+                              int baseVertex, int firstInstance, boolean indirectOriginated) {
         this.pendingDrawUvLine = null;
         DirectGlRecords.Program program = this.shell.programStore.programs.get(this.shell.programStore.currentProgram);
         // The head gate, one check per drop reason: this is the seat a draw reaches when
@@ -976,11 +1012,19 @@ final class DirectGlDrawAssembler {
             // never written. Unindexed draws have baseVertex 0 and are unchanged.
             span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes);
             if (span == null) {
-                noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
-                        this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
-                        this.lastRepackOffset, this.lastRepackStride,
-                        this.lastRepackShadowCapacity, this.lastRepackRangeStart,
-                        this.lastRepackRangeCount);
+                if (indirectOriginated) {
+                    // The bounds check itself is unchanged - the range is still
+                    // refused, never read. Only the classification differs: an
+                    // indirect command past the shadow's extent is a pending
+                    // arena slot, not a guest defect (derivation §5.1).
+                    noteIndirectExtentSkip();
+                } else {
+                    noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
+                            this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
+                            this.lastRepackOffset, this.lastRepackStride,
+                            this.lastRepackShadowCapacity, this.lastRepackRangeStart,
+                            this.lastRepackRangeCount);
+                }
                 return;
             }
             drawFirstVertex = 0;
