@@ -90,8 +90,21 @@ public final class ModGlslTranslator {
     /** A sampler uniform and the binding it was given. */
     public record SamplerBinding(String name, String type, int binding) { }
 
-    /** A storage image of any graphics stage and the descriptor binding assigned after all combined samplers. */
-    public record ImageBinding(String name, String type, int binding) { }
+    /**
+     * A storage image of any graphics stage and the descriptor binding assigned after all
+     * combined samplers. {@code format} is the source's own format qualifier (e.g.
+     * {@code rgba8}), or null when it declared none: the qualifier is part of the image's
+     * type in the compiled module - a storage image written without one does not compile -
+     * so the lowering preserves it instead of refusing the declaration (C4-01).
+     * {@code memoryQualifiers} is the source's memory-qualifier run ({@code writeonly} and
+     * friends), or "": dropping it would silently widen the access the source declared.
+     */
+    public record ImageBinding(String name, String type, int binding,
+                               @Nullable String format, String memoryQualifiers) {
+        public ImageBinding(String name, String type, int binding) {
+            this(name, type, binding, null, "");
+        }
+    }
 
     /** A vertex input and the location it was given. */
     public record Attribute(String name, String type, int location) { }
@@ -137,12 +150,18 @@ public final class ModGlslTranslator {
      * uniform's initializer may be a constructor call ({@code uniform vec4 c = vec4(1.0);}): excluding them made
      * the whole declaration unparseable, so the uniform never reached the interface and its {@code glUniform*}
      * writes were dropped without a word. A storage qualifier cannot open a function definition, so the wider
-     * span is safe.
+     * span is safe. A memory-qualifier run between the storage qualifier and the type is captured too (group 4):
+     * {@code uniform writeonly image2D x;} is the plain spelling of a write-only storage image, and without the
+     * run the parse filed {@code writeonly} as the type and the image as an unknown uniform (C4-01). The run
+     * accepts the {@code facet_r_} spellings too: the reserved-word rename runs before this parse and rewrites
+     * the qualifier words themselves, and the stored form is normalised back to the source's own spelling.
      */
     private static final Pattern DECLARATION = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
-                    + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;{}]+);");
+                    + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                    + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)(\\w+)\\s+([^;{}]+);");
     private static final Pattern DECLARATOR = Pattern.compile(
             "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
     /**
@@ -196,7 +215,10 @@ public final class ModGlslTranslator {
                     + "(\\w+)\\s+([^;{}]+);");
     private static final Pattern MAIN = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void)?\\s*\\)");
     private static final Pattern LAID_OUT_IMAGE = Pattern.compile(
-            "layout\\s*\\(([^)]*)\\)\\s*uniform\\s+(?:[iu]?image\\w+)\\s+(\\w+)");
+            "layout\\s*\\(([^)]*)\\)\\s*uniform\\s+"
+                    + "(?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*"
+                    + "(?:[iu]?image\\w+)\\s+(\\w+)");
     private static final Pattern RESERVED_WORDS_PATTERN = Pattern.compile(
             "\\b(?:texture|sample|buffer|shared|input|output|filter|image|active|common|partition|patch|"
                     + "resource|subroutine|precise|coherent|restrict|readonly|writeonly|superp)\\b");
@@ -285,15 +307,22 @@ public final class ModGlslTranslator {
 
     /**
      * One parsed global declaration. {@code explicitLocation} is the source's own {@code layout(location = N)},
-     * or -1 when it declared none; {@code interpolation} is its interpolation qualifier, or "".
+     * or -1 when it declared none; {@code interpolation} is its interpolation qualifier, or "";
+     * {@code memoryQualifiers} is its memory-qualifier run ({@code writeonly} and friends), or "" - only the
+     * legacy-spelling parse captures it, and only image declarations consume it.
      * The qualifier vocabulary is the legacy one plus {@code fragout} for a fragment stage's own {@code out}:
      * modern spellings are mapped onto it at parse time (vertex {@code in} -> {@code attribute}, vertex
      * {@code out} / fragment {@code in} -> {@code varying}, fragment {@code out} -> {@code fragout}).
      */
     private record Declaration(String qualifier, String type, String name, int arrayLength, int explicitLocation,
-                               String interpolation, String initializer) {
+                               String interpolation, String initializer, String memoryQualifiers) {
+        Declaration(String qualifier, String type, String name, int arrayLength, int explicitLocation,
+                    String interpolation, String initializer) {
+            this(qualifier, type, name, arrayLength, explicitLocation, interpolation, initializer, "");
+        }
+
         Declaration(String qualifier, String type, String name, int arrayLength) {
-            this(qualifier, type, name, arrayLength, -1, "", null);
+            this(qualifier, type, name, arrayLength, -1, "", null, "");
         }
     }
 
@@ -408,16 +437,16 @@ public final class ModGlslTranslator {
             throw new IllegalArgumentException("a stage has no source");
         }
         computeSource = withoutNulTerminator(computeSource, "compute");
-        Matcher laidOutImage = LAID_OUT_IMAGE.matcher(strip(computeSource));
-        if (laidOutImage.find()) {
-            String qualifier = laidOutImage.group(1).trim();
-            String reason = qualifier.matches("(?:rgba|rg|r)[a-zA-Z0-9_]*")
-                    ? "has a format qualifier, which the storage-image descriptor path does not preserve"
-                    : "has a layout qualifier, which the storage-image descriptor path does not preserve";
-            throw new IllegalArgumentException("image uniform " + laidOutImage.group(2) + " " + reason);
-        }
         String body = renameReserved(strip(computeSource), modernDialect(computeSource));
         body = renameBuiltinCollidingFunctions(body, dialectVersion(computeSource));
+        // A laid-out image's format qualifier rides the ImageBinding to the
+        // re-declared header below (C4-01): the declaration is re-emitted
+        // from the binding, so the format survives the trip instead of
+        // refusing the program - a compute pass that names its output
+        // image's format is the plain Iris spelling (shadowcomp writes
+        // layout(rgba16f) uniform image2D ...), and refusing it left the
+        // whole pack's compute passes unlowered.
+        Map<String, String> imageFormats = imageFormatsOf(body);
         List<Declaration> decls = new ArrayList<>();
         body = removeDeclarations(body, decls, false);
 
@@ -466,7 +495,7 @@ public final class ModGlslTranslator {
                 continue;
             }
             if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
-                if (!List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
+                if (!isStorageImageType(d.type)) {
                     throw new IllegalArgumentException("image uniform " + d.name + " has unsupported image type "
                             + d.type);
                 }
@@ -486,8 +515,9 @@ public final class ModGlslTranslator {
         int blockSize = align(offset, 16);
         List<ImageBinding> images = new ArrayList<>();
         for (Declaration d : uniforms.values()) {
-            if (List.of("image2D", "iimage2D", "uimage2D").contains(d.type)) {
-                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size()));
+            if (isStorageImageType(d.type)) {
+                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size(),
+                        imageFormats.get(d.name), d.memoryQualifiers));
             }
         }
 
@@ -520,8 +550,15 @@ public final class ModGlslTranslator {
                     .append(' ').append(glslName(s.name)).append(";\n");
         }
         for (ImageBinding image : images) {
-            common.append("layout(set = 1, binding = ").append(image.binding).append(") uniform ")
-                    .append(image.type).append(' ').append(glslName(image.name)).append(";\n");
+            common.append("layout(set = 1, binding = ").append(image.binding);
+            if (image.format != null) {
+                common.append(", ").append(image.format);
+            }
+            common.append(") uniform ");
+            if (!image.memoryQualifiers.isEmpty()) {
+                common.append(image.memoryQualifiers).append(' ');
+            }
+            common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
         }
         String lowered = "#version 450\n" + common + body;
         return new Result(lowered, null, List.of(), Collections.unmodifiableList(members), blockSize,
@@ -595,19 +632,6 @@ public final class ModGlslTranslator {
         vertexSource = withoutNulTerminator(vertexSource, "vertex");
         fragmentSource = withoutNulTerminator(fragmentSource, "fragment");
         geometrySource = withoutNulTerminator(geometrySource, "geometry");
-        for (String stageSource : new String[] {vertexSource, fragmentSource, geometrySource}) {
-            if (stageSource == null) {
-                continue;
-            }
-            Matcher laidOutImage = LAID_OUT_IMAGE.matcher(strip(stageSource));
-            if (laidOutImage.find()) {
-                String qualifier = laidOutImage.group(1).trim();
-                String reason = qualifier.matches("(?:rgba|rg|r)[a-zA-Z0-9_]*")
-                        ? "has a format qualifier, which the storage-image descriptor path does not preserve"
-                        : "has a layout qualifier, which the storage-image descriptor path does not preserve";
-                throw new IllegalArgumentException("image uniform " + laidOutImage.group(2) + " " + reason);
-            }
-        }
         String vertex = renameReserved(strip(vertexSource), modernDialect(vertexSource));
         String fragment = renameReserved(strip(fragmentSource), modernDialect(fragmentSource));
         String geometry = geometrySource == null ? null
@@ -617,6 +641,11 @@ public final class ModGlslTranslator {
         if (geometry != null) {
             geometry = renameBuiltinCollidingFunctions(geometry, dialectVersion(geometrySource));
         }
+        // A laid-out image's format qualifier rides the ImageBinding to the
+        // re-declared header below (C4-01), exactly as on the compute entry:
+        // the declaration is re-emitted from the binding, so the format
+        // survives instead of refusing the program.
+        Map<String, String> imageFormats = imageFormatsOf(vertex, fragment, geometry);
         List<Declaration> vertexDecls = new ArrayList<>();
         List<Declaration> fragmentDecls = new ArrayList<>();
         List<Declaration> geometryDecls = new ArrayList<>();
@@ -912,7 +941,8 @@ public final class ModGlslTranslator {
         List<ImageBinding> images = new ArrayList<>();
         for (Declaration d : uniforms.values()) {
             if (isImageType(d.type)) {
-                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size()));
+                images.add(new ImageBinding(glName(d.name), d.type, samplers.size() + images.size(),
+                        imageFormats.get(d.name), d.memoryQualifiers));
             }
         }
 
@@ -1117,12 +1147,12 @@ public final class ModGlslTranslator {
 
         StringBuilder common = new StringBuilder();
         if (!images.isEmpty()) {
-            // A lowered image carries no format qualifier (the source spelling
-            // is refused when it has one: the descriptor path does not preserve
-            // it), and glslang accepts a formatless image load or store only
-            // under this extension - GL itself asks for no format. Without the
-            // line every stage of an image program fails shaderc, the fragment
-            // image2D included; with it the whole family compiles.
+            // An image the source spelled a format for keeps it in the header
+            // below (C4-01); one it declared bare is re-declared formatless,
+            // and glslang accepts a formatless image load or store only under
+            // this extension - GL itself asks for no format. Without the line
+            // every stage of a formatless image program fails shaderc, the
+            // fragment image2D included; with it the whole family compiles.
             common.append("#extension GL_EXT_shader_image_load_formatted : require\n");
         }
         if (!members.isEmpty()) {
@@ -1152,8 +1182,15 @@ public final class ModGlslTranslator {
                     .append(' ').append(glslName(s.name)).append(";\n");
         }
         for (ImageBinding image : images) {
-            common.append(direct ? "layout(set = 1, binding = " : "layout(set = 0, binding = ").append(image.binding).append(") uniform ")
-                    .append(image.type).append(' ').append(glslName(image.name)).append(";\n");
+            common.append(direct ? "layout(set = 1, binding = " : "layout(set = 0, binding = ").append(image.binding);
+            if (image.format != null) {
+                common.append(", ").append(image.format);
+            }
+            common.append(") uniform ");
+            if (!image.memoryQualifiers.isEmpty()) {
+                common.append(image.memoryQualifiers).append(' ');
+            }
+            common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
         }
 
         // GLSM stage 1 headers: the shared per-frame block rides in the common header (both stages
@@ -2878,15 +2915,21 @@ public final class ModGlslTranslator {
             int explicit = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
             String interpolation = m.group(2) == null ? "" : m.group(2);
             String qualifier = m.group(3);
-            String type = m.group(4);
-            for (String declarator : splitDeclarators(m.group(5))) {
+            // The reserved-word rename runs before this parse and rewrites
+            // the qualifier words themselves (writeonly -> facet_r_writeonly:
+            // they are GLSL reserved words), so the run accepts both
+            // spellings and the stored form is the source's own.
+            String memoryQualifiers = m.group(4).replace("facet_r_", "").strip();
+            String type = m.group(5);
+            for (String declarator : splitDeclarators(m.group(6))) {
                 Matcher d = DECLARATOR.matcher(declarator);
                 if (!d.matches()) {
                     throw new IllegalArgumentException("unparsed declaration: " + m.group(0).strip());
                 }
                 int length = sizedArrayLength(d.group(2), m.group(0).strip());
                 String initializer = d.group(3) == null ? null : d.group(3).strip();
-                out.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, initializer));
+                out.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, initializer,
+                        memoryQualifiers));
             }
             m.appendReplacement(rest, "");
         }
@@ -3276,6 +3319,78 @@ public final class ModGlslTranslator {
 
     private static boolean isImageType(String type) {
         return IMAGE_TYPE.matcher(type).matches();
+    }
+
+    /**
+     * The storage-image types the lowering re-declares itself: 1D, 2D and 3D
+     * in all three signednesses. The cube, array, buffer and multisampled
+     * members of {@link #isImageType} ride the pack path's wider harvest
+     * (their descriptors come from the source's own declarations there), but
+     * a stage this lowering re-declares headers for - the compute entry -
+     * carries only these: the executor's image placeholders exist for these
+     * dimensionalities, and the rest stay refused at the check until they
+     * have one (C4-01's boundary; 3D and 1D placeholders are the L-J seat).
+     */
+    private static final Pattern STORAGE_IMAGE_TYPE = Pattern.compile("[iu]?image(?:1D|2D|3D)");
+
+    private static boolean isStorageImageType(String type) {
+        return STORAGE_IMAGE_TYPE.matcher(type).matches();
+    }
+
+    /** Every GLSL image format qualifier: the layout tokens that are an image's format. */
+    private static final java.util.Set<String> IMAGE_FORMAT_QUALIFIERS = java.util.Set.of(
+            "rgba32f", "rgba16f", "rg32f", "rg16f", "r11f_g11f_b10f", "r32f", "r16f",
+            "rgba16", "rgb10_a2", "rgba8", "rg16", "rg8", "r16", "r8",
+            "rgba16_snorm", "rgba8_snorm", "rg16_snorm", "rg8_snorm", "r16_snorm", "r8_snorm",
+            "rgba32i", "rgba16i", "rgba8i", "rg32i", "rg16i", "rg8i", "r32i", "r16i", "r8i",
+            "rgba32ui", "rgba16ui", "rgba8ui", "rgb10_a2ui", "rg32ui", "rg16ui", "rg8ui",
+            "r32ui", "r16ui", "r8ui");
+
+    /**
+     * The format qualifier each laid-out image declaration carries, by image
+     * name, across the given stage texts. A bare layout token that is
+     * neither a format nor an assignment ({@code layout(foo)}) is refused
+     * with the image's name: it is not a spelling this lowering can carry,
+     * and silently dropping it could change the image's type. Two stages
+     * declaring one image with different formats are refused the same way.
+     * The scan runs on the renamed stage texts - the same texts the
+     * declaration parse reads - so the names here are the parse's names.
+     */
+    private static Map<String, String> imageFormatsOf(String... stages) {
+        Map<String, String> formats = new LinkedHashMap<>();
+        for (String stage : stages) {
+            if (stage == null) {
+                continue;
+            }
+            Matcher m = LAID_OUT_IMAGE.matcher(stage);
+            while (m.find()) {
+                String format = null;
+                for (String token : m.group(1).split(",")) {
+                    String trimmed = token.strip();
+                    if (trimmed.isEmpty()) {
+                        continue;
+                    }
+                    if (IMAGE_FORMAT_QUALIFIERS.contains(trimmed)) {
+                        format = trimmed;
+                        continue;
+                    }
+                    if (trimmed.contains("=")) {
+                        continue;
+                    }
+                    throw new IllegalArgumentException("image " + m.group(2) + " declares layout token "
+                            + trimmed + ", which is not an image format qualifier this lowering carries");
+                }
+                if (format == null) {
+                    continue;
+                }
+                String previous = formats.putIfAbsent(m.group(2), format);
+                if (previous != null && !previous.equals(format)) {
+                    throw new IllegalArgumentException("image " + m.group(2) + " is declared with format "
+                            + previous + " in one stage and " + format + " in another");
+                }
+            }
+        }
+        return formats;
     }
 
     /**

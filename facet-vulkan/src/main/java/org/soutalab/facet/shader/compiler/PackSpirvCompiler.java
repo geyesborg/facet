@@ -379,7 +379,51 @@ public interface PackSpirvCompiler {
             if (!layoutReproducible(layout)) {
                 return glsl;
             }
-            return assignDescriptorBindings(glsl, descriptors, layout, foldPlan);
+            return assignDescriptorBindings(glsl, descriptors, layout, foldPlan,
+                    spelledTypesOf(looseDecls));
+        }
+
+        /**
+         * The GLSL type each loose declaration spells for its declarators,
+         * by name (the first spelling wins; a name the source declares with
+         * two types is the compiler's own error downstream). The folded
+         * block declares a field the source itself declares with this
+         * spelling when it lands in the field's plan category: the plan
+         * type system is coarser than GLSL's (bool, bvec and uvec all ride
+         * integer plan fields), and re-declaring such a field with the
+         * plan category's type (bool as int) breaks every boolean-context
+         * use in the source - the C4-02 type mismatch. The std140 geometry
+         * of a category's spellings is identical (the translator's own
+         * category table states the equivalence), so the spelling never
+         * moves a field's offset.
+         */
+        private static java.util.Map<String, String> spelledTypesOf(List<LooseDecl> looseDecls) {
+            java.util.Map<String, String> spelled = new java.util.LinkedHashMap<>();
+            for (LooseDecl decl : looseDecls) {
+                for (Declarator declarator : decl.declarators()) {
+                    spelled.putIfAbsent(declarator.name(), decl.type());
+                }
+            }
+            return spelled;
+        }
+
+        /** The plan category a GLSL loose-uniform type rides, or null when it has none. */
+        private static PackUniformLayout.UniformType categoryOf(String glslType) {
+            return switch (glslType) {
+                case "float" -> PackUniformLayout.UniformType.FLOAT;
+                case "int", "bool" -> PackUniformLayout.UniformType.INT;
+                case "uint" -> PackUniformLayout.UniformType.UINT;
+                case "vec2" -> PackUniformLayout.UniformType.VEC2;
+                case "vec3" -> PackUniformLayout.UniformType.VEC3;
+                case "vec4" -> PackUniformLayout.UniformType.VEC4;
+                case "ivec2", "uvec2", "bvec2" -> PackUniformLayout.UniformType.IVEC2;
+                case "ivec3", "uvec3", "bvec3" -> PackUniformLayout.UniformType.IVEC3;
+                case "ivec4", "uvec4", "bvec4" -> PackUniformLayout.UniformType.IVEC4;
+                case "mat2" -> PackUniformLayout.UniformType.MAT2;
+                case "mat3" -> PackUniformLayout.UniformType.MAT3;
+                case "mat4" -> PackUniformLayout.UniformType.MAT4;
+                default -> null;
+            };
         }
 
         /**
@@ -497,6 +541,14 @@ public interface PackSpirvCompiler {
                 String glsl, List<DeclSpan> descriptors,
                 @Nullable PackUniformLayout uboLayout,
                 FoldPlan foldPlan) {
+            return assignDescriptorBindings(glsl, descriptors, uboLayout, foldPlan, java.util.Map.of());
+        }
+
+        private static String assignDescriptorBindings(
+                String glsl, List<DeclSpan> descriptors,
+                @Nullable PackUniformLayout uboLayout,
+                FoldPlan foldPlan,
+                java.util.Map<String, String> spelledTypes) {
             java.util.Set<Integer> used = new java.util.HashSet<>();
             for (DeclSpan descriptor : descriptors) {
                 if (descriptor.explicitBinding() != null) {
@@ -550,7 +602,16 @@ public interface PackSpirvCompiler {
                 block.append("\nlayout(set = 0, binding = ").append(uboBinding)
                         .append(") uniform FacetPackUniforms {\n");
                 for (PackUniformLayout.UniformField field : uboLayout.fields()) {
-                    block.append(glslTypeOf(field.type())).append(' ')
+                    // A field this source declares keeps the source's own
+                    // type spelling when it rides the field's plan category
+                    // (bool on an INT field above all); a field the source
+                    // never declares takes the plan type - the block text
+                    // is its only declaration here, so nothing in the
+                    // source can expect another type of it.
+                    String spelled = spelledTypes.get(field.name());
+                    block.append(spelled != null && categoryOf(spelled) == field.type()
+                                    ? spelled : glslTypeOf(field.type()))
+                            .append(' ')
                             .append(field.name());
                     if (field.arrayLength() > 0) {
                         block.append('[').append(field.arrayLength()).append(']');
@@ -582,8 +643,19 @@ public interface PackSpirvCompiler {
             while (uniformMatcher.find()) {
                 spans.add(declSpanOf(uniformMatcher));
             }
+            // A buffer block's span starts at its layout when it spells
+            // one, else at its first memory qualifier, else at the buffer
+            // keyword: a span that started at the keyword alone left a
+            // spelled layout's binding unread (and unregistered, so the
+            // assignment could hand the same number to another descriptor)
+            // and dropped the inserted layout between the qualifier and
+            // the keyword - `writeonly layout(...) buffer` - which is not
+            // GLSL, so a qualified SSBO's program failed to compile and
+            // was skipped whole (C4-02's qualified-buffer form).
             java.util.regex.Matcher bufferMatcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?buffer\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;")
+                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
+                            + "(?:(?:readonly|writeonly|coherent|volatile|restrict)\\s+)*"
+                            + "buffer\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;")
                     .matcher(glsl);
             while (bufferMatcher.find()) {
                 spans.add(declSpanOf(bufferMatcher));

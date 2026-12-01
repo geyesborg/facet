@@ -94,9 +94,12 @@ public final class FacetTerrainDriver {
     }
 
     /**
-     * The active pack's block rendering settings, or null when no pack is active: the
-     * read the entity-id brackets resolve against (hunt L-E D-5), beside the face
-     * table's own identity check on the same seat.
+     * The active pack's block rendering settings as last pushed, or null when
+     * no pack is active. Two readers share this seat: the frame-state feeder
+     * resolves the held items' pack ids (item.properties) for heldItemId /
+     * heldItemId2 (hunt L-H H1-08), and the entity-id brackets resolve
+     * against it (hunt L-E D-5), beside the face table's own identity check
+     * on the same seat.
      */
     public static org.soutalab.facet.shader.block_rendering.BlockRenderingSettings
             packBlockSettings() {
@@ -1579,7 +1582,14 @@ public final class FacetTerrainDriver {
                         buffers.axisMidArray(2)},
                 new float[][]{buffers.generalMidArray(0), buffers.generalMidArray(1),
                         buffers.generalMidArray(2)},
-                buffers.midEnabled());
+                buffers.midEnabled(),
+                new short[][]{buffers.generalAuxArray(0), buffers.generalAuxArray(1),
+                        buffers.generalAuxArray(2)},
+                new int[][]{buffers.axisMidBlockArray(0), buffers.axisMidBlockArray(1),
+                        buffers.axisMidBlockArray(2)},
+                new int[][]{buffers.generalMidBlockArray(0), buffers.generalMidBlockArray(1),
+                        buffers.generalMidBlockArray(2)},
+                buffers.midBlockEnabled());
     }
 
     // ------------------------------------------------------------------
