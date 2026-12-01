@@ -791,7 +791,7 @@ final class PresentSwapchain {
         // the presented loading frames stayed one update behind for the whole phase. Drawing the bound target's
         // pending work here restores the swap-point ordering; groups for other targets stay queued for their own
         // pass, exactly as at a bind boundary, and an empty queue costs one list check.
-        if (Lane2ImmediateRecorder.PRESENT_FLUSH_PENDING && !funnel.immediateWindowBusy) {
+        if (!funnel.immediateWindowBusy) {
             boolean frameBufferOpenBeforeDrain = frame.frameBufferOpen;
             try {
                 FramePassTimings.begin("flush");
@@ -802,11 +802,9 @@ final class PresentSwapchain {
                 } finally {
                     FramePassTimings.end("flush");
                 }
-                if (Lane2ImmediateRecorder.PRESENT_DRAIN_FINISH_GUARD) {
-                    // If the present-time drain opened and recorded into the unified frame buffer,
-                    // close and queue it before the lastFrameReachedQueue gate and presentDirect().
-                    seatOwner.facet$finishFrameBuffer();
-                }
+                // If the present-time drain opened and recorded into the unified frame buffer,
+                // close and queue it before the lastFrameReachedQueue gate and presentDirect().
+                seatOwner.facet$finishFrameBuffer();
             } catch (RuntimeException | LinkageError error) {
                 // A failed drain must not stop the present: the queued work keeps its owner, and whatever
                 // completed earlier is still worth showing.
@@ -819,7 +817,7 @@ final class PresentSwapchain {
             // B4 census: the drain opened the unified frame buffer and it is still open here, so the
             // drained groups were recorded but not queued and miss this present. The pre-drain
             // snapshot keeps the count to windows this drain opened, not a buffer left open by an
-            // earlier path. Structurally zero while PRESENT_DRAIN_FINISH_GUARD is on.
+            // earlier path. Structurally zero while the post-drain finish above runs.
             if (!frameBufferOpenBeforeDrain && frame.frameBufferOpen) {
                 funnel.presentDrainUnfinished++;
             }

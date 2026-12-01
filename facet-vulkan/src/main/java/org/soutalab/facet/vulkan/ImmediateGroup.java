@@ -109,8 +109,8 @@ public final class ImmediateGroup {
      * draw-side subtraction, the flush-end recompute and the two abort re-adds. An exempt group's indices were
      * never added to {@code pendingImmediateIndices}, so none of those places may subtract, recount or re-add
      * them either; the one-sided version of that mistake is the {@code -3168} defect the model-run rule fixed.
-     * Set only for a retained group accepted under {@code -Dfacet.vulkan.retainedIndexFlushExempt}; with the
-     * switch off no group carries the mark and the accounting is the old one.
+     * No group carries the mark in the shipped accounting (the exemption switch is retired); the
+     * stamp and its adjustment sites stay so the counter's sites cannot disagree.
      */
     boolean indexFlushExempt;
     /**
