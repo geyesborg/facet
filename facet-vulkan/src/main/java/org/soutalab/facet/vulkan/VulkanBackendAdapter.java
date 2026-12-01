@@ -286,6 +286,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     /** The frame whose S1 cull dispatch has been recorded (once per frame, first main layer). */
     long lane1CullDispatchedFrame = -1L;
 
+    // facet$lane1PrepareFrame scratch, hoisted out of the per-frame path: the entry runs
+    // once per frame on the frame thread and none of these are retained by the callees
+    // (the light list is consumed synchronously by the frontend's grid build).
+    private final org.joml.Matrix4f prepareProj = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f prepareMv = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f prepareMvZero = new org.joml.Matrix4f();
+    private final float[] prepareVulkanProj = new float[16];
+    private final float[] prepareMvZeroValues = new float[16];
+    private final float[] prepareGathered = new float[4 * DynamicLightService.MAX_LIGHTS];
+    private final java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>
+            prepareLights = new java.util.ArrayList<>();
+
     @Override
     public void facet$setTextureCellTable(int[] packedCells) {
         facet$lane1().setTextureCellTable(packedCells);
@@ -615,12 +627,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // driver's matrices arrive as heap float[], so they are set element-wise instead
         // (column-major, the same order the array carries). FloatBuffer.wrap on a heap
         // array segfaulted in MemUtilUnsafe the first time this seat was reached.
-        Matrix4f proj = new Matrix4f().set(
+        Matrix4f proj = this.prepareProj.set(
                 projection[0], projection[1], projection[2], projection[3],
                 projection[4], projection[5], projection[6], projection[7],
                 projection[8], projection[9], projection[10], projection[11],
                 projection[12], projection[13], projection[14], projection[15]);
-        Matrix4f mv = new Matrix4f().set(
+        Matrix4f mv = this.prepareMv.set(
                 modelView[0], modelView[1], modelView[2], modelView[3],
                 modelView[4], modelView[5], modelView[6], modelView[7],
                 modelView[8], modelView[9], modelView[10], modelView[11],
@@ -632,13 +644,13 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // the Gribb-Hartmann set this seat used to hand-roll (near = row 2 under the
         // Vulkan depth convention); the extractor additionally falls back to permissive
         // planes for a non-finite or singular transform instead of publishing garbage.
-        Matrix4f mvZero = new Matrix4f(mv);
+        Matrix4f mvZero = this.prepareMvZero.set(mv);
         mvZero.m30(0.0f);
         mvZero.m31(0.0f);
         mvZero.m32(0.0f);
-        float[] vulkanProj = new float[16];
+        float[] vulkanProj = this.prepareVulkanProj;
         this.funnel.vulkanProjection(proj).get(vulkanProj);
-        float[] mvZeroValues = new float[16];
+        float[] mvZeroValues = this.prepareMvZeroValues;
         mvZero.get(mvZeroValues);
         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.View frameView =
                 org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extract(
@@ -647,10 +659,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConvention
                                 .VULKAN_ZERO_TO_ONE);
         java.util.List<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> lights =
-                new java.util.ArrayList<>();
+                this.prepareLights;
+        lights.clear();
         DynamicLightService service = this.dynamicLightService;
         if (service != null) {
-            float[] gathered = new float[4 * DynamicLightService.MAX_LIGHTS];
+            float[] gathered = this.prepareGathered;
             int count = service.gatherLights(gathered, cameraX, cameraY, cameraZ);
             for (int i = 0; i < count; i++) {
                 float level = gathered[i * 4 + 3];

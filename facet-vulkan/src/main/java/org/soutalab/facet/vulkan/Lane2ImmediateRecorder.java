@@ -3090,13 +3090,15 @@ public final class Lane2ImmediateRecorder {
     int batchNextPipelineKey = 1;
 
     /** What each interned pipeline key binds: the twin's handles and family. */
-    final java.util.HashMap<Integer, BatchTwinBinding> batchTwinBindings = new java.util.HashMap<>();
+    final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<BatchTwinBinding> batchTwinBindings =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     /** The state tuples interned in the open segment; the list index is the state key (DrawSortKey packs 8 bits). */
     final java.util.ArrayList<ImmediateGroup> batchStateDonors = new java.util.ArrayList<>();
 
     /** The per-texture bindings captured in the open segment, by GL texture name. */
-    final java.util.HashMap<Integer, BatchTextureBinding> batchTextureBindings = new java.util.HashMap<>();
+    final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<BatchTextureBinding> batchTextureBindings =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     /**
      * Groups captured into batch segments; of those, the ones captured in the bindless array
@@ -20756,7 +20758,7 @@ this.frame.frameBufferOpen = false;
         if (keyBoxed == null) {
             pipelineKey = this.batchNextPipelineKey++;
             this.batchPipelineKeys.put(captureTwin, Integer.valueOf(pipelineKey));
-            this.batchTwinBindings.put(Integer.valueOf(pipelineKey),
+            this.batchTwinBindings.put(pipelineKey,
                     textureInRecord
                             ? new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
                                     true, arraySet)
@@ -20765,9 +20767,11 @@ this.frame.frameBufferOpen = false;
             pipelineKey = keyBoxed.intValue();
         }
         if (!colour && !textureInRecord) {
-            this.batchTextureBindings.putIfAbsent(Integer.valueOf(textureSlot),
-                    new BatchTextureBinding(prepared.descriptor,
-                            facet$batchTextureCacheKey(twin, prepared, textureSlot), twin));
+            if (!this.batchTextureBindings.containsKey(textureSlot)) {
+                this.batchTextureBindings.put(textureSlot,
+                        new BatchTextureBinding(prepared.descriptor,
+                                facet$batchTextureCacheKey(twin, prepared, textureSlot), twin));
+            }
         }
         int stride = mesh.layout().stride;
         java.nio.ByteBuffer vertices = org.lwjgl.system.MemoryUtil.memByteBuffer(
@@ -21197,7 +21201,7 @@ this.frame.frameBufferOpen = false;
 
         @Override
         public void bindPipeline(int pipelineKey) {
-            this.twin = batchTwinBindings.get(Integer.valueOf(pipelineKey));
+            this.twin = batchTwinBindings.get(pipelineKey);
             vkCmdBindPipeline(Lane2ImmediateRecorder.this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, this.twin.pipeline);
             // The records set is bound with the pipeline, at the family's own index: set 1 for the
             // texture, item, block and particle families (set 0 is the per-texture pair), set 0 for
@@ -21253,7 +21257,7 @@ this.frame.frameBufferOpen = false;
 
         private void bindTextureSet(int textureSlot) {
             this.arraySetBound = false;
-            BatchTextureBinding binding = batchTextureBindings.get(Integer.valueOf(textureSlot));
+            BatchTextureBinding binding = batchTextureBindings.get(textureSlot);
             long descriptor = binding.descriptor;
             boolean stillCached = binding.facet$setStillCached();
             if (!stillCached) {
