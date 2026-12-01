@@ -92,6 +92,7 @@ final class DirectGlExecutorTest {
         int computeDispatches;
         int graphicsProgramsCreated;
         int computeProgramsCreated;
+        final List<SpirvModuleBundle> graphicsBundles = new ArrayList<>();
         final List<SpirvModuleBundle> computeBundles = new ArrayList<>();
         final List<Integer> barrierCalls = new ArrayList<>();
 
@@ -203,6 +204,7 @@ final class DirectGlExecutorTest {
                 @Override
                 public long createProgram(SpirvModuleBundle bundle) {
                     graphicsProgramsCreated++;
+                    graphicsBundles.add(bundle);
                     return nextProgram++;
                 }
 

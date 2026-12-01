@@ -51,6 +51,7 @@ import org.soutalab.facet.core.shader.ShaderStage;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
+import org.soutalab.facet.vulkan.FrameCoordinator;
 import org.soutalab.facet.vulkan.FrameImageTarget;
 import org.soutalab.facet.vulkan.FrameSubmissionScheduler;
 import org.soutalab.facet.vulkan.GllessFrameTarget;
@@ -158,7 +159,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * The reach of the atlas sampler built at construction, before any pass has named an
      * atlas: level 0 only. The placeholder is never the steady state - the first pass that
      * binds an atlas replaces it with that image's own supplied chain depth through
-     * {@link #ensureAtlasSampler(int)} - and level 0 is the one reach that cannot read a
+     * {@link #ensureAtlasSampler(int, float)} - and level 0 is the one reach that cannot read a
      * level no producer wrote, so an atlas bound before its depth is known is still safe.
      */
     static final int ATLAS_SAMPLER_INITIAL_MAX_LOD = 0;
@@ -236,7 +237,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * The block-atlas sampler. Not final: it is recreated whenever the bound atlas's supplied
      * chain depth changes, because a Vulkan sampler's {@code maxLod} is fixed at creation and
      * the reach is a property of the image's content, not of this frontend - see
-     * {@link #ensureAtlasSampler(int)}.
+     * {@link #ensureAtlasSampler(int, float)}.
      */
     private long atlasSampler;
     /**
@@ -245,6 +246,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * last pass that bound an atlas.
      */
     private int atlasSamplerMaxLod = ATLAS_SAMPLER_INITIAL_MAX_LOD;
+    /**
+     * The anisotropy the live {@link #atlasSampler} was created with (BH-32): the atlas
+     * mirror's own resolved answer ({@code VulkanGlTexture.effectiveAnisotropy()}), handed
+     * in by every pass beside the reach. 1.0 is GL's initial request and disables the
+     * filtering, which is the configuration every atlas sampler here was built with while
+     * the recorded request went unread.
+     */
+    private float atlasSamplerAnisotropy = org.soutalab.facet.vulkan.SamplerAnisotropy.DISABLED;
     /** Bounded count of atlas-sampler rebuild reports, in the shape of the terrain pass's own. */
     private static int atlasSamplerReports;
     private final long lightmapSampler;
@@ -732,7 +741,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public synchronized void recordPass(TerrainPassKind kind, VkCommandBuffer commandBuffer,
                                         long renderPass, int frameSlot, long atlasView, long lightmapView,
-                                        int atlasWidth, int atlasHeight, int atlasMaxLod, long atlasKey) {
+                                        int atlasWidth, int atlasHeight, int atlasMaxLod, long atlasKey,
+                                        float atlasAnisotropy) {
         this.atlasCellsU = atlasWidth / 16.0f;
         this.atlasCellsV = atlasHeight / 16.0f;
         // R-125 discriminator instrument 3: the (view, key) pair this pass was handed,
@@ -740,7 +750,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // generation, so a generation change is visible even when the view handle stands.
         this.lastAtlasKey = atlasKey;
         org.soutalab.facet.vulkan.SectionQuadCensus.noteAtlasObserved(atlasView, atlasKey);
-        ensureAtlasSampler(atlasMaxLod);
+        ensureAtlasSampler(atlasMaxLod, atlasAnisotropy);
         if (this.frameId != indirectFrame) {
             java.util.Arrays.fill(indirectCursor, 0);
             indirectFrame = this.frameId;
@@ -1592,6 +1602,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             boolean general = program == generalPrograms[kindOrdinal];
             long pipeline = pipelineFor(renderPass, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            // P21: the terrain pipelines declare VK_DYNAMIC_STATE_FRONT_FACE. A main-view pass
+            // over the borrowed present image runs under the inverted face (the viewport/scissor
+            // flip is Lane 2's seats - the shell owns the pass bracket); shadow kinds draw into
+            // the owned pair and keep the baked face. Issued at every bind: the state is dynamic,
+            // and the seats that share this buffer issue their own at their binds.
+            boolean flip = kindOrdinal < TerrainPassKind.SHADOW_SOLID.ordinal()
+                    && FrameCoordinator.mainTargetBorrowedAny();
+            org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(commandBuffer,
+                    org.soutalab.facet.vulkan.PresentFlip.frontFace(FRONT_FACE, flip));
             // R-125 sampling instrument: armed draws bind the capture set family
             // through the capture pipeline layout; off, the production pair as before.
             long layout = sampleCaptureArmed ? capturePipelineLayout : pipelineLayout;
@@ -1656,9 +1675,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             boolean translucent = kind == 2;
             BlendStateSpec blend = BlendStateSpec.uniform(
                     translucent ? AttachmentBlendSpec.alphaBlend() : AttachmentBlendSpec.opaque(), 1);
+            // The records carry the cull decision the pipelines are built with
+            // (pipelineFor reads faceCullEnabled and nothing else): the axis stream
+            // culls back faces - its winding guarantee (see pipelineFor) makes every
+            // packed quad front-facing from its outward side only - while the general
+            // stream carries arbitrary model geometry and stays double-sided.
             axisPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(axisWords, fragmentWords), formats, blend,
-                    alphaCutoff(kind), !translucent, false, plan);
+                    alphaCutoff(kind), !translucent, true, plan);
             generalPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(generalWords, generalFragmentWords), formats, blend,
                     alphaCutoff(kind), !translucent, false, plan);
@@ -1721,6 +1745,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
+    /**
+     * The cull mode the pipeline for {@code program} is built with, derived from the
+     * program record alone: {@code faceCullEnabled} maps to back-face culling, disabled
+     * maps to no culling. This is the only place the record's cull declaration becomes
+     * pipeline state, so the declared value and the built pipeline cannot diverge
+     * (BH17-C3: the axis records declared no culling while this seat hardcoded it on).
+     */
+    static int cullModeFor(TerrainStageProgram program) {
+        return program.faceCullEnabled()
+                ? VK10.VK_CULL_MODE_BACK_BIT
+                : VK10.VK_CULL_MODE_NONE;
+    }
+
     private long pipelineFor(long renderPass, int kindOrdinal, boolean general,
                              TerrainStageProgram program) {
         PipelineKey key = new PipelineKey(renderPass, kindOrdinal, general);
@@ -1756,13 +1793,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
                     .polygonMode(VK10.VK_POLYGON_MODE_FILL)
-                    // Axis stream: back-face culling is on - the vertex stage mirrors the
-                    // corner U by word0 bit 20 (negativeFacing), so every packed quad winds
-                    // CCW from its outward side (transmission item 14). That CCW is OpenGL's:
-                    // the framebuffer test needs FRONT_FACE (VK_FRONT_FACE_CLOCKWISE).
-                    // The general stream carries arbitrary model geometry and stays
-                    // double-sided.
-                    .cullMode(general ? VK10.VK_CULL_MODE_NONE : VK10.VK_CULL_MODE_BACK_BIT)
+                    // The cull mode comes from the program record alone (cullModeFor):
+                    // the record is the single source of truth for pipeline state. The
+                    // axis records carry faceCullEnabled because the vertex stage mirrors
+                    // the corner U by word0 bit 20 (negativeFacing), so every packed quad
+                    // winds CCW from its outward side (transmission item 14). That CCW is
+                    // OpenGL's: the framebuffer test needs FRONT_FACE
+                    // (VK_FRONT_FACE_CLOCKWISE). The general records leave culling off:
+                    // that stream carries arbitrary model geometry and stays double-sided.
+                    .cullMode(cullModeFor(program))
                     .frontFace(FRONT_FACE)
                     .lineWidth(1.0f);
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo
@@ -1801,7 +1840,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)
                     .pAttachments(attachment);
             IntBuffer dynamicStates = stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                    VK10.VK_DYNAMIC_STATE_SCISSOR);
+                    VK10.VK_DYNAMIC_STATE_SCISSOR, org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE);
             org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo dynamic =
                     org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo.calloc(stack)
                             .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
@@ -2061,6 +2100,24 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private long createSampler(int filter, int mipmapMode, float maxLod) {
+        return createSampler(filter, mipmapMode, maxLod,
+                org.soutalab.facet.vulkan.SamplerAnisotropy.DISABLED);
+    }
+
+    /**
+     * The anisotropy-carrying form (BH-32). The value is an already-resolved effective
+     * anisotropy (the atlas mirror's own answer, see {@link #ensureAtlasSampler(int, float)}),
+     * folded back into the create pair by {@code SamplerAnisotropy.ofEffective}: a value of
+     * 1.0 disables with the neutral 1.0, which is the configuration every sampler built
+     * through the three-argument form has always had - calloc used to leave the pair at
+     * (false, 0.0), and 0.0 is ignored while anisotropy is disabled, so the effective
+     * configuration is unchanged. Only the atlas sampler passes a live value: the lightmap
+     * sampler reaches no mip levels and the hi-Z sampler picks one level by design, so
+     * anisotropic filtering has nothing to act on at either seat.
+     */
+    private long createSampler(int filter, int mipmapMode, float maxLod, float anisotropy) {
+        org.soutalab.facet.vulkan.SamplerAnisotropy.Resolved resolved =
+                org.soutalab.facet.vulkan.SamplerAnisotropy.ofEffective(anisotropy);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo info = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
@@ -2070,6 +2127,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .addressModeU(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .addressModeV(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .addressModeW(VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    .anisotropyEnable(resolved.enabled())
+                    .maxAnisotropy(resolved.maxAnisotropy())
                     .maxLod(maxLod);
             java.nio.LongBuffer out = stack.mallocLong(1);
             check(VK10.vkCreateSampler(context.device(), info, null, out), "create lane1 sampler");
@@ -2096,9 +2155,24 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return builtMaxLod != atlasSamplerMaxLodFor(suppliedMaxLevel);
     }
 
+    /** Whether a sampler built with {@code builtAnisotropy} still matches the supplied value (BH-32). */
+    static boolean atlasSamplerAnisotropyStale(float builtAnisotropy, float suppliedAnisotropy) {
+        return Float.compare(builtAnisotropy, suppliedAnisotropy) != 0;
+    }
+
+    /**
+     * The block-atlas sampler at one reach and one anisotropy: texel NEAREST, LINEAR mip
+     * blend, clamp to edge. The anisotropy is the bound atlas mirror's resolved answer,
+     * handed in by the pass; 1.0 disables the filtering, which is the placeholder's form.
+     */
+    private long createAtlasSampler(int maxLod, float anisotropy) {
+        return createSampler(VK10.VK_FILTER_NEAREST, VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                (float) maxLod, anisotropy);
+    }
+
     /** The block-atlas sampler at one reach: texel NEAREST, LINEAR mip blend, clamp to edge. */
     private long createAtlasSampler(int maxLod) {
-        return createSampler(VK10.VK_FILTER_NEAREST, VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR, (float) maxLod);
+        return createAtlasSampler(maxLod, org.soutalab.facet.vulkan.SamplerAnisotropy.DISABLED);
     }
 
     /**
@@ -2112,6 +2186,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * retries instead of believing the work is done (the mirror's own discipline in
      * {@code VulkanGlTexture.setSamplerReach}).
      * <p>
+     * BH-32: the sampler also follows the atlas's anisotropy. {@code suppliedAnisotropy} is
+     * the atlas mirror's resolved answer for its recorded {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}
+     * request, handed in beside the reach on every pass, so a request the game (or a mod on
+     * its behalf) sets after the first pass rebuilds this sampler on the same discipline as
+     * a depth change - and a texture reload that drops the request rebuilds it back off.
+     * <p>
      * This is the clamp the grass-seam dots verdict names (GRASS-SEAM-DOTS-DIAGNOSIS section
      * 6-1, MIRROR-READBACK-LEG-VERDICTS section 1): the mirror image is allocated with the
      * full mip chain but the game writes only its own levels (0..4 at the default mipmap
@@ -2120,15 +2200,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * a dotted seam along block borders. The texel filter stays NEAREST - widening the
      * filter to hide the seam would change the sampling contract and only smear the defect.
      */
-    private void ensureAtlasSampler(int suppliedMaxLevel) {
-        if (!atlasSamplerStale(this.atlasSamplerMaxLod, suppliedMaxLevel)) {
+    private void ensureAtlasSampler(int suppliedMaxLevel, float suppliedAnisotropy) {
+        if (!atlasSamplerStale(this.atlasSamplerMaxLod, suppliedMaxLevel)
+                && !atlasSamplerAnisotropyStale(this.atlasSamplerAnisotropy, suppliedAnisotropy)) {
             return;
         }
         int wanted = atlasSamplerMaxLodFor(suppliedMaxLevel);
-        long created = createAtlasSampler(wanted);
+        long created = createAtlasSampler(wanted, suppliedAnisotropy);
         long retired = this.atlasSampler;
         this.atlasSampler = created;
         this.atlasSamplerMaxLod = wanted;
+        this.atlasSamplerAnisotropy = suppliedAnisotropy;
         if (retired != 0L) {
             org.lwjgl.vulkan.VkDevice device = context.device();
             VulkanRetireQueue.retire(device.address(),
@@ -2141,7 +2223,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (atlasSamplerReports < 6) {
             atlasSamplerReports++;
             System.out.println("[Facet] FACET_LANE1_ATLAS_SAMPLER maxLod=" + wanted
-                    + " (the lane1 atlas sampler follows the bound image's supplied chain depth)");
+                    + " aniso=" + suppliedAnisotropy
+                    + " (the lane1 atlas sampler follows the bound image's supplied chain depth"
+                    + " and its recorded anisotropy)");
         }
     }
 

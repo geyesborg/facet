@@ -470,6 +470,27 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private long lastCaptureShadowBeGathered;
     private long lastCaptureShadowBeDrawn;
     /**
+     * The last settled session's shadow supply sweep census (R-176 Slice 2):
+     * frustum hits, the hits the main pass had already driven, the hits the
+     * sweep drove itself, and the sweep's isolated failures - snapshotted at
+     * the same settle seat as the shadow block-entity pair above.
+     */
+    private long lastCaptureShadowSweepHits;
+    private long lastCaptureShadowSweepMainDriven;
+    private long lastCaptureShadowSweepDriven;
+    private long lastCaptureShadowSweepFailures;
+    /**
+     * The last settled session's shadow entity supply sweep census (R-176
+     * Slice 3): the entity twin of the sweep census above - shadow-camera
+     * hits, the hits the main pass had already driven, the hits the sweep
+     * drove itself, and the sweep's isolated failures - snapshotted at the
+     * same settle seat.
+     */
+    private long lastCaptureShadowEntitySweepHits;
+    private long lastCaptureShadowEntitySweepMainDriven;
+    private long lastCaptureShadowEntitySweepDriven;
+    private long lastCaptureShadowEntitySweepFailures;
+    /**
      * The last <em>successfully</em> settled session's ledger counters and shadow
      * census pair, snapshotted at the same settle seat (hunt Q-4): the last-settled
      * snapshot above is overwritten by failed settles too, so when a run's final
@@ -513,6 +534,19 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     }
 
     /** Whether any coordinator's capture zone is open (the far seats' read). */
+    /** Whether this frame's main target is the borrowed present image (the P21 flip seats' read). */
+    boolean mainTargetBorrowed() {
+        return this.funnel != null
+                && this.funnel.frameTarget instanceof GllessFrameTarget target
+                && target.hasLivePresentBorrow();
+    }
+
+    /** Whether any coordinator's main target is the borrowed present image (the far seats' read). */
+    public static boolean mainTargetBorrowedAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null && authority.mainTargetBorrowed();
+    }
+
     public static boolean captureActiveAny() {
         FrameCoordinator authority = packWindowAuthority;
         return authority != null && authority.captureActive();
@@ -616,6 +650,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.lastCaptureCounters = session.ledger().counters();
         this.lastCaptureShadowBeGathered = session.shadowGatheredBlockEntities();
         this.lastCaptureShadowBeDrawn = session.shadowBlockEntityCastersDrawn();
+        this.lastCaptureShadowSweepHits = session.shadowSweepFrustumHits();
+        this.lastCaptureShadowSweepMainDriven = session.shadowSweepMainDriven();
+        this.lastCaptureShadowSweepDriven = session.shadowSweepDriven();
+        this.lastCaptureShadowSweepFailures = session.shadowSweepFailures();
+        this.lastCaptureShadowEntitySweepHits = session.shadowEntitySweepFrustumHits();
+        this.lastCaptureShadowEntitySweepMainDriven = session.shadowEntitySweepMainDriven();
+        this.lastCaptureShadowEntitySweepDriven = session.shadowEntitySweepDriven();
+        this.lastCaptureShadowEntitySweepFailures = session.shadowEntitySweepFailures();
         if (packSucceeded) {
             this.lastSucceededCaptureCounters = this.lastCaptureCounters;
             this.lastSucceededCaptureShadowBeGathered = this.lastCaptureShadowBeGathered;
@@ -671,6 +713,30 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
 
     /** The last settled session's drawn shadow block-entity casters (T1-1 (1f)). */
     long lastCaptureShadowBeDrawn() { return this.lastCaptureShadowBeDrawn; }
+
+    /** The last settled session's shadow supply sweep frustum hits (R-176 Slice 2). */
+    long lastCaptureShadowSweepHits() { return this.lastCaptureShadowSweepHits; }
+
+    /** The last settled session's sweep hits the main pass had already driven (R-176 Slice 2). */
+    long lastCaptureShadowSweepMainDriven() { return this.lastCaptureShadowSweepMainDriven; }
+
+    /** The last settled session's sweep-driven block entities (R-176 Slice 2). */
+    long lastCaptureShadowSweepDriven() { return this.lastCaptureShadowSweepDriven; }
+
+    /** The last settled session's isolated shadow supply sweep failures (R-176 Slice 2). */
+    long lastCaptureShadowSweepFailures() { return this.lastCaptureShadowSweepFailures; }
+
+    /** The last settled session's shadow entity supply sweep frustum hits (R-176 Slice 3). */
+    long lastCaptureShadowEntitySweepHits() { return this.lastCaptureShadowEntitySweepHits; }
+
+    /** The last settled session's entity sweep hits the main pass had already driven (R-176 Slice 3). */
+    long lastCaptureShadowEntitySweepMainDriven() { return this.lastCaptureShadowEntitySweepMainDriven; }
+
+    /** The last settled session's sweep-driven entities (R-176 Slice 3). */
+    long lastCaptureShadowEntitySweepDriven() { return this.lastCaptureShadowEntitySweepDriven; }
+
+    /** The last settled session's isolated shadow entity supply sweep failures (R-176 Slice 3). */
+    long lastCaptureShadowEntitySweepFailures() { return this.lastCaptureShadowEntitySweepFailures; }
 
     long packTemplateFrames() { return this.packTemplateFrames; }
 
@@ -938,21 +1004,25 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // direct-GL slot, so both halves of the sink's frame gate - the bridge's
             // buffer and the context's slot - are live from here to the frame boundary.
             // The published targets are built from the frame target itself, colour plus
-            // the D32 depth: the seat supply above is the pack executor's depthless
+            // the chosen depth: the seat supply above is the pack executor's depthless
             // contract, and publishing it as-is would key the sink's main pipelines
             // with an undefined depth format and resume the main rendering without its
             // depth. A frame that opened no seat (no live target) publishes nothing,
-            // exactly as it opens no seat.
+            // exactly as it opens no seat. The depth view published is the attachment
+            // view at the format the device actually chose - dynamic rendering attaches
+            // it for depth and stencil alike, and the format is read from the one
+            // chooser rather than restated as a literal that can drift from the image.
             if (seatTargets != null && this.funnel.frameTarget instanceof GllessFrameTarget frameTarget) {
+                int depthFormat = VulkanDepthFormat.chosen(this.context.physicalDevice());
                 org.soutalab.facet.core.frame.ActiveRenderTargets mainTargets =
                         new org.soutalab.facet.core.frame.ActiveRenderTargets(
                                 java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
                                         frameTarget.colorView(), frameTarget.colorFormat(),
                                         org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
                                         org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
-                                frameTarget.depthView() != 0L
+                                frameTarget.depthStencilView() != 0L
                                         ? new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                                frameTarget.depthView(), VK_FORMAT_D32_SFLOAT,
+                                                frameTarget.depthStencilView(), depthFormat,
                                                 org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
                                                 org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)
                                         : null,
@@ -971,7 +1041,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                         new DirectGlFrameBridge.MainImages(
                                 frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT,
                                 frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT,
-                                false));
+                                VulkanDepthFormat.hasStencil(depthFormat)));
             }
             // N05(2): bind every foreign-image transition recorded into this buffer to this recording. It becomes
             // fact only when the submission that carries it is accepted; opening a recording on a handle that still
@@ -1027,6 +1097,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.funnel.passVpX = this.funnel.passVpY = this.funnel.passVpW = this.funnel.passVpH = -1;
         this.funnel.passScX = this.funnel.passScY = this.funnel.passScW = this.funnel.passScH = -1;
         this.funnel.passBiasC = this.funnel.passBiasS = Float.NaN;
+        this.funnel.passFrontFace = -1;
         // The pass area is the window's until a pass says otherwise; see the field's own note.
         this.funnel.passAreaWidth = this.funnel.targetWidth;
         this.funnel.passAreaHeight = this.funnel.targetHeight;

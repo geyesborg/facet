@@ -290,10 +290,41 @@ final class PackTextures implements AutoCloseable {
                 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     }
 
-    /** A sampler for the given filtering shape (cached; owned for the executor's lifetime). */
+    /**
+     * The LOD reach of one sampler shape (issue #429 section 8-4, the sampler
+     * LOD pin): a binding whose image carries no mip chain is pinned to level
+     * 0, so a plain {@code texture()} - whose implicit derivatives would
+     * otherwise be free to select any level the sampler grants - always reads
+     * the one level the image actually holds. The sampler's maxLod clamps
+     * every LOD-selecting fetch form, so the pin covers textureGrad,
+     * textureOffset and explicit textureLod alike, in every stage; before
+     * this pin the sampler granted a reach of 16 unconditionally, and level-0
+     * correctness rested on every bound view happening to stay single-level
+     * rather than on the sampler contract. An image with a generated chain
+     * keeps the full reach: its deeper levels are written data (the pack's
+     * own mip generation) that a program may legitimately sample.
+     */
+    static float samplerMaxLod(boolean mipChain) {
+        return mipChain ? 16.0f : 0.0f;
+    }
+
+    /**
+     * A sampler for the given filtering shape (cached; owned for the
+     * executor's lifetime). This form serves the seats that cannot know the
+     * image the sampler will be paired with, so it keeps the full LOD reach;
+     * a seat that resolves a concrete image uses {@link #sampler(
+     * TextureFilteringData, boolean, boolean)} and pins the reach to that
+     * image's chain.
+     */
     long sampler(TextureFilteringData filtering, boolean comparison) {
+        return sampler(filtering, comparison, true);
+    }
+
+    /** A sampler for the given filtering shape, with the LOD reach of one image's mip chain. */
+    long sampler(TextureFilteringData filtering, boolean comparison, boolean mipChain) {
         String key = (filtering.shouldBlur() ? "linear" : "nearest") + "|"
-                + (filtering.shouldClamp() ? "clamp" : "repeat") + "|" + comparison;
+                + (filtering.shouldClamp() ? "clamp" : "repeat") + "|" + comparison
+                + "|" + (mipChain ? "chain" : "lod0");
         Long existing = samplers.get(key);
         if (existing != null) {
             return existing;
@@ -313,7 +344,7 @@ final class PackTextures implements AutoCloseable {
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
                     .compareEnable(comparison)
                     .compareOp(comparison ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS)
-                    .maxLod(16.0f);
+                    .maxLod(samplerMaxLod(mipChain));
             LongBuffer handle = stack.mallocLong(1);
             int result = vkCreateSampler(device, samplerInfo, null, handle);
             if (result != VK_SUCCESS) {
@@ -568,13 +599,15 @@ final class PackTextures implements AutoCloseable {
      * Claims one image's range in this class's slab and binds the image to it.
      * Acquisitions live until {@link #close()}: these are activation-scoped
      * resident images, so a live range is never aliased by another image. The
-     * slab's first backing allocation (32 MiB) covers a pack's texture set;
-     * growth beyond it follows the slab's own between-creations discipline,
-     * the same shape the direct-GL sink's framebuffer attachments accept.
+     * slab's first backing allocation (32 MiB) covers a typical pack's texture
+     * set; a set beyond it grows the slab by an appended segment (a live
+     * image's memory cannot move), so a texture set of any size is served -
+     * the earlier shape refused it with an exception once the first image was
+     * live (ledger R-247).
      */
     private void bindToSlab(VkDevice device, OwnedImage owned, VkMemoryRequirements requirements) {
         owned.allocation = slab.acquire(requirements.size(), requirements.alignment());
-        vkBindImageMemory(device, owned.image, slab.memoryHandle(), owned.allocation.offset());
+        vkBindImageMemory(device, owned.image, owned.allocation.memory(), owned.allocation.offset());
     }
 
     private TextureImage createStoragePlaceholder(PlaceholderShape shape) {
@@ -703,7 +736,7 @@ final class PackTextures implements AutoCloseable {
         }
         centerDepthOwned = owned;
         centerDepthTexture = new TextureImage(owned.image, owned.view,
-                sampler(new TextureFilteringData(false, true), false));
+                sampler(new TextureFilteringData(false, true), false, false));
         centerDepthUploaded = false;
     }
 
@@ -1268,7 +1301,8 @@ final class PackTextures implements AutoCloseable {
         } finally {
             staging.close();
         }
-        return new TextureImage(owned.image, owned.view, sampler(filtering, false));
+        return new TextureImage(owned.image, owned.view,
+                sampler(filtering, false, mipLevels > 1));
     }
 
     private static PixelImage toPixelImage(byte[] rgba, int width, int height) {
