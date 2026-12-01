@@ -58,6 +58,49 @@ import java.util.function.Function;
  * </ul>
  */
 public class IncludeGraph {
+	/**
+	 * Total-work budget for one pack load (#429 section 8-5). A shader pack is downloaded content, so the
+	 * loader's work must be bounded even for a huge legitimate pack: without a budget, the number of files
+	 * pulled in, their total lines and characters, and the number of #include directives resolved all grow
+	 * without bound on pathological input. The only pre-existing cap in the loading path was a cache entry
+	 * count ({@code PreprocessedSourceCache.MAX_ENTRIES} = 2048), which bounds a cache, not work.
+	 *
+	 * <p>The values are generous multiples of the loader's own scales, so a legitimate pack never trips
+	 * them: the starting program names are generated from the program id enums (hundreds of names per
+	 * dimension folder, scanned across the root and every dimension folder), and the file budget is 4x the
+	 * cache-entry scale. The line and character budgets sit in the same region (4,000,000 lines at an
+	 * assumed ~64 characters per line is ~256M characters), and the character budget is also a hard memory
+	 * sanity bound: every character is held as a UTF-16 code unit, so 2^28 characters is at least 512 MiB
+	 * of line storage alone. The include budget allows ~122 directives for every file in the file budget,
+	 * far beyond any real pack's fan-out.
+	 *
+	 * <p>Exceeding any budget is a normal load failure, not an error: the breach is recorded in the graph's
+	 * failures (see {@link #getFailures()}), which the caller already turns into a failed pack load, and a
+	 * log line names the budget and its value. Loading stops at the breach; the partial graph is discarded
+	 * by the caller along with the rest of the failed load.
+	 */
+	static final class LoadBudget {
+		static final int MAX_FILES = 8192;
+		static final long MAX_TOTAL_LINES = 4_000_000L;
+		static final long MAX_TOTAL_CHARS = 268_435_456L;
+		static final long MAX_INCLUDE_RESOLUTIONS = 1_000_000L;
+
+		final int maxFiles;
+		final long maxTotalLines;
+		final long maxTotalChars;
+		final long maxIncludeResolutions;
+
+		LoadBudget(int maxFiles, long maxTotalLines, long maxTotalChars, long maxIncludeResolutions) {
+			this.maxFiles = maxFiles;
+			this.maxTotalLines = maxTotalLines;
+			this.maxTotalChars = maxTotalChars;
+			this.maxIncludeResolutions = maxIncludeResolutions;
+		}
+
+		static final LoadBudget DEFAULT = new LoadBudget(MAX_FILES, MAX_TOTAL_LINES, MAX_TOTAL_CHARS,
+			MAX_INCLUDE_RESOLUTIONS);
+	}
+
 	private final ImmutableMap<AbsolutePackPath, FileNode> nodes;
 	private final ImmutableMap<AbsolutePackPath, RusticError> failures;
 
@@ -68,6 +111,10 @@ public class IncludeGraph {
 	}
 
 	public IncludeGraph(Path root, ImmutableList<AbsolutePackPath> startingPaths) {
+		this(root, startingPaths, LoadBudget.DEFAULT);
+	}
+
+	IncludeGraph(Path root, ImmutableList<AbsolutePackPath> startingPaths, LoadBudget budget) {
 		Map<AbsolutePackPath, AbsolutePackPath> cameFrom = new HashMap<>();
 		Map<AbsolutePackPath, Integer> lineNumberInclude = new HashMap<>();
 
@@ -77,12 +124,26 @@ public class IncludeGraph {
 		List<AbsolutePackPath> queue = new ArrayList<>(startingPaths);
 		Set<AbsolutePackPath> seen = new HashSet<>(startingPaths);
 
+		// Load budget accounting (#429 section 8-5, see LoadBudget). A breach stops the walk and is
+		// recorded in failures like any other unresolvable include, so the caller fails the pack load.
+		long totalLines = 0;
+		long totalChars = 0;
+		long includeResolutions = 0;
+		boolean budgetBreached = false;
+
+		if (seen.size() > budget.maxFiles) {
+			AbsolutePackPath over = startingPaths.get(budget.maxFiles);
+			failures.put(over, budgetError(over, "file count", seen.size(), budget.maxFiles,
+				over.getPathString(), 1, ""));
+			budgetBreached = true;
+		}
+
 		Map<AbsolutePackPath, CompletableFuture<ReadResult>> reads = new HashMap<>();
 		for (AbsolutePackPath start : startingPaths) {
 			reads.put(start, readLater(root, start));
 		}
 
-		while (!queue.isEmpty()) {
+		while (!queue.isEmpty() && !budgetBreached) {
 			AbsolutePackPath next = queue.remove(queue.size() - 1);
 
 			final ReadResult read = reads.remove(next).join();
@@ -118,12 +179,47 @@ public class IncludeGraph {
 
 			ImmutableList<String> lines = read.lines();
 
+			totalLines += lines.size();
+			for (String line : lines) {
+				totalChars += line.length();
+			}
+
+			if (totalLines > budget.maxTotalLines || totalChars > budget.maxTotalChars) {
+				boolean linesTripped = totalLines > budget.maxTotalLines;
+				String what = linesTripped ? "total lines" : "total characters";
+				long actual = linesTripped ? totalLines : totalChars;
+				long limit = linesTripped ? budget.maxTotalLines : budget.maxTotalChars;
+
+				AbsolutePackPath src = cameFrom.get(next);
+
+				if (src == null) {
+					failures.put(next, budgetError(next, what, actual, limit, next.getPathString(), 1,
+						lines.isEmpty() ? "" : lines.get(0)));
+				} else {
+					int includeLine = lineNumberInclude.get(next);
+					failures.put(next, budgetError(next, what, actual, limit, src.getPathString(),
+						includeLine + 1, nodes.get(src).getLines().get(includeLine).trim()));
+				}
+
+				budgetBreached = true;
+				break;
+			}
+
 			FileNode node = new FileNode(next, lines);
 			boolean selfInclude = false;
 
 			for (Map.Entry<Integer, AbsolutePackPath> include : node.getIncludes().entrySet()) {
 				int line = include.getKey();
 				AbsolutePackPath included = include.getValue();
+
+				includeResolutions++;
+
+				if (includeResolutions > budget.maxIncludeResolutions) {
+					failures.put(next, budgetError(next, "#include resolutions", includeResolutions,
+						budget.maxIncludeResolutions, next.getPathString(), line + 1, lines.get(line)));
+					budgetBreached = true;
+					break;
+				}
 
 				if (next.equals(included)) {
 					selfInclude = true;
@@ -132,12 +228,23 @@ public class IncludeGraph {
 
 					break;
 				} else if (!seen.contains(included)) {
+					if (seen.size() >= budget.maxFiles) {
+						failures.put(next, budgetError(next, "file count", seen.size() + 1L, budget.maxFiles,
+							next.getPathString(), line + 1, lines.get(line)));
+						budgetBreached = true;
+						break;
+					}
+
 					queue.add(included);
 					seen.add(included);
 					reads.put(included, readLater(root, included));
 					cameFrom.put(included, next);
 					lineNumberInclude.put(included, line);
 				}
+			}
+
+			if (budgetBreached) {
+				break;
 			}
 
 			if (!selfInclude) {
@@ -148,7 +255,29 @@ public class IncludeGraph {
 		this.nodes = ImmutableMap.copyOf(nodes);
 		this.failures = ImmutableMap.copyOf(failures);
 
-		detectCycle();
+		// On a budget breach the load is already failing through failures, and the graph is partial;
+		// cycle detection over it could mask the breach with its own exception, so it only runs on a
+		// fully walked graph.
+		if (!budgetBreached) {
+			detectCycle();
+		}
+	}
+
+	/**
+	 * Builds the failure recorded for a load budget breach and logs it loudly: the log line and the
+	 * error both name the budget, the value it stopped at, and the limit, so an over-budget pack is
+	 * refused with the reason visible instead of expanding until the process runs out of memory.
+	 */
+	private static RusticError budgetError(AbsolutePackPath file, String what, long actual, long limit,
+										   String errorFile, int errorLine, String badLine) {
+		String message = "shader pack load budget exceeded: " + what + " reached " + actual
+			+ ", limit is " + limit;
+
+		ShaderLogger.LOGGER.error("Refusing to load shader pack: {} (file {})", message, file.getPathString());
+
+		return new RusticError("error", message,
+			"pack exceeds the loader's total-work budget (#429 section 8-5); loading stops here",
+			errorFile, errorLine, badLine);
 	}
 
 	private void detectCycle() {
