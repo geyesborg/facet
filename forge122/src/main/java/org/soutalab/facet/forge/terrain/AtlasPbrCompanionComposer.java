@@ -48,6 +48,16 @@ import java.util.List;
  * Composition is a pure function of the sprite rectangles and a pixel source, so the
  * engine is testable without the game; only {@link #composeAndOffer} and the resource
  * read behind it touch Minecraft types.
+ * <p>
+ * The composition is priced before it is run: the canvases are full-atlas arrays, so
+ * the peak live bytes grow with the atlas's area, and a stitch of a very large atlas
+ * (a big modpack's 16384x16384) would otherwise put gigabytes of humongous arrays on
+ * the load-phase heap and exhaust it - the load then spends minutes in GC compaction
+ * and heap-dump writing, indistinguishable from a hang. {@link #composeAndOfferRects}
+ * therefore refuses a stitch whose estimated peak prices over the composition budget
+ * and publishes the empty offer instead: the supply is an enhancement of the pack
+ * environment, never a load requirement, and a refusal degrades the two names to the
+ * executor's constant defaults exactly as before the supply existed.
  */
 public final class AtlasPbrCompanionComposer {
 
@@ -154,6 +164,11 @@ public final class AtlasPbrCompanionComposer {
         byte[][] rgbaLevels = new byte[depth][];
         for (int level = 0; level < depth; level++) {
             rgbaLevels[level] = abgrToRgbaBytes(canvases[level]);
+            // The int canvas is dead the moment its bytes exist. Dropping the
+            // reference here keeps the conversion from holding the whole int
+            // pyramid and the whole byte pyramid at once - the overlap is part
+            // of the peak the budget model below prices.
+            canvases[level] = null;
         }
         return new ComposedCompanion(rgbaLevels, withData);
     }
@@ -241,6 +256,67 @@ public final class AtlasPbrCompanionComposer {
         return Math.max(min, Math.min(max, value));
     }
 
+    // ---------------------------------------------------------- memory budget
+
+    /** The most one stitch's composition may ever price at: 512 MiB of peak live bytes. */
+    static final long MAX_PEAK_BUDGET_BYTES = 512L * 1024 * 1024;
+
+    /**
+     * The composition budget for one stitch, priced against the heap the load runs
+     * with: a sixteenth of the maximum heap, and never more than
+     * {@link #MAX_PEAK_BUDGET_BYTES} however large the heap is. The fraction is the
+     * safety argument: load-phase heap in a large modpack already runs close to its
+     * limit, and a transient that stays at a sixteenth of the heap cannot by itself
+     * push the load into the GC death spiral the unbounded composition caused (the
+     * measured failure priced at about half of its 8 GiB heap). The cap keeps the
+     * same discipline on very large heaps, where a sixteenth alone would again reach
+     * gigabytes.
+     */
+    static long compositionBudgetBytes(long maxHeapBytes) {
+        return Math.min(MAX_PEAK_BUDGET_BYTES, Math.max(0L, maxHeapBytes) / 16L);
+    }
+
+    /**
+     * The peak live bytes one stitch's composition of both kinds reaches, priced on
+     * the allocation shape {@link #compose} and {@link #composeAndOfferRects} actually
+     * take, at the same level depth {@link #compose} produces:
+     * <ul>
+     *   <li>both kinds' pyramids live at once - the first kind's composed bytes are
+     *   retained for the offer while the second kind composes - priced as two full
+     *   pyramids (one in byte form, one in int form) over every level;</li>
+     *   <li>the level being converted exists in int and byte form together for the
+     *   duration of its conversion - one level-0 canvas;</li>
+     *   <li>one sprite's pixel source and mip chain in flight while it is blitted -
+     *   allowed one further level-0 canvas, which covers any sprite up to the whole
+     *   atlas extent.</li>
+     * </ul>
+     * Priced at the measured failure (16384x16384, 4 mip levels) the model gives
+     * about 4.7 GiB against the about 4 GiB of composer-attributable humongous
+     * allocation the GC log showed - the model is deliberately the conservative
+     * side of the measurement, never under it.
+     */
+    static long estimatePeakBytes(int atlasWidth, int atlasHeight, int mipLevels) {
+        long pyramidPixels = 0L;
+        for (int level = 0; level <= mipLevels; level++) {
+            int levelWidth = atlasWidth >> level;
+            int levelHeight = atlasHeight >> level;
+            if (levelWidth <= 0 || levelHeight <= 0) {
+                break;
+            }
+            pyramidPixels += (long) levelWidth * levelHeight;
+        }
+        long pyramidBytes = 4L * pyramidPixels;
+        long levelZeroBytes = 4L * (long) atlasWidth * atlasHeight;
+        return 2L * pyramidBytes + 2L * levelZeroBytes;
+    }
+
+    /** Whether one stitch's composition prices within the given heap's budget. */
+    static boolean withinBudget(int atlasWidth, int atlasHeight, int mipLevels,
+                                long maxHeapBytes) {
+        return estimatePeakBytes(atlasWidth, atlasHeight, mipLevels)
+                <= compositionBudgetBytes(maxHeapBytes);
+    }
+
     // ------------------------------------------------------------------ game side
 
     /**
@@ -259,9 +335,34 @@ public final class AtlasPbrCompanionComposer {
         }
         CompanionSource source = (iconName, type, width, height) ->
                 loadCompanionPixels(resourceManager, basePath, iconName, type, width, height);
-        ComposedCompanion normals = compose(atlasWidth, atlasHeight, mipLevels, rects,
+        composeAndOfferRects(atlasTextureId, rects, source, atlasWidth, atlasHeight,
+                mipLevels, Runtime.getRuntime().maxMemory());
+    }
+
+    /**
+     * The composition seat behind {@link #composeAndOffer}, on the pure inputs. The
+     * memory budget is priced first, before a single canvas exists: a stitch whose
+     * composition prices over budget is not composed at all, and the empty offer is
+     * published in its place - which is also what retires a previous stitch's supply
+     * for this atlas, so a reload into a larger atlas never leaves the old stitch's
+     * companions behind. The refusal is reported on the same channel as composition
+     * failures, once per refused stitch.
+     */
+    static void composeAndOfferRects(int atlasTextureId, List<SpriteRect> sprites,
+                                     CompanionSource source, int atlasWidth, int atlasHeight,
+                                     int mipLevels, long maxHeapBytes) {
+        if (!withinBudget(atlasWidth, atlasHeight, mipLevels, maxHeapBytes)) {
+            System.out.println("[Facet] FACET_PBR_COMPANION_BUDGET_REFUSAL atlas="
+                    + atlasWidth + "x" + atlasHeight
+                    + " estimatedPeakBytes=" + estimatePeakBytes(atlasWidth, atlasHeight, mipLevels)
+                    + " budgetBytes=" + compositionBudgetBytes(maxHeapBytes));
+            AtlasPbrCompanionSource.offer(atlasTextureId, atlasWidth, atlasHeight,
+                    null, 0, null, 0);
+            return;
+        }
+        ComposedCompanion normals = compose(atlasWidth, atlasHeight, mipLevels, sprites,
                 PBRType.NORMAL, source);
-        ComposedCompanion specular = compose(atlasWidth, atlasHeight, mipLevels, rects,
+        ComposedCompanion specular = compose(atlasWidth, atlasHeight, mipLevels, sprites,
                 PBRType.SPECULAR, source);
         AtlasPbrCompanionSource.offer(atlasTextureId, atlasWidth, atlasHeight,
                 normals.spritesWithData() > 0 ? normals.levels() : null, normals.spritesWithData(),
