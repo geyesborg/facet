@@ -15,10 +15,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class FacetGllessHintAdvertisingTest {
 
     private static int hintInteger(int pname) {
-        long buffer = MemoryUtil.memAlloc(4);
+        java.nio.ByteBuffer buffer = MemoryUtil.memAlloc(4);
         try {
-            FacetGllessHint.glGetIntegerv(pname, MemoryUtil.memAddress(buffer));
-            return MemoryUtil.memGetInt(MemoryUtil.memAddress(buffer));
+            long address = MemoryUtil.memAddress(buffer);
+            FacetGllessHint.glGetIntegerv(pname, address);
+            return MemoryUtil.memGetInt(address);
         } finally {
             MemoryUtil.memFree(buffer);
         }
