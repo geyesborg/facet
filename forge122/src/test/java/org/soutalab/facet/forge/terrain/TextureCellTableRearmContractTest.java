@@ -147,7 +147,10 @@ class TextureCellTableRearmContractTest {
         String ensure = methodBody(source, "private void ensureBuildSide()", 6000);
         int block = ensure.indexOf("if (faceData == null) {");
         assertTrue(block >= 0, "the rebuild block is present");
-        String rebuild = ensure.substring(block, block + 1200);
+        // The window is wider than the original 1200: the rebuild block on
+        // current main carries the per-axis allocation wait before the clear,
+        // so the re-arm beside the clear sits further from the block head.
+        String rebuild = ensure.substring(block, block + 2000);
         int clear = rebuild.indexOf("animatedTextures.clear();");
         int rearm = rebuild.indexOf("pushedTextureCellCount = -1;");
         assertTrue(clear >= 0, "the rebuild clears the animation ledger");
