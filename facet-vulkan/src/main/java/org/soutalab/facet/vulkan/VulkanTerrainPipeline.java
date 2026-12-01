@@ -459,6 +459,12 @@ public final class VulkanTerrainPipeline {
     private long atlasSampler;
     /** The maxLod the cached {@link #atlasSampler} was created with, so a reload that changes it rebuilds. */
     private int atlasSamplerMaxLod;
+    /**
+     * The anisotropy the cached {@link #atlasSampler} was created with (BH-32): the atlas
+     * mirror's resolved answer for its recorded request, beside the maxLod in the cache key,
+     * so a request change rebuilds the sampler instead of leaving the old filtering in place.
+     */
+    private float atlasSamplerAnisotropy = SamplerAnisotropy.DISABLED;
 
     /**
      * BH-32's own line: the maxLod the terrain pass's block-atlas sampler is actually created with, the configured
@@ -1335,8 +1341,10 @@ public final class VulkanTerrainPipeline {
      * {@link #ATLAS_MAX_LOD} at or below 1 means the mirror's own sampler is what the measurement wants, so it is
      * returned unchanged and nothing is created. Above 1 this pipeline creates one sampler, once, with the mirror's
      * parameters for the block atlas - {@code GL_NEAREST} magnification and minification with a linear mipmap mode,
-     * clamp-to-edge addressing, no bias, no anisotropy - and the game's own {@code maxLod}. Only the clamp differs
-     * from the mirror's sampler, which is the variable this exists to move.
+     * clamp-to-edge addressing, no bias - and the game's own {@code maxLod}. Only the clamp differs
+     * from the mirror's sampler, which is the variable this exists to move. The anisotropy is the
+     * mirror's own resolved answer too (BH-32): it is part of the cache key beside the clamp, so
+     * this sampler filters exactly as the mirror's sampler would for the same atlas.
      */
     private long atlasSamplerFor(VulkanGlTexture atlas) {
         // BH-32: the value is the game's own mipmap setting, so it must follow the atlas that is actually mirrored
@@ -1364,15 +1372,19 @@ public final class VulkanTerrainPipeline {
             facet$reportAtlasSamplerMaxLod(effectiveMaxLod, mirrorLevels, "mirror-sampler", atlas);
             return atlas.sampler();
         }
-        if (this.atlasSampler == 0L || this.atlasSamplerMaxLod != effectiveMaxLod) {
+        float effectiveAnisotropy = atlas.effectiveAnisotropy();
+        if (this.atlasSampler == 0L || this.atlasSamplerMaxLod != effectiveMaxLod
+                || Float.compare(this.atlasSamplerAnisotropy, effectiveAnisotropy) != 0) {
             if (this.atlasSampler != 0L) {
                 org.lwjgl.vulkan.VK10.vkDestroySampler(this.context.device(), this.atlasSampler, null);
                 this.atlasSampler = 0L;
             }
             this.atlasSamplerMaxLod = effectiveMaxLod;
+            this.atlasSamplerAnisotropy = effectiveAnisotropy;
             facet$reportAtlasSamplerMaxLod(effectiveMaxLod, mirrorLevels, "rebuilt", atlas);
         }
         if (this.atlasSampler == 0L) {
+            SamplerAnisotropy.Resolved anisotropy = SamplerAnisotropy.ofEffective(effectiveAnisotropy);
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkSamplerCreateInfo create = VkSamplerCreateInfo.calloc(stack).sType$Default()
                         .magFilter(VK_FILTER_NEAREST)
@@ -1382,8 +1394,8 @@ public final class VulkanTerrainPipeline {
                         .addressModeV(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                         .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                         .mipLodBias(0.0f)
-                        .anisotropyEnable(false)
-                        .maxAnisotropy(1.0f)
+                        .anisotropyEnable(anisotropy.enabled())
+                        .maxAnisotropy(anisotropy.maxAnisotropy())
                         .compareEnable(false)
                         .compareOp(VK_COMPARE_OP_NEVER)
                         .minLod(0.0f)
