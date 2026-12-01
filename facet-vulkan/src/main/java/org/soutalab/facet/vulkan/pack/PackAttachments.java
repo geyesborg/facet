@@ -176,10 +176,10 @@ final class PackAttachments implements AutoCloseable {
                 createImage(target, image);
             }
         }
-        // The slab grows only while nothing is live, so the whole set's footprint is
-        // claimed and released once up front: that single claim grows the slab to fit
-        // every image this resize will bind, and the per-image claims below then fit
-        // without further growth.
+        // The slab's backing is replaced only while nothing is live, so the whole set's
+        // footprint is claimed and released once up front: that single claim regrows the
+        // slab to fit every image this resize will bind in one segment, and the per-image
+        // claims below then fit without further growth.
         long footprint = 0L;
         for (Target target : targets.values()) {
             for (TargetImage image : target.images) {
@@ -241,7 +241,7 @@ final class PackAttachments implements AutoCloseable {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             LongBuffer handle = stack.mallocLong(1);
             out.allocation = slab.acquire(out.requirementSize, out.requirementAlignment);
-            int result = vkBindImageMemory(device, out.image, slab.memoryHandle(), out.allocation.offset());
+            int result = vkBindImageMemory(device, out.image, out.allocation.memory(), out.allocation.offset());
             if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkBindImageMemory for pack target "
                         + target.spec.name() + " failed: " + result);
