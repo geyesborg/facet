@@ -356,7 +356,7 @@ public final class ModGlslTranslator {
      */
     public static Result translateDirect(String vertexSource, String fragmentSource,
                                          @Nullable String geometrySource) {
-        return translate(vertexSource, fragmentSource, geometrySource, true, false, null, false);
+        return translate(vertexSource, fragmentSource, geometrySource, true, false, null, false, true);
     }
 
     /**
