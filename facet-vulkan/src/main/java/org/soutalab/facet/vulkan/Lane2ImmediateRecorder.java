@@ -18024,7 +18024,9 @@ this.frame.frameBufferOpen = false;
 
     /** The frame target's framebuffer for a render pass; see {@link FramebufferCache#frame}. */
     long ensureFramebuffer(long renderPass) {
-        return framebufferCache().frame(renderPass, this.frameTarget.colorView(), this.frameTarget.depthView(),
+        // The attachment view, not the sampling view: this builds a framebuffer over the depth image,
+        // and a depth-only view cannot serve a stencil-bearing attachment.
+        return framebufferCache().frame(renderPass, this.frameTarget.colorView(), this.frameTarget.depthStencilView(),
                 this.targetWidth, this.targetHeight);
     }
 

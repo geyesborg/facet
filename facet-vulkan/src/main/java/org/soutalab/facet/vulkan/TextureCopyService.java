@@ -1578,6 +1578,14 @@ public final class TextureCopyService {
                 return null;
             }
             VkCommandBuffer commands = this.host.context().beginCommands();
+            // The barriers transition the whole depth image, so on a stencil-bearing format they name
+            // both aspects (a depth-only transition of a stencil image is
+            // VUID-VkImageMemoryBarrier-image-03320). The copy below keeps the depth aspect alone:
+            // only the depth plane is read back, and the float decode after it is unchanged.
+            int barrierAspect = VulkanDepthFormat.hasStencil(depthFormat)
+                    ? org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT
+                            | org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_STENCIL_BIT
+                    : org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT;
             org.lwjgl.vulkan.VkBufferImageCopy.Buffer copy =
                     org.lwjgl.vulkan.VkBufferImageCopy.calloc(1, stack);
             copy.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
@@ -1596,7 +1604,7 @@ public final class TextureCopyService {
                     .srcAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_WRITE_BIT)
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_READ_BIT);
-            toTransfer.get(0).subresourceRange().aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT)
+            toTransfer.get(0).subresourceRange().aspectMask(barrierAspect)
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
@@ -1615,7 +1623,7 @@ public final class TextureCopyService {
                     .srcAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_READ_BIT)
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_READ_BIT);
-            backToGeneral.get(0).subresourceRange().aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT)
+            backToGeneral.get(0).subresourceRange().aspectMask(barrierAspect)
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,

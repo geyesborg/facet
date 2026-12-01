@@ -20,6 +20,8 @@ import static org.lwjgl.vulkan.VK10.VK_FORMAT_D32_SFLOAT;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_D32_SFLOAT_S8_UINT;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_X8_D24_UNORM_PACK32;
+import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT;
+import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_STENCIL_BIT;
 
 /**
  * The depth format pairs of QUEUE 431 (the D2 follow-on), pinned without a device.
@@ -40,24 +42,25 @@ import static org.lwjgl.vulkan.VK10.VK_FORMAT_X8_D24_UNORM_PACK32;
 class DepthFormatPairPinTest {
 
     // The candidate enumeration itself: six formats, in the preference order the class doc states
-    // (Minecraft's 24-bit requirement first, then the closest equivalents), each with its name.
+    // (the stencil-bearing formats first - the main target's contract - then the closest equivalents),
+    // each with its name.
     @Test
     void theCandidatesAreSixNamedFormatsInPreferenceOrder() {
         assertEquals(6, VulkanDepthFormat.candidateCount());
         int[] expectedFormats = {
-                VK_FORMAT_D32_SFLOAT,
-                VK_FORMAT_D24_UNORM_S8_UINT,
                 VK_FORMAT_D32_SFLOAT_S8_UINT,
-                VK_FORMAT_X8_D24_UNORM_PACK32,
+                VK_FORMAT_D24_UNORM_S8_UINT,
                 VK_FORMAT_D16_UNORM_S8_UINT,
+                VK_FORMAT_D32_SFLOAT,
+                VK_FORMAT_X8_D24_UNORM_PACK32,
                 VK_FORMAT_D16_UNORM,
         };
         String[] expectedNames = {
-                "D32_SFLOAT",
-                "D24_UNORM_S8_UINT",
                 "D32_SFLOAT_S8_UINT",
-                "X8_D24_UNORM_PACK32",
+                "D24_UNORM_S8_UINT",
                 "D16_UNORM_S8_UINT",
+                "D32_SFLOAT",
+                "X8_D24_UNORM_PACK32",
                 "D16_UNORM",
         };
         Set<Integer> seen = new HashSet<>();
@@ -129,6 +132,97 @@ class DepthFormatPairPinTest {
         assertEquals(VK_FORMAT_UNDEFINED, VulkanDepthFormat.formatNamed("RGBA8_UNORM"),
                 "a colour format is not a depth candidate");
         assertEquals(VK_FORMAT_UNDEFINED, VulkanDepthFormat.formatNamed(""));
+    }
+
+    // Which candidates carry a stencil plane: exactly the three S8 formats. X8_D24's fourth byte is
+    // padding, not stencil, and a non-candidate or undefined format has no stencil either. Every
+    // stencil-first candidate must answer true, or the preference order and the helper disagree.
+    @Test
+    void hasStencilNamesExactlyTheS8Formats() {
+        assertTrue(VulkanDepthFormat.hasStencil(VK_FORMAT_D32_SFLOAT_S8_UINT));
+        assertTrue(VulkanDepthFormat.hasStencil(VK_FORMAT_D24_UNORM_S8_UINT));
+        assertTrue(VulkanDepthFormat.hasStencil(VK_FORMAT_D16_UNORM_S8_UINT));
+        assertFalse(VulkanDepthFormat.hasStencil(VK_FORMAT_D32_SFLOAT));
+        assertFalse(VulkanDepthFormat.hasStencil(VK_FORMAT_X8_D24_UNORM_PACK32),
+                "X8_D24's fourth byte is padding, not a stencil aspect");
+        assertFalse(VulkanDepthFormat.hasStencil(VK_FORMAT_D16_UNORM));
+        assertFalse(VulkanDepthFormat.hasStencil(VK_FORMAT_UNDEFINED));
+        for (int i = 0; i < 3; i++) {
+            assertTrue(VulkanDepthFormat.hasStencil(VulkanDepthFormat.candidateAt(i)),
+                    "stencil-preferring candidate " + i + " carries no stencil");
+        }
+        for (int i = 3; i < VulkanDepthFormat.candidateCount(); i++) {
+            assertFalse(VulkanDepthFormat.hasStencil(VulkanDepthFormat.candidateAt(i)),
+                    "fallback candidate " + i + " unexpectedly carries stencil");
+        }
+    }
+
+    // The aspect discipline the frame target's barriers, copies and full clears follow: both aspects
+    // when the format carries stencil, the depth aspect alone when it does not - a barrier naming
+    // only the depth aspect of a stencil-bearing image leaves the stencil plane outside the
+    // transition (VUID-VkImageMemoryBarrier-image-03320).
+    @Test
+    void theDepthAspectMaskFollowsHasStencil() {
+        assertEquals(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                GllessFrameTarget.facet$depthAspectMask(VK_FORMAT_D32_SFLOAT_S8_UINT));
+        assertEquals(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                GllessFrameTarget.facet$depthAspectMask(VK_FORMAT_D24_UNORM_S8_UINT));
+        assertEquals(VK_IMAGE_ASPECT_DEPTH_BIT,
+                GllessFrameTarget.facet$depthAspectMask(VK_FORMAT_D32_SFLOAT));
+        assertEquals(VK_IMAGE_ASPECT_DEPTH_BIT,
+                GllessFrameTarget.facet$depthAspectMask(VK_FORMAT_D16_UNORM));
+    }
+
+    // The game-clear aspect: the buffers the game's glClear named, no more - a depth-only clear
+    // leaves the stencil plane alone, a stencil-named clear reaches it only when the format has one,
+    // and a clear naming neither buffer names no aspect.
+    @Test
+    void theGameClearAspectNamesOnlyTheBuffersTheClearNamed() {
+        int stencilFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
+        int plainFormat = VK_FORMAT_D32_SFLOAT;
+        assertEquals(VK_IMAGE_ASPECT_DEPTH_BIT,
+                GllessFrameTarget.facet$gameClearAspect(true, false, stencilFormat));
+        assertEquals(VK_IMAGE_ASPECT_STENCIL_BIT,
+                GllessFrameTarget.facet$gameClearAspect(false, true, stencilFormat));
+        assertEquals(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+                GllessFrameTarget.facet$gameClearAspect(true, true, stencilFormat));
+        assertEquals(0, GllessFrameTarget.facet$gameClearAspect(false, false, stencilFormat));
+        assertEquals(0, GllessFrameTarget.facet$gameClearAspect(false, true, plainFormat),
+                "a stencil aspect on a stencil-less format is not a legal clear");
+        assertEquals(VK_IMAGE_ASPECT_DEPTH_BIT,
+                GllessFrameTarget.facet$gameClearAspect(true, true, plainFormat));
+    }
+
+    // The view split, read from the sources: the allocator creates the attachment view (both aspects)
+    // beside the sampling view (depth alone) for a stencil-bearing depth image, the coordinator
+    // publishes the attachment view at the chosen format, and the depth readback's copy keeps the
+    // depth aspect alone while its barriers follow the format.
+    @Test
+    void theViewSplitAndReadbackDisciplineAreInTheSources() throws IOException {
+        String frameTarget = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GllessFrameTarget.java"));
+        assertTrue(frameTarget.contains("attachmentView"),
+                "the allocator's product carries an attachment view beside the sampling view");
+        assertTrue(frameTarget.contains("facet$depthAspectMask(VulkanDepthFormat.chosen"),
+                "the frame target derives its barrier/copy aspect from the chosen format");
+
+        String coordinator = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java"));
+        assertFalse(coordinator.contains("VK_FORMAT_D32_SFLOAT"),
+                "the coordinator names no fixed depth format of its own");
+        assertTrue(coordinator.contains("frameTarget.depthStencilView()"),
+                "the coordinator publishes the attachment view for dynamic rendering");
+        assertTrue(coordinator.contains("VulkanDepthFormat.hasStencil(depthFormat)"),
+                "the published stencilAttached follows the chosen format");
+
+        String copyService = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/TextureCopyService.java"));
+        String readback = methodSlice(copyService, "public float[] readDepthRectangle(long depthImage,"
+                + " int x, int y, int width, int height, int depthFormat,\n            int readLayout", 9000);
+        assertTrue(readback.contains("VulkanDepthFormat.hasStencil(depthFormat)"),
+                "the readback barriers follow the read image's format");
+        assertTrue(readback.contains(".aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT)"),
+                "the readback copy itself keeps the depth aspect alone, so the float decode is unchanged");
     }
 
     private static int indexOf(int format) {
