@@ -148,10 +148,52 @@ final class DirectGlDrawAssembler {
     }
 
     public void deleteVertexArrays(int array) {
-        this.vertexArrays.remove(array);
+        DirectGlRecords.VertexArray removed = this.vertexArrays.remove(array);
         if (this.boundVertexArray == array) {
             this.boundVertexArray = 0;
         }
+        if (removed != null) {
+            // A dying array releases its buffer references: a buffer the guest
+            // deleted while this array referenced it retires now (BH4-3).
+            java.util.Set<Integer> referenced = new java.util.HashSet<>();
+            if (removed.elementBuffer != 0) {
+                referenced.add(removed.elementBuffer);
+            }
+            for (DirectGlRecords.Attrib attrib : removed.attribs.values()) {
+                if (attrib.buffer != 0) {
+                    referenced.add(attrib.buffer);
+                }
+            }
+            for (DirectGlRecords.Binding binding : removed.bindings.values()) {
+                if (binding.buffer != 0) {
+                    referenced.add(binding.buffer);
+                }
+            }
+            for (int buffer : referenced) {
+                this.shell.resourceStore.releaseBufferIfDeletePending(buffer);
+            }
+        }
+    }
+
+    /** Whether any live vertex array references the buffer, through an attribute, a
+     *  binding, or its element binding (BH4-3's deferred-deletion reference scan). */
+    boolean anyVertexArrayReferences(int buffer) {
+        for (DirectGlRecords.VertexArray vao : this.vertexArrays.values()) {
+            if (vao.elementBuffer == buffer) {
+                return true;
+            }
+            for (DirectGlRecords.Attrib attrib : vao.attribs.values()) {
+                if (attrib.buffer == buffer) {
+                    return true;
+                }
+            }
+            for (DirectGlRecords.Binding binding : vao.bindings.values()) {
+                if (binding.buffer == buffer) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public boolean isVertexArray(int array) {
@@ -194,6 +236,7 @@ final class DirectGlDrawAssembler {
     public void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride,
                                     long pointer) {
         DirectGlRecords.Attrib attrib = attrib(index);
+        int previousBuffer = attrib.buffer;
         attrib.size = size;
         attrib.type = type;
         attrib.normalized = normalized;
@@ -202,6 +245,9 @@ final class DirectGlDrawAssembler {
         attrib.integer = false;
         Integer buffer = this.shell.resourceStore.boundBuffers.get(GL_ARRAY_BUFFER);
         attrib.buffer = buffer == null ? 0 : buffer;
+        if (previousBuffer != 0 && previousBuffer != attrib.buffer) {
+            this.shell.resourceStore.releaseBufferIfDeletePending(previousBuffer);
+        }
     }
 
     public void vertexAttribIPointer(int index, int size, int type, int stride, long pointer) {
@@ -243,9 +289,13 @@ final class DirectGlDrawAssembler {
     public void bindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
         DirectGlRecords.Binding binding = currentVertexArray().bindings
                 .computeIfAbsent(bindingindex, key -> new DirectGlRecords.Binding());
+        int previousBuffer = binding.buffer;
         binding.buffer = buffer;
         binding.offset = offset;
         binding.stride = stride;
+        if (previousBuffer != 0 && previousBuffer != buffer) {
+            this.shell.resourceStore.releaseBufferIfDeletePending(previousBuffer);
+        }
     }
 
     public void getVertexAttribi(int index, int pname, IntBuffer params) {
@@ -833,7 +883,10 @@ final class DirectGlDrawAssembler {
 
     public void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
         DirectGlRecords.Program program = this.shell.programStore.programs.get(this.shell.programStore.currentProgram);
-        if (program == null || !program.linked || program.sinkHandle == 0L || this.shell.sink() == null) {
+        if (program == null || !program.linked || this.shell.sink() == null) {
+            return;
+        }
+        if (program.sinkHandle == 0L && !this.shell.programStore.ensureProgramInSink(program)) {
             return;
         }
         this.shell.programStore.flushUniforms(program);
@@ -912,7 +965,10 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.PROGRAM_FAILED);
             return;
         }
-        if (program.sinkHandle == 0L) {
+        if (program.sinkHandle == 0L && !this.shell.programStore.ensureProgramInSink(program)) {
+            // The handle is absent after a sink swap forgot it (BH4-5); the gate
+            // owes the re-creation from the retained bundle, and only a program
+            // that cannot be re-created (no sink, no bundle) drops here.
             noteDrop(DirectGlDropCensus.Reason.PROGRAM_NO_SINK_HANDLE);
             return;
         }
