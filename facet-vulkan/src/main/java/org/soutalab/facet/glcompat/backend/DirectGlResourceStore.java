@@ -553,7 +553,11 @@ final class DirectGlResourceStore {
         if (bufferId == null) {
             return null;
         }
-        DirectGlRecords.Buffer buffer = this.buffers.get(bufferId);
+        // The source reads through the point-of-need shadow like every other reader:
+        // a pixel unpack buffer whose bytes live only in the capture mirror or a
+        // native residence has no shadow until it is adopted, and reading it
+        // unadopted silently uploaded no pixels at all (R-348).
+        DirectGlRecords.Buffer buffer = recordWithShadow(bufferId);
         if (buffer == null || buffer.shadow == null) {
             return null;
         }
@@ -1666,8 +1670,20 @@ final class DirectGlResourceStore {
         }
     }
 
+    /**
+     * The bound buffer's record resolved through the point-of-need shadow, for the
+     * readers that hand the shadow itself (or a view of it) to a caller: a buffer
+     * whose bytes live only in the capture mirror or a native residence has no
+     * shadow until it is adopted, and resolving it unadopted silently failed the
+     * caller (R-346).
+     */
+    private DirectGlRecords.Buffer boundRecordWithShadow(int target) {
+        Integer id = this.boundBuffers.get(target);
+        return id == null || id == 0 ? null : recordWithShadow(id);
+    }
+
     public ByteBuffer mapBuffer(int target, int access) {
-        DirectGlRecords.Buffer rec = boundBuffer(target);
+        DirectGlRecords.Buffer rec = boundRecordWithShadow(target);
         if (rec == null || rec.shadow == null) {
             return null;
         }
@@ -1684,7 +1700,7 @@ final class DirectGlResourceStore {
     }
 
     public ByteBuffer mapBufferRange(int target, long offset, long length, int access) {
-        DirectGlRecords.Buffer rec = boundBuffer(target);
+        DirectGlRecords.Buffer rec = boundRecordWithShadow(target);
         if (rec == null || rec.shadow == null) {
             return null;
         }
@@ -1810,6 +1826,16 @@ final class DirectGlResourceStore {
         if (rec == null) {
             return 0;
         }
+        if (pname == GL_BUFFER_SIZE && rec.shadow == null) {
+            // The size of a buffer whose bytes live only in the capture mirror or a
+            // native residence is the adopted shadow's capacity; unadopted it read
+            // as 0, a size no caller can tell apart from an empty buffer (R-349).
+            Integer id = this.boundBuffers.get(target);
+            rec = id == null || id == 0 ? null : recordWithShadow(id);
+            if (rec == null) {
+                return 0;
+            }
+        }
         return switch (pname) {
             case GL_BUFFER_SIZE -> rec.shadow == null ? 0 : rec.shadow.capacity();
             case GL_BUFFER_USAGE -> rec.usage;
@@ -1819,9 +1845,25 @@ final class DirectGlResourceStore {
 
     public void copyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset,
                                   long size) {
-        DirectGlRecords.Buffer src = boundBuffer(readTarget);
         DirectGlRecords.Buffer dst = boundBuffer(writeTarget);
-        if (src == null || dst == null || src.shadow == null) {
+        Integer srcId = this.boundBuffers.get(readTarget);
+        if (dst == null || srcId == null || srcId == 0) {
+            return;
+        }
+        // The source reads through the point-of-need shadow like every other reader:
+        // a buffer whose bytes live only in the capture mirror or a native residence
+        // has no shadow until it is adopted, and copying it unadopted silently copied
+        // nothing (R-347). The destination needs no adoption of its own -
+        // bufferSubDataImpl materialises and grows the destination shadow itself.
+        DirectGlRecords.Buffer src = recordWithShadow(srcId);
+        if (src == null || src.shadow == null) {
+            return;
+        }
+        // GL answers a negative or out-of-range read with an error and no copy; the
+        // converter keeps that shape, as in getBufferSubData. The previous form fed
+        // the offset into position() unchecked, which throws once the source holds
+        // bytes at all.
+        if (readOffset < 0 || size < 0 || readOffset >= src.shadow.capacity()) {
             return;
         }
         ByteBuffer view = src.shadow.duplicate();
