@@ -760,12 +760,12 @@ final class DirectGlDrawAssembler {
 
     /** {@link #layoutOf} through the resolved-attribute cache: the layout is a pure function of the resolved list and the program's declared types. */
     private DirectGlVulkanSink.AttribDesc[] layoutFor(java.util.List<ResolvedAttrib> attribs,
-            DirectGlRecords.Program program) {
+            java.util.Map<Integer, String> declaredTypes, DirectGlRecords.Program program) {
         if (attribs == this.cachedAttribs && program == this.cachedLayoutProgram
                 && this.cachedLayout != null) {
             return this.cachedLayout;
         }
-        DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs, declaredTypesOf(program));
+        DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs, declaredTypes);
         if (attribs == this.cachedAttribs) {
             this.cachedLayout = layout;
             this.cachedLayoutProgram = program;
@@ -1075,7 +1075,8 @@ final class DirectGlDrawAssembler {
         }
         // The layout both arrangements below produce, handed to the sink with the span so
         // the pipeline's vertex input describes the data, not the shader's declarations.
-        DirectGlVulkanSink.AttribDesc[] layout = layoutFor(attribs, program);
+        java.util.Map<Integer, String> declaredTypes = declaredTypesOf(program);
+        DirectGlVulkanSink.AttribDesc[] layout = layoutFor(attribs, declaredTypes, program);
 
         // The vertex range the draw touches.
         int rangeStart;

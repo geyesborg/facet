@@ -629,7 +629,7 @@ public final class TerrainSectionStore {
                             }
                             resident.midBlockBytes = bytes;
                             resident.desc = withMidBlock(resident.desc, (int) (offset / 4L));
-                            sortedPut(resident.key, resident.desc);
+                            sortedPut(resident);
                         }
                         // slab pressure: stays unarmed rather than failing the pack switch
                     }
@@ -639,7 +639,7 @@ public final class TerrainSectionStore {
                             resident.midBlockBytes, timelineValue);
                     resident.midBlockBytes = 0L;
                     resident.desc = withMidBlock(resident.desc, SectionDesc.NO_MID_BLOCK);
-                    sortedPut(resident.key, resident.desc);
+                    sortedPut(resident);
                 }
             }
         }
