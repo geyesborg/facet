@@ -1262,7 +1262,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             // A flipped output renders into the alternate (write) image and is
             // published by the flip after the pass; an unflipped output renders
             // into the image later passes read - writing it to the alternate
-            // image would bury it where no reader looks.
+            // image would bury it where no reader looks. The flip list itself
+            // is decided once, at plan construction (flip parity, canonical in
+            // docs/shaderpack-semantics.md); this seat only applies it.
             for (String output : outputs) {
                 attachments.transitionToAttachment(cmd, output, flipTargets.contains(output));
             }

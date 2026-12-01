@@ -1048,7 +1048,8 @@ public final class FacetPackCompiler {
         // the translucent half would leak into every composite sample of depthtex2.
         // The halves share the output list - the stage's attachment scope is one
         // contract, split in time - while their input lists are split per half
-        // (O-3, above).
+        // (O-3, above). The depthtex semantics this order implements are
+        // canonical in docs/shaderpack-semantics.md (Depth textures).
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
                 opaqueKinds,
@@ -1261,6 +1262,14 @@ public final class FacetPackCompiler {
         return new PackExecutionPlan.PassViewport(data.scale(), data.viewportX(), data.viewportY());
     }
 
+    /**
+     * The single seat that decides a fullscreen pass's flip set (flip parity,
+     * canonical in docs/shaderpack-semantics.md): the set starts as the pass's
+     * draw-buffer outputs - the implicit flip - and the pack's explicit flip
+     * directives then apply as absolutes. The plan carries the result as the
+     * pass's flipTargets and the executor applies it mechanically; no other
+     * seat re-decides it.
+     */
     private static List<String> fullscreenFlips(ProgramSource source, List<String> outputs,
                                                 Set<String> renderTargetNames) {
         Set<String> flips = new LinkedHashSet<>(outputs);

@@ -635,7 +635,8 @@ public record PackExecutionPlan(
          * snapshot ahead of the deferred passes and the {@code depthtex0 -> depthtex2}
          * snapshot ahead of the hand pass). Carries no program; the executor performs
          * the copy through the attachment tracker's own transitions, so the barrier is
-         * ordinarily {@link BarrierSpec#NONE}.
+         * ordinarily {@link BarrierSpec#NONE}. The depth textures' semantics are
+         * canonical in docs/shaderpack-semantics.md (Depth textures).
          */
         record DepthCopyPass(String name, String sourceTarget, String destinationTarget,
                              BarrierSpec barrier) implements OrderedPass {
