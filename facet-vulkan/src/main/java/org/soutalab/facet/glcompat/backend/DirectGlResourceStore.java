@@ -159,9 +159,12 @@ final class DirectGlResourceStore {
     static int pixelGroupSize(int format, int type) {
         switch (type) {
             case GL_UNSIGNED_INT_8_8_8_8, GL_UNSIGNED_INT_8_8_8_8_REV,
-                 0x8033 /* GL_UNSIGNED_INT_10_10_10_2 */, 0x8368 /* GL_UNSIGNED_INT_10_10_10_2_REV */,
+                 0x8036 /* GL_UNSIGNED_INT_10_10_10_2 */, 0x8368 /* GL_UNSIGNED_INT_2_10_10_10_REV */,
                  0x84FA /* GL_UNSIGNED_INT_24_8 */ -> {
                 return 4;
+            }
+            case 0x8033 /* GL_UNSIGNED_SHORT_4_4_4_4 */ -> {
+                return 2;
             }
             case 0x8DAD /* GL_FLOAT_32_UNSIGNED_INT_24_8_REV */ -> {
                 return 8;
