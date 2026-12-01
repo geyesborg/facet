@@ -352,17 +352,23 @@ public final class VulkanBootstrap {
             }
             VkQueueFamilyProperties.Buffer families = VkQueueFamilyProperties.calloc(count.get(0), stack);
             vkGetPhysicalDeviceQueueFamilyProperties(device, count, families);
+            int[] queueFlags = new int[count.get(0)];
+            int[] queueCounts = new int[count.get(0)];
             for (int i = 0; i < count.get(0); i++) {
-                int flags = families.get(i).queueFlags();
-                boolean graphics = (flags & VK_QUEUE_GRAPHICS_BIT) != 0;
-                boolean transfer = (flags & VK_QUEUE_TRANSFER_BIT) != 0;
-                if (graphics && transfer) {
-                    result.index = i;
-                    result.count = families.get(i).queueCount();
-                    result.graphics = true;
-                    result.transfer = true;
-                    return result;
-                }
+                queueFlags[i] = families.get(i).queueFlags();
+                queueCounts[i] = families.get(i).queueCount();
+            }
+            // The choice is QueueFamilySelection's, shared with VulkanContext (BH-19). The bootstrap is
+            // a surfaceless contract probe - it runs where no window exists to present to - so present
+            // support is unprobed here and the policy reproduces the first-fit rule. The shared rule's
+            // queueCount > 0 half now applies here too: a family with no queues cannot submit anything,
+            // and no real device enumerates one.
+            int chosen = QueueFamilySelection.chooseQueueFamily(queueFlags, queueCounts, null);
+            if (chosen >= 0) {
+                result.index = chosen;
+                result.count = queueCounts[chosen];
+                result.graphics = true;
+                result.transfer = true;
             }
             return result;
         }

@@ -115,8 +115,25 @@ public interface DirectGlVulkanSink {
     /** Framebuffer operations: a mod's custom FBO becomes an isolated transient-slab target. */
     interface FramebufferOps {
 
-        /** Creates a framebuffer over existing texture ids and returns its target id. */
+        /**
+         * Creates a framebuffer over existing texture ids and returns its target id. The
+         * colour array is in attachment-point order: entry {@code i} is the texture bound at
+         * the guest's colour attachment point {@code i}, or 0 where that point has no image.
+         */
         long createFramebuffer(long[] colorTextureIds, long depthTextureId, int width, int height);
+
+        /**
+         * Declares a framebuffer's current draw-buffer routing, resolved from the guest's
+         * {@code glDrawBuffers} state by the executor: entry {@code i} is the attachment
+         * point (an index into the {@link #createFramebuffer} colour array) that fragment
+         * output location {@code i} lands on, or -1 where the guest's draw buffer is
+         * {@code GL_NONE} and the output is discarded. Fragment outputs past the routing's
+         * length are discarded. The executor pushes the routing once after creation and
+         * whenever the guest's draw buffers change; the sink validates it at draw time and
+         * answers a routing that names a point with no image as a counted refusal, never
+         * as a silent fall back to point 0. A null or empty routing changes nothing.
+         */
+        default void setDrawBuffers(long framebufferId, int[] attachmentPoints) {}
 
         void destroyFramebuffer(long framebufferId);
 
@@ -194,7 +211,11 @@ public interface DirectGlVulkanSink {
      * depth and stencil functions, polygon offset, logic op, front face, and the dynamic
      * viewport/scissor/line-width values. {@code hash} folds every pipeline-relevant field; the
      * dynamic values ride along for the record step but are excluded from the hash by the
-     * caller's convention (they are set per draw, not baked into pipelines).
+     * caller's convention (they are set per draw, not baked into pipelines). The point size
+     * rides in that same dynamic family: the sink pushes it as a push constant per draw, so it
+     * must reach the sink with the state (a change re-pushes the state through the record's
+     * equality) but must never enter {@code hash} - folding a per-draw value into the pipeline
+     * cache key would rebuild pipelines on every glPointSize call.
      * Negative scissor dimensions represent an unset box; zero dimensions are an empty box.
      * <p>
      * The enum-valued fields carry Vulkan enum values as plain ints (the same opaque carrying
@@ -217,7 +238,7 @@ public interface DirectGlVulkanSink {
             int viewportX, int viewportY, int viewportWidth, int viewportHeight,
             boolean scissorTestEnabled,
             int scissorX, int scissorY, int scissorWidth, int scissorHeight,
-            float lineWidth, float depthRangeNear, float depthRangeFar, long hash) {
+            float lineWidth, float depthRangeNear, float depthRangeFar, float pointSize, long hash) {
 
         /** GL's defaults, translated: ONE/ZERO blend, LESS depth, KEEP/KEEP/KEEP stencil. */
         public static final ExtendedFixedState DEFAULT = of(
@@ -234,7 +255,7 @@ public interface DirectGlVulkanSink {
                 0, 0,
                 0,
                 true, false, 0.0f, 0.0f,
-                0, 0, 0, 0, false, 0, 0, -1, -1, 1.0f, 0.0f, 1.0f);
+                0, 0, 0, 0, false, 0, 0, -1, -1, 1.0f, 0.0f, 1.0f, 1.0f);
 
         public static ExtendedFixedState of(
                 int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
@@ -250,7 +271,7 @@ public interface DirectGlVulkanSink {
                 int viewportX, int viewportY, int viewportWidth, int viewportHeight,
                 boolean scissorTestEnabled,
                 int scissorX, int scissorY, int scissorWidth, int scissorHeight,
-                float lineWidth, float depthRangeNear, float depthRangeFar) {
+                float lineWidth, float depthRangeNear, float depthRangeFar, float pointSize) {
             long hash = 0x9E3779B97F4A7C15L;
             int[] fields = {srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb, blendEquationAlpha,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
@@ -274,7 +295,7 @@ public interface DirectGlVulkanSink {
                     polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
                     scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
-                    depthRangeNear, depthRangeFar, hash);
+                    depthRangeNear, depthRangeFar, pointSize, hash);
         }
 
         /** A copy with only the dynamic viewport/scissor/line-width/depth-range values replaced. */
@@ -292,7 +313,7 @@ public interface DirectGlVulkanSink {
                     polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
                     scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
-                    depthRangeNear, depthRangeFar, hash);
+                    depthRangeNear, depthRangeFar, pointSize, hash);
         }
     }
 }

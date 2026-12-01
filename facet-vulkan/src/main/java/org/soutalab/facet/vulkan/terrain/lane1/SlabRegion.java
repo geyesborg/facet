@@ -2,6 +2,8 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * A first-fit sub-allocator over one fixed byte range of a resident slab (design V040-FINAL-PLAN
@@ -11,12 +13,16 @@ import java.util.List;
  * read it becomes reusable only once {@link #collectCompleted(long)} proves the GPU passed the
  * release's timeline value, the same rule the HAL slab allocator lives by.
  * <p>
+ * The free runs live in an offset-ordered map (offset to size): first fit is a scan in offset
+ * order exactly as the run list before it, but insertion, removal and neighbour coalescing are
+ * logarithmic instead of a linear scan plus an array shift per operation (earlyS7 rank 4).
+ * <p>
  * Pure ledger: no memory, no Vulkan. Thread confinement is the caller's (the store synchronizes).
  */
 public final class SlabRegion {
 
     private final long capacity;
-    private final List<long[]> freeRuns = new ArrayList<>(); // [offset, size], sorted by offset
+    private final TreeMap<Long, Long> freeRuns = new TreeMap<>(); // offset -> size, ordered by offset
     private final List<long[]> pendingFrees = new ArrayList<>(); // [offset, size, timelineValue]
     private long usedBytes;
 
@@ -25,7 +31,7 @@ public final class SlabRegion {
             throw new IllegalArgumentException("capacity must be positive, was " + capacityBytes);
         }
         this.capacity = capacityBytes;
-        this.freeRuns.add(new long[]{0L, capacityBytes});
+        this.freeRuns.put(0L, capacityBytes);
     }
 
     public long capacity() {
@@ -38,8 +44,8 @@ public final class SlabRegion {
 
     public long freeBytes() {
         long free = 0L;
-        for (long[] run : freeRuns) {
-            free += run[1];
+        for (Long size : freeRuns.values()) {
+            free += size.longValue();
         }
         return free;
     }
@@ -56,25 +62,39 @@ public final class SlabRegion {
         if (alignment < 1L) {
             throw new IllegalArgumentException("alignment must be positive, was " + alignment);
         }
-        for (int i = 0; i < freeRuns.size(); i++) {
-            long[] run = freeRuns.get(i);
-            long start = alignUp(run[0], alignment);
+        // First fit in offset order. The scan itself never mutates the map: the winning
+        // run is taken out only after the scan has settled on it, so no entry copy is
+        // needed to iterate safely.
+        long fitOffset = -1L;
+        long fitStart = 0L;
+        long fitEnd = 0L;
+        long fitRunEnd = 0L;
+        for (Map.Entry<Long, Long> run : freeRuns.entrySet()) {
+            long runOffset = run.getKey().longValue();
+            long runEnd = runOffset + run.getValue().longValue();
+            long start = alignUp(runOffset, alignment);
             long end = start + sizeBytes;
-            long runEnd = run[0] + run[1];
             if (end > runEnd) {
                 continue;
             }
-            freeRuns.remove(i);
-            if (start > run[0]) {
-                insertRun(run[0], start - run[0]);
-            }
-            if (end < runEnd) {
-                insertRun(end, runEnd - end);
-            }
-            usedBytes += sizeBytes;
-            return start;
+            fitOffset = runOffset;
+            fitStart = start;
+            fitEnd = end;
+            fitRunEnd = runEnd;
+            break;
         }
-        return -1L;
+        if (fitOffset < 0L) {
+            return -1L;
+        }
+        freeRuns.remove(fitOffset);
+        if (fitStart > fitOffset) {
+            insertRun(fitOffset, fitStart - fitOffset);
+        }
+        if (fitEnd < fitRunEnd) {
+            insertRun(fitEnd, fitRunEnd - fitEnd);
+        }
+        usedBytes += sizeBytes;
+        return fitStart;
     }
 
     /** Defers the return of a range until the completion currency passes {@code timelineValue}. */
@@ -88,10 +108,15 @@ public final class SlabRegion {
 
     /** Makes every deferred release whose timeline value has completed reusable, coalescing neighbours. */
     public void collectCompleted(long completedTimelineValue) {
+        // The pending list is a bag (its order carries no meaning - each release is
+        // independent and insertRun coalesces by offset), so a completed entry is
+        // removed by swapping the tail into its slot instead of shifting the list.
         for (int i = pendingFrees.size() - 1; i >= 0; i--) {
             long[] pending = pendingFrees.get(i);
             if (pending[2] <= completedTimelineValue) {
-                pendingFrees.remove(i);
+                int last = pendingFrees.size() - 1;
+                pendingFrees.set(i, pendingFrees.get(last));
+                pendingFrees.remove(last);
                 usedBytes -= pending[1];
                 insertRun(pending[0], pending[1]);
             }
@@ -103,22 +128,20 @@ public final class SlabRegion {
     }
 
     private void insertRun(long offset, long size) {
-        int i = 0;
-        while (i < freeRuns.size() && freeRuns.get(i)[0] < offset) {
-            i++;
-        }
         // Coalesce with the following run.
-        if (i < freeRuns.size() && offset + size == freeRuns.get(i)[0]) {
-            size += freeRuns.get(i)[1];
-            freeRuns.remove(i);
+        Map.Entry<Long, Long> following = freeRuns.ceilingEntry(offset);
+        if (following != null && offset + size == following.getKey().longValue()) {
+            size += following.getValue().longValue();
+            freeRuns.remove(following.getKey());
         }
         // Coalesce with the preceding run.
-        if (i > 0 && freeRuns.get(i - 1)[0] + freeRuns.get(i - 1)[1] == offset) {
-            long[] previous = freeRuns.get(i - 1);
-            previous[1] += size;
+        Map.Entry<Long, Long> preceding = freeRuns.lowerEntry(offset);
+        if (preceding != null
+                && preceding.getKey().longValue() + preceding.getValue().longValue() == offset) {
+            freeRuns.put(preceding.getKey(), preceding.getValue().longValue() + size);
             return;
         }
-        freeRuns.add(i, new long[]{offset, size});
+        freeRuns.put(offset, size);
     }
 
     /** Rounds {@code value} up to a multiple of {@code alignment} (the division form: any positive alignment). */

@@ -138,6 +138,74 @@ class FacetTerrainDriverTest {
                 "the census line carries the failure-type fragment");
     }
 
+    /** A backend that only exists so the drain runs; every seat is a default. */
+    private static final class DrainBackend implements org.soutalab.facet.vulkan.FacetBackend {
+        @Override
+        public String getName() {
+            return "drain-test";
+        }
+
+        @Override
+        public void updateTimings() {
+        }
+
+        @Override
+        public String getTransferQueueDebugString() {
+            return "";
+        }
+
+        @Override
+        public void delete() {
+        }
+    }
+
+    @Test
+    void drainRemovesCompletedBuildsWithoutReadingTheRemovedEntry() throws Exception {
+        // Regression (2026-12-01): item 22 converted pending from a java.util.HashMap
+        // to a fastutil Long2ObjectOpenHashMap. A fastutil entry is a live view of its
+        // table slot and the iterator's remove() invalidates it (index -1), so the
+        // drain's old order - remove first, then entry.getLongKey() - threw
+        // ArrayIndexOutOfBoundsException ("Index -1 out of bounds for length 33") on
+        // the first completed build, in game on both fixtures, four runs out of four.
+        // Under HashMap the entry was a detached node and the same order was safe.
+        // This runs the real drain over completed builds: key 0 rides the table's
+        // null-key slot, (1,0,1) an ordinary slot; neither section is present, so the
+        // drain releases the buffers without any upload call - the seat under test is
+        // the removal itself.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2);
+        org.soutalab.facet.vulkan.FacetBackend previous =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        org.soutalab.facet.vulkan.FacetBackends.install(new DrainBackend());
+        try {
+            setFieldValue(driver, "scheduler", scheduler);
+            setFieldValue(driver, "faceDataGeneration", Integer.valueOf(2));
+            @SuppressWarnings("unchecked")
+            Map<Long, CompletableFuture<?>> pending =
+                    (Map<Long, CompletableFuture<?>>) field(driver, "pending");
+            it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap stamps =
+                    (it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap)
+                            field(driver, "pendingSinceMillis");
+            it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap generations =
+                    (it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap)
+                            field(driver, "pendingBuildGenerations");
+            for (long k : new long[] {key(0, 0, 0), key(1, 0, 1)}) {
+                pending.put(k, CompletableFuture.completedFuture(new MeshBuffers()));
+                stamps.put(k, System.currentTimeMillis());
+                generations.put(k, 2);
+            }
+            Method drain = FacetTerrainDriver.class.getDeclaredMethod("drainFinishedBuilds");
+            drain.setAccessible(true);
+            drain.invoke(driver);
+            assertTrue(pending.isEmpty(), "both completed builds drained");
+            assertTrue(stamps.isEmpty() && generations.isEmpty(),
+                    "the drain takes the stamps out with the entries");
+        } finally {
+            org.soutalab.facet.vulkan.FacetBackends.install(previous);
+            scheduler.close();
+        }
+    }
+
     @Test
     void pendingAgeReadsTheIssueStamp() {
         // R-124: the pending reading's cross-check - an in-flight build issued five

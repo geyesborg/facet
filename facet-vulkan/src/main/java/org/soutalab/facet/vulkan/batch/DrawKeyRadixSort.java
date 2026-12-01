@@ -16,6 +16,17 @@ package org.soutalab.facet.vulkan.batch;
  * order within the pass). Sorting stably by the secondary key first and then by the primary
  * key gives the lexicographic rank order. Both keys are unsigned ranks: they are compared by
  * their bits, never as signed longs.
+ *
+ * <p>Stage 3 of the translucent sorting ruling (Candidate A) adds one field to the ordered
+ * rank: a world-space ordered item's primary key carries its 16-bit quantized camera
+ * distance below the ordered bit, inverted so the ascending rank order is back-to-front
+ * (farthest first), with the capture sequence still the tiebreak for equal quantized
+ * distances - the (quantizedDistanceDesc, slot) order stage 1 established on the terrain
+ * side. An ordered item with {@link DrawSortKey#NO_DISTANCE} keeps the pre-stage-3 primary
+ * key bit for bit, so a frame whose ordered items carry no distances ranks exactly as
+ * before. A frame must not mix the two ordered populations (the recorder enforces this by
+ * closing the capture segment at the switch): a distanceless item in a distanced frame
+ * ranks as if at the greatest distance, tying with the farthest distanced items.
  */
 public final class DrawKeyRadixSort {
 
@@ -24,10 +35,26 @@ public final class DrawKeyRadixSort {
 
     /** The primary rank key one item sorts by; {@code sortKey} is its {@link DrawSortKey}. */
     public static long primaryKey(long sortKey, boolean ordered) {
+        return primaryKey(sortKey, ordered, DrawSortKey.NO_DISTANCE);
+    }
+
+    /**
+     * The primary rank key of an item that may carry a stage-3 distance key. For an opaque
+     * item, or an ordered item whose {@code distanceKey} is {@link DrawSortKey#NO_DISTANCE},
+     * the result is exactly {@link #primaryKey(long, boolean)}. For a distanced ordered
+     * item the inverted distance occupies the sixteen bits below the ordered bit - the field
+     * the plain ordered form leaves zero - so distanced items order farthest-first among
+     * themselves and the sequence remains the tiebreak.
+     */
+    public static long primaryKey(long sortKey, boolean ordered, int distanceKey) {
         long packed = sortKey ^ Long.MIN_VALUE;
         long pass = packed & 0xFF00_0000_0000_0000L;
         if (ordered) {
-            return pass | (1L << 55);
+            long primary = pass | (1L << 55);
+            if (distanceKey >= 0) {
+                primary |= (long) (0xFFFF - (distanceKey & 0xFFFF)) << 39;
+            }
+            return primary;
         }
         long pipeline = (packed >>> 40) & 0xFFFFL;
         long state = (packed >>> 32) & 0xFFL;

@@ -96,10 +96,22 @@ public final class TerrainBuildScheduler implements AutoCloseable {
      * checked out of the pool: the consumer copies the geometry out (the store does, on the
      * render thread) and returns them through {@link #releaseBuffers}. The snapshot's
      * render-light rule is applied first, on the worker, over thread-local scratch.
+     * <p>
+     * The checkout carries the same completion guarantee the snapshot side has always
+     * had: on success the buffers travel with the future, on failure they return here,
+     * and on cancellation they return at whichever seat refuses them - a build cancelled
+     * while queued checks nothing out, and a build cancelled while meshing returns its
+     * buffers when its late completion is refused (F-7). No path strands a checked-out
+     * {@link MeshBuffers} outside the pool.
      */
     public CompletableFuture<MeshBuffers> build(WorldSectionSnapshot snapshot, BlockFaceData data,
                                                 MesherOptions options) {
-        return CompletableFuture.supplyAsync(() -> {
+        CompletableFuture<MeshBuffers> future = new CompletableFuture<>();
+        meshPool.execute(() -> {
+            if (future.isCancelled()) {
+                // Cancelled while queued: nothing is checked out, nothing to return.
+                return;
+            }
             MeshBuffers out = bufferPool.poll();
             if (out == null) {
                 out = new MeshBuffers();
@@ -108,7 +120,6 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 byte[][] scratch = lightRuleScratch.get();
                 snapshot.applyRenderLightRule(scratch[0], scratch[1]);
                 meshers.get().mesh(snapshot, data, options, out);
-                return out;
             } catch (RuntimeException | Error failure) {
                 // A build that throws after the checkout returns its buffers here
                 // (BH7-2): the future completes exceptionally and the drain has no
@@ -118,9 +129,17 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 // build's counts. Neither callee declares a checked exception, so
                 // RuntimeException | Error covers every way this can throw.
                 releaseBuffers(out);
-                throw failure;
+                future.completeExceptionally(failure);
+                return;
             }
-        }, meshPool);
+            if (!future.complete(out)) {
+                // Cancelled while meshing (F-7): the future refuses the buffers, so
+                // they return to the pool here instead of being dropped with the
+                // refused completion.
+                releaseBuffers(out);
+            }
+        });
+        return future;
     }
 
     /** Returns buffers to the pool after the consumer has copied the geometry out. */

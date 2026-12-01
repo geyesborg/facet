@@ -102,7 +102,7 @@ class Lane1AtlasSamplerReachContractTest {
         String body = window(frontend, "public synchronized void recordPass(", 2600);
         assertTrue(body.contains("int atlasMaxLod"),
                 "recordPass takes the bound atlas's supplied depth as a parameter");
-        int ensure = body.indexOf("ensureAtlasSampler(atlasMaxLod)");
+        int ensure = body.indexOf("ensureAtlasSampler(atlasMaxLod, atlasAnisotropy)");
         assertTrue(ensure >= 0, "recordPass ensures the sampler follows the supplied depth");
         int write = body.indexOf("writeImageDescriptors(slot");
         assertTrue(write > ensure,

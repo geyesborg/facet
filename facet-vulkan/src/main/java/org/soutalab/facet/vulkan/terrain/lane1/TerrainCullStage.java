@@ -83,6 +83,126 @@ public final class TerrainCullStage {
     }
 
     /**
+     * The shadow distance gate (issue #442): whether the section's centre lies within
+     * {@code maxDistance} of the view origin, in double precision like the frustum
+     * test. The boundary is inclusive - a section centred exactly at the gate
+     * distance is kept. Callers gate only when {@code maxDistance >= 0}; a negative
+     * gate is the disabled state and is never consulted.
+     */
+    public static boolean sectionWithinDistance(CameraPose pose, SectionDesc desc, double maxDistance) {
+        double dx = desc.sectionX() * 16.0 + 8.0 - pose.x();
+        double dy = desc.sectionY() * 16.0 + 8.0 - pose.y();
+        double dz = desc.sectionZ() * 16.0 + 8.0 - pose.z();
+        return dx * dx + dy * dy + dz * dz <= maxDistance * maxDistance;
+    }
+
+    /**
+     * The pack's shadow-pass culling decision for one section: the consumption seat of
+     * the {@code shadow.culling} mode and the {@code frustum.culling} switch, over the
+     * same descriptors the plain test reads. Culling is an optimisation only - the
+     * shadow camera's clip volume bounds what reaches the shadow map either way - so
+     * every mode is a conservative keep-test: a mode may keep a section that casts
+     * nothing, but must never drop one that can cast into the rendered shadow.
+     *
+     * <ul>
+     *   <li>Culling inactive (the {@code frustum.culling} switch off, or the DISTANCE
+     *       mode): every section is kept - nothing inside the shadow distance is culled.
+     *   <li>DEFAULT: the plain shadow-frustum test.
+     *   <li>SAFE_ZONE (reversed): the shadow-frustum test, or the section lies within
+     *       {@code voxelDistance} of the main pose (the player) - culling is disabled
+     *       inside that radius and retained outside it.
+     *   <li>ADVANCED: the shadow-frustum test, and the section can cast into the main
+     *       view: its AABB swept along the light direction (the shadow pose's forward,
+     *       which the feeder builds as exactly the light direction) by the shadow
+     *       distance still intersects the main frustum. A section failing the sweep
+     *       cannot put a visible shadow anywhere, so it is culled even though the
+     *       light's own frustum contains it.
+     * </ul>
+     */
+    public static boolean shadowSectionVisible(
+            org.soutalab.facet.core.shader.ShadowCulling culling,
+            FrustumPlanes shadowFrustum, CameraPose shadowPose,
+            FrustumPlanes mainFrustum, CameraPose mainPose,
+            float shadowDistance, SectionDesc desc) {
+        if (!culling.cullingActive()) {
+            return true;
+        }
+        if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
+            return culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.SAFE_ZONE
+                    && withinDistanceOfPose(mainPose, culling.voxelDistance(), desc);
+        }
+        return switch (culling.mode()) {
+            case DEFAULT, DISTANCE, SAFE_ZONE -> true;
+            case ADVANCED -> canCastIntoView(mainFrustum, mainPose, shadowPose,
+                    shadowDistance, desc);
+        };
+    }
+
+    /** Whether the section's AABB comes within {@code distance} of the pose's position. */
+    private static boolean withinDistanceOfPose(CameraPose pose, float distance, SectionDesc desc) {
+        if (pose == null || distance <= 0.0f) {
+            return false;
+        }
+        double minX = desc.sectionX() * 16.0;
+        double minY = desc.sectionY() * 16.0;
+        double minZ = desc.sectionZ() * 16.0;
+        double dx = Math.max(0.0, Math.max(minX - pose.x(), pose.x() - (minX + 16.0)));
+        double dy = Math.max(0.0, Math.max(minY - pose.y(), pose.y() - (minY + 16.0)));
+        double dz = Math.max(0.0, Math.max(minZ - pose.z(), pose.z() - (minZ + 16.0)));
+        double radius = distance;
+        return dx * dx + dy * dy + dz * dz <= radius * radius;
+    }
+
+    /**
+     * The ADVANCED mode's view test: the section's AABB, swept along the light
+     * direction by the shadow distance, still intersects the main frustum. Per plane,
+     * the swept set's largest plane value is the AABB's largest value plus the sweep's
+     * reach along the plane normal; if even that is negative the swept volume lies
+     * entirely outside the plane and no shadow of this section can enter the view.
+     * Without a main view to test against, the section is kept.
+     */
+    private static boolean canCastIntoView(FrustumPlanes mainFrustum, CameraPose mainPose,
+                                           CameraPose shadowPose, float shadowDistance,
+                                           SectionDesc desc) {
+        if (mainFrustum == null || mainPose == null) {
+            return true;
+        }
+        double yaw = Math.toRadians(shadowPose.yawDegrees());
+        double pitch = Math.toRadians(shadowPose.pitchDegrees());
+        double dirX = -Math.sin(yaw) * Math.cos(pitch);
+        double dirY = -Math.sin(pitch);
+        double dirZ = Math.cos(yaw) * Math.cos(pitch);
+        double minX = desc.sectionX() * 16.0 - mainPose.x();
+        double minY = desc.sectionY() * 16.0 - mainPose.y();
+        double minZ = desc.sectionZ() * 16.0 - mainPose.z();
+        double maxX = minX + 16.0;
+        double maxY = minY + 16.0;
+        double maxZ = minZ + 16.0;
+        double sweep = Math.max(0.0f, shadowDistance);
+        for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+            float a = mainFrustum.coefficient(plane, 0);
+            float b = mainFrustum.coefficient(plane, 1);
+            float c = mainFrustum.coefficient(plane, 2);
+            double largest = Double.NEGATIVE_INFINITY;
+            for (int corner = 0; corner < 8; corner++) {
+                double x = (corner & 1) == 0 ? minX : maxX;
+                double y = (corner & 2) == 0 ? minY : maxY;
+                double z = (corner & 4) == 0 ? minZ : maxZ;
+                largest = Math.max(largest, mainFrustum.signedDistance(plane, x, y, z));
+            }
+            double reach = a * dirX + b * dirY + c * dirZ;
+            if (reach > 0.0) {
+                largest += sweep * reach;
+            }
+            if (largest < 0.0) {
+                return false;
+            }
+        }
+        return true;
+
+    }
+
+    /**
      * The half-resolution Hi-Z pyramid shape for a render target: level 0 is the half-res depth
      * reduction, each further level halves again down to 1 texel. Returns the level count.
      */

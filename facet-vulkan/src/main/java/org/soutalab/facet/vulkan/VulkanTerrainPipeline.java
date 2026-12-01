@@ -198,17 +198,23 @@ public final class VulkanTerrainPipeline {
                 .samples(VK_SAMPLE_COUNT_1_BIT)
                 .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD)
                 .storeOp(VK_ATTACHMENT_STORE_OP_STORE)
-                // D32_SFLOAT has no stencil aspect, so the stencil operations are irrelevant.
-                .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-                .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                // The chosen format carries a stencil plane (D32_SFLOAT_S8_UINT first), and a pass
+                // whose stencil operations are DONT_CARE is licensed to discard that plane - so the
+                // stencil is loaded and stored with the depth, keeping whatever an earlier pass or a
+                // stencil-using draw left there. On a stencil-less fallback format the two operations
+                // name no aspect and are ignored, as they were when the format was fixed.
+                .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_LOAD)
+                .stencilStoreOp(VK_ATTACHMENT_STORE_OP_STORE)
                 .initialLayout(DEPTH_ATTACHMENT_LAYOUT)
                 .finalLayout(DEPTH_ATTACHMENT_LAYOUT);
         if (discardDepth) {
             // The mod's own framebuffer has no depth attachment, so nothing reads what a previous pass left and
             // nothing reads what this one writes. CLEAR is a fast clear and DONT_CARE writes nothing back; the
             // attachment format, samples and reference are unchanged, which is what keeps the frame pass' pipelines
-            // compatible with this pass.
-            depth.loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_DONT_CARE);
+            // compatible with this pass. The stencil plane is discarded with the depth.
+            depth.loadOp(VK_ATTACHMENT_LOAD_OP_CLEAR).storeOp(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+                    .stencilLoadOp(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+                    .stencilStoreOp(VK_ATTACHMENT_STORE_OP_DONT_CARE);
         }
 
         VkAttachmentReference.Buffer colorReferences = VkAttachmentReference.calloc(colors, stack);

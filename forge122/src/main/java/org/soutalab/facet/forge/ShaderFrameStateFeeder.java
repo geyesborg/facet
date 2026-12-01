@@ -5,8 +5,10 @@ import net.minecraft.entity.Entity;
 import net.minecraft.init.MobEffects;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumHandSide;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.EnumSkyBlock;
 import net.minecraft.world.World;
 import org.joml.Matrix3f;
 import org.joml.Matrix3fc;
@@ -32,6 +34,7 @@ import org.soutalab.facet.vulkan.pack.PackWeatherFeed;
 
 import java.nio.FloatBuffer;
 import java.util.Optional;
+import java.util.Random;
 
 /**
  * Fills a compiled pack's {@link ShaderFrameState} from the live Minecraft world each frame
@@ -53,6 +56,12 @@ public final class ShaderFrameStateFeeder {
     private static long lastFrameNanos;
     /** The dimension the previous pair was last fed in; a change snaps the pair. */
     private static int lastDimension = Integer.MIN_VALUE;
+
+    /** The player-mood tracker's state (see {@link #advancePlayerMood}). */
+    private static float moodValue;
+    private static World moodWorld;
+    private static long moodWorldTime = Long.MIN_VALUE;
+    private static final Random MOOD_RANDOM = new Random();
 
     /** Natural logarithm of 2, the halflife smoothing's decay base. */
     private static final double LN_OF_2 = Math.log(2.0);
@@ -171,23 +180,27 @@ public final class ShaderFrameStateFeeder {
         PREVIOUS_PROJECTION.set(state.gbufferProjection);
         havePrevious = true;
 
-        // The camera position the packs read is the real camera position -
-        // eye height and the third-person offset included - taken from the
-        // model view just read (bundle L-H): its inverse's translation is
-        // the point the frame is actually viewed from, the same anchor the
-        // packs' world reconstruction (mat3(gbufferModelViewInverse) *
-        // viewPos + cameraPosition) assumes. Feeding the view entity's feet
-        // position instead put every reconstructed world Y one eye height
-        // low and pinned the "camera" to the feet in third person. A model
-        // view that does not invert to a finite position falls back to the
-        // view entity's eye position.
+        // The camera position the packs read is the real camera position in
+        // absolute world coordinates - eye height and the third-person boom
+        // included - the anchor the packs' world reconstruction
+        // (mat3(gbufferModelViewInverse) * viewPos + cameraPosition)
+        // assumes. It is composed here, not read off the model view: the
+        // vanilla model view carries NO world translation (orientCamera
+        // stacks only local terms - the 0.05 nudge, the pitch/yaw rotations,
+        // the -eyeHeight drop, the third-person boom), so its inverse's
+        // translation is a world-axis offset from the view entity's feet,
+        // not a world position. The camera is the interpolated feet position
+        // plus that offset. Anchoring on the eye instead would count the eye
+        // height twice, because the offset already contains it. A model view
+        // that does not invert to a finite offset falls back to the view
+        // entity's eye position.
         double eyeX = camX;
         double eyeY = camY + view.getEyeHeight();
         double eyeZ = camZ;
-        Vector3d derivedCamera = cameraPositionFromModelView(state.gbufferModelView);
-        double newCamX = derivedCamera != null ? derivedCamera.x : eyeX;
-        double newCamY = derivedCamera != null ? derivedCamera.y : eyeY;
-        double newCamZ = derivedCamera != null ? derivedCamera.z : eyeZ;
+        Vector3d camera = cameraPositionFromModelView(state.gbufferModelView, camX, camY, camZ);
+        double newCamX = camera != null ? camera.x : eyeX;
+        double newCamY = camera != null ? camera.y : eyeY;
+        double newCamZ = camera != null ? camera.z : eyeZ;
         if (snapPrevious) {
             state.previousCameraPosition.set(newCamX, newCamY, newCamZ);
         } else {
@@ -268,7 +281,17 @@ public final class ShaderFrameStateFeeder {
             state.isHurt = mc.player.hurtTime > 0;
             state.isInvisible = mc.player.isInvisible();
             state.isBurning = mc.player.isBurning();
+            state.playerMood = advancePlayerMood(mc, world);
+            // The player's own look vector (R-218): the entity's look, not
+            // the camera forward - they diverge in third person. While no
+            // player exists the state keeps its previous (or default) value.
+            Vec3d look = mc.player.getLook(partialTicks);
+            state.playerLookVector.set((float) look.x, (float) look.y, (float) look.z);
+
         }
+        // The main hand is a game setting, present whether or not a player
+        // entity currently exists (R-218).
+        state.isRightHanded = mc.gameSettings.mainHand == EnumHandSide.RIGHT;
         state.screenBrightness = mc.gameSettings.gammaSetting;
         state.hideGUI = mc.gameSettings.hideGUI;
         state.firstPersonCamera = mc.gameSettings.thirdPersonView == 0;
@@ -630,13 +653,19 @@ public final class ShaderFrameStateFeeder {
     }
 
     /**
-     * The world-space camera position a model view matrix views from: the
-     * translation column of its inverse. Null when the inverse carries a
-     * non-finite translation (a degenerate matrix), in which case the
-     * feeder falls back to the view entity's eye position.
+     * The world-space camera position for a frame viewed by the entity whose
+     * interpolated feet stand at (feetX, feetY, feetZ): the feet plus the
+     * translation column of the model view's inverse. The vanilla model view
+     * holds no world translation, so the inverse's translation is the
+     * camera's offset from the feet anchor in world axes (the eye height,
+     * the 0.05 nudge and any third-person boom, rotated back into world
+     * axes); adding the feet turns it into the absolute position the packs
+     * read. Null when the inverse carries a non-finite translation (a
+     * degenerate matrix), in which case the feeder falls back to the view
+     * entity's eye position.
      */
     static @org.jetbrains.annotations.Nullable Vector3d cameraPositionFromModelView(
-            Matrix4fc modelView) {
+            Matrix4fc modelView, double feetX, double feetY, double feetZ) {
         float[] flat = new Matrix4f(modelView).invert().get(new float[16]);
         double x = flat[12];
         double y = flat[13];
@@ -644,7 +673,7 @@ public final class ShaderFrameStateFeeder {
         if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return null;
         }
-        return new Vector3d(x, y, z);
+        return new Vector3d(feetX + x, feetY + y, feetZ + z);
     }
 
     /** A player gauge normalized into the packs' [0, 1] range; a non-positive max reads 0. */
@@ -660,9 +689,11 @@ public final class ShaderFrameStateFeeder {
      * The pack id of a held stack: the active pack's item.properties mapping
      * through its block rendering settings (whose unmapped value is -1, the
      * id an unmapped item reads), or the raw registry id while no pack
-     * settings are pushed. An empty stack reads -1 either way.
+     * settings are pushed. An empty stack reads -1 either way. Public because
+     * the rendered-item bracket mixin resolves the stack being rendered
+     * through this same seat - one conversion, never a second copy.
      */
-    static int heldItemId(ItemStack stack,
+    public static int heldItemId(ItemStack stack,
                           org.soutalab.facet.shader.block_rendering.BlockRenderingSettings
                                   packSettings) {
         if (stack.isEmpty()) {
@@ -679,6 +710,73 @@ public final class ShaderFrameStateFeeder {
                             name.getNamespace(), name.getPath()));
         }
         return Item.getIdFromItem(item);
+    }
+
+    /**
+     * Advances and returns the player mood the pack reads as {@code playerMood}.
+     * <p>
+     * This game computes no mood value: 1.12.2's client spends the same
+     * darkness signal only on the cave ambience sound
+     * ({@code WorldClient.playMoodSoundAndCheckLight} - a random dark block
+     * near the player, a countdown, the sound), and the era's Iris port leaves
+     * the uniform at 0 with the question open. The tracked value exists from
+     * the modern game on, on the player ({@code LocalPlayer.getCurrentMood},
+     * which is what Iris feeds the uniform from), computed by a fixed
+     * algorithm: once per tick, sample one random block in the 17x17x17 cube
+     * around the player's eyes; skylight pulls the mood down in proportion,
+     * block light at or below 1 lets it climb (full darkness reaches 1.0 in
+     * 6000 ticks); at 1.0 the cave sound plays and the mood resets to 0.
+     * This tracker reproduces that algorithm's value feeder-side - the value
+     * only; the sound stays the game's own seat, which already plays it -
+     * advancing once per world-time tick the frame feed observes, with a
+     * catch-up cap so a long pause or a time jump cannot burst-sample.
+     */
+    private static float advancePlayerMood(Minecraft mc, World world) {
+        if (moodWorld != world) {
+            moodWorld = world;
+            moodValue = 0.0f;
+            moodWorldTime = Long.MIN_VALUE;
+        }
+        long now = world.getWorldTime();
+        if (moodWorldTime == Long.MIN_VALUE || now < moodWorldTime) {
+            moodWorldTime = now;
+            return moodValue;
+        }
+        long elapsed = now - moodWorldTime;
+        moodWorldTime = now;
+        long steps = Math.min(elapsed, 20L);
+        for (long i = 0; i < steps; i++) {
+            Vec3d eyes = mc.player.getPositionEyes(1.0f);
+            BlockPos sample = new BlockPos(
+                    eyes.x + MOOD_RANDOM.nextInt(17) - 8,
+                    eyes.y + MOOD_RANDOM.nextInt(17) - 8,
+                    eyes.z + MOOD_RANDOM.nextInt(17) - 8);
+            moodValue = moodStep(moodValue,
+                    world.getLightFor(EnumSkyBlock.SKY, sample),
+                    world.getLightFor(EnumSkyBlock.BLOCK, sample));
+        }
+        return moodValue;
+    }
+
+    /**
+     * One tick of the mood algorithm against one sampled block's light: the
+     * pure step, split out so the arithmetic is testable without a world.
+     * Skylight above zero dominates (a sky-lit sample always lowers the
+     * mood); otherwise the block light decides, with light 1 the neutral
+     * point. Reaching 1.0 resets to 0 (the moment the modern game plays the
+     * cave sound); the floor clamps at 0.
+     */
+    static float moodStep(float mood, int skyLight, int blockLight) {
+        float next;
+        if (skyLight > 0) {
+            next = mood - (skyLight / 15.0f) * 0.015f;
+        } else {
+            next = mood - (blockLight - 1) / 6000.0f;
+        }
+        if (next >= 1.0f) {
+            return 0.0f;
+        }
+        return Math.max(next, 0.0f);
     }
 
     /**
@@ -768,13 +866,19 @@ public final class ShaderFrameStateFeeder {
         // that name only.
         PackFrameEnvironment.ResolvedTexture atlasTexture = null;
         PackFrameEnvironment.ResolvedTexture lightmapTexture = null;
+        PackFrameEnvironment.ResolvedTexture atlasNormalsTexture = null;
+        PackFrameEnvironment.ResolvedTexture atlasSpecularTexture = null;
         if (org.soutalab.facet.vulkan.FacetBackends.current()
                 instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter backend) {
             atlasTexture = backend.facet$packAtlasTexture();
             lightmapTexture = backend.facet$packLightmapTexture();
+            atlasNormalsTexture = backend.facet$packAtlasNormalsTexture();
+            atlasSpecularTexture = backend.facet$packAtlasSpecularTexture();
         }
         final PackFrameEnvironment.ResolvedTexture atlas = atlasTexture;
         final PackFrameEnvironment.ResolvedTexture lightmap = lightmapTexture;
+        final PackFrameEnvironment.ResolvedTexture atlasNormals = atlasNormalsTexture;
+        final PackFrameEnvironment.ResolvedTexture atlasSpecular = atlasSpecularTexture;
 
         return new PackFrameEnvironment() {
             @Override
@@ -819,7 +923,8 @@ public final class ShaderFrameStateFeeder {
 
             @Override
             public Optional<ResolvedTexture> texture(String name) {
-                return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap);
+                return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap,
+                        atlasNormals, atlasSpecular);
             }
         };
     }

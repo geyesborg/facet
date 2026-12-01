@@ -116,6 +116,20 @@ class TerrainCullStageContractTest {
     }
 
     @Test
+    void shadowDistanceGateMeasuresSectionCentresWithAnInclusiveBoundary() {
+        // Issue #442: the gate reads the section centre's distance from the
+        // view origin; a centre exactly at the gate distance is kept.
+        CameraPose origin = pose(0, 0, 0);
+        assertTrue(TerrainCullStage.sectionWithinDistance(origin, section(0, 0, 0), 14.0));
+        assertFalse(TerrainCullStage.sectionWithinDistance(origin, section(0, 0, 0), 13.0));
+        assertFalse(TerrainCullStage.sectionWithinDistance(origin, section(10, 0, 0), 100.0));
+
+        CameraPose onAxis = pose(0, 8, 8);
+        assertTrue(TerrainCullStage.sectionWithinDistance(onAxis, section(1, 0, 0), 24.0));
+        assertFalse(TerrainCullStage.sectionWithinDistance(onAxis, section(1, 0, 0), 23.9));
+    }
+
+    @Test
     void usingTheOpticalOriginTwiceLosesAndAddsHundredsOfBoxes() {
         CameraPose feet = new CameraPose(40.125, 70.25, -60.375, 180, 0);
         Matrix4f modelView = new Fixture("level", feet, 0, 0, false).modelView();
