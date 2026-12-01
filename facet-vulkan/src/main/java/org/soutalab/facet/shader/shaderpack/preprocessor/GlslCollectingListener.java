@@ -10,8 +10,27 @@ public class GlslCollectingListener extends DefaultPreprocessorListener {
 
 	private final StringBuilder builder;
 
+	/** The first preprocessor error, formatted as the default listener prints it; null while none was reported. */
+	private String firstError;
+
 	public GlslCollectingListener() {
 		this.builder = new StringBuilder();
+	}
+
+	@Override
+	public void handleError(Source source, int line, int column, String msg) throws LexerException {
+		// Recorded, not just counted: JcppProcessor fails the source on the
+		// error count and names this first error as the cause.
+		if (firstError == null) {
+			firstError = source.getName() + ":" + line + ":" + column + ": error: " + msg;
+		}
+
+		super.handleError(source, line, column, msg);
+	}
+
+	/** The first preprocessor error reported to this listener, or null when there was none. */
+	public String firstError() {
+		return firstError;
 	}
 
 	@Override
