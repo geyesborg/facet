@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
@@ -44,11 +46,28 @@ import org.soutalab.facet.vulkan.NativeGeometryBuffer;
  * native re-adoption and the sub-data grow - and merely dropped the created
  * flag, leaving the old sink buffer and its map entry alive across every
  * replacement.
+ *
+ * <p>The R-167 census (F9-R167-FIX-2026-12-02) found four more readers that
+ * bypassed the same point-of-need adoption, each answering with the empty
+ * shape for a mirror-only / native-only buffer: glMapBuffer and
+ * glMapBufferRange returned null (R-346), glCopyBufferSubData silently copied
+ * nothing (R-347), a pixel unpack buffer fed no pixels to glTexImage /
+ * glTexSubImage (R-348), and GL_BUFFER_SIZE answered 0 (R-349). The pins
+ * below hold all four to the readback rule.
  */
 class DirectGlBufferLifetimeContractTest {
 
     private static final int GL_TRIANGLES = 0x0004;
     private static final int GL_ARRAY_BUFFER = 0x8892;
+    private static final int GL_COPY_READ_BUFFER = 0x8F36;
+    private static final int GL_COPY_WRITE_BUFFER = 0x8F37;
+    private static final int GL_PIXEL_UNPACK_BUFFER = 0x88EC;
+    private static final int GL_TEXTURE_2D = 0x0DE1;
+    private static final int GL_RGBA = 0x1908;
+    private static final int GL_RGBA8 = 0x8058;
+    private static final int GL_UNSIGNED_BYTE = 0x1401;
+    private static final int GL_BUFFER_SIZE = 0x8764;
+    private static final int GL_READ_WRITE = 0x88BA;
     private static final int GL_FLOAT = 0x1406;
     private static final int GL_STATIC_DRAW = 0x88E4;
     private static final int GL_VERTEX_SHADER = 0x8B31;
@@ -57,6 +76,11 @@ class DirectGlBufferLifetimeContractTest {
 
     /** An id far outside every counter in play: never gen'd through the store. */
     private static final int MIRROR_ONLY_READBACK = 1_700_201;
+    private static final int MIRROR_ONLY_MAP = 1_700_346;
+    private static final int MIRROR_ONLY_COPY_SRC = 1_700_347;
+    private static final int MIRROR_ONLY_PBO = 1_700_348;
+    private static final int MIRROR_ONLY_SIZE = 1_700_349;
+    private static final int NEVER_WRITTEN = 1_700_999;
 
     private DirectGlExecutor singleton;
     private FakeSink singletonSink;
@@ -231,6 +255,185 @@ class DirectGlBufferLifetimeContractTest {
         } finally {
             nativeBuffer.close();
         }
+    }
+
+    // -- R-346..R-349: the remaining point-of-need readers ---------------------
+
+    @Test
+    void mirrorOnlyBufferMapsItsAdoptedBytes() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        ByteBuffer bytes = floats(5f, 6f, 7f, 8f);
+        BufferStorageRecord.current().bufferDataFor(MIRROR_ONLY_MAP, bytes.remaining(),
+                MemoryUtil.memAddress(bytes));
+        executor.bindBuffer(GL_ARRAY_BUFFER, MIRROR_ONLY_MAP);
+
+        ByteBuffer mapped = executor.mapBuffer(GL_ARRAY_BUFFER, GL_READ_WRITE);
+        assertNotNull(mapped,
+                "a buffer whose bytes live only in the capture mirror maps adopted, not null");
+        assertEquals(6f, mapped.getFloat(4));
+        assertEquals(8f, mapped.getFloat(12));
+
+        ByteBuffer ranged = executor.mapBufferRange(GL_ARRAY_BUFFER, 4, 8, GL_READ_WRITE);
+        assertNotNull(ranged,
+                "the ranged form adopts the same way");
+        assertEquals(6f, ranged.getFloat(0));
+        assertEquals(7f, ranged.getFloat(4));
+
+        // The mapped view is the shadow unmap flushes: a write through it is the
+        // buffer's content afterwards, exactly as for a store-owned buffer.
+        mapped.putFloat(0, 9f);
+        assertTrue(executor.unmapBuffer(GL_ARRAY_BUFFER));
+        ByteBuffer out = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        executor.getBufferSubData(GL_ARRAY_BUFFER, 0, out);
+        assertEquals(9f, out.getFloat(0),
+                "writes through the mapped view land in the shadow unmap flushes");
+    }
+
+    @Test
+    void nativeOnlyBufferMapsItsAdoptedBytes() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        NativeGeometryBuffer nativeBuffer = new NativeGeometryBuffer();
+        try {
+            nativeBuffer.upload(floats(5f, 6f, 7f, 8f), 8, 0);
+            executor.bindBuffer(GL_ARRAY_BUFFER, nativeBuffer.id());
+
+            ByteBuffer mapped = executor.mapBuffer(GL_ARRAY_BUFFER, GL_READ_WRITE);
+            assertNotNull(mapped,
+                    "a buffer whose bytes live only in a native residence maps adopted, not null");
+            assertEquals(6f, mapped.getFloat(4));
+            assertEquals(8f, mapped.getFloat(12));
+        } finally {
+            nativeBuffer.close();
+        }
+    }
+
+    @Test
+    void mapOfNeverWrittenBufferStillReturnsNull() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        executor.bindBuffer(GL_ARRAY_BUFFER, NEVER_WRITTEN);
+        assertNull(executor.mapBuffer(GL_ARRAY_BUFFER, GL_READ_WRITE),
+                "a buffer with no bytes anywhere keeps the empty answer");
+        assertNull(executor.mapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_READ_WRITE));
+    }
+
+    @Test
+    void copyFromMirrorOnlySourceCopiesItsBytes() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        ByteBuffer bytes = floats(5f, 6f, 7f, 8f);
+        BufferStorageRecord.current().bufferDataFor(MIRROR_ONLY_COPY_SRC, bytes.remaining(),
+                MemoryUtil.memAddress(bytes));
+
+        int dst = executor.genBuffers();
+        executor.bindBuffer(GL_COPY_WRITE_BUFFER, dst);
+        executor.bufferData(GL_COPY_WRITE_BUFFER, floats(0f, 0f, 0f, 0f), GL_STATIC_DRAW);
+        executor.bindBuffer(GL_COPY_READ_BUFFER, MIRROR_ONLY_COPY_SRC);
+        executor.copyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 4, 0, 8);
+
+        executor.bindBuffer(GL_ARRAY_BUFFER, dst);
+        ByteBuffer out = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        executor.getBufferSubData(GL_ARRAY_BUFFER, 0, out);
+        assertEquals(6f, out.getFloat(0),
+                "the copy source reads adopted, not as a silent no-op");
+        assertEquals(7f, out.getFloat(4));
+        assertEquals(0f, out.getFloat(8),
+                "bytes past the copied range keep the destination's values");
+    }
+
+    @Test
+    void copyFromMirrorOnlySourceCreatesTheDestinationShadow() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        ByteBuffer bytes = floats(5f, 6f, 7f, 8f);
+        BufferStorageRecord.current().bufferDataFor(MIRROR_ONLY_COPY_SRC, bytes.remaining(),
+                MemoryUtil.memAddress(bytes));
+
+        int dst = executor.genBuffers();
+        executor.bindBuffer(GL_COPY_WRITE_BUFFER, dst);
+        executor.bindBuffer(GL_COPY_READ_BUFFER, MIRROR_ONLY_COPY_SRC);
+        executor.copyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, 16);
+
+        executor.bindBuffer(GL_ARRAY_BUFFER, dst);
+        ByteBuffer out = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        executor.getBufferSubData(GL_ARRAY_BUFFER, 0, out);
+        assertEquals(5f, out.getFloat(0),
+                "the destination needs no adoption of its own: the write materialises it");
+        assertEquals(8f, out.getFloat(12));
+    }
+
+    @Test
+    void copyWithOutOfRangeReadOffsetCopiesNothingAndDoesNotThrow() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        int src = executor.genBuffers();
+        executor.bindBuffer(GL_COPY_READ_BUFFER, src);
+        executor.bufferData(GL_COPY_READ_BUFFER, floats(1f, 2f, 3f, 4f), GL_STATIC_DRAW);
+        int dst = executor.genBuffers();
+        executor.bindBuffer(GL_COPY_WRITE_BUFFER, dst);
+        executor.bufferData(GL_COPY_WRITE_BUFFER, floats(0f, 0f, 0f, 0f), GL_STATIC_DRAW);
+
+        assertDoesNotThrow(() -> executor.copyBufferSubData(
+                GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 64, 0, 8),
+                "an out-of-range read is a GL error, not an exception");
+        assertDoesNotThrow(() -> executor.copyBufferSubData(
+                GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, -4, 0, 8));
+
+        executor.bindBuffer(GL_ARRAY_BUFFER, dst);
+        ByteBuffer out = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        executor.getBufferSubData(GL_ARRAY_BUFFER, 0, out);
+        assertEquals(0f, out.getFloat(0), "nothing was copied");
+        assertEquals(0f, out.getFloat(12));
+    }
+
+    @Test
+    void pixelUnpackFromMirrorOnlyBufferUploadsPixels() {
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        ByteBuffer pixels = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        for (int i = 0; i < 16; i++) {
+            pixels.put(i, (byte) (0x40 + i));
+        }
+        BufferStorageRecord.current().bufferDataFor(MIRROR_ONLY_PBO, pixels.remaining(),
+                MemoryUtil.memAddress(pixels));
+        executor.bindBuffer(GL_PIXEL_UNPACK_BUFFER, MIRROR_ONLY_PBO);
+
+        int texture = executor.genTextures();
+        executor.bindTexture(GL_TEXTURE_2D, texture);
+        int writesBefore = sink.textureWrites.size();
+        executor.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0L);
+        assertEquals(writesBefore + 1, sink.textureWrites.size(),
+                "a pixel unpack buffer whose bytes live only in the capture mirror uploads, not nothing");
+        assertEquals(16L, sink.textureWrites.get(sink.textureWrites.size() - 1)[6]);
+    }
+
+    @Test
+    void bufferSizeOfMirrorOnlyBufferIsItsAdoptedSize() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        ByteBuffer bytes = floats(5f, 6f, 7f, 8f);
+        BufferStorageRecord.current().bufferDataFor(MIRROR_ONLY_SIZE, bytes.remaining(),
+                MemoryUtil.memAddress(bytes));
+        executor.bindBuffer(GL_ARRAY_BUFFER, MIRROR_ONLY_SIZE);
+        assertEquals(16, executor.getBufferParameteri(GL_ARRAY_BUFFER, GL_BUFFER_SIZE),
+                "the size query adopts like every other reader instead of answering 0");
+    }
+
+    @Test
+    void bufferSizeOfNativeOnlyBufferIsItsAdoptedSize() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        NativeGeometryBuffer nativeBuffer = new NativeGeometryBuffer();
+        try {
+            nativeBuffer.upload(floats(5f, 6f, 7f, 8f), 8, 0);
+            executor.bindBuffer(GL_ARRAY_BUFFER, nativeBuffer.id());
+            assertEquals(16, executor.getBufferParameteri(GL_ARRAY_BUFFER, GL_BUFFER_SIZE),
+                    "a native residence answers its real size, not 0");
+        } finally {
+            nativeBuffer.close();
+        }
+    }
+
+    @Test
+    void bufferSizeOfNeverWrittenBufferStillAnswersZero() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        executor.bindBuffer(GL_ARRAY_BUFFER, NEVER_WRITTEN);
+        assertEquals(0, executor.getBufferParameteri(GL_ARRAY_BUFFER, GL_BUFFER_SIZE),
+                "a buffer with no bytes anywhere keeps the empty answer");
     }
 
     @Test
