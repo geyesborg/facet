@@ -2694,9 +2694,9 @@ public final class VulkanSwapchain {
             if (vkAllocateCommandBuffers(this.context.device(), alloc, handles) != VK_SUCCESS) {
                 return VK_NULL_HANDLE;
             }
-            // The frame image is blitted over the whole swapchain image rather than 1:1, in image order - see
-            // {@link #presentBlitSourceOffsets} for the orientation decision and the measurement that reversed
-            // the earlier bottom-to-top reading. A 1:1 lower-left-anchored blit was what the GL composite did, but the
+            // The frame image is blitted over the whole swapchain image rather than 1:1 - see
+            // {@link #presentBlitSourceOffsets} for the orientation contract (the present flips once, there).
+            // A 1:1 lower-left-anchored blit was what the GL composite did, but the
             // swapchain extent follows the *surface*, and the surface is resized before the game resizes its own
             // framebuffer: the transitional frames then blitted an 854x480 frame into a 1920x1080 image and showed it
             // in the lower left with its right side and bottom cut off - the shifted-and-clipped menu the launcher
@@ -2733,24 +2733,31 @@ public final class VulkanSwapchain {
     }
 
     /**
-     * {@return the present blit's source offsets as {x0, y0, x1, y1}}: the frame image is copied in image
-     * order, with NO vertical inversion.
+     * {@return the present blit's source offsets as {x0, y0, x1, y1}}: the source Y is INVERTED -
+     * srcOffsets (0, blitHeight) -&gt; (blitWidth, 0) - so the blit reads the frame image back to front.
      * <p>
-     * The recording used to invert the source Y (srcOffsets (0, blitHeight) -&gt; (blitWidth, 0)) on the premise
-     * that the frame image is stored in GL texture order - row 0 = the picture's bottom - so one flip at
-     * present would land it upright. That premise does not hold for the frame image the current stack hands
-     * to present. The fp2 acceptance legs (#10/#11/#12, 2026-12-01) measured the presented image as the EXACT
-     * vertical mirror of the game's own screenshot of the same frame (mean abs pixel diff 0.0 after mirroring
-     * one onto the other, 1280x720), and the game's readback path
-     * ({@code TextureCopyService.readImageRectangle}) returns the frame image in image order with no row
-     * reversal - so at this boundary the frame image's row 0 is already the picture's top, and the inversion
-     * was exactly one flip too many: the swapchain received the mirror image, and a display shows a swapchain
-     * image's row 0 at the top. The dump path is not the seat: {@link #writePresentedImage} copies the
-     * swapchain image to the PNG in image order, so the dump faithfully showed what a display would show.
+     * This is the design contract for orientation, stated the same way everywhere else in the renderer
+     * ({@code PresentSwapchain}: "the present flips once"; {@code TextureCopyService}: "VulkanSwapchain
+     * flips once at present"; {@code Lane2ImmediateRecorder}: "the present blit reads it back to front to
+     * leave the swapchain image upright"): every image this renderer owns is stored in GL texture order -
+     * row 0 is the picture's BOTTOM - and the present flips exactly once, here, so the swapchain image
+     * leaves upright (a display shows a swapchain image's row 0 at the top). Per the Vulkan blit scaling
+     * equations the inverted source Y gives scalev = -1: destination row j samples source row
+     * height-1-j.
+     * <p>
+     * History: the fp2 present-flip fix (main {@code 9f5c050b9}) removed this flip on the derivation that
+     * the presented dump traverses this blit and proved it one flip too many. The re-derivation
+     * (FP2-FLIP-REDERIVATION-2026-12-01) showed from the rerun #13 log originals that the dumps never
+     * traverse the composed present at all - every presented frame went through the direct (borrow)
+     * present, which has no transform - so the removal could not change the dump and instead regressed
+     * this path's contract: composed-present frames (shader-pack frames among them) left bottom-up. This
+     * form restores the design. The dump-vs-display orientation question (why the direct present's dump
+     * reads mirrored against the game's screenshot) is deliberately NOT settled here and stays open
+     * pending a grim capture of the real display; the dump/readback path is untouched by this decision.
      * Pinned by {@code PresentBlitOrientationContractTest}.
      */
     static int[] presentBlitSourceOffsets(int blitWidth, int blitHeight) {
-        return new int[] {0, 0, blitWidth, blitHeight};
+        return new int[] {0, blitHeight, blitWidth, 0};
     }
 
     /**
