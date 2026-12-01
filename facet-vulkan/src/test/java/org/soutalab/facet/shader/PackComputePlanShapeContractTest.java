@@ -12,10 +12,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -204,6 +206,72 @@ class PackComputePlanShapeContractTest {
             assertEquals(1, compute.size());
             assertEquals(new OrderedPass.ComputeDispatch.Cover(), compute.get(0).dispatch(),
                     "no directive keeps the extent-covering default");
+        }
+    }
+
+    /**
+     * The compute flip rule (issue #429 §8-1(b)): a compute pass carries no
+     * flip state at all - flip parity is the fullscreen passes' seat alone
+     * ({@code FacetPackCompiler.fullscreenFlips}). The record's shape is
+     * the pin: no component an executor could read a flip set from.
+     */
+    @Test
+    void computePassCarriesNoFlipTargets() {
+        assertTrue(Arrays.stream(OrderedPass.ComputePass.class.getRecordComponents())
+                        .noneMatch(component -> component.getName().toLowerCase().contains("flip")),
+                "ComputePass must not grow a flip field; compute passes never flip");
+    }
+
+    /**
+     * A {@code flip.*} directive addressed to a compute pass is unsupported
+     * and ignored (with a compile-time warning), never a reason to refuse
+     * the pack: the pass still enters the plan (issue #429 §8-1(b)).
+     */
+    @Test
+    void flipDirectiveAddressedToAComputePassIsIgnoredAndThePassStillPlanned(
+            @TempDir Path tempDir) throws IOException {
+        Path shaders = basePack(tempDir);
+        write(shaders, "setup.csh", computeSource(null));
+        write(shaders, "shaders.properties", "flip.setup.colortex1 = false\n");
+
+        try (CompiledShaderPack compiled = compile(shaders)) {
+            List<OrderedPass.ComputePass> compute = computePasses(compiled);
+            assertEquals(List.of("setup"),
+                    compute.stream().map(OrderedPass.ComputePass::name).toList(),
+                    "the compute pass is planned even though a flip directive names it");
+            assertFalse(compiled.executionPlan().passes().isEmpty());
+        }
+    }
+
+    /**
+     * A compute pass that samples and stores the same target (colortex0
+     * read, colorimg0 written - the same canonical target) is the Iris
+     * in-place shape, not a ping-pong: the pass is planned with the target
+     * on both edges and the pack is not rejected (issue #429 §8-1(b)).
+     */
+    @Test
+    void sampleAndStoreOnTheSameTargetPlansWithoutRejection(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = basePack(tempDir);
+        write(shaders, "composite.vsh", POST_VSH);
+        write(shaders, "composite.fsh", POST_FSH);
+        write(shaders, "composite.csh", """
+                #version 120
+                layout(local_size_x = 1, local_size_y = 1) in;
+                uniform sampler2D colortex0;
+                layout(rgba8) uniform image2D colorimg0;
+                void main() {
+                    imageStore(colorimg0, ivec2(0, 0), texture2D(colortex0, vec2(0.5)));
+                }
+                """);
+
+        try (CompiledShaderPack compiled = compile(shaders)) {
+            List<OrderedPass.ComputePass> compute = computePasses(compiled);
+            assertEquals(1, compute.size(), "the sample+store pass is planned, not refused");
+            assertTrue(compute.get(0).inputTargets().contains("colortex0"),
+                    "the sampled spelling is an input edge on the canonical target");
+            assertTrue(compute.get(0).outputTargets().contains("colortex0"),
+                    "the storage spelling is an output edge on the same canonical target");
         }
     }
 
