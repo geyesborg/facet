@@ -85,13 +85,29 @@ class FrameBoundaryDrainOtherTargetsTest {
         field.set(target, value);
     }
 
-    /** Queues one already-closed group for the identity, as a pass that never came back leaves it. */
-    private static void queueGroup(Lane2ImmediateRecorder backend, long identity, int batches) {
+    /**
+     * Queues one already-closed group for the identity, as a pass that never came back leaves it.
+     * The group-count seat reads the mesh ({@code countGroupsForTarget} counts only groups whose
+     * mesh holds something), so the group carries a bare mesh shell with one vertex; the stamp
+     * marks that mesh borrowed, so the discard paths never try to delete a mesh this harness
+     * invented.
+     */
+    private static void queueGroup(Lane2ImmediateRecorder backend, long identity, int batches)
+            throws Exception {
+        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Unsafe unsafe = (Unsafe) theUnsafe.get(null);
+        VulkanDynamicMesh mesh =
+                (VulkanDynamicMesh) unsafe.allocateInstance(VulkanDynamicMesh.class);
+        Field vertexCount = VulkanDynamicMesh.class.getDeclaredField("vertexCount");
+        vertexCount.setAccessible(true);
+        vertexCount.setInt(mesh, 1);
         ImmediateGroup queued = ImmediateGroup.obtain(
-                null, new float[16], new float[16], VulkanImmediateFormats.ITEM, 7, 11L, null,
+                mesh, new float[16], new float[16], VulkanImmediateFormats.ITEM, 7, 11L, null,
                 identity);
         queued.batches = batches;
         queued.postClears = null;
+        queued.stamp = GroupStamp.obtain(0L, 0, true, 0);
         backend.immediateGroups.add(queued);
     }
 
