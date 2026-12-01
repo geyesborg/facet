@@ -152,13 +152,16 @@ public final class ModGlslTranslator {
      * writes were dropped without a word. A storage qualifier cannot open a function definition, so the wider
      * span is safe. A memory-qualifier run between the storage qualifier and the type is captured too (group 4):
      * {@code uniform writeonly image2D x;} is the plain spelling of a write-only storage image, and without the
-     * run the parse filed {@code writeonly} as the type and the image as an unknown uniform (C4-01).
+     * run the parse filed {@code writeonly} as the type and the image as an unknown uniform (C4-01). The run
+     * accepts the {@code facet_r_} spellings too: the reserved-word rename runs before this parse and rewrites
+     * the qualifier words themselves, and the stored form is normalised back to the source's own spelling.
      */
     private static final Pattern DECLARATION = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
                     + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?"
-                    + "((?:(?:readonly|writeonly|coherent|volatile|restrict)\\s+)*)(\\w+)\\s+([^;{}]+);");
+                    + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)(\\w+)\\s+([^;{}]+);");
     private static final Pattern DECLARATOR = Pattern.compile(
             "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
     /**
@@ -213,7 +216,8 @@ public final class ModGlslTranslator {
     private static final Pattern MAIN = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void)?\\s*\\)");
     private static final Pattern LAID_OUT_IMAGE = Pattern.compile(
             "layout\\s*\\(([^)]*)\\)\\s*uniform\\s+"
-                    + "(?:(?:readonly|writeonly|coherent|volatile|restrict)\\s+)*"
+                    + "(?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*"
                     + "(?:[iu]?image\\w+)\\s+(\\w+)");
     private static final Pattern RESERVED_WORDS_PATTERN = Pattern.compile(
             "\\b(?:texture|sample|buffer|shared|input|output|filter|image|active|common|partition|patch|"
@@ -2911,7 +2915,11 @@ public final class ModGlslTranslator {
             int explicit = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
             String interpolation = m.group(2) == null ? "" : m.group(2);
             String qualifier = m.group(3);
-            String memoryQualifiers = m.group(4).strip();
+            // The reserved-word rename runs before this parse and rewrites
+            // the qualifier words themselves (writeonly -> facet_r_writeonly:
+            // they are GLSL reserved words), so the run accepts both
+            // spellings and the stored form is the source's own.
+            String memoryQualifiers = m.group(4).replace("facet_r_", "").strip();
             String type = m.group(5);
             for (String declarator : splitDeclarators(m.group(6))) {
                 Matcher d = DECLARATOR.matcher(declarator);
