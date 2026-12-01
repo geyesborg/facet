@@ -371,8 +371,16 @@ public final class PackVertexRepack {
                         out[c] = (in.get(sourceBase + spec.offsetBytes() + c) & 0xFF) / 255.0f;
                     }
                 } else if (constants.color() != null) {
-                    System.arraycopy(constants.color(), 0, out, 0,
-                            Math.min(4, constants.color().length));
+                    float[] color = constants.color();
+                    System.arraycopy(color, 0, out, 0, Math.min(4, color.length));
+                    if (color.length < 4) {
+                        // GL fills the components a constant does not carry with
+                        // (0, 0, 1): the unwritten components keep the zero
+                        // initialisation above, and alpha is 1 - a colour constant
+                        // of three components must not fall to the fully
+                        // transparent alpha 0 the zero fill alone would leave.
+                        out[3] = 1.0f;
+                    }
                 } else {
                     out[0] = 1.0f;
                     out[1] = 1.0f;

@@ -342,6 +342,48 @@ class PackVertexRepackTest {
     }
 
     @Test
+    void shortColourConstantsTakeTheGlDefaultFill() {
+        // POSITION (format 7) carries no colour field, so the draw's constant is
+        // the colour source. A constant with fewer than four components takes
+        // GL's default fill (0, 0, 1) for the missing ones: the pre-fix copy left
+        // alpha at the zero initialisation, so a three-component (RGB) constant
+        // rendered fully transparent (issue #435).
+        ByteBuffer buffer = ByteBuffer.allocate(12 * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 4; i++) {
+            buffer.putFloat(i).putFloat(0f).putFloat(0f);
+        }
+        var rgb = new PackVertexRepack.DrawConstants(
+                new float[]{0.25f, 0.5f, 0.75f}, null, null);
+        var result = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rgb);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        for (int v = 0; v < result.vertexCount(); v++) {
+            int at = v * result.strideBytes() + 16;
+            assertEquals(0.25f, out.getFloat(at), 0.0f);
+            assertEquals(0.5f, out.getFloat(at + 4), 0.0f);
+            assertEquals(0.75f, out.getFloat(at + 8), 0.0f);
+            assertEquals(1.0f, out.getFloat(at + 12), 0.0f);
+        }
+        // The fill is (0, 0, 1), not all-ones: a two-component constant's blue
+        // stays 0 while its alpha is 1.
+        var rg = new PackVertexRepack.DrawConstants(new float[]{0.25f, 0.5f}, null, null);
+        var twoComponent = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rg);
+        assertNotNull(twoComponent);
+        ByteBuffer twoOut = out(twoComponent);
+        assertEquals(0.0f, twoOut.getFloat(16 + 8), 0.0f);
+        assertEquals(1.0f, twoOut.getFloat(16 + 12), 0.0f);
+        // A full four-component constant is copied verbatim, alpha included.
+        var rgba = new PackVertexRepack.DrawConstants(
+                new float[]{0.25f, 0.5f, 0.75f, 0.125f}, null, null);
+        var full = PackVertexRepack.repackExpanded(buffer.array(), 7, 4, 7,
+                List.of(VERTEX4, COLOR4), 0, rgba);
+        assertNotNull(full);
+        assertEquals(0.125f, out(full).getFloat(16 + 12), 0.0f);
+    }
+
+    @Test
     void lineAndPointModesHaveNoPackEquivalent() {
         assertEquals(-1, PackVertexRepack.topologyVertexCount(1, 4));
         assertEquals(-1, PackVertexRepack.topologyVertexCount(0, 4));
