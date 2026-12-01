@@ -4816,6 +4816,29 @@ public final class Lane2ImmediateRecorder {
     }
 
 
+    /**
+     * {@return the smallest point size the device serves}, the low end of the range the point-size
+     * queries (GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE) answer. The range is the
+     * context's effective one: the device's limit with its minimum lifted to 1.0 when largePoints
+     * was enabled at creation, and the collapsed [1.0, 1.0] when it was not.
+     */
+    public float facet$pointSizeRangeMin() {
+        return this.context.pointSizeRangeMin();
+    }
+
+
+    /** {@return the largest point size the device serves}, the high end of the answered range. */
+    public float facet$pointSizeRangeMax() {
+        return this.context.pointSizeRangeMax();
+    }
+
+
+    /** {@return the device's point-size granularity}, which GL_POINT_SIZE_GRANULARITY answers. */
+    public float facet$pointSizeGranularity() {
+        return this.context.pointSizeGranularity();
+    }
+
+
     /** {@return the alpha comparison the game last set}, as a GL enum. */
     public int facet$alphaTestFuncGl() {
         return this.immediateState.alphaFunc();

@@ -386,7 +386,8 @@ final class DirectGlStateTracker {
                 this.enabledCaps.contains(GL_SCISSOR_TEST),
                 this.scissor[0], this.scissor[1],
                 this.scissorSet ? this.scissor[2] : -1, this.scissorSet ? this.scissor[3] : -1,
-                this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1]);
+                this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1],
+                this.pointSize);
         if (!state.equals(this.lastPushedExtendedState)) {
             this.shell.sink().setExtendedFixedState(state);
             this.lastPushedExtendedState = state;
@@ -749,11 +750,15 @@ final class DirectGlStateTracker {
     }
 
     public float getFloat(int pname) {
-        // The state-backed scalar answers read the tracked values; a pname this tracker
-        // does not hold still answers 0.0f rather than inventing a value.
+        // The state-backed scalar answers read the tracked values; the point-size range
+        // family answers from the published device limits (GlDeviceLimits), the same supply
+        // the capture router reads - the scalar form of a range answers its first component.
+        // A pname this tracker does not hold still answers 0.0f rather than inventing a value.
         return switch (pname) {
             case 0x0B21 -> this.lineWidth; // GL_LINE_WIDTH
             case 0x0B1D -> this.pointSize; // GL_POINT_SIZE
+            case 0x0B12, 0x846D -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin();
+            case 0x0B13 -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeGranularity();
             case 0x0803 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
             case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
             default -> 0.0f;
@@ -761,6 +766,15 @@ final class DirectGlStateTracker {
     }
 
     public void getFloat(int pname, FloatBuffer params) {
+        if (pname == 0x0B12 || pname == 0x846D) { // GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMax());
+            }
+            return;
+        }
         if (pname == 0x0B70) { // GL_DEPTH_RANGE: a two-component answer.
             if (params.remaining() >= 1) {
                 params.put(params.position(), (float) this.depthRange[0]);

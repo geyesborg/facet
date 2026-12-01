@@ -48,6 +48,9 @@ class StateCompletenessContractTest {
     private static final int GL_MAX_VERTEX_ATTRIBS = 0x8869;
     private static final int GL_LINE_WIDTH = 0x0B21;
     private static final int GL_POINT_SIZE = 0x0B1D;
+    private static final int GL_POINT_SIZE_RANGE = 0x0B12;
+    private static final int GL_POINT_SIZE_GRANULARITY = 0x0B13;
+    private static final int GL_ALIASED_POINT_SIZE_RANGE = 0x846D;
     private static final int GL_DEPTH_WRITEMASK = 0x0B72;
     private static final int GL_DEPTH_RANGE = 0x0B70;
     private static final int GL_BLEND_COLOR = 0x8005;
@@ -230,8 +233,15 @@ class StateCompletenessContractTest {
         tracker.getInteger(GL_MAX_VIEWPORT_DIMS, dims);
         assertEquals(4096, dims.get(0));
         assertEquals(4096, dims.get(1));
+        // Unpublished, the point-size range is the collapsed [1.0, 1.0] with granularity 1.0:
+        // the only size a device that has not reported largePoints can be promised to serve.
+        FloatBuffer sizes = FloatBuffer.allocate(2);
+        tracker.getFloat(GL_POINT_SIZE_RANGE, sizes);
+        assertEquals(1.0f, sizes.get(0));
+        assertEquals(1.0f, sizes.get(1));
+        assertEquals(1.0f, tracker.getFloat(GL_POINT_SIZE_GRANULARITY));
 
-        GlDeviceLimits.publish(8192, 1000, 2000, 24, 48);
+        GlDeviceLimits.publish(8192, 1000, 2000, 24, 48, 1.0f, 255.875f, 0.125f);
         assertEquals(8192, tracker.getInteger(GL_MAX_TEXTURE_SIZE));
         assertEquals(48, tracker.getInteger(GL_MAX_TEXTURE_IMAGE_UNITS));
         assertEquals(24, tracker.getInteger(GL_MAX_VERTEX_ATTRIBS));
@@ -240,6 +250,18 @@ class StateCompletenessContractTest {
         tracker.getInteger(GL_MAX_VIEWPORT_DIMS, dims);
         assertEquals(1000, dims.get(0));
         assertEquals(2000, dims.get(1));
+
+        // The point-size family answers the published effective range in both spellings,
+        // as a two-component answer (the GLStateManager max-size cache reads index 1).
+        sizes.clear();
+        tracker.getFloat(GL_POINT_SIZE_RANGE, sizes);
+        assertEquals(1.0f, sizes.get(0));
+        assertEquals(255.875f, sizes.get(1));
+        sizes.clear();
+        tracker.getFloat(GL_ALIASED_POINT_SIZE_RANGE, sizes);
+        assertEquals(1.0f, sizes.get(0));
+        assertEquals(255.875f, sizes.get(1));
+        assertEquals(0.125f, tracker.getFloat(GL_POINT_SIZE_GRANULARITY));
 
         tracker.lineWidth(2.5f);
         tracker.pointSize(3.0f);
