@@ -505,6 +505,19 @@ public interface FacetBackend {
 
     /** Closes the innermost player bracket opened by {@link #pushCurrentEntityPlayer()}. */
     default void popCurrentEntityPlayer() {
+     * Opens the rendered-item bracket around one first-person item render call: the
+     * id - already resolved from the active pack's item.properties map by the caller -
+     * that the Lane 2 capture stamps on every draw submitted until the matching
+     * {@link #popCurrentRenderedItemId()}, where the pack windows surface it as the
+     * {@code currentRenderedItemId} uniform of the hand draws. Same stack shape as
+     * the entity-id bracket: brackets nest, the capture reads the innermost open
+     * bracket, and no open bracket reads -1 (no item being rendered).
+     */
+    default void pushCurrentRenderedItemId(int itemId) {
+    }
+
+    /** Closes the innermost rendered-item bracket opened by {@link #pushCurrentRenderedItemId(int)}. */
+    default void popCurrentRenderedItemId() {
     }
 
     // ------------------------------------------------------------------ fixed-function fog

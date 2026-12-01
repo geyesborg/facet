@@ -1521,7 +1521,7 @@ public final class DirectGlExecutor {
        public void drawBuffers(int[] bufs) { drawBuffers(IntBuffer.wrap(bufs)); }
 
        public void readPixels(int x, int y, int width, int height, int format, int type, long pixelBufferOffset) {
-            throw new UnsupportedOperationException(getName() + ": pixel-pack-buffer readback unsupported");
+            this.runtime.framebufferController.readPixels(x, y, width, height, format, type, pixelBufferOffset);
         }
 
        public String getShaderInfoLog(int shader) {

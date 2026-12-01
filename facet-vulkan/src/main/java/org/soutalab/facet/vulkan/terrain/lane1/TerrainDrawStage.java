@@ -261,7 +261,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     continue;
                 }
                 TerrainSectionStore.LayerRange[] layerRanges = store.layerRangesRef(
-                        desc.sectionX(), desc.sectionY(), desc.sectionZ());
+                        TerrainSectionStore.sectionKey(desc.sectionX(), desc.sectionY(), desc.sectionZ()));
                 if (layerRanges == null) {
                     continue;
                 }

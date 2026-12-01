@@ -25,7 +25,7 @@ class Lane2CaptureSessionTest {
         int stride = layout == null ? 0 : layout.strideBytes();
         return new Lane2CaptureSession.Payload(new byte[vertices * stride], formatId, 7,
                 new float[16], new float[16], 0L, 0L, 0, PackVertexRepack.DrawConstants.NONE,
-                false);
+                false, -1);
     }
 
     @Test
@@ -41,6 +41,21 @@ class Lane2CaptureSessionTest {
         assertSame(entity, session.payload(entityId));
         assertEquals(42L, session.frameId());
         assertEquals(2L, session.ledger().counters().captured());
+    }
+
+    @Test
+    void payloadCarriesTheRenderedItemIdAndDefaultsToNone() {
+        // The full form carries the id captured inside the rendered-item
+        // bracket; the convenience form (model replay, tests) reads -1,
+        // "no item being rendered", exactly as an empty bracket does.
+        var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(1);
+        int stride = layout == null ? 0 : layout.strideBytes();
+        var bracketed = new Lane2CaptureSession.Payload(new byte[4 * stride], 1, 7,
+                new float[16], new float[16], 0L, 0L, 0,
+                PackVertexRepack.DrawConstants.NONE, false, 1234);
+        assertEquals(1234, bracketed.renderedItemId());
+        assertEquals(-1, payload(1, 4).renderedItemId(),
+                "a payload captured outside the item bracket must read -1");
     }
 
     @Test

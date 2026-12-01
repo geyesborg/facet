@@ -41,13 +41,29 @@ class FastutilLinkageTest {
     @Test
     void noFastutilCallPassesABoxedKey() throws IOException, URISyntaxException {
         Path root = Paths.get(VulkanContext.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-        assertTrue(Files.isDirectory(root), "expected the compiled classes directory, got " + root);
+        assertTrue(Files.exists(root), "expected the compiled main classes, got " + root);
         List<String> boxed = new ArrayList<>();
         int calls = 0;
-        try (Stream<Path> files = Files.walk(root)) {
-            for (Path file : (Iterable<Path>) files.filter(p -> p.toString().endsWith(".class"))::iterator) {
-                try (InputStream in = Files.newInputStream(file)) {
-                    calls += scan(new DataInputStream(in), root.relativize(file).toString(), boxed);
+        // The compiled main classes arrive as a directory in a plain build and as the module jar
+        // once the test-fixtures variant is in play (legacy-zero slice 6): the fixtures variant
+        // resolves the production component as a jar. The rule is about the classes, not their
+        // container, so both forms are read; the floors below still apply either way.
+        if (Files.isDirectory(root)) {
+            try (Stream<Path> files = Files.walk(root)) {
+                for (Path file : (Iterable<Path>) files.filter(p -> p.toString().endsWith(".class"))::iterator) {
+                    try (InputStream in = Files.newInputStream(file)) {
+                        calls += scan(new DataInputStream(in), root.relativize(file).toString(), boxed);
+                    }
+                }
+            }
+        } else {
+            try (java.util.jar.JarFile jar = new java.util.jar.JarFile(root.toFile());
+                 Stream<java.util.jar.JarEntry> entries = jar.stream()) {
+                for (java.util.jar.JarEntry entry : (Iterable<java.util.jar.JarEntry>) entries
+                        .filter(e -> e.getName().endsWith(".class"))::iterator) {
+                    try (InputStream in = jar.getInputStream(entry)) {
+                        calls += scan(new DataInputStream(in), entry.getName(), boxed);
+                    }
                 }
             }
         }

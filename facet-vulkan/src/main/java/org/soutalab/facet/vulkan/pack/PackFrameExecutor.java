@@ -1179,7 +1179,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
                 colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
                 depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
         nonTerrainPipelines.put(cacheKey, pipeline);
         return pipeline;
@@ -1230,7 +1230,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
         String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                + "/" + program.depthWrite() + "/" + program.faceCullEnabled();
+                + "/" + program.depthWrite() + "/" + program.faceCullEnabled()
+                + "/" + program.depthCompareOp();
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
                 program.spirv().vertexWords(), program.spirv().fragmentWords(),
@@ -1238,7 +1239,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.pipelineLayout(key),
                 colorFormats, depthFormat, program.blendSpec(),
                 depthFormat != 0, program.depthWrite(), program.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
@@ -1314,9 +1315,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // declares pads with no-write instead of reading past the spec.
                 // Before this the request hardwired null - the factory's opaque
                 // default - and every fullscreen draw overwrote opaquely.
+                // EST-02 (c): the depth comparison is spec-carried; this seat
+                // resolves no program value, so it passes DEFAULT.
                 colorFormats, depthFormat,
                 blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
-                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
         long pipeline = pipelines.graphicsPipeline(request);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             if (swapchain != null) {
@@ -1743,6 +1747,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean nearest = pack.executionPlan().targetNamed(name)
                     .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
                     .orElse(false);
+            // The shadow depth targets' hardware filtering form (the pack's
+            // shadowHardwareFiltering directive, resolved into the spec at
+            // compile time): a comparison sampler for a target whose pack
+            // disabled hardware filtering takes a single nearest comparison
+            // instead of the hardware-filtered (linear) form, so a pack doing
+            // its own manual PCF is not filtered twice. The *Nearest word
+            // above already forces the same form and keeps precedence; a
+            // plain (non-shadow) read of the depth target is not a comparison
+            // and keeps the plan's filtering.
+            if (shadowSampler && !nearest && pack.executionPlan().targetNamed(name)
+                    .map(spec -> spec.kind()
+                                    == org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
+                            && !spec.hardwareFiltering())
+                    .orElse(false)) {
+                nearest = true;
+            }
             long sampler = textures.sampler(
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
                             !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),

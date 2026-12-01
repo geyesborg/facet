@@ -8,8 +8,9 @@ import java.util.Objects;
  * time a program exists in this form, every decision the pack left open has been taken - the SPIR-V
  * is already translated to facet's 16 B / 64 B (+ mc_Entity) vertex inputs, the blend state already
  * reflects the pack's stained-glass depth rule, the alpha threshold already carries the pass
- * default (solid 0.0, cutout 0.1, translucent 0.0001) or the pack's override. The HAL only builds
- * pipelines from it; it decides nothing.
+ * default (solid 0.0, cutout 0.1, translucent 0.0001) or the pack's override, and the depth
+ * comparison already carries the resolved value ({@link DepthCompareOp#DEFAULT} for every
+ * terrain kind). The HAL only builds pipelines from it; it decides nothing.
  */
 public record TerrainStageProgram(
         TerrainPassKind passKind,
@@ -21,7 +22,8 @@ public record TerrainStageProgram(
         boolean faceCullEnabled,
         DescriptorBindingPlan bindings,
         boolean generalStream,
-        TerrainStageProgram generalStreamVariant) {
+        TerrainStageProgram generalStreamVariant,
+        DepthCompareOp depthCompareOp) {
 
     public TerrainStageProgram {
         Objects.requireNonNull(passKind, "passKind");
@@ -29,6 +31,7 @@ public record TerrainStageProgram(
         Objects.requireNonNull(targetFormats, "targetFormats");
         Objects.requireNonNull(blendSpec, "blendSpec");
         Objects.requireNonNull(bindings, "bindings");
+        Objects.requireNonNull(depthCompareOp, "depthCompareOp");
         if (blendSpec.attachments().size() != targetFormats.colorAttachmentCount()) {
             throw new IllegalArgumentException("blend spec covers " + blendSpec.attachments().size()
                     + " attachments but the target formats declare "
@@ -57,7 +60,7 @@ public record TerrainStageProgram(
             boolean faceCullEnabled,
             DescriptorBindingPlan bindings) {
         this(passKind, spirv, targetFormats, blendSpec, alphaDiscardThreshold, depthWrite,
-                faceCullEnabled, bindings, false, null);
+                faceCullEnabled, bindings, false, null, DepthCompareOp.DEFAULT);
     }
 
     /** A stream-specific program with no further variant (the general-stream half of a pair). */
@@ -72,6 +75,6 @@ public record TerrainStageProgram(
             DescriptorBindingPlan bindings,
             boolean generalStream) {
         this(passKind, spirv, targetFormats, blendSpec, alphaDiscardThreshold, depthWrite,
-                faceCullEnabled, bindings, generalStream, null);
+                faceCullEnabled, bindings, generalStream, null, DepthCompareOp.DEFAULT);
     }
 }

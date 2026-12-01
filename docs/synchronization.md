@@ -14,6 +14,7 @@ Semaphores are binary only; timeline semaphores are not used anywhere.
 | Frame pair | `waitSemaphore` / `doneSemaphore` per frame target, plus one `presentDone` semaphore per swapchain image | `GllessFrameTarget` |
 | Swapchain | acquire semaphore pool (one owner image tracked per semaphore), one `renderFinished` semaphore per image | `VulkanSwapchain` |
 | Submission | one fence created per submission (`submitWithSemaphores`, bootstrap, deferred) | `VulkanContext` |
+| Pack one-shot | one fence and one command pool per activation-time upload, waited on with a bounded wait; on timeout the destruction is retired through `VulkanContext.facet$retireCleanup`, on error the handles are abandoned to the device teardown | `ShaderPackRuntime` |
 | Slots | one persistent fence per command slot | `VulkanTerrainGpuBackend` (policy: `FrameSubmissionScheduler`) |
 
 No other code creates semaphores or fences. The async presenter

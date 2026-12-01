@@ -8,10 +8,12 @@ import org.soutalab.facet.core.geometry.SectionDesc;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,9 +21,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * R-107 on the raw upload path (ruling #15648, condition 1): the per-corner light column
  * must be pinned through {@link SectionGeometryRaw} and {@code uploadRaw}, not only
  * through the object path ({@code TerrainSectionStoreTest#cornerLightColumnIsUploadedAndAccounted}).
- * The raw carrier has its own length rule and the store's {@code doUpload} receives the
- * column as a plain argument from {@code uploadRaw} - both seats are exercised here with
- * a distinct word per quad, so a dropped, truncated or reordered column cannot pass.
+ * Since earlyS7 the raw carrier holds the column as per-layer runs (two words per quad of
+ * that layer and kind) and {@code uploadRaw} bulk-copies the six runs into the light
+ * segment in the store's layout order - both seats are exercised here with a distinct
+ * word per quad, so a dropped, truncated or reordered run cannot pass.
+ * <p>
+ * The length rule's per-layer translation: the concatenated column's exact-length rule
+ * cannot survive the move to the mesher's backing arrays, which are growable storage and
+ * therefore routinely longer than the live counts (the same reason every other raw
+ * component validates with an at-least rule). What stays pinned is the rule's substance:
+ * either every layer backs its two words per quad, or no layer holds anything (the
+ * mesher-produced-none shape); a partial column is rejected.
  */
 class SectionGeometryRawCornerLightTest {
 
@@ -30,9 +40,22 @@ class SectionGeometryRawCornerLightTest {
                 new HostSlabSpace(1 << 16));
     }
 
+    /** Per-layer runs sized exactly to the counts: two words per quad of that layer. */
+    private static int[][] exactRuns(int[] counts) {
+        int[][] runs = new int[counts.length][];
+        for (int layer = 0; layer < counts.length; layer++) {
+            runs[layer] = new int[counts[layer] * 2];
+        }
+        return runs;
+    }
+
+    private static int[][] emptyRuns() {
+        return new int[][]{new int[0], new int[0], new int[0]};
+    }
+
     /** A raw carrier with exactly-sized backing arrays for the given per-layer counts. */
     private static SectionGeometryRaw rawWithCounts(int[] axisCounts, int[] generalCounts,
-                                                    int[] cornerLight) {
+                                                    int[][] axisLight, int[][] generalLight) {
         int layers = TerrainSectionStore.LAYER_COUNT;
         int[][] axisWords = new int[layers][];
         short[][] axisAux = new short[layers][];
@@ -45,44 +68,60 @@ class SectionGeometryRawCornerLightTest {
             generalMeta[layer] = new int[generalCounts[layer] * 9];
         }
         return new SectionGeometryRaw(axisWords, axisCounts, axisAux, false,
-                generalPositions, generalMeta, generalCounts, cornerLight);
+                generalPositions, generalMeta, generalCounts, axisLight, generalLight);
     }
 
     @Test
-    void rawCornerLightMustHoldTwoWordsPerQuadAcrossBothKinds() {
-        // 3 axis + 2 general = 5 quads, spread over the layers: the rule counts both
-        // kinds together, exactly like SectionGeometry's.
+    void rawCornerLightMustHoldTwoWordsPerQuadInEveryLayer() {
+        // 3 axis + 2 general = 5 quads, spread over the layers: every layer of both
+        // kinds must back its own two words per quad.
         int[] axisCounts = {2, 1, 0};
         int[] generalCounts = {1, 0, 1};
-        rawWithCounts(axisCounts, generalCounts, new int[10]);
+        SectionGeometryRaw complete = rawWithCounts(axisCounts, generalCounts,
+                exactRuns(axisCounts), exactRuns(generalCounts));
+        assertTrue(complete.hasCornerLight(), "a fully backed column is present");
+
+        int[][] shortAxis = exactRuns(axisCounts);
+        shortAxis[1] = new int[1];
         assertThrows(IllegalArgumentException.class,
-                () -> rawWithCounts(axisCounts, generalCounts, new int[9]),
-                "one word short of two per quad");
+                () -> rawWithCounts(axisCounts, generalCounts, shortAxis,
+                        exactRuns(generalCounts)),
+                "one axis layer one word short of two per quad");
+        int[][] shortGeneral = exactRuns(generalCounts);
+        shortGeneral[2] = new int[1];
         assertThrows(IllegalArgumentException.class,
-                () -> rawWithCounts(axisCounts, generalCounts, new int[11]),
-                "one word over two per quad");
+                () -> rawWithCounts(axisCounts, generalCounts, exactRuns(axisCounts),
+                        shortGeneral),
+                "one general layer one word short of two per quad");
         assertThrows(IllegalArgumentException.class,
-                () -> rawWithCounts(axisCounts, generalCounts, new int[6]),
-                "sized for the axis quads only - the general quads count too");
+                () -> rawWithCounts(axisCounts, generalCounts, exactRuns(axisCounts),
+                        emptyRuns()),
+                "backed for the axis quads only - the general quads count too");
         assertThrows(IllegalArgumentException.class,
-                () -> rawWithCounts(axisCounts, generalCounts, new int[4]),
-                "sized for the general quads only - the axis quads count too");
-        assertThrows(IllegalArgumentException.class,
-                () -> rawWithCounts(axisCounts, generalCounts, new int[2]),
-                "a single quad's worth for five quads");
+                () -> rawWithCounts(axisCounts, generalCounts, emptyRuns(),
+                        exactRuns(generalCounts)),
+                "backed for the general quads only - the axis quads count too");
     }
 
     @Test
-    void rawCornerLightAcceptsAnEmptyOrNullColumn() {
+    void rawCornerLightAcceptsAnAbsentColumn() {
         int[] axisCounts = {1, 0, 0};
         int[] generalCounts = {0, 0, 0};
-        assertEquals(0, rawWithCounts(axisCounts, generalCounts, new int[0]).cornerLight().length,
-                "an empty column is the mesher-produced-none shape and stays legal");
-        assertEquals(0, rawWithCounts(axisCounts, generalCounts, null).cornerLight().length,
-                "null normalises to the empty column");
-        assertThrows(IllegalArgumentException.class,
-                () -> rawWithCounts(new int[3], new int[3], new int[2]),
-                "with no quads at all, only the empty column is legal");
+        assertFalse(rawWithCounts(axisCounts, generalCounts, emptyRuns(), emptyRuns())
+                        .hasCornerLight(),
+                "all-empty runs are the mesher-produced-none shape and stay legal");
+        assertFalse(rawWithCounts(axisCounts, generalCounts,
+                        new int[][]{null, null, null}, new int[][]{null, null, null})
+                        .hasCornerLight(),
+                "null layer entries normalise to the absent column");
+        assertThrows(NullPointerException.class,
+                () -> rawWithCounts(axisCounts, generalCounts, null, emptyRuns()),
+                "a null per-layer array itself is rejected, like every other component");
+        assertTrue(rawWithCounts(new int[3], new int[3],
+                        new int[][]{new int[2], new int[0], new int[0]}, emptyRuns())
+                        .hasCornerLight(),
+                "with no quads, oversized runs are inert capacity - the store writes "
+                        + "zero words, exactly as the other components' at-least rule allows");
     }
 
     private static PackedAxisQuad axisQuad(int seed) {
@@ -142,8 +181,24 @@ class SectionGeometryRawCornerLightTest {
             generalPositions[layer] = positions;
             generalMeta[layer] = meta;
         }
+        // The geometry's concatenated column, split into the carrier's per-layer runs
+        // in the store's layout order (axis layers in order, then general layers).
+        int[] column = geometry.cornerLight();
+        int[][] axisLight = new int[layers][];
+        int[][] generalLight = new int[layers][];
+        int cursor = 0;
+        for (int layer = 0; layer < layers; layer++) {
+            axisLight[layer] = Arrays.copyOfRange(column, cursor,
+                    cursor + axisCounts[layer] * 2);
+            cursor += axisCounts[layer] * 2;
+        }
+        for (int layer = 0; layer < layers; layer++) {
+            generalLight[layer] = Arrays.copyOfRange(column, cursor,
+                    cursor + generalCounts[layer] * 2);
+            cursor += generalCounts[layer] * 2;
+        }
         return new SectionGeometryRaw(axisWords, axisCounts, axisAux, false,
-                generalPositions, generalMeta, generalCounts, geometry.cornerLight());
+                generalPositions, generalMeta, generalCounts, axisLight, generalLight);
     }
 
     private static int[] lightColumnOf(TerrainSectionStore store, SectionDesc desc, int words) {
