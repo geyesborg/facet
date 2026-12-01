@@ -13,7 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Contract of the R-125 section census (instruments 2, 4 and 5): the watch list parses,
  * each reading renders the values noted for a watched section - slab aggregation ordered
  * by count, build stamp, path counts - and clearing a section returns every reading to
- * absent. The watched sections used here are the defaults (14,3,12) and (13,2,13).
+ * absent. The production default watch list is empty (opt-in); the tests that render
+ * readings arm the exhibit sections (14,3,12) and (13,2,13) explicitly through
+ * {@code setWatchedForTest} and restore the default in a finally block.
  */
 class SectionQuadCensusTest {
 
@@ -26,14 +28,15 @@ class SectionQuadCensusTest {
     }
 
     @Test
-    void defaultWatchListCoversTheExhibitSections() {
-        assertTrue(SectionQuadCensus.isWatched(14, 3, 12));
-        assertTrue(SectionQuadCensus.isWatched(13, 2, 13));
-        assertFalse(SectionQuadCensus.isWatched(0, 0, 0));
+    void defaultWatchListIsEmpty() {
+        assertFalse(SectionQuadCensus.isWatched(14, 3, 12));
+        assertFalse(SectionQuadCensus.isWatched(13, 2, 13));
+        assertTrue(SectionQuadCensus.watchedSections().isEmpty());
     }
 
     @Test
     void slabStampAndPathRenderAndClear() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         try {
             Map<Long, Integer> aggregation = Map.of(
                     SectionQuadCensus.aggKey(56, 7, 3), 980,
@@ -55,16 +58,20 @@ class SectionQuadCensusTest {
             // The neighbour section was never noted: its readings are absent, not stale.
             assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
                     summary);
+
+            SectionQuadCensus.clearSection(14, 3, 12);
+            String cleared = SectionQuadCensus.summary();
+            assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
+                    cleared);
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
-        String cleared = SectionQuadCensus.summary();
-        assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
-                cleared);
     }
 
     @Test
     void presentedSlabRendersBesideTheUploadReadingWithItsMatch() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         try {
             Map<Long, Integer> upload = Map.of(SectionQuadCensus.aggKey(56, 11, 6), 900);
             SectionQuadCensus.noteSlab(14, 3, 12, upload, 900);
@@ -81,15 +88,19 @@ class SectionQuadCensusTest {
             String diverged = SectionQuadCensus.summary();
             assertTrue(diverged.contains("presented=[quads=900 distinct=2 match=false"), diverged);
             assertTrue(diverged.contains("tex=56/cell=(26,25):100"), diverged);
+
+            SectionQuadCensus.clearSection(14, 3, 12);
+            assertTrue(SectionQuadCensus.summary().contains("presented=[absent]"),
+                    SectionQuadCensus.summary());
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
-        assertTrue(SectionQuadCensus.summary().contains("presented=[absent]"),
-                SectionQuadCensus.summary());
     }
 
     @Test
     void issuedCommandsRenderPerLayerAndStreamWithTheirPath() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         try {
             SectionQuadCensus.noteIssuedCommand(14, 3, 12, 0, 0, 1234, 900, 7, false);
             SectionQuadCensus.noteIssuedCommand(14, 3, 12, 0, 1, 55, 12, 7, false);
@@ -105,11 +116,13 @@ class SectionQuadCensusTest {
             assertTrue(SectionQuadCensus.summary().contains("cmds=[absent]"), SectionQuadCensus.summary());
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 
     @Test
     void atlasBindRecordRendersObservedPairAndWrites() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         try {
             assertTrue(SectionQuadCensus.summary().contains("atlasBind=[none]"),
                     SectionQuadCensus.summary());
@@ -120,23 +133,32 @@ class SectionQuadCensusTest {
             assertTrue(summary.contains("atlasBind=[observed view=abcd key=1234 writes=2"), summary);
             assertTrue(summary.contains("slot=0/view=abcd/key=1234/lod=4"), summary);
             assertTrue(summary.contains("slot=1/view=abcd/key=99/lod=4"), summary);
+
+            SectionQuadCensus.clearAtlasBinds();
+            assertTrue(SectionQuadCensus.summary().contains("atlasBind=[none]"),
+                    SectionQuadCensus.summary());
         } finally {
             SectionQuadCensus.clearAtlasBinds();
+            SectionQuadCensus.resetWatchedForTest();
         }
-        assertTrue(SectionQuadCensus.summary().contains("atlasBind=[none]"),
-                SectionQuadCensus.summary());
     }
 
     @Test
     void watchedSectionsDecodeBackToCoordinates() {
-        List<int[]> sections = SectionQuadCensus.watchedSections();
-        assertEquals(2, sections.size());
-        assertTrue(sections.stream().anyMatch(c -> c[0] == 14 && c[1] == 3 && c[2] == 12));
-        assertTrue(sections.stream().anyMatch(c -> c[0] == 13 && c[1] == 2 && c[2] == 13));
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
+        try {
+            List<int[]> sections = SectionQuadCensus.watchedSections();
+            assertEquals(2, sections.size());
+            assertTrue(sections.stream().anyMatch(c -> c[0] == 14 && c[1] == 3 && c[2] == 12));
+            assertTrue(sections.stream().anyMatch(c -> c[0] == 13 && c[1] == 2 && c[2] == 13));
+        } finally {
+            SectionQuadCensus.resetWatchedForTest();
+        }
     }
 
     @Test
     void slabReadingIsReplacedNotAccumulated() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         try {
             SectionQuadCensus.noteSlab(13, 2, 13,
                     Map.of(SectionQuadCensus.aggKey(1, 0, 0), 5), 5);
@@ -147,6 +169,7 @@ class SectionQuadCensusTest {
             assertTrue(summary.contains("tex=2/cell=(1,1):7"), summary);
         } finally {
             SectionQuadCensus.clearSection(13, 2, 13);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 
@@ -178,6 +201,7 @@ class SectionQuadCensusTest {
 
     @Test
     void slabShapeRendersAndClears() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         try {
             SectionQuadCensus.noteSlabShape(14, 3, 12, Map.of(
                     SectionQuadCensus.shapeKey(56, 1, false, 13, 1), 1,
@@ -189,10 +213,13 @@ class SectionQuadCensusTest {
             int second = summary.indexOf("tex=56/axis=2/neg=0/minY=12/extV=1:2");
             int third = summary.indexOf("tex=56/axis=1/neg=0/minY=13/extV=1:1");
             assertTrue(first >= 0 && second > first && third > second, summary);
+
+            SectionQuadCensus.clearSection(14, 3, 12);
+            assertTrue(SectionQuadCensus.summary().contains("shape=[absent]"),
+                    SectionQuadCensus.summary());
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
-        assertTrue(SectionQuadCensus.summary().contains("shape=[absent]"),
-                SectionQuadCensus.summary());
     }
 }

@@ -1344,6 +1344,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        // The factory's pipelines declare VK_DYNAMIC_STATE_FRONT_FACE: issue the baked base
+        // at the bind, as bindGraphics does for the fullscreen seats. These passes render
+        // into owned attachments, so the base stands (no present flip reaches this seat);
+        // without the call the face is undefined and the draw is VUID-*-07841.
+        vkCmdSetFrontFace(cmd, PackPipelineFactory.FRONT_FACE);
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkViewport.Buffer viewport =
@@ -1485,7 +1490,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * viewport is also re-issued flipped (negative height at the converted origin of
      * the pass' effective rectangle); the full-target scissor bindGraphics set is its
      * own flip and stands. No other pass reaches this seat: mid passes render into
-     * owned attachments and keep the positive viewport, no front-face call and no push.
+     * owned attachments and keep the positive viewport and the factory's base front
+     * face (issued at their bind seats), and never write this push.
      */
     private void applyFinalPresentFlip(VkCommandBuffer cmd, MemoryStack stack, String key,
                                        ActiveRenderTargets targets,
