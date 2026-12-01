@@ -211,7 +211,10 @@ public final class FacetGllessHint {
      * the {@code GlContextTerms} version string for GL_VERSION ({@code "3.3.0 Facet"} by default, the version
      * whose gates are all backed, per the stub's own note; the core terms when a core-profile context was
      * requested at creation, per {@code GlContextTerms}),
-     * {@code GL_ARB_shader_image_load_store} for GL_EXTENSIONS (the storage-image entry points are backed),
+     * the empty string for GL_EXTENSIONS (the one extension this seat used to name,
+     * {@code GL_ARB_shader_image_load_store}, is refused by the Lane 3 compiler - the entry
+     * points are recorded, but no program that uses them compiles, so the extension is not
+     * advertised; the state tracker's own string answer is the same empty string),
      * the terms' shading-language string for the shading language -
      * because the two GL surfaces have to agree: one of them being parseable and the other not is a crash, not a
      * difference of opinion.
@@ -232,16 +235,20 @@ public final class FacetGllessHint {
             case 0x1F02: // GL_VERSION - must stay parseable: Cleanroom's Kirino patch reads it
                 value = org.soutalab.facet.glcompat.capture.GlContextTerms.versionString();
                 break;
-            case 0x1F03: // GL_EXTENSIONS
-                value = "GL_ARB_shader_image_load_store";
+            case 0x1F03: // GL_EXTENSIONS - no extension is advertised (issue #437): the storage-image
+                // extension this seat used to name is refused by the Lane 3 compiler
+                value = "";
                 noteHintOnce("FACET_EXT_ANSWER.lwjgl3", "[Facet] FACET_EXT_ANSWER surface=lwjgl3 extensions="
-                        + value + " count=1");
+                        + value + " count=0");
                 break;
             case 0x8B8C: // GL_SHADING_LANGUAGE_VERSION
-            case 0x821B: // GL_SHADING_LANGUAGE_VERSION_ARB - the same question, the ARB spelling
                 // From the one terms, like the version string above: this seat used to answer a
                 // fixed "1.20" (the GLSL of the old 3.0 floor) even when the terms reported
                 // 3.3 - the GL45 advertising disposition (2026-11-30) made it follow the terms.
+                // 0x821B is not here: it is GL_MAJOR_VERSION, an integer query (the capture
+                // entry's integer path answers it from the same terms) - it used to sit in
+                // this switch mislabeled as GL_SHADING_LANGUAGE_VERSION_ARB, which is 0x8B8C
+                // itself (issue #438).
                 value = org.soutalab.facet.glcompat.capture.GlContextTerms.current().glslVersionString();
                 break;
             default:
@@ -1022,10 +1029,12 @@ public final class FacetGllessHint {
             case 0x8B4C: // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS - same per-stage count
                 value = 32;
                 break;
-            case 0x8F39: // GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS - the stub's TEXTURE_UNITS_COMBINED;
-                // unanswered before this case existed, so the default 0 below sized GLSM's
-                // sampler-object cache to an empty array
-                value = 64;
+            case 0x8F39: // GL_MAX_COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS - served image units
+                // plus writable fragment outputs, from the capture entry's one constant
+                // (issue #438: this pname is not a texture count - the combined texture
+                // count is 0x8B4D below)
+                value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                        .COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS;
                 break;
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - no anisotropic filtering
                 value = 1;
@@ -1065,14 +1074,17 @@ public final class FacetGllessHint {
             case 0x0D3B: // GL_MAX_CLIENT_ATTRIB_STACK_DEPTH - single value, matching the bounded stack
                 value = 16;
                 break;
-            case 0x821D: // GL_NUM_EXTENSIONS
-                value = 1;
+            case 0x821D: // GL_NUM_EXTENSIONS - the extension string is empty (issue #437)
+                value = 0;
                 noteHintOnce("FACET_EXT_ANSWER.lwjgl3", "[Facet] FACET_EXT_ANSWER surface=lwjgl3 extensions="
-                        + "GL_ARB_shader_image_load_store count=1");
+                        + " count=0");
                 break;
-            case 0x8F38: // GL_MAX_IMAGE_UNITS - eight slots in NativeImageBindings and the storage descriptor model
-                value = 8;
-                noteHintOnce("FACET_IMGUNIT_ANSWER.lwjgl3", "[Facet] FACET_IMGUNIT_ANSWER pname=0x8f38 value=8");
+            case 0x8F38: // GL_MAX_IMAGE_UNITS - the served count, from the capture entry's one
+                // constant (issue #437): the Lane 3 compiler refuses storage images, so no
+                // image unit is consumable whatever the binding ledger's size
+                value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.IMAGE_UNITS_SERVED;
+                noteHintOnce("FACET_IMGUNIT_ANSWER.lwjgl3", "[Facet] FACET_IMGUNIT_ANSWER pname=0x8f38 value="
+                        + value);
                 break;
             case 0x0B33: // GL_LIST_INDEX - the display list glNewList opened, 0 when none is
                 // This is the answer the model capture reads to decide whether a quad belongs to a list. The
