@@ -1023,9 +1023,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         alternateOutputs.forEach(attachments::flip);
 
-        // The depth snapshots (depthtex1 ahead of the deferred passes, depthtex2
-        // ahead of the hand pass) are plan records now (DepthCopyPass, T0-7):
-        // the executor runs them at their plan positions, not as this stage's tail.
+        // The depth snapshots (depthtex1 and depthtex2, both ahead of the
+        // deferred passes - the no-translucent snapshots of the OptiFine depth
+        // contract, depthtex2 additionally ahead of the hand pass) are plan
+        // records now (DepthCopyPass, T0-7): the executor runs them at their
+        // plan positions, not as this stage's tail.
     }
 
     /**

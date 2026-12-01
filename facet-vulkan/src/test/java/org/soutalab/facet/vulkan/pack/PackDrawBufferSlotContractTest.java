@@ -468,8 +468,9 @@ class PackDrawBufferSlotContractTest {
      * Writes the raster-state fixture pack: terrain, water, entities, weather,
      * shadow and shadow water programs plus a final pass. When
      * {@code waterBlendOff} is set, the properties carry the program-level
-     * {@code blend.gbuffers_water = off} override the stained-glass depth
-     * derivation reads.
+     * {@code blend.gbuffers_water = off} override (the shape that used to
+     * flip the translucent depth-write derivation; the depth-write rule no
+     * longer follows it - H2-02).
      */
     private static Path rasterStateFixture(Path tempDir, boolean waterBlendOff)
             throws IOException {
@@ -503,30 +504,44 @@ class PackDrawBufferSlotContractTest {
         // Diagnosis T1-1 (1c): the non-terrain pipeline factory hardcoded
         // depthWrite=false / cullBack=false, so entities, block entities and
         // shadow casters wrote no depth and culled nothing. The catalog spec
-        // now carries the stage's raster state, derived exactly as the
-        // terrain programs derive theirs.
+        // now carries the stage's raster state, resolved by the same rule as
+        // the terrain programs'. The depth-write half of that rule was
+        // corrected by H2-02: T1-1 resolved the translucent programs through
+        // the pack's stained-glass derivation, which left water writing no
+        // depth in normally-blending packs and collapsed depthtex0 onto
+        // depthtex1; the depthtex contract (depthtex0 is the everything
+        // texture) makes every non-sky program write depth, terrain and
+        // catalog alike.
         FacetPackCompiler compiler = new FacetPackCompiler();
         try (CompiledShaderPack compiled = compiler.compile(
                 rasterStateFixture(tempDir, false), Map.of(),
                 PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             TerrainStageProgram terrainWater = compiled.terrainPrograms()
                     .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
-            assertEquals(false, terrainWater.depthWrite(),
-                    "fixture premise: no blend override, so translucent terrain "
-                            + "does not write depth");
+            assertEquals(true, terrainWater.depthWrite(),
+                    "translucent terrain writes depth (depthtex0 is the everything texture)");
+
+            // The shadow half of H2-02: translucent shadow casters land in
+            // shadowtex0, the everything shadow texture. The shadowtex1
+            // snapshot is taken before the translucent shadow kind renders,
+            // so this cannot leak translucent depth into it.
+            TerrainStageProgram shadowWater = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.SHADOW_TRANSLUCENT).orElseThrow();
+            assertEquals(true, shadowWater.depthWrite(),
+                    "translucent shadow terrain writes the shadow depth");
 
             NonTerrainProgramCatalog.ProgramSpec entities = compiled.nonTerrainPrograms()
                     .program("gbuffers_entities").orElseThrow();
             assertEquals(true, entities.depthWrite(), "opaque-stage programs write depth");
             assertEquals(true, entities.faceCullEnabled(), "main-stage programs cull");
 
-            // Translucent-stage catalog programs resolve depth write through
-            // the same stained-glass derivation as the translucent terrain kind.
+            // Translucent-stage catalog programs write depth under the same
+            // rule as the translucent terrain kind.
             for (String name : new String[]{"gbuffers_water", "gbuffers_weather"}) {
                 NonTerrainProgramCatalog.ProgramSpec spec = compiled.nonTerrainPrograms()
                         .program(name).orElseThrow();
-                assertEquals(terrainWater.depthWrite(), spec.depthWrite(),
-                        name + " shares the translucent depth-write derivation");
+                assertEquals(true, spec.depthWrite(),
+                        name + " writes depth like the translucent terrain kind");
                 assertEquals(true, spec.faceCullEnabled(), name + " culls");
             }
 
@@ -541,8 +556,9 @@ class PackDrawBufferSlotContractTest {
             }
         }
 
-        // With the water program's blending forced off, the derivation flips:
-        // translucent programs write depth, terrain and catalog together.
+        // The rule no longer follows the water program's blending: with the
+        // blend override forced off the answer is the same true, terrain and
+        // catalog together.
         try (CompiledShaderPack compiled = compiler.compile(
                 rasterStateFixture(tempDir.resolve("off"), true), Map.of(),
                 PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
@@ -552,7 +568,7 @@ class PackDrawBufferSlotContractTest {
             NonTerrainProgramCatalog.ProgramSpec water = compiled.nonTerrainPrograms()
                     .program("gbuffers_water").orElseThrow();
             assertEquals(true, water.depthWrite(),
-                    "blend off on the water program makes translucent depth write");
+                    "translucent programs write depth under both blend shapes");
         }
     }
 
@@ -565,10 +581,9 @@ class PackDrawBufferSlotContractTest {
         // the deferred/composite cloud passes read the whole sky above it
         // as occluded - volumetric clouds survived only in the horizon band
         // outside the dome quad. Vanilla draws the dome with depth writes
-        // masked off, unconditionally, so the sky rule must hold under BOTH
-        // stained-glass derivations: with the water program's blending
-        // forced off the translucent derivation flips to true, and a sky
-        // routed through that derivation would write depth again.
+        // masked off, unconditionally, so the sky rule is an unconditional
+        // exception to the write-depth rule and must hold under both pack
+        // shapes (with and without the water program's blend override).
         for (boolean waterBlendOff : new boolean[]{false, true}) {
             Path shaders = rasterStateFixture(
                     tempDir.resolve(waterBlendOff ? "off" : "on"), waterBlendOff);
@@ -595,21 +610,20 @@ class PackDrawBufferSlotContractTest {
                 }
 
                 // The neighbouring rules are untouched by the sky exception:
-                // opaque-stage programs still write depth, the translucent
-                // derivation still follows the stained-glass flag, and the
-                // shadow stage still writes the shadow depth.
+                // opaque-stage and translucent programs still write depth,
+                // and the shadow stage still writes the shadow depth.
                 NonTerrainProgramCatalog.ProgramSpec entities = compiled
                         .nonTerrainPrograms().program("gbuffers_entities").orElseThrow();
                 assertEquals(true, entities.depthWrite(),
                         "opaque-stage programs write depth");
                 TerrainStageProgram terrainWater = compiled.terrainPrograms()
                         .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
-                assertEquals(waterBlendOff, terrainWater.depthWrite(),
-                        "translucent terrain follows the stained-glass derivation");
+                assertEquals(true, terrainWater.depthWrite(),
+                        "translucent terrain writes depth under both blend shapes");
                 NonTerrainProgramCatalog.ProgramSpec water = compiled
                         .nonTerrainPrograms().program("gbuffers_water").orElseThrow();
-                assertEquals(terrainWater.depthWrite(), water.depthWrite(),
-                        "translucent catalog programs share the derivation");
+                assertEquals(true, water.depthWrite(),
+                        "translucent catalog programs write depth under both blend shapes");
                 NonTerrainProgramCatalog.ProgramSpec shadow = compiled
                         .nonTerrainPrograms().program("shadow").orElseThrow();
                 assertEquals(true, shadow.depthWrite(), "shadow writes the shadow depth");

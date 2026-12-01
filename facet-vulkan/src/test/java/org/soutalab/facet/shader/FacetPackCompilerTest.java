@@ -994,14 +994,18 @@ class FacetPackCompilerTest {
     }
 
     /**
-     * The depthtex2 order contract (EXE-04): Iris defines {@code depthtex2} as the
-     * scene depth before the hand is drawn, so the plan seats the hand in its own
-     * pass between the {@code depthtex2} snapshot and the post chain - not inside
-     * the translucent G-buffer half, whose draws (translucent terrain, particles,
-     * weather) the snapshot must include. The hand pass carries the G-buffer
-     * stage's attachment scope (its pipelines are the stage's) and the hand
-     * program's own sampled targets as its input list, so the executor transitions
-     * and feedback-isolates exactly what the hand reads.
+     * The depthtex2 order contract (EXE-04, snapshot placement corrected by
+     * H3-07): the OptiFine depth-buffer contract defines {@code depthtex2} as
+     * the scene depth with no translucent objects and no handheld objects, so
+     * the snapshot sits at the opaque boundary, beside the {@code depthtex1}
+     * snapshot - ahead of the deferred passes, the translucent G-buffer half
+     * and the hand. The hand still rides in its own pass (EXE-04), seated
+     * between the snapshot and the post chain - not inside the translucent
+     * G-buffer half - so its depth lands in depthtex0 alone and in neither
+     * snapshot. The hand pass carries the G-buffer stage's attachment scope
+     * (its pipelines are the stage's) and the hand program's own sampled
+     * targets as its input list, so the executor transitions and
+     * feedback-isolates exactly what the hand reads.
      */
     @Test
     void handPassSitsBetweenDepthtex2SnapshotAndThePostChain(@TempDir Path tempDir) throws IOException {
@@ -1028,8 +1032,9 @@ class FacetPackCompilerTest {
             int post = indexOfFirst(passes,
                     p -> p instanceof OrderedPass.CompositePass || p instanceof OrderedPass.FinalPass);
             assertTrue(translucent >= 0, "the translucent G-buffer half exists: " + passes);
-            assertTrue(snapshot > translucent,
-                    "the depthtex2 snapshot follows the translucent half: " + passes);
+            assertTrue(snapshot < translucent,
+                    "the depthtex2 snapshot precedes the translucent half "
+                            + "(no translucent depth in it): " + passes);
             assertTrue(hand > snapshot,
                     "the hand pass is seated after the depthtex2 snapshot: " + passes);
             assertTrue(post > hand,
@@ -1106,15 +1111,23 @@ class FacetPackCompilerTest {
     }
 
     /**
-     * The stage-order contract (NEON-PACK-DIAGNOSIS-2026-11-30, T0-7): the plan must
-     * follow the Iris/OptiFine canonical order - opaque G-buffers, the depthtex1
-     * snapshot, the deferred passes, the translucent G-buffers, the depthtex2
-     * snapshot, composite, final. The old single GBufferPass ran the translucent
-     * kinds (water, and with them the hand/weather/particle tail) BEFORE the
-     * deferred passes, so deferred lighting overwrote them wholesale, and both
-     * depth copies trailed the whole stage, leaving depthtex1 == depthtex0 ==
-     * depthtex2 at composite time and the water depth (depthtex1 - depthtex0)
-     * permanently zero.
+     * The stage-order contract (NEON-PACK-DIAGNOSIS-2026-11-30, T0-7; depth
+     * snapshots corrected by H3-07): the plan must follow the Iris/OptiFine
+     * canonical order - opaque G-buffers, the depthtex1 AND depthtex2
+     * snapshots, the deferred passes, the translucent G-buffers, composite,
+     * final. The OptiFine depth-buffer contract defines depthtex1 as the
+     * no-translucent snapshot and depthtex2 as no-translucent, no-handheld;
+     * both separations are built by snapshot placement, so both copies sit at
+     * the opaque boundary (the handheld separation is completed by the hand
+     * drawing after the snapshots, in its own pass after the translucent
+     * half). The old single GBufferPass ran the translucent kinds (water, and
+     * with them the hand/weather/particle tail) BEFORE the deferred passes,
+     * so deferred lighting overwrote them wholesale, and both depth copies
+     * trailed the whole stage, leaving depthtex1 == depthtex0 == depthtex2
+     * at composite time and the water depth (depthtex1 - depthtex0)
+     * permanently zero; the intermediate form moved only depthtex1 up and
+     * left depthtex2 trailing the translucent half, where it duplicated
+     * depthtex0 instead of excluding translucent depth (H3-07).
      */
     @Test
     void planSplitsTheGBufferStageAroundTheDeferredPasses(@TempDir Path tempDir) throws IOException {
@@ -1150,11 +1163,12 @@ class FacetPackCompilerTest {
             int composite = indexOfFirst(passes, p -> p instanceof OrderedPass.CompositePass);
             int last = indexOfFirst(passes, p -> p instanceof OrderedPass.FinalPass);
             assertTrue(passes.indexOf(opaque) < copy1, "opaque G-buffers precede the depthtex1 copy");
-            assertTrue(copy1 < deferred, "the depthtex1 copy precedes the deferred passes");
+            assertTrue(copy1 < copy2, "the depthtex2 copy sits beside the depthtex1 copy");
+            assertTrue(copy2 < deferred, "both depth copies precede the deferred passes");
             assertTrue(deferred < passes.indexOf(translucent),
                     "the deferred passes precede the translucent G-buffers");
-            assertTrue(passes.indexOf(translucent) < copy2,
-                    "the translucent G-buffers precede the depthtex2 copy");
+            assertTrue(copy2 < passes.indexOf(translucent),
+                    "the depthtex2 copy precedes the translucent G-buffers (no translucent depth in it)");
             assertTrue(copy2 < composite, "the depthtex2 copy precedes the composite passes");
             assertTrue(composite < last, "the composite passes precede the final pass");
 
@@ -1168,11 +1182,11 @@ class FacetPackCompilerTest {
 
     /**
      * The copies are structural, not deferred-driven: a pack with no deferred
-     * programs still snapshots depthtex1 between the halves (composite programs
-     * sample depthtex1) and depthtex2 after the translucent half. The hand pass
-     * is structural too (EXE-04): it sits between the depthtex2 copy and the
-     * composite passes whether or not the pack declares a hand program, so the
-     * snapshot never carries the hand's depth.
+     * programs still snapshots depthtex1 and depthtex2 at the opaque boundary,
+     * between the halves (composite programs sample both). The hand pass is
+     * structural too (EXE-04): it sits between the translucent half and the
+     * composite passes whether or not the pack declares a hand program, so
+     * the snapshots never carry the hand's depth.
      */
     @Test
     void planKeepsTheDepthCopiesWithoutDeferredPrograms(@TempDir Path tempDir) throws IOException {
@@ -1192,8 +1206,8 @@ class FacetPackCompilerTest {
                 return p.getClass().getSimpleName();
             }).toList();
             assertEquals(List.of(
-                    "gbuffer-opaque", "copy->depthtex1",
-                    "gbuffer-translucent", "copy->depthtex2", "HandPass",
+                    "gbuffer-opaque", "copy->depthtex1", "copy->depthtex2",
+                    "gbuffer-translucent", "HandPass",
                     "CompositePass", "FinalPass"), skeleton,
                     "the split, both copies and the hand seat survive with no deferred programs in the pack");
         }
