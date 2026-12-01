@@ -1,4 +1,8 @@
 import java.util.Properties
+import org.gradle.api.tasks.testing.Test
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestListener
+import org.gradle.api.tasks.testing.TestResult
 
 plugins { base }
 
@@ -28,5 +32,37 @@ allprojects {
     tasks.withType<AbstractArchiveTask>().configureEach {
         isPreserveFileTimestamps = false
         isReproducibleFileOrder = true
+    }
+}
+
+// CI must be able to say how many tests it executed, per module. Gradle's console output otherwise carries
+// only task success lines: the recount in TESTCOUNT-RECOUNT-2026-12-01 found no per-module counts in any job
+// log, no JUnit XML artifact and null check-run summaries, so the last executed total anyone could cite
+// stayed 3,480 at f6dd0db92 while the suites kept growing. Every Test task in this build therefore prints
+// one summary line when its root suite finishes:
+//   FACET TEST SUMMARY project=<name> task=<name> tests=<n> passed=<n> failed=<n> skipped=<n> result=<type>
+// tests is the whole suite (passed + failed + skipped), the same basis as the tests attributes summed over
+// the JUnit XML reports, which the minecraft-1122 job uploads as an artifact. A task restored FROM-CACHE
+// executes nothing and prints nothing; its counts are in that artifact instead, which is why both exist.
+// The facet-remapper plugin is a separate build and carries the same block in its own build file.
+allprojects {
+    tasks.withType<Test>().configureEach {
+        val summaryProject = project.name
+        val summaryTask = name
+        addTestListener(object : TestListener {
+            override fun beforeSuite(suite: TestDescriptor) {}
+            override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+                if (suite.parent == null) {
+                    println(
+                        "FACET TEST SUMMARY project=$summaryProject task=$summaryTask" +
+                            " tests=${result.testCount} passed=${result.successfulTestCount}" +
+                            " failed=${result.failedTestCount} skipped=${result.skippedTestCount}" +
+                            " result=${result.resultType}"
+                    )
+                }
+            }
+            override fun beforeTest(testDescriptor: TestDescriptor) {}
+            override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {}
+        })
     }
 }
