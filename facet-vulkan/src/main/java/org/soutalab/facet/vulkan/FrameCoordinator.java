@@ -469,6 +469,17 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      */
     private long lastCaptureShadowBeGathered;
     private long lastCaptureShadowBeDrawn;
+    /**
+     * The last <em>successfully</em> settled session's ledger counters and shadow
+     * census pair, snapshotted at the same settle seat (hunt Q-4): the last-settled
+     * snapshot above is overwritten by failed settles too, so when a run's final
+     * frame fails, the verification summary's only capture reading becomes the
+     * failed frame's and every earlier successful frame's Lane 2 breakdown is
+     * lost. This split keeps the last good frame readable beside it.
+     */
+    private org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters lastSucceededCaptureCounters;
+    private long lastSucceededCaptureShadowBeGathered;
+    private long lastSucceededCaptureShadowBeDrawn;
 
     /**
      * Opens this frame's Lane 2 capture (the {@link PackFrameSink} seat the pack
@@ -605,6 +616,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.lastCaptureCounters = session.ledger().counters();
         this.lastCaptureShadowBeGathered = session.shadowGatheredBlockEntities();
         this.lastCaptureShadowBeDrawn = session.shadowBlockEntityCastersDrawn();
+        if (packSucceeded) {
+            this.lastSucceededCaptureCounters = this.lastCaptureCounters;
+            this.lastSucceededCaptureShadowBeGathered = this.lastCaptureShadowBeGathered;
+            this.lastSucceededCaptureShadowBeDrawn = this.lastCaptureShadowBeDrawn;
+        }
         session.close();
         this.captureSession = null;
     }
@@ -638,6 +654,17 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters lastCaptureCounters() {
         return this.lastCaptureCounters;
     }
+
+    /** The last successfully settled session's ledger counters (hunt Q-4). */
+    org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters lastSucceededCaptureCounters() {
+        return this.lastSucceededCaptureCounters;
+    }
+
+    /** The last successfully settled session's gathered shadow block entities (hunt Q-4). */
+    long lastSucceededCaptureShadowBeGathered() { return this.lastSucceededCaptureShadowBeGathered; }
+
+    /** The last successfully settled session's drawn shadow block-entity casters (hunt Q-4). */
+    long lastSucceededCaptureShadowBeDrawn() { return this.lastSucceededCaptureShadowBeDrawn; }
 
     /** The last settled session's gathered shadow block entities (T1-1 (1f)). */
     long lastCaptureShadowBeGathered() { return this.lastCaptureShadowBeGathered; }
