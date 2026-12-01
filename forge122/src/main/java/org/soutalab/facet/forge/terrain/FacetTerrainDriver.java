@@ -1038,6 +1038,81 @@ public final class FacetTerrainDriver {
      */
     private final LongOpenHashSet loadedChunkColumns = new LongOpenHashSet();
 
+    /**
+     * Re-queues the six face neighbours of a section that emptied inside its
+     * still-loaded chunk column (BH7-3, narrowed by warmrise W1-2): a neighbour
+     * joins when it is still present and either resident or in flight - an
+     * in-flight neighbour's snapshot was filled with the vanished section still
+     * present and would bake the seam hole in when it lands (dirty survives the
+     * drain, which never touches it on the success path). A neighbour that
+     * vanishes later in the same diff cleans the mark up with its own
+     * unmarkDirty and pending cancel.
+     *
+     * @return how many neighbours were newly queued
+     */
+    int requeueFaceNeighbours(int x, int y, int z) {
+        int requeued = 0;
+        for (int[] offset : FACE_NEIGHBOUR_OFFSETS) {
+            int ny = y + offset[1];
+            if (ny < 0 || ny > 15) {
+                continue;
+            }
+            long nk = key(x + offset[0], ny, z + offset[2]);
+            if (present.contains(nk)
+                    && (resident.contains(nk) || pending.containsKey(nk))
+                    && markDirty(nk)) {
+                requeued++;
+            }
+        }
+        return requeued;
+    }
+
+    /** The six face-neighbour offsets {@link #requeueFaceNeighbours} walks. */
+    private static final int[][] FACE_NEIGHBOUR_OFFSETS = {
+            {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+
+    /**
+     * Sweeps build-queue entries whose section is not in {@link #present} -
+     * sections that were queued but vanished before ever becoming resident
+     * (warmrise W1-3). Left in place, a ghost key costs the picker a scan slot
+     * every frame for the rest of the session, and a ghost that does get picked
+     * pays a full scanner fill for an unloaded chunk whose result the drain
+     * then drops. Pending ghosts are cancelled through the same discard path
+     * the vanish loop uses for residents.
+     *
+     * @return how many queue entries were purged (dirty plus pending)
+     */
+    int purgeVanishedGhosts() {
+        int purged = 0;
+        LongIterator dirtyIt = dirty.iterator();
+        while (dirtyIt.hasNext()) {
+            long k = dirtyIt.nextLong();
+            if (!present.contains(k)) {
+                dirtyIt.remove();
+                dirtySinceFrame.remove(k);
+                starvedUntil.remove(k);
+                purged++;
+            }
+        }
+        ObjectIterator<Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>>> pendingIt =
+                pending.long2ObjectEntrySet().iterator();
+        while (pendingIt.hasNext()) {
+            Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>> entry = pendingIt.next();
+            // A fastutil entry is a live view of its table slot: read the key
+            // and the value before the remove invalidates them.
+            long k = entry.getLongKey();
+            CompletableFuture<MeshBuffers> stale = entry.getValue();
+            if (!present.contains(k)) {
+                pendingIt.remove();
+                pendingSinceMillis.remove(k);
+                pendingBuildGenerations.remove(k);
+                discardPendingBuild(stale);
+                purged++;
+            }
+        }
+        return purged;
+    }
+
     private void diffLoadedSections() {
         present.clear();
         populatedChunks.clear();
@@ -1129,81 +1204,6 @@ public final class FacetTerrainDriver {
                 setupStats.noteDirtyPurged(purgedGhosts);
             }
         }
-    }
-
-    /**
-     * Re-queues the six face neighbours of a section that emptied inside its
-     * still-loaded chunk column (BH7-3, narrowed by warmrise W1-2): a neighbour
-     * joins when it is still present and either resident or in flight - an
-     * in-flight neighbour's snapshot was filled with the vanished section still
-     * present and would bake the seam hole in when it lands (dirty survives the
-     * drain, which never touches it on the success path). A neighbour that
-     * vanishes later in the same diff cleans the mark up with its own
-     * unmarkDirty and pending cancel.
-     *
-     * @return how many neighbours were newly queued
-     */
-    int requeueFaceNeighbours(int x, int y, int z) {
-        int requeued = 0;
-        for (int[] offset : FACE_NEIGHBOUR_OFFSETS) {
-            int ny = y + offset[1];
-            if (ny < 0 || ny > 15) {
-                continue;
-            }
-            long nk = key(x + offset[0], ny, z + offset[2]);
-            if (present.contains(nk)
-                    && (resident.contains(nk) || pending.containsKey(nk))
-                    && markDirty(nk)) {
-                requeued++;
-            }
-        }
-        return requeued;
-    }
-
-    /** The six face-neighbour offsets {@link #requeueFaceNeighbours} walks. */
-    private static final int[][] FACE_NEIGHBOUR_OFFSETS = {
-            {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-
-    /**
-     * Sweeps build-queue entries whose section is not in {@link #present} -
-     * sections that were queued but vanished before ever becoming resident
-     * (warmrise W1-3). Left in place, a ghost key costs the picker a scan slot
-     * every frame for the rest of the session, and a ghost that does get picked
-     * pays a full scanner fill for an unloaded chunk whose result the drain
-     * then drops. Pending ghosts are cancelled through the same discard path
-     * the vanish loop uses for residents.
-     *
-     * @return how many queue entries were purged (dirty plus pending)
-     */
-    int purgeVanishedGhosts() {
-        int purged = 0;
-        LongIterator dirtyIt = dirty.iterator();
-        while (dirtyIt.hasNext()) {
-            long k = dirtyIt.nextLong();
-            if (!present.contains(k)) {
-                dirtyIt.remove();
-                dirtySinceFrame.remove(k);
-                starvedUntil.remove(k);
-                purged++;
-            }
-        }
-        ObjectIterator<Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>>> pendingIt =
-                pending.long2ObjectEntrySet().iterator();
-        while (pendingIt.hasNext()) {
-            Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>> entry = pendingIt.next();
-            // A fastutil entry is a live view of its table slot: read the key
-            // and the value before the remove invalidates them.
-            long k = entry.getLongKey();
-            CompletableFuture<MeshBuffers> stale = entry.getValue();
-            if (!present.contains(k)) {
-                pendingIt.remove();
-                pendingSinceMillis.remove(k);
-                pendingBuildGenerations.remove(k);
-                discardPendingBuild(stale);
-                purged++;
-            }
-        }
-        return purged;
     }
 
     /**
