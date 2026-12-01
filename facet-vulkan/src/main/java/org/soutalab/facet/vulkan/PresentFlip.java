@@ -34,12 +34,32 @@ public final class PresentFlip {
      * The Vulkan Y of a GL-order rectangle's far edge conversion: a rectangle
      * whose GL-order rows are {@code y .. y + height} inside a frame of
      * {@code frameHeight} rows starts at display row
-     * {@code frameHeight - (y + height)}. Used for viewport origins (with a
-     * negated height), scissor origins and readback row offsets alike - the
-     * three are the same conversion.
+     * {@code frameHeight - (y + height)}. Used for scissor origins and
+     * readback row offsets. A negative-height viewport origin is a different
+     * conversion - see {@link #flipViewportY(int, int)}.
      */
     public static int flipY(int frameHeight, int y, int height) {
         return frameHeight - (y + height);
+    }
+
+    /**
+     * The origin {@code y} a negative-height {@code VkViewport} must carry so
+     * the rasterizer lands a GL-order rectangle on the display rows
+     * {@code flipY(frameHeight, y, height) .. + height}: under the Vulkan
+     * viewport transform a height of {@code -H} maps NDC {@code y_d} onto the
+     * framebuffer rows {@code [viewport.y - H, viewport.y]}, so the origin is
+     * the rectangle's <em>far</em> edge in display order,
+     * {@code frameHeight - y} - for the full frame ({@code y = 0}) that is
+     * {@code frameHeight} itself, not {@code 0}. Passing {@link #flipY} here
+     * instead clips every flipped draw one full frame above the image.
+     */
+    public static int flipViewportY(int frameHeight, int y) {
+        return frameHeight - y;
+    }
+
+    /** The float form of {@link #flipViewportY(int, int)}, for seats whose rectangles are float-scaled. */
+    public static float flipViewportY(float frameHeight, float y) {
+        return frameHeight - y;
     }
 
     /** The front face a draw must run under: the pipeline's baked base, inverted exactly when flipped. */
