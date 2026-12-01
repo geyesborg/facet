@@ -49,13 +49,19 @@ public final class RenderTargetRegistry {
     }
 
     /**
-     * {@code -Dfacet.vulkan.rawFboTextureIdentity=true} (off by default, unverified): a raw framebuffer with a colour
-     * texture draws into an image keyed by that texture rather than by the framebuffer. GL keeps one storage per
-     * texture, so a framebuffer whose attachment is swapped (Xaero's radar icons: {@code setFramebufferTexture} moves
-     * one framebuffer between the icon atlas and its own texture) must not land both in one image; see
-     * docs/evidence/xaero-radar-icons-2026-11-05.md.
+     * {@code -Dfacet.vulkan.rawFboTextureIdentity=false} restores the framebuffer keying (on by default since
+     * the #440 fix): a raw framebuffer with a colour texture draws into an image keyed by that texture rather
+     * than by the framebuffer. GL keeps one storage per texture, so a framebuffer whose attachment is swapped
+     * (Xaero's radar icons: {@code setFramebufferTexture} moves one framebuffer between the icon atlas and its
+     * own texture) must not land both in one image; see docs/evidence/xaero-radar-icons-2026-11-05.md.
+     * <p>
+     * The keying alone was not sufficient while the attach notification left the current target latched to
+     * the previous attachment's identity (bind first, swap second, draw third - Xaero's order); the re-latch
+     * in {@code Lane2ImmediateRecorder.facet$registerRawFramebuffer} is the other half of the fix, and with
+     * both halves the texture keying is the default. The framebuffer keying stays reachable as the opt-out
+     * because it is the form every leg before the fix measured.
      */
-    public static final boolean RAW_TEXTURE_IDENTITY = DebugProps.bool("facet.vulkan.rawFboTextureIdentity");
+    public static final boolean RAW_TEXTURE_IDENTITY = DebugProps.bool("facet.vulkan.rawFboTextureIdentity", true);
 
     /** The identity of the image a raw framebuffer's colour texture owns under {@link #RAW_TEXTURE_IDENTITY}. */
     public static long rawColorTextureIdentity(int colorTexture) {
