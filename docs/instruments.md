@@ -882,14 +882,14 @@
 | `FACET_IMMEDIATE_ENQ` | [Lane2ImmediateRecorder.java:17671](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L17671>) |
 | `FACET_IMMEDIATE_FOG` | [ImmediateFogState.java:349](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/ImmediateFogState.java#L349>) |
 | `FACET_INCOMPLETE_TEXTURE_BLACK` | [Lane2ImmediateRecorder.java:10785](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L10785>) |
-| `FACET_INDIRECT_READBACK` | [Lane1TerrainFrontend.java:952](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L952>) |
-| `FACET_INDIRECT_READBACK_SUMMARY` | [Lane1TerrainFrontend.java:916](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L916>) |
+| `FACET_INDIRECT_READBACK` | [Lane1TerrainFrontend.java:967](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L967>) |
+| `FACET_INDIRECT_READBACK_SUMMARY` | [Lane1TerrainFrontend.java:931](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L931>) |
 | `FACET_INVALIDATE_ORIGIN` | [Lane2ImmediateRecorder.java:5882](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L5882>) |
 | `FACET_ITEM_GROUP` | [Lane2ImmediateRecorder.java:22640](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L22640>) |
 | `FACET_ITEM_MESH` | [RenderItemMixin.java:238](<../forge122/src/main/java/org/soutalab/facet/forge/mixin/core/RenderItemMixin.java#L238>) |
 | `FACET_ITEM_MESH_EMPTY` | [RenderItemMixin.java:336](<../forge122/src/main/java/org/soutalab/facet/forge/mixin/core/RenderItemMixin.java#L336>) |
 | `FACET_K6` | [WorldVertexBufferUploaderMixin.java:467](<../forge122/src/main/java/org/soutalab/facet/forge/mixin/core/WorldVertexBufferUploaderMixin.java#L467>) |
-| `FACET_LANE1_ATLAS_SAMPLER` | [Lane1TerrainFrontend.java:2225](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L2225>) |
+| `FACET_LANE1_ATLAS_SAMPLER` | [Lane1TerrainFrontend.java:2245](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L2245>) |
 | `FACET_LANE1_SETUP_STATS` | [FacetTerrainDriver.java:745](<../forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java#L745>) |
 | `FACET_LANE1_SINK` | [Lane1SinkTrace.java:290](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1SinkTrace.java#L290>) |
 | `FACET_LARGE_MIRROR_REMOVED` | [VulkanTextureRegistry.java:3054](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java#L3054>) |
