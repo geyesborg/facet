@@ -325,6 +325,18 @@ public final class ShaderPackAccess {
             if (!rt.packActive()) {
                 return;
             }
+            // Dimension supply (R-203): the pack follows the world's dimension.
+            // A recompile swaps the compiled pack, so its terrain seats are
+            // re-supplied exactly as an activation through syncSelection does.
+            if (rt.noteDimension(ShaderFrameStateFeeder.dimensionNameOf(mc.world))
+                    && rt.compiledPack() != null) {
+                FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+                FacetTerrainDriver.setPackVertexRequirements(
+                        rt.compiledPack().terrainPrograms().vertexRequirements());
+            }
+            if (!rt.packActive()) {
+                return;
+            }
         }
         passPartialTicks = partialTicks;
         // The pack's own constants ride on the frame state, refreshed here from the
@@ -375,16 +387,17 @@ public final class ShaderPackAccess {
     /**
      * Refreshes the frame state's shadow constants from the active pack: the sun
      * path rotation plus the shadow directives' camera shape (distance, fov, near
-     * and far planes, snapping interval) - the overworld program set's directives,
-     * the same source the runtime reads the shadow extent from. A pack whose
-     * directives cannot be read falls back to the directive defaults (no rotation,
-     * the pre-directive 160 extent, orthographic, 0.05 / 256 planes, interval 2).
+     * and far planes, snapping interval) - the compiled dimension's program set
+     * directives, the same source the runtime reads the shadow extent from. A pack
+     * whose directives cannot be read falls back to the directive defaults (no
+     * rotation, the pre-directive 160 extent, orthographic, 0.05 / 256 planes,
+     * interval 2) - with the failure logged, not swallowed (Q-3).
      */
     private static void refreshShadowConstants(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled,
             org.soutalab.facet.shader.uniforms.ShaderFrameState state) {
         try {
-            var directives = compiled.sourcePack().getProgramSet("overworld")
+            var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
                     .getPackDirectives();
             var shadow = directives.getShadowDirectives();
             state.sunPathRotation = directives.getSunPathRotation();
@@ -394,6 +407,8 @@ public final class ShaderPackAccess {
             state.shadowFarPlane = shadow.getFarPlane();
             state.shadowIntervalSize = shadow.getIntervalSize();
         } catch (RuntimeException e) {
+            LOGGER.warn("Failed to read shadow constants for dimension '{}', "
+                    + "falling back to the directive defaults", compiled.dimensionName(), e);
             state.sunPathRotation = 0.0f;
             state.shadowDistance = 160.0f;
             state.shadowFov = null;
@@ -405,15 +420,15 @@ public final class ShaderPackAccess {
 
     /**
      * The active pack's smoothing halflives, {wetness, dryness, eyeBrightness}
-     * in seconds: the overworld program set's directives, the same source the
-     * runtime reads the shadow constants from. A pack whose directives cannot
-     * be read falls back to the directive defaults (the PackDirectives
-     * constructor's 600 / 200 / 10).
+     * in seconds: the compiled dimension's program set directives, the same
+     * source the runtime reads the shadow constants from. A pack whose
+     * directives cannot be read falls back to the directive defaults (the
+     * PackDirectives constructor's 600 / 200 / 10).
      */
     private static float[] packSmoothingHalfLives(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
         try {
-            var directives = compiled.sourcePack().getProgramSet("overworld")
+            var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
                     .getPackDirectives();
             return new float[] {
                     directives.getWetnessHalfLife(),
