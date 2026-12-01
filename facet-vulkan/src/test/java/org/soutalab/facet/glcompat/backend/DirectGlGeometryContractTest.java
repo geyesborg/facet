@@ -135,7 +135,7 @@ class DirectGlGeometryContractTest {
         assertTrue(compiled.bundle().geometryWords().length > 0);
 
         DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
-        DirectGlExecutor executor = new DirectGlExecutor(sink);
+        DirectGlExecutor executor = executorWith(sink);
         int program = link(executor,
                 stage(executor, GL_VERTEX_SHADER, PASSTHROUGH_VSH),
                 stage(executor, GL_GEOMETRY_SHADER, PASSTHROUGH_GSH),
@@ -169,7 +169,7 @@ class DirectGlGeometryContractTest {
         assertNull(compiled.bundle().geometryWords());
 
         DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
-        DirectGlExecutor executor = new DirectGlExecutor(sink);
+        DirectGlExecutor executor = executorWith(sink);
         int program = link(executor,
                 stage(executor, GL_VERTEX_SHADER, PASSTHROUGH_VSH),
                 stage(executor, GL_FRAGMENT_SHADER, PASSTHROUGH_FSH));
@@ -197,7 +197,7 @@ class DirectGlGeometryContractTest {
                     "the refusal is counted under UNSUPPORTED_STAGE");
 
             DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
-            DirectGlExecutor executor = new DirectGlExecutor(sink);
+            DirectGlExecutor executor = executorWith(sink);
             int program = link(executor,
                     stage(executor, GL_VERTEX_SHADER, PASSTHROUGH_VSH),
                     stage(executor, GL_GEOMETRY_SHADER, PASSTHROUGH_GSH),
@@ -224,7 +224,7 @@ class DirectGlGeometryContractTest {
     void computeAndGeometryStagesRefuseToShareAProgram() {
         long refusalsBefore = DirectGlRefusalCensus.count(Reason.UNSUPPORTED_STAGE);
         DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
-        DirectGlExecutor executor = new DirectGlExecutor(sink);
+        DirectGlExecutor executor = executorWith(sink);
         int program = link(executor,
                 stage(executor, GL_COMPUTE_SHADER, COMPUTE),
                 stage(executor, GL_GEOMETRY_SHADER, PASSTHROUGH_GSH));
@@ -256,6 +256,12 @@ class DirectGlGeometryContractTest {
     }
 
     // -- helpers ----------------------------------------------------------------
+
+    private static DirectGlExecutor executorWith(DirectGlExecutorTest.FakeSink sink) {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        executor.setSink(sink);
+        return executor;
+    }
 
     private static int stage(DirectGlExecutor executor, int type, String source) {
         int shader = executor.createShader(type);
