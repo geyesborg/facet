@@ -4422,12 +4422,6 @@ public final class VulkanContext {
      * is always after selection, to pick the full or the narrow push form.
      */
     private int maxPushConstantsSize;
-    /**
-     * Whether {@code VK_EXT_mesh_shader} was advertised and both of its features (mesh and task)
-     * were reported and enabled at creation (item 652, stage 0).
-     */
-    private boolean meshShaderSupported;
-
     /** {@return whether the device was created with {@code multiDrawIndirect} enabled}. */
     public boolean multiDrawIndirectEnabled() {
         return this.multiDrawIndirectSupported;
@@ -4647,20 +4641,6 @@ public final class VulkanContext {
         return this.drawIndirectCountSupported;
     }
 
-    /**
-     * {@return whether the device was created with {@code VK_EXT_mesh_shader} enabled and both
-     * the mesh and task shader features on}.
-     * <p>
-     * Item 652, stage 0: an optional capability in the same shape as
-     * {@link #drawIndirectCountEnabled()}. The gate is the pair of features, not the extension
-     * alone, because the design's stage-2 form issues through task shaders; a device reporting
-     * only the mesh half keeps the indirect path as its only terrain route. Stage 1's proof path
-     * ({@code VulkanMeshTerrain}) gates on this answer, and so will stage 2.
-     */
-    public boolean meshShaderEnabled() {
-        return this.meshShaderSupported;
-    }
-
     /** {@return the device's {@code maxDrawIndirectCount}}; 0 means the limit was never read (OPT-09's clamp). */
     public int maxDrawIndirectCount() {
         return this.maxDrawIndirectCount;
@@ -4776,7 +4756,6 @@ public final class VulkanContext {
                 + " drawIndirectFirstInstance=" + this.drawIndirectFirstInstanceSupported
                 + " drawIndirectCount=" + this.drawIndirectCountSupported
                 + " maxDrawIndirectCount=" + this.maxDrawIndirectCount + "]"
-                + " meshShader=" + this.meshShaderSupported
                 + " advertised=[externalMemoryFd="+ extensions.contains(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
                 + " externalSemaphoreFd=" + extensions.contains(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)
                 + " swapchain=" + extensions.contains(VK_KHR_SWAPCHAIN_EXTENSION_NAME) + "]"
@@ -5038,27 +5017,6 @@ public final class VulkanContext {
             if (portabilitySubsetRequired(advertised)) {
                 deviceExtensions.add(
                         org.lwjgl.vulkan.KHRPortabilitySubset.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
-            }
-            // Mesh shading (item 652, stage 0): an optional capability in the same shape as dynamic
-            // rendering above - the extension is enabled only when the device advertises it AND
-            // reports both features (the design's gate is the pair; see meshShaderEnabled()). The
-            // feature query runs here, beside the extension decision, because the enabled list is
-            // frozen into the names buffer below; the enable struct joins the create-info pNext
-            // chain further down, appended to its end like the feature blocks around it. A device
-            // without the pair is created exactly as before: no extension, no struct, and the
-            // indirect terrain path stays its only route.
-            if (advertised.contains(org.lwjgl.vulkan.EXTMeshShader.VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
-                org.lwjgl.vulkan.VkPhysicalDeviceMeshShaderFeaturesEXT supportedMesh =
-                        org.lwjgl.vulkan.VkPhysicalDeviceMeshShaderFeaturesEXT.calloc(stack).sType$Default();
-                org.lwjgl.vulkan.VkPhysicalDeviceFeatures2 meshFeatures2 =
-                        org.lwjgl.vulkan.VkPhysicalDeviceFeatures2.calloc(stack).sType$Default()
-                                .pNext(supportedMesh.address());
-                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, meshFeatures2);
-                this.meshShaderSupported = supportedMesh.meshShader() && supportedMesh.taskShader();
-                if (this.meshShaderSupported) {
-                    deviceExtensions.add(
-                            org.lwjgl.vulkan.EXTMeshShader.VK_EXT_MESH_SHADER_EXTENSION_NAME);
-                }
             }
             PointerBuffer names = stack.mallocPointer(deviceExtensions.size());
             for (String extension : deviceExtensions) {
@@ -5364,21 +5322,6 @@ public final class VulkanContext {
                     createInfo.pNext(indirectCountFeatures.address());
                 }
             }
-            // The mesh-shader enable (item 652, stage 0), appended to the end of the chain in the
-            // same shape as the blocks above: the extension joined the enabled list when both
-            // features reported (beside the dynamic-rendering decision), and this struct is what
-            // turns the pair on for the created device. Enabling a feature the device did not
-            // report would fail vkCreateDevice, which is why the struct exists only on the
-            // supported branch.
-            if (this.meshShaderSupported) {
-                org.lwjgl.vulkan.VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures =
-                        org.lwjgl.vulkan.VkPhysicalDeviceMeshShaderFeaturesEXT.calloc(stack)
-                                .sType$Default().meshShader(true).taskShader(true);
-                if (createInfo.pNext() != 0L) {
-                    org.lwjgl.system.MemoryUtil.memPutLong(meshFeatures.address() + 8L, createInfo.pNext());
-                }
-                createInfo.pNext(meshFeatures.address());
-            }
             org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingFeatures indexingFeatures = null;
             {
                 // Only a pre-1.2 device still gets the standalone struct (R-44): the query moved
@@ -5424,8 +5367,7 @@ public final class VulkanContext {
                                 + " shaderDrawParameters=" + this.shaderDrawParametersSupported
                                 + " dynamicRendering=" + this.dynamicRenderingSupported
                                 + " synchronization2=" + this.synchronization2Supported
-                                + " textureArray=" + this.textureArraySupported
-                                + " meshShader=" + this.meshShaderSupported,
+                                + " textureArray=" + this.textureArraySupported,
                         lastDeviceLossReport));
             }
             this.device = new VkDevice(handle.get(0), this.physicalDevice, createInfo);
@@ -5445,8 +5387,7 @@ public final class VulkanContext {
                     + " textureArray=" + this.textureArraySupported
                     + " pipelineStatisticsQuery=" + this.pipelineStatisticsQuerySupported
                     + " dynamicRendering=" + this.dynamicRenderingSupported
-                    + " synchronization2=" + this.synchronization2Supported
-                    + " meshShader=" + this.meshShaderSupported);
+                    + " synchronization2=" + this.synchronization2Supported);
         }
     }
 

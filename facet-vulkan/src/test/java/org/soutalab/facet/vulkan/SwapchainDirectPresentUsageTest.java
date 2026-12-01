@@ -120,6 +120,22 @@ class SwapchainDirectPresentUsageTest {
     }
 
     @Test
+    void selectIncludesSampledBitWhenOfferedForDirectPresent() {
+        int withSampled = ALL_USAGE | SwapchainCreateArguments.USAGE_SAMPLED;
+        SwapchainCreateArguments.Result direct =
+                SwapchainCreateArguments.select(surfaceWithUsage(withSampled), 1024, 640, 3, false, false);
+        assertNull(direct.refusal);
+        assertEquals(withSampled, direct.usage,
+                "direct present borrows swapchain images that VulkanOpaqueCopy samples via texelFetch");
+
+        SwapchainCreateArguments.Result transferOnly =
+                SwapchainCreateArguments.select(surfaceWithUsage(withSampled), 1024, 640, 3, true, false);
+        assertNull(transferOnly.refusal);
+        assertEquals(0, transferOnly.usage & SwapchainCreateArguments.USAGE_SAMPLED,
+                "transfer-only swapchains are never sampled");
+    }
+
+    @Test
     void imageViewsAreCreatedForColourAttachmentSwapchains() {
         assertFalse(VulkanSwapchain.imageViewsWanted(SwapchainCreateArguments.USAGE_TRANSFER_DST));
         assertFalse(VulkanSwapchain.imageViewsWanted(
