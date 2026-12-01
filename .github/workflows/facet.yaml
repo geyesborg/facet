@@ -211,6 +211,23 @@ jobs:
         with:
           name: facet-forge-1122
           path: build-1122/build/libs/**/*.jar
+      # The executed-test counts live here: the jar artifact above proves what shipped, this one proves
+      # what ran. Each module's Test task prints a FACET TEST SUMMARY line when its suite physically
+      # executes (build-1122/build.gradle.kts, and the remapper's own build file), but a FROM-CACHE task
+      # executes nothing and prints nothing - its XML reports are restored with its outputs, so the
+      # counts exist in this artifact either way. Without it, no executed total newer than 3,480 at
+      # f6dd0db92 could be cited at all (TESTCOUNT-RECOUNT-2026-12-01). always(): a failing run is
+      # exactly when the counts are needed. No retention-days, matching the jar artifact above.
+      - name: Upload test result reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: facet-test-results-1122
+          path: |
+            facet-core/build/test-results/test/*.xml
+            facet-vulkan/build/test-results/test/*.xml
+            forge122/build/test-results/test/*.xml
+            plugins/facet-remapper/build/test-results/test/*.xml
 
   # The renderer's own suite on the other desktop OSes. Until v0.2.2-rc1 every job ran on Ubuntu, and a Linux-only
   # assumption in the GL stub (its readable-range guard read /proc/self/maps, which exists only on Linux) shipped to
