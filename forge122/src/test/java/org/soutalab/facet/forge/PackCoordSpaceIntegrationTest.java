@@ -87,14 +87,14 @@ class PackCoordSpaceIntegrationTest {
                 .add(3.0, -2.0, 5.0);
 
         // (1a) The two routes to view space agree.
-        Vector3f viaGbuffer = state.gbufferModelView.transform(
+        Vector3f viaGbuffer = state.gbufferModelView.transformPosition(
                 relativeTo(world, state.cameraPosition));
-        Vector3f viaRaw = rawModelView.transform(relativeTo(world, feet));
+        Vector3f viaRaw = rawModelView.transformPosition(relativeTo(world, feet));
         assertVectorEquals(viaRaw, viaGbuffer, camera.name() + " (1a)");
 
         // (1c) The composite reconstruction returns the absolute point.
         Vector3d reconstructed = new Vector3d(
-                state.gbufferModelViewInverse.transform(new Vector3f(viaGbuffer)))
+                state.gbufferModelViewInverse.transformPosition(new Vector3f(viaGbuffer)))
                 .add(state.cameraPosition);
         assertEquals(world.x, reconstructed.x, TOLERANCE, camera.name() + " (1c) x");
         assertEquals(world.y, reconstructed.y, TOLERANCE, camera.name() + " (1c) y");
@@ -106,11 +106,11 @@ class PackCoordSpaceIntegrationTest {
         // (1d/1e) The terrain and entity shadow forms agree. The celestial
         // fill runs over the just-derived state, as in production.
         ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.25f);
-        Vector3f terrainShadow = state.shadowModelView.transform(
+        Vector3f terrainShadow = state.shadowModelView.transformPosition(
                 relativeTo(world, state.cameraPosition));
-        Vector3f entityView = rawModelView.transform(relativeTo(world, feet));
-        Vector3f entityShadow = state.shadowModelView.transform(
-                state.gbufferModelViewInverse.transform(new Vector3f(entityView)));
+        Vector3f entityView = rawModelView.transformPosition(relativeTo(world, feet));
+        Vector3f entityShadow = state.shadowModelView.transformPosition(
+                state.gbufferModelViewInverse.transformPosition(new Vector3f(entityView)));
         assertVectorEquals(terrainShadow, entityShadow, camera.name() + " (1d/1e)");
 
         // (Weather) The feed is the eye's, in the prologue's own terms.
@@ -163,14 +163,14 @@ class PackCoordSpaceIntegrationTest {
                 .add(new Vector3d(forward).mul(20.0))
                 .add(3.0, -2.0, 5.0);
 
-        Vector3f viewNow = state.gbufferModelView.transform(relativeTo(world, state.cameraPosition));
-        Vector3f viewPrevExpected = firstModelView.transform(relativeTo(world, firstCamera));
-        Vector3f worldFromView = state.gbufferModelViewInverse.transform(new Vector3f(viewNow));
+        Vector3f viewNow = state.gbufferModelView.transformPosition(relativeTo(world, state.cameraPosition));
+        Vector3f viewPrevExpected = firstModelView.transformPosition(relativeTo(world, firstCamera));
+        Vector3f worldFromView = state.gbufferModelViewInverse.transformPosition(new Vector3f(viewNow));
         Vector3f delta = new Vector3f(
                 (float) (state.cameraPosition.x - state.previousCameraPosition.x),
                 (float) (state.cameraPosition.y - state.previousCameraPosition.y),
                 (float) (state.cameraPosition.z - state.previousCameraPosition.z));
-        Vector3f viewPrevDerived = state.gbufferPreviousModelView.transform(
+        Vector3f viewPrevDerived = state.gbufferPreviousModelView.transformPosition(
                 worldFromView.add(delta));
         assertVectorEquals(viewPrevExpected, viewPrevDerived, "taa switch");
     }

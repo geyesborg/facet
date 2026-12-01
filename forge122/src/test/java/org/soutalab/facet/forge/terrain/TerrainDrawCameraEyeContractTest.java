@@ -95,9 +95,9 @@ class TerrainDrawCameraEyeContractTest {
             Vector3d world = new Vector3d(eye)
                     .add(new Vector3d(forward).mul(20.0))
                     .add(3.0, -2.0, 5.0);
-            Vector3f viaZeroed = zeroed.transform(new Vector3f(
+            Vector3f viaZeroed = zeroed.transformPosition(new Vector3f(
                     (float) (world.x - eye.x), (float) (world.y - eye.y), (float) (world.z - eye.z)));
-            Vector3f viaRaw = raw.transform(new Vector3f(
+            Vector3f viaRaw = raw.transformPosition(new Vector3f(
                     (float) (world.x - feet.x), (float) (world.y - feet.y), (float) (world.z - feet.z)));
             assertEquals(viaRaw.x, viaZeroed.x, TOLERANCE, camera.name() + " x");
             assertEquals(viaRaw.y, viaZeroed.y, TOLERANCE, camera.name() + " y");
