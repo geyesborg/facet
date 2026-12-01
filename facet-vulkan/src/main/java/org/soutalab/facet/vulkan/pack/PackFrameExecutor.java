@@ -1150,7 +1150,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
                 colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
                 depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
         nonTerrainPipelines.put(cacheKey, pipeline);
         return pipeline;
@@ -1201,7 +1201,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
         String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                + "/" + program.depthWrite() + "/" + program.faceCullEnabled();
+                + "/" + program.depthWrite() + "/" + program.faceCullEnabled()
+                + "/" + program.depthCompareOp();
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
                 program.spirv().vertexWords(), program.spirv().fragmentWords(),
@@ -1209,7 +1210,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.pipelineLayout(key),
                 colorFormats, depthFormat, program.blendSpec(),
                 depthFormat != 0, program.depthWrite(), program.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
         long pipeline = pipelines.graphicsPipeline(request);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
@@ -1285,9 +1286,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // declares pads with no-write instead of reading past the spec.
                 // Before this the request hardwired null - the factory's opaque
                 // default - and every fullscreen draw overwrote opaquely.
+                // EST-02 (c): the depth comparison is spec-carried; this seat
+                // resolves no program value, so it passes DEFAULT.
                 colorFormats, depthFormat,
                 blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
-                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP);
+                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
         long pipeline = pipelines.graphicsPipeline(request);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             if (swapchain != null) {

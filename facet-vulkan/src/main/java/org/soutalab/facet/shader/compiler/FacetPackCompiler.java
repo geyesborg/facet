@@ -13,6 +13,7 @@ import org.lwjgl.vulkan.VK13;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.AttachmentFormatKey;
 import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
@@ -55,6 +56,8 @@ import org.soutalab.facet.shader.transform.PatchShaderType;
 import org.soutalab.facet.shader.transform.TransformPatcher;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
+import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
+import org.soutalab.facet.vulkan.LightmapIdSource;
 import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 
 import java.io.IOException;
@@ -378,7 +381,7 @@ public final class FacetPackCompiler {
                     withFetchNames(compiledGeneral.namedBindings(), true));
 
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), kind).scattered(remap, union.size());
+                    effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
                     .getReference();
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, kind);
@@ -404,7 +407,8 @@ public final class FacetPackCompiler {
                     faceCull,
                     withFetchBindings(src.getName(), compiled.bindings(), false),
                     false,
-                    generalProgram));
+                    generalProgram,
+                    DepthCompareOp.DEFAULT));
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
@@ -435,9 +439,19 @@ public final class FacetPackCompiler {
                     caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
+            // The program id's built-in defaults are the last word before the
+            // kind default: a pack that declares no blend (and no alpha test)
+            // for a program inherits the vanilla state the id carries - the
+            // armor glint's separate-function blend, the spider eyes' additive
+            // blend and alpha floor. In the GL engines that state flows
+            // through from the game's own renderer; here nothing flows, so the
+            // declared defaults are the only seat it can land in. A pack
+            // declaration always wins over the built-in.
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), null).scattered(remap, union.size());
-            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride())
+                    effectiveDrawBuffers(src.getDirectives()), null,
+                    id.getBlendModeOverride()).scattered(remap, union.size());
+            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride()
+                    .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())))
                     .getReference();
             // The raster state the terrain programs already carry (diagnosis
             // T1-1 (1c)): depth write follows the program's stage - the
@@ -449,9 +463,10 @@ public final class FacetPackCompiler {
             // no depth and culled nothing.
             boolean depthWrite = resolveDepthWrite(writeStainedGlassDepth, id);
             boolean faceCull = !patch.shadow();
+            DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
             nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
                     id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
-                    compiled.bindings(), depthWrite, faceCull));
+                    compiled.bindings(), depthWrite, faceCull, depthCompareOp));
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
@@ -508,12 +523,25 @@ public final class FacetPackCompiler {
         if (osMacro != null) {
             defines.add(new StringPair(osMacro, ""));
         }
-        // MC_NORMAL_MAP / MC_SPECULAR_MAP / IRIS_TAG_SUPPORT are deliberately
-        // not defined: Facet has no supply seat for them yet (pack-side PBR
-        // textures are unresolved and there is no tag-condition machinery), so
-        // defining them would publish a capability that does not exist - the
-        // INT-06 honesty rule applied to environment macros. Add each define
-        // only together with its supply.
+        // MC_NORMAL_MAP / MC_SPECULAR_MAP are defined exactly when their supply
+        // exists: the current block atlas's stitch offered PBR companions for the
+        // atlas the packs will sample (AtlasPbrCompanionSource, keyed to the same
+        // atlas name the frame environment resolves against) - the INT-06 honesty
+        // rule applied to environment macros: each define arrives only together
+        // with its supply, and a companion kind the atlas does not carry keeps its
+        // macro undefined. IRIS_TAG_SUPPORT stays deliberately undefined: there is
+        // still no tag-condition machinery, so defining it would publish a
+        // capability that does not exist.
+        AtlasPbrCompanionSource.Companions pbrSupply = AtlasPbrCompanionSource.current();
+        if (pbrSupply != null
+                && pbrSupply.atlasTextureId() == LightmapIdSource.atlasTextureId()) {
+            if (pbrSupply.hasNormals()) {
+                defines.add(new StringPair("MC_NORMAL_MAP", ""));
+            }
+            if (pbrSupply.hasSpecular()) {
+                defines.add(new StringPair("MC_SPECULAR_MAP", ""));
+            }
+        }
         defines.add(new StringPair("MC_RENDER_QUALITY", "1.0"));
         defines.add(new StringPair("MC_SHADOW_QUALITY", "1.0"));
         defines.add(new StringPair("MC_HAND_DEPTH", "0.125"));
@@ -1155,18 +1183,57 @@ public final class FacetPackCompiler {
         }
 
         // Final pass -> Swapchain directly (P5), then its compute companions.
-        programSet.getCompositeFinal().ifPresent(src ->
-                compileFullscreenPass(src, directives, caps, uniformLayout,
-                        TextureStage.COMPOSITE_AND_FINAL, enablement).ifPresent(compiled -> {
-                    namedBindings.put(src.getName(), compiled.namedBindings());
-                    passes.add(new OrderedPass.FinalPass(
-                            src.getName(),
-                            compiled.spirv(),
-                            unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
-                            BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
-                            viewportOf(src),
-                            fullscreenBlendSpec(src)));
-                }));
+        boolean finalPlanned = false;
+        Optional<ProgramSource> packFinal = programSet.getCompositeFinal();
+        if (packFinal.isPresent()) {
+            ProgramSource src = packFinal.get();
+            Optional<PackSpirvCompiler.CompiledProgram> compiled = compileFullscreenPass(
+                    src, directives, caps, uniformLayout,
+                    TextureStage.COMPOSITE_AND_FINAL, enablement);
+            if (compiled.isPresent()) {
+                namedBindings.put(src.getName(), compiled.get().namedBindings());
+                passes.add(new OrderedPass.FinalPass(
+                        src.getName(),
+                        compiled.get().spirv(),
+                        unionInputs(List.of("colortex0"), compiled.get().namedBindings(), renderTargetNames),
+                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        viewportOf(src),
+                        fullscreenBlendSpec(src)));
+                finalPlanned = true;
+            }
+        }
+        if (!finalPlanned) {
+            // The present fallback (BH19-1): in the Iris/OptiFine model the
+            // final program is optional - a pack without one presents the
+            // composite chain's output (colortex0) directly. A plan with no
+            // FinalPass at all made the executor report every frame's final
+            // as skipped, so the runtime settled each attempt as a frame
+            // failure and the activation machine terminally FAILED the pack
+            // after three strikes, at full recording cost per attempt. The
+            // compiler therefore synthesizes the missing final from the
+            // built-in passthrough program (compilePresentFinal below),
+            // under the pack final's own name, whenever the pack's final did
+            // not enter the plan - no final source, an invalid source, or
+            // the final disabled through program.final.enabled=false. A
+            // final that is present but fails to compile still fails the
+            // whole pack compile, as before: compilation errors throw out of
+            // compileFullscreenPass and never reach this fallback.
+            Optional<PackSpirvCompiler.CompiledProgram> present = compilePresentFinal(
+                    directives, caps, uniformLayout);
+            if (present.isPresent()) {
+                namedBindings.put(PRESENT_FINAL_NAME, present.get().namedBindings());
+                passes.add(new OrderedPass.FinalPass(
+                        PRESENT_FINAL_NAME,
+                        present.get().spirv(),
+                        unionInputs(List.of("colortex0"), present.get().namedBindings(), renderTargetNames),
+                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        PackExecutionPlan.PassViewport.FULL));
+            } else {
+                ShaderLogger.LOGGER.warn(
+                        "The built-in present program did not compile; this pack's plan"
+                                + " carries no final pass and its frames cannot be presented");
+            }
+        }
         addComputePasses(passes, new ComputeSource[][]{programSet.getFinalCompute()},
                 PackExecutionPlan.OrderedPass.ComputeStage.FINAL, directives,
                 namedBindings, computeModules, computeIndirectPointers,
@@ -1877,6 +1944,67 @@ public final class FacetPackCompiler {
                 caps));
     }
 
+    /** The plan name of the synthesized present final: the pack final's own name. */
+    private static final String PRESENT_FINAL_NAME = "final";
+
+    /**
+     * The built-in present program's vertex stage, in the Iris fullscreen form
+     * every pack final uses: the quad's texcoord varying and the fixed-function
+     * transform the patcher lowers.
+     */
+    private static final String PRESENT_FINAL_VERTEX = """
+            #version 120
+            varying vec2 texcoord;
+            void main() {
+                texcoord = gl_MultiTexCoord0.xy;
+                gl_Position = ftransform();
+            }
+            """;
+
+    /**
+     * The built-in present program's fragment stage: the composite chain's
+     * output, sampled unchanged - the Iris meaning of an absent final.
+     */
+    private static final String PRESENT_FINAL_FRAGMENT = """
+            #version 120
+            uniform sampler2D colortex0;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(colortex0, texcoord);
+            }
+            """;
+
+    /**
+     * Compiles the built-in present program (BH19-1) through the same patch and
+     * compile machinery a pack's own fullscreen programs take, against the
+     * pack's texture map and uniform layout. The program declares no uniform
+     * beyond its colortex0 sampler, so it lowers against any pack's layout.
+     * Deliberately NOT routed through {@link #patchFullscreenSource}: that
+     * seat applies the pack's enablement gate, and a final the pack disabled
+     * is exactly one of the shapes this fallback exists to present. Returns
+     * empty only when the transform refuses the built-in sources themselves.
+     */
+    private Optional<PackSpirvCompiler.CompiledProgram> compilePresentFinal(
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout) {
+        Map<PatchShaderType, String> transformed = TransformPatcher.patchComposite(
+                PRESENT_FINAL_VERTEX, null, PRESENT_FINAL_FRAGMENT,
+                TextureStage.COMPOSITE_AND_FINAL, directives.getTextureMap());
+        if (transformed == null) {
+            return Optional.empty();
+        }
+        String patchedVertex = transformed.get(PatchShaderType.VERTEX);
+        String patchedFragment = transformed.get(PatchShaderType.FRAGMENT);
+        if (patchedVertex == null || patchedFragment == null) {
+            return Optional.empty();
+        }
+        return Optional.of(trimToLimits(PRESENT_FINAL_NAME,
+                spirvCompiler.compileGraphics(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
+                        transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
+                caps));
+    }
+
     /**
      * Applies the compiler-seat clip/cull trim to one compiled program: when
      * reflection proves the module's accesses stay inside a smaller size, the
@@ -2280,13 +2408,23 @@ public final class FacetPackCompiler {
      * draw are inapplicable and skipped. The caller scatters the result over the
      * stage union before it reaches a pipeline.
      */
+    /** The pre-EST-02 call form: no built-in default override. */
     private static BlendStateSpec buildBlendSpec(
             ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind) {
+        return buildBlendSpec(directives, drawBuffers, kind, null);
+    }
+
+    private static BlendStateSpec buildBlendSpec(
+            ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind,
+            @Nullable BlendModeOverride builtInDefault) {
         int count = Math.max(1, drawBuffers.length);
         AttachmentBlendSpec defaultSpec = (kind == TerrainPassKind.MAIN_TRANSLUCENT || kind == TerrainPassKind.SHADOW_TRANSLUCENT)
                 ? AttachmentBlendSpec.alphaBlend()
                 : AttachmentBlendSpec.opaque();
 
+        if (builtInDefault != null) {
+            defaultSpec = builtInDefault.toAttachmentBlendSpec();
+        }
         BlendModeOverride globalOverride = directives.getBlendModeOverride().orElse(null);
         if (globalOverride != null) {
             defaultSpec = globalOverride.toAttachmentBlendSpec();
@@ -2360,14 +2498,37 @@ public final class FacetPackCompiler {
      * variants, clouds and weather (the engine's own stage taxonomy, the one
      * {@code Lane2CaptureLedger} windows by). Shadow-stage programs are never
      * translucent here: the shadow water program writes the shadow map's depth
-     * like every other caster. The sky programs are the one unconditional
-     * exception, ahead of the translucent derivation: see {@link #isSkyStage}.
+     * like every other caster. Two unconditional exceptions stand ahead of the
+     * translucent derivation: the sky programs (see {@link #isSkyStage}) and
+     * the armor glint, each grounded in its vanilla renderer's masked depth
+     * writes.
      */
     private static boolean resolveDepthWrite(boolean writeStainedGlassDepth, ProgramId id) {
         if (isSkyStage(id)) {
             return false;
         }
+        if (id == ProgramId.ArmorGlint) {
+            // The glint is drawn over the armor at the armor's own depth with
+            // the depth test at EQUAL and writes masked off (vanilla
+            // LayerArmorBase.renderGlint: depthFunc(514), depthMask(false)):
+            // it decorates the surface the armor pass already stamped, and a
+            // depth-writing glint would stamp its shimmer into the depth the
+            // deferred passes read. Unconditional, like the sky rule - it is
+            // not a translucent-stage question.
+            return false;
+        }
         return isTranslucentStage(id) ? writeStainedGlassDepth : true;
+    }
+
+    /**
+     * The depth comparison a non-terrain program's pipeline is built with: the
+     * program id's built-in default where one is declared (the armor glint's
+     * EQUAL), {@link DepthCompareOp#DEFAULT} everywhere else - the value every
+     * pipeline carried while the factory hardcoded it.
+     */
+    private static DepthCompareOp resolveDepthCompareOp(ProgramId id) {
+        DepthCompareOp declared = id.getDefaultDepthCompareOp();
+        return declared != null ? declared : DepthCompareOp.DEFAULT;
     }
 
     /**

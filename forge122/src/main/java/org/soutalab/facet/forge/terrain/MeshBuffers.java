@@ -281,6 +281,16 @@ public final class MeshBuffers {
         return axisAux[layer];
     }
 
+    /** One layer's axis per-corner light words: {@code axisCount(layer) * 2} valid entries. */
+    public int[] axisLightArray(int layer) {
+        return axisLight[layer];
+    }
+
+    /** One layer's general per-corner light words: {@code generalCount(layer) * 2} valid entries. */
+    public int[] generalLightArray(int layer) {
+        return generalLight[layer];
+    }
+
     /** One layer's general-quad positions: {@code generalCount(layer) * 12} valid entries. */
     public float[] generalPositions(int layer) {
         return generalPositions[layer];
