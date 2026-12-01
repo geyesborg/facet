@@ -106,6 +106,13 @@ public final class ImmediateStatistics {
      * refusal draws nothing. Counted so the difference is reported rather than silent.
      */
     private long lineBatchesNarrowed;
+    /**
+     * Point batches drawn at the 1.0 size the point pipelines implement when OpenGL asked for
+     * another size: the point-list variant's vertex shader writes {@code gl_PointSize = 1.0} as
+     * its default output, and under the GL-less window a refusal draws nothing. Counted so the
+     * difference is reported rather than silent, on the line width's terms.
+     */
+    private long pointBatchesNarrowed;
     private long matrixSplits;
     /** BH-07: batches whose captured blend equation was not ADD. */
     private long nonAddBlendEquationGroups;
@@ -864,6 +871,21 @@ public final class ImmediateStatistics {
     /** {@return lineBatchesNarrowed}. */
     long lineBatchesNarrowed() {
         return this.lineBatchesNarrowed;
+    }
+
+    /** Records one pointBatchesNarrowed. */
+    void notePointBatchesNarrowed() {
+        this.pointBatchesNarrowed++;
+    }
+
+    /** Sets pointBatchesNarrowed. */
+    void setPointBatchesNarrowed(long value) {
+        this.pointBatchesNarrowed = value;
+    }
+
+    /** {@return pointBatchesNarrowed}. */
+    long pointBatchesNarrowed() {
+        return this.pointBatchesNarrowed;
     }
 
     /** Records one matrixSplits. */

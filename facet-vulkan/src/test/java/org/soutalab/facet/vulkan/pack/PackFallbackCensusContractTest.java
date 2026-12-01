@@ -101,7 +101,7 @@ class PackFallbackCensusContractTest {
         int sampled = body.indexOf("DescriptorBindingPlan.Kind.SAMPLED_IMAGE");
         int sampledNote = body.indexOf("noteImageFallback(name, false);");
         int combinedNote = body.indexOf("noteImageFallback(name, false);", sampledNote + 1);
-        int combinedFallback = body.indexOf("PackTextures.TextureImage fallback = textures.fallback();");
+        int combinedFallback = body.indexOf("PackTextures.TextureImage fallback = textures.fallback(declaredType);");
         assertTrue(storage >= 0 && storageNote > storage && sampled > storageNote,
                 "the storage placeholder branch notes the census as a storage fall");
         assertTrue(sampledNote > sampled && combinedNote > sampledNote

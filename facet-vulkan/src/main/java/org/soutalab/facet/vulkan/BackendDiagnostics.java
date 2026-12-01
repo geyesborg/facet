@@ -68,8 +68,16 @@ final class BackendDiagnostics {
      * inputs) kept beside them so a leg reads capture and drawing as separate units.
      */
     private static String lane2CaptureSummary(FrameCoordinator frame) {
-        org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters counters =
-                frame.lastCaptureCounters();
+        return lane2CaptureSummary(frame.lastCaptureCounters());
+    }
+
+    /** The last successfully settled capture's summary (hunt Q-4), same bracketed form. */
+    private static String lane2SucceededCaptureSummary(FrameCoordinator frame) {
+        return lane2CaptureSummary(frame.lastSucceededCaptureCounters());
+    }
+
+    private static String lane2CaptureSummary(
+            org.soutalab.facet.core.shader.Lane2CaptureLedger.Counters counters) {
         if (counters == null) {
             return "none";
         }
@@ -478,6 +486,7 @@ final class BackendDiagnostics {
                 + " lastDroppedClearOwner=" + (funnel.offTargetTarget() == null ? -1
                         : funnel.offTargetTarget().lastDroppedClearOwnerName())
                 + " lineBatchesNarrowed=" + funnel.immediateStatistics.lineBatchesNarrowed()
+                + " pointBatchesNarrowed=" + funnel.immediateStatistics.pointBatchesNarrowed()
                 // BH-07/BH-10/BH-03's counters, at the same place as BH-08's: captured per batch, so a leg says how
                 // many batches carried an alpha pair the old pipelines could not express, how many carried a write
                 // mask that was not all four channels, and which alpha comparison reached the shader. Before the fix
@@ -674,6 +683,7 @@ final class BackendDiagnostics {
                 + ",lane1Dropped=" + frame.heldLane1Dropped()
                 + ",lane2Dropped=" + frame.heldLane2Dropped()
                 + ",replayed=" + frame.heldEntriesReplayed()
+                + ",settleFailures=" + frame.heldEntrySettleFailures()
                 + ",lane3Held=" + frame.lane3HeldDraws()
                 + ",lane3SideFbo=" + frame.lane3SideFboDuringCapture() + "]"
                 + " lane2LastCapture=" + lane2CaptureSummary(frame)
@@ -682,6 +692,13 @@ final class BackendDiagnostics {
                 // drawn, beside the capture ledger it was settled with.
                 + " shadowBeGathered=" + frame.lastCaptureShadowBeGathered()
                 + " shadowBeDrawn=" + frame.lastCaptureShadowBeDrawn()
+                // The last successfully settled session's pair of readings (hunt
+                // Q-4): a failed final frame overwrites the last-settled capture
+                // above, so the last good frame's breakdown is printed separately
+                // instead of being lost with it.
+                + " lane2LastSucceededCapture=" + lane2SucceededCaptureSummary(frame)
+                + " shadowBeSucceededGathered=" + frame.lastSucceededCaptureShadowBeGathered()
+                + " shadowBeSucceededDrawn=" + frame.lastSucceededCaptureShadowBeDrawn()
                 + " lane2ReplayMisses=" + funnel.lane2ReplayMisses()
                 + " lane2ModelDrawRefusals=" + funnel.lane2ModelDrawRefusals()
                 + " offTargetRefusals=" + (funnel.offTargetRefusalsByReason.isEmpty()
