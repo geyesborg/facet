@@ -32,6 +32,16 @@ public interface DirectGlVulkanSink {
     void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ);
 
     /**
+     * Records one guest memory barrier - GL's {@code glMemoryBarrier} bitmask, in GL's bit
+     * numbering - into the frame's current command buffer, so the accesses the named bits
+     * cover are ordered and visible across the converter's dispatches and draws exactly as
+     * the guest's barrier orders them in GL. The default records nothing: a sink with no
+     * command stream of its own has nothing to order.
+     */
+    default void memoryBarrier(int barrierBits) {
+    }
+
+    /**
      * Pushes the converter's current extended fixed state (called when any field changes): the
      * fixed-function parameters finer than the {@code RenderStateKey} - blend factors, depth and
      * stencil functions, viewport and scissor rectangles. The sink folds them into its pipeline
@@ -66,13 +76,17 @@ public interface DirectGlVulkanSink {
         long createBuffer(long sizeBytes, int usageFlags);
 
         /**
-         * Creates a buffer for one streamed upload: converter-owned bytes (a re-packed
-         * vertex range, a rebased index list) that the next streamed upload retires by
-         * destroying the previous stream buffer. The distinction from
-         * {@link #createBuffer} - a guest buffer, destroyed by the guest's own delete -
-         * is provenance only: a sink may account the two lifetimes separately (the
-         * capture-hold lifetime pin reads it when a held draw's buffer is found dead),
-         * and the default keeps the two seats one.
+         * Creates a buffer for streamed uploads: converter-owned bytes (re-packed
+         * vertex ranges, rebased index lists) that land at distinct offsets through
+         * {@link #writeBuffer} and are retired together by destroying the buffer.
+         * Uploads sharing one stream buffer must never share bytes - a draw reads
+         * its slice at frame execution time, so a later upload writing over an
+         * earlier draw's slice corrupts it (glprobe seat 3); the converter keeps
+         * slices disjoint by offset and retires the whole buffer when it fills.
+         * The distinction from {@link #createBuffer} - a guest buffer, destroyed by
+         * the guest's own delete - is provenance only: a sink may account the two
+         * lifetimes separately (the capture-hold lifetime pin reads it when a held
+         * draw's buffer is found dead), and the default keeps the two seats one.
          */
         default long createStreamBuffer(long sizeBytes, int usageFlags) {
             return createBuffer(sizeBytes, usageFlags);
@@ -181,6 +195,7 @@ public interface DirectGlVulkanSink {
      * viewport/scissor/line-width values. {@code hash} folds every pipeline-relevant field; the
      * dynamic values ride along for the record step but are excluded from the hash by the
      * caller's convention (they are set per draw, not baked into pipelines).
+     * Negative scissor dimensions represent an unset box; zero dimensions are an empty box.
      * <p>
      * The enum-valued fields carry Vulkan enum values as plain ints (the same opaque carrying
      * this contract already uses for buffer usage flags and texture formats), so this core type
@@ -197,8 +212,10 @@ public interface DirectGlVulkanSink {
             int stencilFail, int stencilDepthFail, int stencilPass,
             int backStencilFunc, int backStencilRef, int backStencilFuncMask, int backStencilWriteMask,
             int backStencilFail, int backStencilDepthFail, int backStencilPass,
-            boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
+            boolean frontFaceCcw, boolean polygonOffsetFillEnabled,
+            float polygonOffsetFactor, float polygonOffsetUnits,
             int viewportX, int viewportY, int viewportWidth, int viewportHeight,
+            boolean scissorTestEnabled,
             int scissorX, int scissorY, int scissorWidth, int scissorHeight,
             float lineWidth, float depthRangeNear, float depthRangeFar, long hash) {
 
@@ -216,8 +233,8 @@ public interface DirectGlVulkanSink {
                 7, 0, 0xFFFFFFFF, 0xFFFFFFFF,
                 0, 0,
                 0,
-                true, 0.0f, 0.0f,
-                0, 0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 1.0f);
+                true, false, 0.0f, 0.0f,
+                0, 0, 0, 0, false, 0, 0, -1, -1, 1.0f, 0.0f, 1.0f);
 
         public static ExtendedFixedState of(
                 int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
@@ -228,8 +245,10 @@ public interface DirectGlVulkanSink {
                 int stencilFail, int stencilDepthFail, int stencilPass,
                 int backStencilFunc, int backStencilRef, int backStencilFuncMask, int backStencilWriteMask,
                 int backStencilFail, int backStencilDepthFail, int backStencilPass,
-                boolean frontFaceCcw, float polygonOffsetFactor, float polygonOffsetUnits,
+                boolean frontFaceCcw, boolean polygonOffsetFillEnabled,
+                float polygonOffsetFactor, float polygonOffsetUnits,
                 int viewportX, int viewportY, int viewportWidth, int viewportHeight,
+                boolean scissorTestEnabled,
                 int scissorX, int scissorY, int scissorWidth, int scissorHeight,
                 float lineWidth, float depthRangeNear, float depthRangeFar) {
             long hash = 0x9E3779B97F4A7C15L;
@@ -237,7 +256,7 @@ public interface DirectGlVulkanSink {
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
                     stencilFail, stencilDepthFail, stencilPass,
                     backStencilFunc, backStencilRef, backStencilFuncMask, backStencilWriteMask,
-                    backStencilFail, backStencilDepthFail, backStencilPass, frontFaceCcw ? 1 : 0,
+                    backStencilFail, backStencilDepthFail, backStencilPass, frontFaceCcw ? 1 : 0, polygonOffsetFillEnabled ? 1 : 0,
                     Float.floatToIntBits(polygonOffsetFactor), Float.floatToIntBits(polygonOffsetUnits),
                     Float.floatToIntBits(blendConstantR), Float.floatToIntBits(blendConstantG),
                     Float.floatToIntBits(blendConstantB), Float.floatToIntBits(blendConstantA)};
@@ -251,8 +270,9 @@ public interface DirectGlVulkanSink {
                     stencilFail, stencilDepthFail, stencilPass,
                     backStencilFunc, backStencilRef, backStencilFuncMask, backStencilWriteMask,
                     backStencilFail, backStencilDepthFail, backStencilPass,
-                    frontFaceCcw, polygonOffsetFactor,
-                    polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    frontFaceCcw, polygonOffsetFillEnabled,
+                    polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
                     depthRangeNear, depthRangeFar, hash);
         }
@@ -268,8 +288,9 @@ public interface DirectGlVulkanSink {
                     stencilFail, stencilDepthFail, stencilPass,
                     backStencilFunc, backStencilRef, backStencilFuncMask, backStencilWriteMask,
                     backStencilFail, backStencilDepthFail, backStencilPass,
-                    frontFaceCcw, polygonOffsetFactor,
-                    polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    frontFaceCcw, polygonOffsetFillEnabled,
+                    polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
+                    scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
                     depthRangeNear, depthRangeFar, hash);
         }

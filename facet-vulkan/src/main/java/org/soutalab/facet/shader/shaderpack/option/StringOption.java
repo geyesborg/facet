@@ -73,4 +73,107 @@ public class StringOption extends BaseOption {
 	public ImmutableList<String> getAllowedValues() {
 		return allowedValues;
 	}
+
+	/**
+	 * The numeric range this option is a slider over, if its bracket declares one.
+	 *
+	 * <p>An option listed in {@code sliders=} in shaders.properties declares its
+	 * range in the comment bracket as {@code [min max step]} instead of a list of
+	 * allowed values. {@link #create} cannot tell the two forms apart, so the
+	 * bracket lands in the allowed values either way (with the default appended
+	 * when it is not one of the three tokens, which for a range it usually is
+	 * not). This reads the range back out of that shape; it is only meaningful
+	 * for options the properties file actually lists as sliders, which is what
+	 * the menu element's {@code slider} flag records.
+	 */
+	public java.util.Optional<SliderRange> sliderRange() {
+		java.util.List<String> tokens = allowedValues;
+
+		if (tokens.size() == 4 && tokens.get(3).equals(defaultValue)) {
+			// The default was appended to the three bracket tokens.
+			tokens = tokens.subList(0, 3);
+		}
+
+		if (tokens.size() != 3) {
+			return java.util.Optional.empty();
+		}
+
+		try {
+			double min = Double.parseDouble(tokens.get(0));
+			double max = Double.parseDouble(tokens.get(1));
+			double step = Double.parseDouble(tokens.get(2));
+
+			if (!(min < max) || !(step > 0) || step > max - min || (max - min) / step > 100_000) {
+				return java.util.Optional.empty();
+			}
+
+			boolean decimal = tokens.stream().anyMatch(token -> token.indexOf('.') >= 0);
+			int decimals = 0;
+
+			for (String token : tokens) {
+				int dot = token.indexOf('.');
+
+				if (dot >= 0) {
+					decimals = Math.max(decimals, token.length() - dot - 1);
+				}
+			}
+
+			return java.util.Optional.of(new SliderRange(min, max, step, decimals, decimal));
+		} catch (NumberFormatException notNumeric) {
+			return java.util.Optional.empty();
+		}
+	}
+
+	/**
+	 * A slider's value domain: every {@code min + k * step} up to {@code max}.
+	 * Values are spelled the way packs spell them - fixed to the bracket's own
+	 * precision, with at least one decimal digit when the bracket used decimals.
+	 */
+	public record SliderRange(double min, double max, double step, int decimals, boolean decimal) {
+
+		/** The value one step above {@code currentValue}, wrapping back to the minimum past the maximum. */
+		public String nextValue(String currentValue) {
+			double current;
+
+			try {
+				current = Double.parseDouble(currentValue);
+			} catch (NumberFormatException | NullPointerException notNumeric) {
+				current = min;
+			}
+
+			long steps = Math.round((current - min) / step);
+			double next = min + (steps + 1) * step;
+
+			if (next > max + 1e-9 || next < min) {
+				next = min;
+			}
+
+			return format(next);
+		}
+
+		public String format(double value) {
+			String text = java.math.BigDecimal.valueOf(value)
+					.setScale(decimals, java.math.RoundingMode.HALF_UP)
+					.toPlainString();
+
+			if (decimals > 0) {
+				// Trim trailing zeros, but keep the spelling style of the bracket:
+				// one decimal digit remains when the bracket used decimals at all.
+				int dot = text.indexOf('.');
+				int end = text.length();
+
+				while (end > dot + (decimal ? 2 : 1) && text.charAt(end - 1) == '0') {
+					end--;
+				}
+
+				if (text.charAt(end - 1) == '.') {
+					end--;
+				}
+
+				text = text.substring(0, end);
+			}
+
+			return text;
+		}
+	}
 }

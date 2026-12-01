@@ -92,7 +92,7 @@ final class DirectGlStateTracker {
     float pointSize = 1.0f;
     int logicOp = 0x1503; // GL_COPY
     final Map<Integer, Integer> pixelStore = new HashMap<>();
-    long lastPushedExtendedHash = Long.MIN_VALUE;
+    private DirectGlVulkanSink.ExtendedFixedState lastPushedExtendedState;
 
     DirectGlStateTracker(DirectGlRuntime shell) {
         this.shell = shell;
@@ -187,11 +187,15 @@ final class DirectGlStateTracker {
                 this.viewport[2] = viewportState.width();
                 this.viewport[3] = viewportState.height();
             }
+            setCap(GL_SCISSOR_TEST, raster.scissorTest());
             int[] scissorBox = raster.scissorBox();
-            if (scissorBox != null) {
+            this.scissorSet = scissorBox != null;
+            if (this.scissorSet) {
                 System.arraycopy(scissorBox, 0, this.scissor, 0, 4);
-                this.scissorSet = true;
             }
+            setCap(GL_POLYGON_OFFSET_FILL, raster.polygonOffsetFillEnabled());
+            this.polygonOffsetFactor = raster.polygonOffsetFactor();
+            this.polygonOffsetUnits = raster.polygonOffsetUnits();
             this.lineWidth = GlsmImmediateState.current().lineWidth();
             // Two more groups the key cannot carry, seeded from the same household
             // ledger: the front-face winding and the polygon offset live in
@@ -242,6 +246,12 @@ final class DirectGlStateTracker {
             NativeRasterState raster = NativeRasterState.current();
             raster.blendFunc(this.blendSrcRgb, this.blendDstRgb, this.blendSrcAlpha, this.blendDstAlpha);
             raster.blendEquation(this.blendEquationRgb, this.blendEquationAlpha);
+            raster.scissorTest(this.enabledCaps.contains(GL_SCISSOR_TEST));
+            raster.polygonOffsetFillEnabled(this.enabledCaps.contains(GL_POLYGON_OFFSET_FILL));
+            if (raster.polygonOffsetFactor() != this.polygonOffsetFactor
+                    || raster.polygonOffsetUnits() != this.polygonOffsetUnits) {
+                raster.polygonOffset(this.polygonOffsetFactor, this.polygonOffsetUnits);
+            }
             if (this.scissorSet) {
                 int[] box = raster.scissorBox();
                 if (box == null || box[0] != this.scissor[0] || box[1] != this.scissor[1]
@@ -347,11 +357,16 @@ final class DirectGlStateTracker {
                 .build();
     }
 
+    void invalidatePushedExtendedState() {
+        this.lastPushedExtendedState = null;
+    }
+
     /** Pushes the extended fixed state to the sink when it (or the dynamic rects) changed. */
     void pushExtendedState() {
         if (this.shell.sink() == null) {
             return;
         }
+        boolean polygonOffsetFill = this.enabledCaps.contains(GL_POLYGON_OFFSET_FILL);
         DirectGlVulkanSink.ExtendedFixedState state = DirectGlVulkanSink.ExtendedFixedState.of(
                 blendFactor(this.blendSrcRgb), blendFactor(this.blendDstRgb),
                 blendFactor(this.blendSrcAlpha), blendFactor(this.blendDstAlpha),
@@ -364,18 +379,17 @@ final class DirectGlStateTracker {
                 this.stencilBackWriteMask,
                 stencilOp(this.stencilBackFail), stencilOp(this.stencilBackDepthFail),
                 stencilOp(this.stencilBackPass),
-                this.frontFaceMode == 0x0901, this.polygonOffsetFactor, this.polygonOffsetUnits,
+                this.frontFaceMode == 0x0901, polygonOffsetFill,
+                polygonOffsetFill ? this.polygonOffsetFactor : 0.0f,
+                polygonOffsetFill ? this.polygonOffsetUnits : 0.0f,
                 this.viewport[0], this.viewport[1], this.viewport[2], this.viewport[3],
-                this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3],
+                this.enabledCaps.contains(GL_SCISSOR_TEST),
+                this.scissor[0], this.scissor[1],
+                this.scissorSet ? this.scissor[2] : -1, this.scissorSet ? this.scissor[3] : -1,
                 this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1]);
-        long signature = state.hash()
-                ^ ((long) this.viewport[2] << 40) ^ ((long) this.viewport[3] << 24)
-                ^ ((long) this.scissor[2] << 12) ^ Float.floatToIntBits(this.lineWidth)
-                ^ ((long) Float.floatToIntBits((float) this.depthRange[0]) << 32)
-                ^ Float.floatToIntBits((float) this.depthRange[1]);
-        if (signature != this.lastPushedExtendedHash) {
-            this.lastPushedExtendedHash = signature;
+        if (!state.equals(this.lastPushedExtendedState)) {
             this.shell.sink().setExtendedFixedState(state);
+            this.lastPushedExtendedState = state;
         }
     }
 
@@ -835,9 +849,14 @@ final class DirectGlStateTracker {
     }
 
     public void memoryBarrier(int barriers) {
-        // Ordering between converter draws is submission order on the frame's one command
-        // buffer; barriers with image/buffer targets GLSM expresses are recorded by the sink's
-        // own transitions.
+        // The barrier is the guest's own ordering request, not a draw: it goes to the sink,
+        // which records the translated memory barrier into the frame's command buffer.
+        // Draw-to-draw ordering the guest never asked for stays the sink's own business
+        // (its transitions), exactly as before.
+        DirectGlVulkanSink sink = this.shell.sink();
+        if (sink != null) {
+            sink.memoryBarrier(barriers);
+        }
     }
 
     public void lineWidth(float width) {

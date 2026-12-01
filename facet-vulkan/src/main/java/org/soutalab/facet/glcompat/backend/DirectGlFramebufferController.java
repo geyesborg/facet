@@ -272,6 +272,44 @@ final class DirectGlFramebufferController {
         updateFramebufferExtent(rec);
     }
 
+    /**
+     * Invalidates every framebuffer attaching the texture: a realized sink
+     * framebuffer names the texture's sink image, which a re-specification just
+     * replaced, so the realization must be rebuilt against the new image (BH4-1).
+     */
+    void invalidateFramebuffersAttachingTexture(int textureId) {
+        for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
+            if (fbo.textureAttachments.containsValue(textureId)) {
+                invalidateFramebuffer(fbo);
+            }
+        }
+    }
+
+    /**
+     * Detaches the texture from every framebuffer that attaches it, invalidating
+     * each: GL's deletion semantics, so a deleted texture never leaves a realized
+     * framebuffer holding its destroyed sink image (BH4-2).
+     */
+    void detachTextureFromFramebuffers(int textureId) {
+        for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
+            if (fbo.textureAttachments.values().removeIf(id -> id == textureId)) {
+                invalidateFramebuffer(fbo);
+            }
+        }
+    }
+
+    /**
+     * Forgets every sink framebuffer identity (BH4-5): the ids belong to the
+     * outgoing sink, and realizations are rebuilt by ensureSinkFramebuffer against
+     * the incoming one.
+     */
+    void forgetSinkIdentities() {
+        for (DirectGlRecords.Framebuffer rec : this.framebuffers.values()) {
+            rec.sinkCreated = false;
+            rec.sinkId = 0L;
+        }
+    }
+
     private void updateFramebufferExtent(DirectGlRecords.Framebuffer rec) {
         int width = Integer.MAX_VALUE, height = Integer.MAX_VALUE;
         for (int textureId : rec.textureAttachments.values()) {
@@ -513,9 +551,9 @@ final class DirectGlFramebufferController {
                 continue;
             }
             if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
-                depthSinkId = rb.sinkTextureId;
+                depthSinkId = sinkRenderbufferTextureId(rb);
             } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0 && colorSinkId == 0L) {
-                colorSinkId = rb.sinkTextureId;
+                colorSinkId = sinkRenderbufferTextureId(rb);
             }
         }
         updateFramebufferExtent(rec);
@@ -529,16 +567,31 @@ final class DirectGlFramebufferController {
         return rec.sinkId;
     }
 
+    /**
+     * The renderbuffer's sink texture id, re-created at its recorded shape when the
+     * record holds none - after a sink swap forgot the outgoing sink's id, the
+     * realization must not read a permanent 0 (BH4-5). The caller guarantees a sink
+     * is connected (ensureSinkFramebuffer returns early without one).
+     */
+    private long sinkRenderbufferTextureId(DirectGlRecords.Renderbuffer rb) {
+        if (rb.sinkTextureId == 0L && rb.width > 0 && rb.height > 0) {
+            rb.sinkTextureId = this.shell.sink().textureOps()
+                    .createTexture2D(rb.width, rb.height, rb.internalFormat, 1);
+        }
+        return rb.sinkTextureId;
+    }
+
     /** The sink texture id for a GL texture name, creating the sink texture if it has storage. */
     long sinkTextureId(int textureId) {
         DirectGlRecords.Texture rec = this.shell.resourceStore.textures.get(textureId);
         if (rec == null) {
             return 0L;
         }
-        if (!rec.sinkCreated && this.shell.sink() != null && rec.width > 0) {
-            rec.sinkId = this.shell.sink().textureOps().createTexture2D(rec.width, rec.height,
-                    rec.internalFormat, 1);
-            rec.sinkCreated = true;
+        if (this.shell.sink() != null && rec.width > 0) {
+            // The store owns the shape discipline: a texture re-specified since its
+            // sink texture was created is re-created here too, not only at the
+            // specification seats (BH4-1).
+            this.shell.resourceStore.ensureSinkTextureShape(textureId, rec);
         }
         return rec.sinkCreated ? rec.sinkId : 0L;
     }

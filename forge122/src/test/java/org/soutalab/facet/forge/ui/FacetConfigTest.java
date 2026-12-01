@@ -142,7 +142,7 @@ class FacetConfigTest {
     }
 
     @Test
-    void malformedJsonFallsBackToDefaultsWithoutOverwriting(@TempDir Path tempDir) throws Exception {
+    void malformedJsonIsQuarantinedAndReplacedWithFreshDefaults(@TempDir Path tempDir) throws Exception {
         Path path = tempDir.resolve(FacetConfig.DEFAULT_FILE_NAME);
         String broken = "{ not valid json";
         Files.writeString(path, broken, StandardCharsets.UTF_8);
@@ -151,27 +151,49 @@ class FacetConfigTest {
 
         assertTrue(FacetConfig.isUsable(loaded));
         assertTrue(loaded.lighting.enableDynamicLights);
-        assertEquals(broken, Files.readString(path, StandardCharsets.UTF_8),
-                "corrupt file must be left untouched");
+        assertFalse(loaded.isReadOnly(), "a quarantined load returns to the normal writable state");
+
+        // The broken original survives byte-for-byte under its quarantine name...
+        assertQuarantinedWithContent(tempDir, FacetConfig.DEFAULT_FILE_NAME, broken);
+
+        // ...and the config path itself now holds fresh defaults that load cleanly,
+        // so a later unrelated save can never meet the broken content.
+        FacetConfig reloaded = FacetConfig.load(path);
+        assertTrue(FacetConfig.isUsable(reloaded));
+        assertTrue(reloaded.lighting.enableDynamicLights);
     }
 
     @Test
-    void emptyAndNullJsonFallBackToDefaultsWithoutOverwriting(@TempDir Path tempDir) throws Exception {
+    void emptyAndNullJsonAreQuarantinedAndReplacedWithFreshDefaults(@TempDir Path tempDir) throws Exception {
         Path emptyPath = tempDir.resolve("empty.json");
         Files.writeString(emptyPath, "", StandardCharsets.UTF_8);
         assertTrue(FacetConfig.isUsable(FacetConfig.load(emptyPath)));
-        assertEquals("", Files.readString(emptyPath, StandardCharsets.UTF_8));
+        assertQuarantinedWithContent(tempDir, "empty.json", "");
 
         Path nullPath = tempDir.resolve("null.json");
         Files.writeString(nullPath, "null", StandardCharsets.UTF_8);
         assertTrue(FacetConfig.isUsable(FacetConfig.load(nullPath)));
-        assertEquals("null", Files.readString(nullPath, StandardCharsets.UTF_8));
+        assertQuarantinedWithContent(tempDir, "null.json", "null");
 
         Path nullSectionPath = tempDir.resolve("null-section.json");
         String nullSection = "{\"quality\": null}";
         Files.writeString(nullSectionPath, nullSection, StandardCharsets.UTF_8);
         assertTrue(FacetConfig.isUsable(FacetConfig.load(nullSectionPath)));
-        assertEquals(nullSection, Files.readString(nullSectionPath, StandardCharsets.UTF_8));
+        assertQuarantinedWithContent(tempDir, "null-section.json", nullSection);
+    }
+
+    private static void assertQuarantinedWithContent(Path dir, String fileName, String content)
+            throws Exception {
+        try (java.util.stream.Stream<Path> entries = Files.list(dir)) {
+            java.util.List<Path> quarantined = entries
+                    .filter(p -> p.getFileName().toString().startsWith(fileName + ".broken."))
+                    .toList();
+            assertEquals(1, quarantined.size(), "exactly one quarantine file for " + fileName);
+            assertEquals(content, Files.readString(quarantined.get(0), StandardCharsets.UTF_8),
+                    "quarantined file must hold the original bytes of " + fileName);
+        }
+        // The original path holds fresh defaults now, not the unusable content.
+        assertTrue(FacetConfig.isUsable(FacetConfig.load(dir.resolve(fileName))));
     }
 
     @Test

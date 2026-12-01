@@ -51,6 +51,13 @@ class TopologyIndexEmitterTest {
     }
 
     @Test
+    void aPointListIsTheIdentitySequence() {
+        assertArrayEquals(new int[] {0, 1, 2, 3, 4}, expand(GL11.GL_POINTS, 5, 0));
+        assertArrayEquals(new int[] {7, 8, 9}, expand(GL11.GL_POINTS, 3, 7));
+        assertEquals(5, TopologyIndexEmitter.indexCount(GL11.GL_POINTS, 5));
+    }
+
+    @Test
     void anOddLineListIsRefused() {
         assertEquals(-1, TopologyIndexEmitter.indexCount(GL11.GL_LINES, 5));
     }
@@ -141,7 +148,8 @@ class TopologyIndexEmitterTest {
     @Test
     void writtenCountsMatchIndexCountsAcrossModesAndCounts() {
         int[] modes = {GL11.GL_QUADS, GL11.GL_TRIANGLES, GL11.GL_TRIANGLE_FAN, GL11.GL_TRIANGLE_STRIP,
-                GL11.GL_LINES, GL11.GL_LINE_STRIP, GL11.GL_LINE_LOOP, GL11.GL_QUAD_STRIP, GL11.GL_POLYGON};
+                GL11.GL_LINES, GL11.GL_LINE_STRIP, GL11.GL_LINE_LOOP, GL11.GL_QUAD_STRIP, GL11.GL_POLYGON,
+                GL11.GL_POINTS};
         for (int mode : modes) {
             for (int vertexCount = 0; vertexCount <= 20; vertexCount++) {
                 if (TopologyIndexEmitter.indexCount(mode, vertexCount) < 0) {
