@@ -19,7 +19,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * differs is rebuilt through the same retire-and-invalidate discipline as a depth
  * change. The staleness rule is a pure function and is exercised directly; the
  * device-bound seats are pinned by source contracts, in the shape the atlas-reach
- * contract established. A supplied 1.0 (GL's initial request, and every atlas the
+ * contract established. (The branch also pinned the terrain pipeline's own atlas
+ * sampler seat; that seat was deleted from main by the legacy-zero refactor - the
+ * pipeline's instance side was production-dead - so the composition carries the
+ * contract on the surviving frontend seat only.) A supplied 1.0 (GL's initial request, and every atlas the
  * game never set the parameter on) keeps the historical disabled configuration.
  */
 class Lane1AtlasSamplerAnisotropyContractTest {
@@ -28,9 +31,6 @@ class Lane1AtlasSamplerAnisotropyContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
     private static final String ADAPTER =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java";
-    private static final String PIPELINE =
-            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTerrainPipeline.java";
-
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative));
     }
@@ -96,18 +96,5 @@ class Lane1AtlasSamplerAnisotropyContractTest {
         assertTrue(create.contains(".anisotropyEnable(resolved.enabled())")
                         && create.contains(".maxAnisotropy(resolved.maxAnisotropy())"),
                 "the sampler builder applies the folded resolution");
-    }
-
-    @Test
-    void theTerrainPipelineAtlasSamplerFollowsTheSameAnswer() throws IOException {
-        String body = window(read(PIPELINE), "private long atlasSamplerFor(", 9000);
-        assertTrue(body.contains("atlas.effectiveAnisotropy()"),
-                "the pipeline's own atlas sampler reads the mirror's resolved answer");
-        assertTrue(body.contains("this.atlasSamplerAnisotropy"),
-                "the value is part of the cached sampler's key beside the maxLod");
-        assertTrue(body.contains(".anisotropyEnable(anisotropy.enabled())"),
-                "the pipeline builder applies the resolution");
-        assertFalse(body.contains(".anisotropyEnable(false)"),
-                "the historical fixed disable is gone from the pipeline's atlas sampler");
     }
 }
