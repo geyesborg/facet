@@ -54,7 +54,13 @@ public final class VulkanDeviceReport {
     /** The interop contract already proven on both target GPUs in P1b. */
     public static final class Contract {
         public final String colorFormat = "R8G8B8A8_UNORM";
-        public final String depthFormat = "D32_SFLOAT";
+        /**
+         * The depth format the device actually chose, read from the one chooser rather than restated:
+         * the stencil-bearing preference (D32_SFLOAT_S8_UINT first) is what both fixture GPUs settle
+         * on, and a hardcoded name would keep claiming the old format after the choice moved. Before
+         * any device has chosen, the chooser's own answer - "unresolved" - is what this reports.
+         */
+        public final String depthFormat = VulkanDepthFormat.chosenName();
         public final int samples = 1;
         public final String[] deviceExtensions = {
                 "VK_KHR_external_memory_fd",

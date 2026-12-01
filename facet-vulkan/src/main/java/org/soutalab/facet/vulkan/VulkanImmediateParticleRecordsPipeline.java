@@ -509,6 +509,15 @@ public final class VulkanImmediateParticleRecordsPipeline {
         return this.pipeline;
     }
 
+    /**
+     * The front face this pipeline's rasterizer baked, from its captured cull state. The pipeline
+     * declares VK_DYNAMIC_STATE_FRONT_FACE (P21), so the value is only the base: the recorder's
+     * issuer inverts it while the draw target is the borrowed present image.
+     */
+    public int facet$frontFace() {
+        return VulkanCullState.vkFrontFace(this.cull);
+    }
+
     /** {@return the pipeline layout: the pair set at 0, the records set at 1, no push range}. */
     public long facet$pipelineLayout() {
         return this.pipelineLayout;
@@ -666,7 +675,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
                         .sType$Default().logicOpEnable(false).pAttachments(blendAttachment);
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                         .sType$Default()
-                        .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS));
+                        .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE));
 
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default()

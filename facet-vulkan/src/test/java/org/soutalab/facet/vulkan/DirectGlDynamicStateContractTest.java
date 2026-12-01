@@ -48,25 +48,155 @@ class DirectGlDynamicStateContractTest {
         assertTrue(source.contains("ExtendedFixedState drawState = this.extendedState;"));
         assertTrue(source.contains("pipelineFor(state, drawState,"));
         assertEquals(2, held.lines().filter(line -> line.contains("vertices, indices, draw, drawState);")).count());
-        assertTrue(source.contains("applyDynamicState(cmd, stack, main, drawState);"));
-        assertTrue(source.contains("applyDynamicState(cmd, stack, targets, drawState);"));
+        assertTrue(source.contains("applyDynamicState(cmd, stack, main, drawState, layout, true);"));
+        assertTrue(source.contains("applyDynamicState(cmd, stack, targets, drawState, drawLayout, mainTarget);"));
         String dynamic = source.substring(source.indexOf("private static void applyDynamicState("),
                 source.indexOf("// -- pipeline cache"));
         assertFalse(dynamic.contains("extendedState"));
     }
 
+    /**
+     * The borrowed-target scissor (P21, contract test 4): the guest's GL-order box
+     * converts to display rows - offset mirrored, extent unchanged - while the
+     * unflipped form and the disabled full-frame box stay exactly as before.
+     */
     @Test
-    void directGlUsesStaticUnitLineWidth() throws IOException {
+    void scissorFlipsOnlyOnTheBorrowedTarget() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkRect2D rect = VkRect2D.calloc(stack);
+            // GL box (2, 7) 40x30 in an 80x60 frame: display rows start at 60 - (7 + 30) = 23.
+            VulkanDirectGlSink.writeDrawScissor(rect, state(true, false, 2, 7, 40, 30), 80, 60, true);
+            assertEquals(2, rect.offset().x());
+            assertEquals(23, rect.offset().y());
+            assertEquals(40, rect.extent().width());
+            assertEquals(30, rect.extent().height());
+            // The full-frame box is its own flip.
+            VulkanDirectGlSink.writeDrawScissor(rect, state(false, false, 0, 0, -1, -1), 80, 60, true);
+            assertEquals(0, rect.offset().y());
+            assertEquals(60, rect.extent().height());
+        }
+    }
+
+    /**
+     * The one-sided-borrow blit conversion (P21, contract test 4): only the borrowed
+     * side's Y endpoints mirror; the owned side's rows already agree with its image,
+     * and X, aspect and filter pass through untouched.
+     */
+    @Test
+    void blitRegionFlipsOnlyTheBorrowedSide() {
+        var region = new org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlitRegion(
+                10, 100, 50, 300, 20, 200, 60, 400, 1, false);
+        var srcBorrowed = VulkanDirectGlSink.facet$flipBlitRegionY(region, true, false, 1080, 720);
+        assertEquals(780, srcBorrowed.srcY0());
+        assertEquals(980, srcBorrowed.srcY1());
+        assertEquals(200, srcBorrowed.dstY0());
+        assertEquals(400, srcBorrowed.dstY1());
+        assertEquals(10, srcBorrowed.srcX0());
+        assertEquals(1, srcBorrowed.aspectMask());
+        var dstBorrowed = VulkanDirectGlSink.facet$flipBlitRegionY(region, false, true, 1080, 720);
+        assertEquals(100, dstBorrowed.srcY0());
+        assertEquals(320, dstBorrowed.dstY0());
+        assertEquals(520, dstBorrowed.dstY1());
+        var neither = VulkanDirectGlSink.facet$flipBlitRegionY(region, false, false, 1080, 720);
+        assertEquals(region, neither);
+    }
+
+    @Test
+    void directGlUsesDynamicClampedLineWidth() throws IOException {
         String source = sinkSource();
-        assertTrue(source.contains(".lineWidth(1.0f)"));
-        assertFalse(source.contains("VK_DYNAMIC_STATE_LINE_WIDTH"));
-        assertFalse(source.contains("vkCmdSetLineWidth("));
+        assertFalse(source.contains(".lineWidth(1.0f)"),
+                "the static unit line width pin is gone - the width is dynamic state now");
+        assertTrue(source.contains("VK_DYNAMIC_STATE_LINE_WIDTH"));
+        assertTrue(source.contains("vkCmdSetLineWidth("));
+        assertTrue(source.contains("GlDeviceLimits.clampLineWidth(state.lineWidth())"),
+                "the dynamic writer issues the snapshot's width through the device clamp");
+    }
+
+    @Test
+    void lineWidthClampAlwaysYieldsUnitWidthWhileWideLinesAreDisabled() {
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(4.0f, 1.0f, 8.0f, false));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(0.5f, 1.0f, 8.0f, false));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.NaN, 1.0f, 8.0f, false));
+    }
+
+    @Test
+    void lineWidthClampKeepsRequestsInsideTheEffectiveRange() {
+        assertEquals(4.0f, GlDeviceLimits.clampLineWidth(4.0f, 1.0f, 8.0f, true),
+                "an in-range request passes through unchanged");
+        assertEquals(2.0f, GlDeviceLimits.clampLineWidth(1.5f, 2.0f, 8.0f, true),
+                "below the device minimum clamps up to it");
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(0.7f, 0.5f, 8.0f, true),
+                "the effective floor is max(1.0, deviceMin): a sub-unit request clamps to 1.0");
+        assertEquals(8.0f, GlDeviceLimits.clampLineWidth(16.0f, 1.0f, 8.0f, true),
+                "above the device maximum clamps down to it");
+    }
+
+    @Test
+    void lineWidthClampFallsBackToUnitWidthForUnissuableRequests() {
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(0.0f, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(-3.0f, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.NaN, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.POSITIVE_INFINITY, 1.0f, 8.0f, true));
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(Float.NEGATIVE_INFINITY, 1.0f, 8.0f, true));
+    }
+
+    @Test
+    void lineWidthClampReadsThePublishedSnapshot() {
+        try {
+            GlDeviceLimits.publish(8192, 1000, 2000, 24, 48, 1.0f, 1.0f, 1.0f, 2.0f, 8.0f, true);
+            assertTrue(GlDeviceLimits.wideLinesEnabled());
+            assertEquals(2.0f, GlDeviceLimits.lineWidthMin());
+            assertEquals(8.0f, GlDeviceLimits.lineWidthMax());
+            assertEquals(8.0f, GlDeviceLimits.clampLineWidth(16.0f));
+            assertEquals(4.0f, GlDeviceLimits.clampLineWidth(4.0f));
+            GlDeviceLimits.publish(8192, 1000, 2000, 24, 48, 1.0f, 1.0f, 1.0f, 2.0f, 8.0f, false);
+            assertFalse(GlDeviceLimits.wideLinesEnabled());
+            assertEquals(1.0f, GlDeviceLimits.lineWidthMin());
+            assertEquals(1.0f, GlDeviceLimits.lineWidthMax());
+            assertEquals(1.0f, GlDeviceLimits.clampLineWidth(16.0f));
+        } finally {
+            GlDeviceLimits.unpublish();
+        }
     }
 
     private static ExtendedFixedState state(boolean scissor, boolean bias, int x, int y, int width, int height) {
         return ExtendedFixedState.of(1, 0, 1, 0, 0, 0, 0, 0, 0, 0,
                 1, 3, 7, 0, -1, -1, 0, 0, 0, 7, 0, -1, -1, 0, 0, 0, true, bias, 0, 0,
-                0, 0, 80, 60, scissor, x, y, width, height, 3.0f, 0.0f, 1.0f);
+                0, 0, 80, 60, scissor, x, y, width, height, 3.0f, 0.0f, 1.0f, 1.0f);
+    }
+
+    /**
+     * The point-size clamp (R-239 A-6): the value pushed is the tracked value inside the
+     * device's effective range; an unusable tracked value falls back to 1.0 before the clamp,
+     * because the tracker deliberately keeps the raw GL value for the queries.
+     */
+    @Test
+    void pointSizePushClampsToTheEffectiveRange() {
+        assertEquals(3.0f, VulkanDirectGlSink.clampPointSize(3.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(0.5f, 1.0f, 255.875f));
+        assertEquals(255.875f, VulkanDirectGlSink.clampPointSize(300.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(0.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(-2.0f, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(Float.NaN, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(Float.POSITIVE_INFINITY, 1.0f, 255.875f));
+        assertEquals(1.0f, VulkanDirectGlSink.clampPointSize(7.0f, 1.0f, 1.0f),
+                "a device without largePoints collapses the range to the one size it rasterizes");
+    }
+
+    /**
+     * Both direct layouts declare the point-size push range and both draw seats push it:
+     * the immediate draw and the held draw the capture settle replays, which must reproduce
+     * the draw-time size from the held state.
+     */
+    @Test
+    void bothLayoutsDeclareThePointSizeRangeAndBothDrawSeatsPushIt() throws IOException {
+        String source = sinkSource();
+        assertEquals(2, source.lines().filter(line -> line.contains(".pPushConstantRanges(pointSizePushRange(stack))")).count(),
+                "the shared layout and the per-program block layout declare the same range");
+        assertEquals(2, source.lines().filter(line -> line.contains("pushPointSize(cmd, stack,")).count(),
+                "the immediate draw and the held draw both push the size");
+        assertTrue(source.contains("pushPointSize(cmd, stack, drawLayout, drawState);"));
+        assertTrue(source.contains("pushPointSize(cmd, stack, layout, drawState);"));
     }
 
     private static void assertScissor(VkRect2D rect, ExtendedFixedState state,

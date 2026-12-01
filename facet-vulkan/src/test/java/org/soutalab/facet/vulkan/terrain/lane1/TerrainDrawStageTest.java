@@ -224,6 +224,54 @@ class TerrainDrawStageTest {
                         program(), targets));
     }
 
+    /**
+     * Issue #442: the shadow distance gate (the pack's shadowDistanceRenderMul
+     * resolved against the base distance, installed by the executor) culls
+     * shadow sections beyond the gate - and nothing else: the ungated state
+     * (undeclared) and the main pass are byte-identical to before, and a fresh
+     * shadow view without an install drops the gate again.
+     */
+    @Test
+    void shadowDistanceGateCullsOnlyTheShadowPassBeyondTheGate() {
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        List<PackedAxisQuad> quads = List.of(
+                PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0),
+                PackedAxisQuad.of(1, 0, 0, 1, false, 1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0));
+        SectionGeometry geometry = new SectionGeometry(quads, List.of(), List.of(),
+                List.of(), List.of(), List.of(), new short[0]);
+        store.upload(0, 0, 0, geometry, 1L);
+        store.upload(10, 0, 0, geometry, 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
+        CameraPose origin = new CameraPose(0, 0, 0, 0, 0);
+
+        // Ungated (the undeclared state): both sections reach the shadow pass.
+        stage.prepareShadowView(origin, allInside(), 160.0f, 1L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
+        assertEquals(2, drawn.count);
+
+        // Gated at 100: the section centred ~168 blocks out is culled, the
+        // near one (centre ~14 blocks out) stays.
+        stage.prepareShadowView(origin, allInside(), 160.0f, 2L);
+        stage.prepareShadowDistanceGate(100.0f);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
+        assertEquals(1, drawn.count);
+
+        // The gate never touches the main pass.
+        stage.prepareMainView(origin, allInside(), 3L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID, program(), targets);
+        assertEquals(2, drawn.count);
+
+        // A fresh shadow view without an install drops the gate again, so the
+        // built-in path can never inherit a stale pack gate.
+        stage.prepareShadowView(origin, allInside(), 160.0f, 4L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
+        assertEquals(2, drawn.count);
+    }
+
     @Test
     void shadowGatherFeedsTheSinkFromTheRegistry() {
         TerrainWorld world = worldWithTwoSections();
@@ -296,13 +344,16 @@ class TerrainDrawStageTest {
         stage.prepareMainView(new CameraPose(1, 0, 0, 0, 0), allInside(), 2L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets);
         // Back-to-front (issue #429 section 3): from (1, 0, 0), section (1, 0, 0)'s centre
-        // is the farther one, so slot 1 emits before slot 0; within each section the axis
-        // run still precedes the general run, in slab order.
+        // is the farther one, so slot 1 emits before slot 0. Within a section the quads
+        // order by centroid (BH-02): slot 1's axis quad (centroid x=16.5) is farther than
+        // its general quad (x=16), so its axis run still precedes; slot 0's general quad
+        // (centroid x=0) is farther than its axis quad (x=0.5), so slot 0's general run
+        // now precedes its axis run.
         assertArrayEquals(new int[]{
                 6, 3, 1, 0,
                 6, 2, 1, 1,
-                6, 7, 0, 0,
-                6, 5, 0, 1
+                6, 5, 0, 1,
+                6, 7, 0, 0
         }, drawn.copy);
         assertSame(buffer, drawn.packed, "a view change reuses the command buffer");
     }

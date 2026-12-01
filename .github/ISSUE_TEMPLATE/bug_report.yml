@@ -1,62 +1,85 @@
 name: Bug Report
-description: "For reporting bugs and other defects"
+description: "Report a bug or rendering defect in Facet"
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: >-
-        **Note: This issue tracker is not intended for support requests!** If you need help with crashes or other issues, then
-        you should [ask on our Discord server](https://discord.gg/rN9Y7caguP) instead. Unless you are certain that you
-        have found a defect, and you are able to point to where the problem is, you should not open an issue.
-        <br><br>
-        Additionally, please make sure you have done the following:
-
-        - **Are you playing on a modern version of Minecraft?** We currently support 1.20.1 and 1.21.1. Older versions are no longer supported.
-        
-        - **Have you ensured that all of your mods (including Embeddium) are up-to-date?** The latest version of Embeddium
-        can always be found [on Modrinth](https://modrinth.com/mod/embeddium).
-        
-        - **Have you checked whether you are [using mods that Embeddium does not support](https://github.com/embeddedt/embeddium/wiki/Unsupported-mods)?**
-        Sometimes Embeddium makes existing issues with these mods more obvious.
-        
-        - **Have you read Sodium's [list of known driver incompatibilities](https://github.com/CaffeineMC/sodium-fabric/wiki/Driver-Compatibility)?** Most problems
-        (including "poor performance") are caused by out-of-date or incompatible graphics drivers.
-        
-        - **Have you used the [search tool](https://github.com/embeddedt/embeddium/issues) to check whether your issue
-        has already been reported?** If it has been, then consider adding more information to the existing issue instead.
-        
-        - **Have you determined the minimum set of instructions to reproduce the issue?** If your problem only occurs
-        with other mods installed, then you should narrow down exactly which mods are causing the issue. Please do not
-        provide your entire list of mods to us and expect that we will be able to figure out the problem.
+        Facet is a Vulkan renderer for **Minecraft 1.12.2** on Cleanroom. Reports for other Minecraft
+        versions are out of scope. Before filing, please complete the pre-flight checklist below —
+        many apparent Facet bugs are already known, or are caused by a mod Facet cannot support.
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checklist
+      options:
+        - label: I searched the existing issues and this bug has not been reported yet.
+        - label: I checked [notworkingmods.md](https://github.com/souta-lab/facet/blob/main/notworkingmods.md) and the mod(s) involved are not listed as unsupported.
+        - label: I tried to reproduce the problem with Facet as the only renderer-related mod (no other rendering mods installed), or I explain below why that is not possible.
+  - type: input
+    id: facet-version
+    attributes:
+      label: Facet version or commit
+      description: The release version, or the commit hash of the build you are running.
+      placeholder: "e.g. v0.4.0 or bd82711d"
+    validations:
+      required: true
+  - type: input
+    id: gpu-driver
+    attributes:
+      label: GPU and driver
+      description: GPU model and driver version. Facet renders with Vulkan, so the Vulkan driver version matters.
+      placeholder: "e.g. AMD RX 6400, Mesa RADV 25.x / Intel UHD 630, driver 31.0.101.x"
+    validations:
+      required: true
+  - type: input
+    id: java-version
+    attributes:
+      label: Java version
+      description: The Java runtime the game was launched with.
+      placeholder: "e.g. OpenJDK 25"
+    validations:
+      required: true
+  - type: input
+    id: shader-pack
+    attributes:
+      label: Shader pack
+      description: If a shader pack was active, name it and give the profile/preset used. Write "None" if no pack was active.
+      placeholder: "e.g. BSL, High profile / None"
+    validations:
+      required: true
+  - type: textarea
+    id: other-mods
+    attributes:
+      label: Other mods
+      description: >-
+        The minimal set of mods needed to reproduce the problem, with versions. Please narrow it down
+        instead of pasting your entire mod list.
+    validations:
+      required: true
   - type: textarea
     id: description
     attributes:
-      label: Bug Description
+      label: Bug description
       description: >-
-        Use this section to describe the issue you are experiencing in as much depth as possible. The description should
-        explain what behavior you were expecting, and why you believe the issue to be a bug. If the issue you are reporting
-        only occurs with specific mods installed, then provide the name and version of each mod.
-
-        **Hint:** If you have any screenshots, videos, or other information that you feel is necessary to
-        explain the issue, you can attach them here.
+        What happened, and what did you expect to happen instead? Screenshots or videos can be
+        attached here — for rendering bugs they are often the clearest evidence.
+    validations:
+      required: true
   - type: textarea
-    id: description-reproduction-steps
+    id: reproduction-steps
     attributes:
-      label: Reproduction Steps
-      description: >-
-        Provide as much information as possible on how to reproduce this bug. Make sure your instructions are as clear and
-        concise as possible, because other people will need to be able to follow your guide in order to re-create the issue.
-        
-        **Hint:**  A common way to fill this section out is to write a step-by-step guide.
+      label: Reproduction steps
+      description: A step-by-step guide someone else can follow to reproduce the problem.
     validations:
       required: true
   - type: textarea
     id: log-file
     attributes:
-      label: Log File
+      label: Log file
       description: >-
-        **Hint:** You can usually find the log files within the folder `.minecraft/logs`. Most often, you will want the `latest.log`
-        file, since that file belongs to the last played session of the game.
-      placeholder: >-
-        Drag-and-drop the log file here.
+        Drag-and-drop the log file here. Usually `.minecraft/logs/latest.log` from the session where
+        the problem occurred; for crashes, the crash report as well.
+      placeholder: "Drag-and-drop the log file here."
     validations:
       required: true

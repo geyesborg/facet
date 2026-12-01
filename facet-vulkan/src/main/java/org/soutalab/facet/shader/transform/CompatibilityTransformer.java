@@ -120,13 +120,52 @@ public class CompatibilityTransformer {
 
         Matcher versionMatcher = VERSION_DIRECTIVE.matcher(patched);
         if (versionMatcher.find()) {
-            int versionEnd = versionMatcher.end();
-            return patched.substring(0, versionEnd)
-                + "\nuniform float iris_worldTimeSmooth;"
-                + patched.substring(versionEnd);
+            // BH20-C3: the uniform must land after the whole header block, not
+            // immediately after #version. The re-parse in ShaderTransformer
+            // reads the header (version + hoisted #extension lines) into pre();
+            // a declaration in between ends the header scan there and the
+            // extensions fall out of pre(), so shaders that need them fail to
+            // compile - and with no per-program catch, the whole pack fails.
+            int insertAt = headerBlockEnd(patched, versionMatcher.end());
+            String prefix = patched.substring(0, insertAt);
+            String rest = patched.substring(insertAt);
+            if (prefix.endsWith("\n")) {
+                return prefix + "uniform float iris_worldTimeSmooth;\n" + rest;
+            }
+            return prefix + "\nuniform float iris_worldTimeSmooth;" + rest;
         }
 
         return "uniform float iris_worldTimeSmooth;\n" + patched;
+    }
+
+    /**
+     * The offset at which the leading header block ends: the #version line
+     * plus any following blank lines, line comments and #extension directives
+     * (the shape JCPP preprocessing emits - version first, hoisted extensions
+     * directly below it). Returns the end of the last header line, or the
+     * start of the first non-header line when that line directly follows
+     * #version.
+     */
+    private static int headerBlockEnd(String source, int versionEnd) {
+        int firstBreak = source.indexOf('\n', versionEnd);
+        if (firstBreak < 0) {
+            return source.length();
+        }
+        int insertAt = firstBreak + 1;
+        int lineStart = insertAt;
+        while (lineStart < source.length()) {
+            int lineEnd = source.indexOf('\n', lineStart);
+            if (lineEnd < 0) {
+                lineEnd = source.length();
+            }
+            String line = source.substring(lineStart, lineEnd).trim();
+            if (!line.isEmpty() && !line.startsWith("//") && !line.startsWith("#extension")) {
+                break;
+            }
+            insertAt = lineEnd;
+            lineStart = lineEnd + 1;
+        }
+        return insertAt;
     }
 
     public static void transformEach(Transformer transformer, Parameters parameters) {
