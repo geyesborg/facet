@@ -34,6 +34,9 @@ class TerrainSectionStoreTest {
     private static final TerrainVertexRequirements MC_ENTITY_AND_MID =
             new TerrainVertexRequirements(true, false, false, true);
 
+    private static final TerrainVertexRequirements MID_BLOCK =
+            new TerrainVertexRequirements(false, false, false, false, true);
+
     private TerrainSectionStore newStore() {
         return new TerrainSectionStore(new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 20),
                 new HostSlabSpace(1 << 16));
@@ -65,6 +68,17 @@ class TerrainSectionStoreTest {
         }
         return new SectionGeometry(solid, List.of(), List.of(),
                 List.of(general()), List.of(), List.of(), ids, new int[0], mid);
+    }
+
+    /** Geometry with a mid-block column: axis quads first, then the one general quad. */
+    private static SectionGeometry geometryWithMidBlock(int axisQuads, short[] ids, int[] midBlock) {
+        java.util.List<PackedAxisQuad> solid = new java.util.ArrayList<>();
+        for (int i = 0; i < axisQuads; i++) {
+            solid.add(quad(i));
+        }
+        return new SectionGeometry(solid, List.of(), List.of(),
+                List.of(general()), List.of(), List.of(), ids, new int[0], new float[0],
+                midBlock);
     }
 
     @Test
@@ -147,7 +161,8 @@ class TerrainSectionStoreTest {
     @Test
     void requirementsChangeRegeneratesOnlyTheAuxColumn() {
         TerrainSectionStore store = newStore();
-        short[] ids = {10, 11, 12, 13};
+        // 4 axis + 1 general = 5 quads: the column covers both kinds, axis first.
+        short[] ids = {10, 11, 12, 13, 14};
         SectionDesc before = store.upload(0, 0, 0, geometry(4, ids), 1L);
         assertEquals(SectionDesc.NO_AUXILIARY, before.mcEntityBase());
 
@@ -157,8 +172,8 @@ class TerrainSectionStoreTest {
         assertTrue(armed.hasAuxiliaryColumn(), "column materialized on the pack switch (G-5)");
         assertEquals(before.axisSlabOffset(), armed.axisSlabOffset(), "geometry never moves");
         assertEquals(before.generalSlabOffset(), armed.generalSlabOffset());
-        MemorySegment aux = store.auxSpace().segment((long) armed.mcEntityBase() * 2L, 8L);
-        for (int i = 0; i < 4; i++) {
+        MemorySegment aux = store.auxSpace().segment((long) armed.mcEntityBase() * 2L, 10L);
+        for (int i = 0; i < 5; i++) {
             assertEquals(ids[i], aux.get(ValueLayout.JAVA_SHORT, (long) i * 2L));
         }
 
@@ -187,7 +202,7 @@ class TerrainSectionStoreTest {
             solid.add(quad(i));
         }
         SectionGeometry geometry = new SectionGeometry(solid, List.of(), List.of(),
-                List.of(general()), List.of(), List.of(), new short[]{7, 8, 9}, column);
+                List.of(general()), List.of(), List.of(), new short[]{7, 8, 9, 10}, column);
         SectionDesc desc = store.upload(0, 0, 0, geometry, 1L);
         assertEquals(4L * 8L, store.auxUsedBytes(), "8 B of corner light per quad");
         MemorySegment light = store.auxSpace().segment((long) desc.lightDataBase() * 4L, 32L);
@@ -306,8 +321,12 @@ class TerrainSectionStoreTest {
         float[][] generalPositions = new float[layers][];
         int[][] generalMeta = new int[layers][];
         int[] generalCounts = new int[layers];
+        short[][] generalAux = new short[layers][];
         short[] ids = geometry.mcEntityIds();
+        // The column numbering is every axis quad first, then every general quad: the
+        // axis layers consume the ids' head, the general layers their tail.
         int idCursor = 0;
+        int generalIdCursor = geometry.axisQuadCount();
         for (int layer = 0; layer < layers; layer++) {
             List<PackedAxisQuad> quads = geometry.axisLayer(layer);
             axisCounts[layer] = quads.size();
@@ -338,13 +357,23 @@ class TerrainSectionStoreTest {
                 meta[i * 9 + 2] = quad.normalPacked();
                 meta[i * 9 + 3] = quad.flags();
                 System.arraycopy(quad.uvPacked(), 0, meta, i * 9 + 4, 4);
-                meta[i * 9 + 8] = quad.shade();
+                // The mesher's storage packs the baked alpha above the shade byte
+                // (WATER-02), exactly as the record's shade word carries it.
+                meta[i * 9 + 8] = quad.shade() | (quad.alpha() << 8);
             }
             generalPositions[layer] = positions;
             generalMeta[layer] = meta;
+            short[] gAux = new short[quadsGeneral.size()];
+            if (auxEnabled) {
+                System.arraycopy(ids, generalIdCursor, gAux, 0, quadsGeneral.size());
+            }
+            generalIdCursor += quadsGeneral.size();
+            generalAux[layer] = gAux;
         }
         return new SectionGeometryRaw(axisWords, axisCounts, axisAux, auxEnabled,
-                generalPositions, generalMeta, generalCounts, geometry.cornerLight());
+                generalPositions, generalMeta, generalCounts, geometry.cornerLight(),
+                new float[layers][], new float[layers][], false,
+                generalAux, new int[layers][], new int[layers][], false);
     }
 
     private static byte[] rangeBytes(SlabSpace space, long offset, long bytes) {
@@ -363,7 +392,7 @@ class TerrainSectionStoreTest {
                         desc.generalQuadCount() * GeneralQuad.BYTE_SIZE),
                 desc.hasAuxiliaryColumn()
                         ? rangeBytes(store.auxSpace(), (long) desc.mcEntityBase() * 2L,
-                                desc.axisQuadCount() * 2L)
+                                desc.totalQuadCount() * 2L)
                         : new byte[0]};
     }
 
@@ -374,7 +403,7 @@ class TerrainSectionStoreTest {
         objectStore.setRequirements(MC_ENTITY, 1L);
         rawStore.setRequirements(MC_ENTITY, 1L);
 
-        short[] ids = {10, 11, 12, 13, 14, 15};
+        short[] ids = {10, 11, 12, 13, 14, 15, 16, 17, 18};
         SectionGeometry geometry = richGeometry(new int[]{3, 2, 1}, new int[]{2, 0, 1}, ids, 5);
         SectionDesc viaObjects = objectStore.upload(2, 3, 4, geometry, 1L);
         SectionDesc viaRaw = rawStore.uploadRaw(2, 3, 4, rawOf(geometry, true), 1L);
@@ -488,7 +517,7 @@ class TerrainSectionStoreTest {
     @Test
     void midRequirementChangeMaterializesAndReleasesOnlyTheMidColumn() {
         float[] mid = {0.10f, 0.11f, 0.20f, 0.21f, 0.30f, 0.31f, 0.40f, 0.41f, 0.50f, 0.51f};
-        short[] ids = {10, 11, 12, 13};
+        short[] ids = {10, 11, 12, 13, 14};
         TerrainSectionStore store = newStore();
         SectionDesc before = store.upload(0, 0, 0, geometryWithMid(4, ids, mid), 1L);
         assertEquals(SectionDesc.NO_MID_TEXCOORD, before.midTexCoordBase());
@@ -540,16 +569,16 @@ class TerrainSectionStoreTest {
         // columns resident at once, each readable at its own base, none disturbing the
         // others across a replace.
         float[] mid = {0.10f, 0.11f, 0.20f, 0.21f, 0.30f, 0.31f, 0.40f, 0.41f, 0.50f, 0.51f};
-        short[] ids = {10, 11, 12, 13};
+        short[] ids = {10, 11, 12, 13, 14};
         TerrainSectionStore store = newStore();
         store.setRequirements(MC_ENTITY_AND_MID, 1L);
         SectionDesc desc = store.upload(0, 0, 0, geometryWithMid(4, ids, mid), 1L);
         assertTrue(desc.hasAuxiliaryColumn());
         assertTrue(desc.hasMidTexCoordColumn());
-        long expected = 5L * 8L + 4L * 2L + 5L * 8L;
+        long expected = 5L * 8L + 5L * 2L + 5L * 8L;
         assertEquals(expected, store.auxUsedBytes(), "light + entity + mid");
-        MemorySegment entity = store.auxSpace().segment((long) desc.mcEntityBase() * 2L, 8L);
-        for (int i = 0; i < 4; i++) {
+        MemorySegment entity = store.auxSpace().segment((long) desc.mcEntityBase() * 2L, 10L);
+        for (int i = 0; i < 5; i++) {
             assertEquals(ids[i], entity.get(ValueLayout.JAVA_SHORT, (long) i * 2L));
         }
         MemorySegment column = store.auxSpace().segment((long) desc.midTexCoordBase() * 8L, 40L);
@@ -563,6 +592,61 @@ class TerrainSectionStoreTest {
         SectionDesc replaced = store.descriptor(0, 0, 0);
         assertTrue(replaced.hasAuxiliaryColumn());
         assertTrue(replaced.hasMidTexCoordColumn());
+    }
+
+    @Test
+    void entityColumnArmsForAGeneralOnlySection() {
+        // D-3 (hunt bundle L-I): the mc_Entity column covers general quads too - a
+        // section with no axis quads at all still arms, where the axis-sized column
+        // could never materialize for it.
+        TerrainSectionStore store = newStore();
+        store.setRequirements(MC_ENTITY, 1L);
+        SectionGeometry geometry = new SectionGeometry(List.of(), List.of(), List.of(),
+                List.of(general(), general()), List.of(), List.of(),
+                new short[]{77, 78});
+        SectionDesc desc = store.upload(0, 0, 0, geometry, 1L);
+        assertTrue(desc.hasAuxiliaryColumn(), "general-only section arms its entity column");
+        assertEquals(2L * 8L + 2L * 2L, store.auxUsedBytes(), "light + entity over 2 quads");
+        MemorySegment entity = store.auxSpace().segment((long) desc.mcEntityBase() * 2L, 4L);
+        assertEquals(77, entity.get(ValueLayout.JAVA_SHORT, 0L));
+        assertEquals(78, entity.get(ValueLayout.JAVA_SHORT, 2L));
+    }
+
+    @Test
+    void midBlockColumnFollowsItsOwnRequirement() {
+        // C4-04 (hunt bundle L-I): the at_midBlock column is driven by its own
+        // requirement, materializes from retained values on a switch, and releases
+        // independently - the mid-texcoord column's discipline, a third time.
+        int[] midBlock = new int[20];
+        for (int i = 0; i < midBlock.length; i++) {
+            midBlock[i] = 1000 + i;
+        }
+        TerrainSectionStore store = newStore();
+        SectionDesc before = store.upload(0, 0, 0,
+                geometryWithMidBlock(4, new short[0], midBlock), 1L);
+        assertEquals(SectionDesc.NO_MID_BLOCK, before.midBlockBase(),
+                "requirement off: no column is allocated or read");
+        assertEquals(5L * 8L, store.auxUsedBytes(), "only the corner-light column is resident");
+
+        store.setRequirements(MID_BLOCK, 2L);
+        SectionDesc armed = store.descriptor(0, 0, 0);
+        assertTrue(armed.hasMidBlockColumn(), "column materialized from the retained values");
+        assertEquals(SectionDesc.NO_AUXILIARY, armed.mcEntityBase(),
+                "the entity column is not dragged in by the mid-block switch");
+        assertEquals(before.lightDataBase(), armed.lightDataBase(),
+                "adding the mid-block column preserves the light column's base");
+        assertEquals(5L * 8L + 5L * 16L, store.auxUsedBytes(), "light + mid-block, 16 B per quad");
+        MemorySegment column = store.auxSpace().segment((long) armed.midBlockBase() * 4L, 80L);
+        for (int i = 0; i < midBlock.length; i++) {
+            assertEquals(midBlock[i], column.get(ValueLayout.JAVA_INT, (long) i * 4L),
+                    "axis quads first, then general quads, four ints per quad");
+        }
+
+        store.setRequirements(TerrainVertexRequirements.NONE, 3L);
+        SectionDesc disarmed = store.descriptor(0, 0, 0);
+        assertEquals(SectionDesc.NO_MID_BLOCK, disarmed.midBlockBase());
+        store.collectCompleted(3L);
+        assertEquals(5L * 8L, store.auxUsedBytes(), "only the light column remains");
     }
 
     @Test

@@ -27,9 +27,8 @@ public interface FacetBackend {
 
     /**
      * Hands the Lane 1 frontend the sprite index-to-atlas-cell table (packed
-     * {@code cellU | (cellV << 8)} per texture index) that the general stream's shaders resolve a
-     * quad's texture index through. The forge driver pushes a fresh snapshot whenever its sprite
-     * index grows.
+     * using {@link org.soutalab.facet.core.geometry.PackedAxisQuad#packCell}).
+     * The forge driver pushes a fresh snapshot whenever its sprite index grows.
      */
     default void facet$setTextureCellTable(int[] packedCells) {
     }
@@ -478,6 +477,20 @@ public interface FacetBackend {
      * mirrored light map with it, which is what makes an entity dark at night.
      */
     default void setLightmapCoords(float x, float y) {
+    }
+
+    /**
+     * Opens the entity-id bracket around one entity or block-entity render call (hunt L-E D-5): the
+     * id - already resolved from the active pack's id maps by the caller - that the Lane 2 capture
+     * stamps on every draw submitted until the matching {@link #popCurrentEntityId()}. Brackets nest
+     * (a TESR inside an entity pass, a layer inside its entity), so this is a stack, and the capture
+     * reads the innermost open bracket.
+     */
+    default void pushCurrentEntityId(int entityId) {
+    }
+
+    /** Closes the innermost entity-id bracket opened by {@link #pushCurrentEntityId(int)}. */
+    default void popCurrentEntityId() {
     }
 
     // ------------------------------------------------------------------ fixed-function fog

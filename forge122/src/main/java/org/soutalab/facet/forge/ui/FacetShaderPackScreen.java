@@ -197,6 +197,18 @@ public class FacetShaderPackScreen extends GuiScreen {
             boolean changed = pending.containsKey(str.optionId);
             return addRow(px, pw, y, contentBottom, str.option.getName(), current, false, changed,
                     () -> {
+                        // A sliders= option steps through its [min max step] range;
+                        // cycling the bracket tokens themselves (the previous
+                        // behavior) offered only min, max and the step as values
+                        // and no value in between (BH8-1).
+                        if (str.slider) {
+                            java.util.Optional<org.soutalab.facet.shader.shaderpack.option.StringOption.SliderRange>
+                                    range = str.option.sliderRange();
+                            if (range.isPresent()) {
+                                pending.put(str.optionId, range.get().nextValue(current));
+                                return;
+                            }
+                        }
                         List<String> allowed = str.option.getAllowedValues();
                         if (!allowed.isEmpty()) {
                             int index = allowed.indexOf(current);
@@ -214,7 +226,7 @@ public class FacetShaderPackScreen extends GuiScreen {
                     I18n.format("facet.options.shaders.profile"), currentName, false, false,
                     () -> {
                         if (result.next != null) {
-                            pending.putAll(result.next.optionValues);
+                            profile.applyProfile(result.next, pending);
                         }
                     });
         }

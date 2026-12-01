@@ -29,6 +29,9 @@ final class PackSsboArena implements AutoCloseable {
     private final VulkanContext context;
     private final Map<Integer, PackGpuBuffer> buffers = new LinkedHashMap<>();
     private final Map<Integer, ShaderStorageInfo> declared;
+    /** The view extent the live buffers were sized for; -1 while nothing is allocated. */
+    private int allocatedWidth = -1;
+    private int allocatedHeight = -1;
 
     PackSsboArena(VulkanContext context, Int2ObjectMap<ShaderStorageInfo> bufferObjects) {
         this.context = context;
@@ -44,14 +47,34 @@ final class PackSsboArena implements AutoCloseable {
         for (Map.Entry<Integer, ShaderStorageInfo> entry : declared.entrySet()) {
             buffers.put(entry.getKey(), create(entry.getValue(), viewWidth, viewHeight));
         }
+        allocatedWidth = viewWidth;
+        allocatedHeight = viewHeight;
+    }
+
+    /** Whether the live buffers were allocated for exactly this view extent. */
+    boolean allocatedFor(int viewWidth, int viewHeight) {
+        return allocatedWidth == viewWidth && allocatedHeight == viewHeight;
+    }
+
+    /**
+     * The byte size of one declared buffer at a view extent. A relative declaration
+     * scales with the view: {@code size} elements of {@code (viewWidth * scaleX)} by
+     * {@code (viewHeight * scaleY)} - the declared size is a factor of the scaled
+     * extent, not a bystander to it. Every buffer is at least 16 bytes.
+     */
+    static long sizeBytes(ShaderStorageInfo info, int viewWidth, int viewHeight) {
+        if (!info.relative()) {
+            return Math.max(16L, info.size());
+        }
+        return Math.max(16L, (long) info.size()
+                * Math.max(1L, (long) (viewWidth * info.scaleX()))
+                * Math.max(1L, (long) (viewHeight * info.scaleY())));
     }
 
     private PackGpuBuffer create(ShaderStorageInfo info, int viewWidth, int viewHeight) {
-        long size = info.relative()
-                ? Math.max(16L, (long) (viewWidth * info.scaleX()) * Math.max(1L, (long) (viewHeight * info.scaleY())))
-                : Math.max(16L, info.size());
         PackGpuBuffer buffer = new PackGpuBuffer(context.physicalDevice(), context.device(),
-                size, PackGpuBuffer.USAGE_STORAGE | PackGpuBuffer.USAGE_INDIRECT);
+                sizeBytes(info, viewWidth, viewHeight),
+                PackGpuBuffer.USAGE_STORAGE | PackGpuBuffer.USAGE_INDIRECT);
         buffer.mapped().fill((byte) 0);
         return buffer;
     }
@@ -79,18 +102,13 @@ final class PackSsboArena implements AutoCloseable {
         return buffer == null ? 0L : buffer.bufferHandle();
     }
 
-    /** The declared buffer indices, ascending: the order storage-buffer bindings resolve in. */
-    java.util.List<Integer> declaredIndices() {
-        java.util.List<Integer> indices = new java.util.ArrayList<>(declared.keySet());
-        java.util.Collections.sort(indices);
-        return indices;
-    }
-
     @Override
     public void close() {
         for (PackGpuBuffer buffer : buffers.values()) {
             buffer.close();
         }
         buffers.clear();
+        allocatedWidth = -1;
+        allocatedHeight = -1;
     }
 }

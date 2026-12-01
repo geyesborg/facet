@@ -42,6 +42,44 @@ public record PackCompilerCapabilities(
                 true, true, true, true, false, geometryShaderSupported, 450, 8, 8, 8);
     }
 
+    /**
+     * Returns the capabilities of one concrete device: its measured geometry-shader
+     * bit and its measured clip/cull limits, in one call (hunt H4-03).
+     */
+    public static PackCompilerCapabilities forDevice(boolean geometryShaderSupported,
+            int maxClipDistances, int maxCullDistances, int maxCombinedClipAndCullDistances) {
+        return forDevice(geometryShaderSupported)
+                .withClipCullLimits(maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances);
+    }
+
+    /**
+     * The created device's capabilities, published once at device creation (the
+     * {@code GlComputeLimits.publish} pattern): compile seats with no device handle
+     * of their own - the pack runtime's activation above all - read the real
+     * device's answers here instead of silently compiling against the
+     * specification floor (hunt H4-03: {@code ShaderPackRuntime.activate} passed
+     * {@link #DEFAULT_VULKAN_13} unconditionally, so a device whose clip/cull
+     * limits or geometry support differ from the defaults was compiled for a
+     * machine it is not).
+     */
+    private static volatile PackCompilerCapabilities device;
+
+    /** Publishes the created device's capabilities; {@code null} clears the publication. */
+    public static void publishDevice(PackCompilerCapabilities capabilities) {
+        device = capabilities;
+    }
+
+    /**
+     * {@return the published device's capabilities}, or {@link #DEFAULT_VULKAN_13}
+     * when no device has published yet (a compile racing device creation keeps the
+     * floor every conformant device meets, so the fallback can never promise more
+     * than any real device delivers).
+     */
+    public static PackCompilerCapabilities deviceOrDefault() {
+        PackCompilerCapabilities current = device;
+        return current == null ? DEFAULT_VULKAN_13 : current;
+    }
+
     /** Returns a copy carrying one device's measured clip/cull limits. */
     public PackCompilerCapabilities withClipCullLimits(
             int maxClipDistances, int maxCullDistances, int maxCombinedClipAndCullDistances) {

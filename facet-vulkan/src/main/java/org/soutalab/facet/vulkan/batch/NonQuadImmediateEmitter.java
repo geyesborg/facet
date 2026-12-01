@@ -21,7 +21,7 @@ import java.nio.ByteBuffer;
  *
  * <p>The issue forms are the slicing design's, fixed here and pinned by the unit tests:
  * <ul>
- *   <li>{@code GL_TRIANGLES} and {@code GL_LINES} draw <b>non-indexed</b>
+ *   <li>{@code GL_TRIANGLES}, {@code GL_LINES} and {@code GL_POINTS} draw <b>non-indexed</b>
  *   ({@code vkCmdDraw}): their expansion is the identity sequence, so generating it into the
  *   ring would pay an index stream to say nothing. This is the completion of the expand
  *   record's reservation (the non-indexed draw form belongs to the emitter, not to a group's
@@ -95,11 +95,12 @@ public final class NonQuadImmediateEmitter {
     }
 
     /**
-     * {@return whether {@code drawMode} issues non-indexed}: the two modes whose expansion is
+     * {@return whether {@code drawMode} issues non-indexed}: the modes whose expansion is
      * the identity sequence.
      */
     public static boolean isNonIndexedMode(int drawMode) {
-        return drawMode == GL11.GL_TRIANGLES || drawMode == GL11.GL_LINES;
+        return drawMode == GL11.GL_TRIANGLES || drawMode == GL11.GL_LINES
+                || drawMode == GL11.GL_POINTS;
     }
 
     /**
