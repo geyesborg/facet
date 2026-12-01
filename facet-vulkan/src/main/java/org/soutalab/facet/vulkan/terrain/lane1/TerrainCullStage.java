@@ -83,6 +83,20 @@ public final class TerrainCullStage {
     }
 
     /**
+     * The shadow distance gate (issue #442): whether the section's centre lies within
+     * {@code maxDistance} of the view origin, in double precision like the frustum
+     * test. The boundary is inclusive - a section centred exactly at the gate
+     * distance is kept. Callers gate only when {@code maxDistance >= 0}; a negative
+     * gate is the disabled state and is never consulted.
+     */
+    public static boolean sectionWithinDistance(CameraPose pose, SectionDesc desc, double maxDistance) {
+        double dx = desc.sectionX() * 16.0 + 8.0 - pose.x();
+        double dy = desc.sectionY() * 16.0 + 8.0 - pose.y();
+        double dz = desc.sectionZ() * 16.0 + 8.0 - pose.z();
+        return dx * dx + dy * dy + dz * dz <= maxDistance * maxDistance;
+    }
+
+    /**
      * The half-resolution Hi-Z pyramid shape for a render target: level 0 is the half-res depth
      * reduction, each further level halves again down to 1 texel. Returns the level count.
      */

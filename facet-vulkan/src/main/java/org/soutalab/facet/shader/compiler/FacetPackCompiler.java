@@ -924,7 +924,10 @@ public final class FacetPackCompiler {
                     List.copyOf(shadowOutputs),
                     passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
                     shadowDir.shouldRenderEntities(),
-                    shadowDir.shouldRenderBlockEntities()));
+                    shadowDir.shouldRenderBlockEntities(),
+                    shadowDir.getDistanceRenderMul(),
+                    shadowDir.isDistanceRenderMulExplicit(),
+                    shadowDir.getEntityShadowDistanceMul()));
 
             // The shadow stage's compute runs AFTER the shadow rendering: the
             // shadow companions (shadow.csh) and the shadowcomp programs read

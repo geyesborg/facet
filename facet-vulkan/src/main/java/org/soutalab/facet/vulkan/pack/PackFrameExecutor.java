@@ -596,6 +596,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
+            // The pack's shadowDistanceRenderMul (issue #442), resolved against
+            // this frame's base shadow distance - the environment's distance is
+            // the directives' own distance. A negative result is the undeclared
+            // state: the gate installs disabled and nothing is culled by distance.
+            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
+                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                    terrainDriver.prepareShadowDistanceGate(
+                            shadowPass.terrainCullDistance(env.shadowDistance()));
+                }
+            }
         }
 
         // The executor census' started half (diagnosis section 7.3): past the
