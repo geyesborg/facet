@@ -569,7 +569,7 @@ public final class FacetTerrainDriver {
         tickGate.reset();
         sweepKeysDirty = true;
         for (CompletableFuture<MeshBuffers> future : pending.values()) {
-            future.cancel(false);
+            discardPendingBuild(future);
         }
         pending.clear();
         pendingSinceMillis.clear();
@@ -742,6 +742,12 @@ public final class FacetTerrainDriver {
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("stUpload");
         }
+        // The drain's LittleTiles appends register sprites the frame's first push
+        // (inside ensureBuildSide, before the drain) could not know about (F-5):
+        // push again so no geometry is drawn this frame against a cell/rect table
+        // missing its indices. The gate is a size comparison, so a frame whose
+        // drain registered nothing pays one no-op call.
+        pushTextureCellTableIfGrown();
         scheduleBuilds(cameraX, cameraY, cameraZ);
         visibleSectionCount = resident.size();
         if (statsActive) {
@@ -935,7 +941,7 @@ public final class FacetTerrainDriver {
                 if (stale != null) {
                     pendingSinceMillis.remove(k);
                     pendingBuildGenerations.remove(k);
-                    stale.cancel(false);
+                    discardPendingBuild(stale);
                 }
                 // The scanner reads a 3x3x3 neighbourhood, so the vanished section
                 // was part of its neighbours' meshes: faces a neighbour culled
@@ -1509,6 +1515,28 @@ public final class FacetTerrainDriver {
             markDirty(k);
         }
         return true;
+    }
+
+    /**
+     * Drops one pending build out of the drain's reach (a vanished section, a world
+     * switch): cancels it, and returns its buffers when it had already finished (F-7).
+     * A build still in flight keeps its buffers until it completes; the scheduler's
+     * completion guarantee returns them when the late completion is refused, so no
+     * discard path strands a checked-out {@link MeshBuffers} outside the pool.
+     */
+    void discardPendingBuild(CompletableFuture<MeshBuffers> future) {
+        if (future.cancel(false)) {
+            return;
+        }
+        // cancel refused the future, so it had already completed. An exceptional
+        // completion returned its buffers at the throw seat; a normal completion is
+        // still carrying them, and this discard is their only way back to the pool.
+        if (!future.isCancelled() && !future.isCompletedExceptionally() && scheduler != null) {
+            MeshBuffers buffers = future.getNow(null);
+            if (buffers != null) {
+                scheduler.releaseBuffers(buffers);
+            }
+        }
     }
 
     private void drainFinishedBuilds() {
