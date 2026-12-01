@@ -35,6 +35,10 @@ class Lane1SetupInstrumentsContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java";
     private static final String MAIN_TREE =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan";
+    private static final String TIMINGS =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramePassTimings.java";
+    private static final String STORE =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/TerrainSectionStore.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative));
@@ -75,6 +79,41 @@ class Lane1SetupInstrumentsContractTest {
             assertEquals(1, count(driver, "FramePassTimings.end(\"" + name + "\")"),
                     name + " must close exactly once in the driver");
         }
+    }
+
+    @Test
+    void earlyS7SecondLevelBracketsAreRegisteredAndWired() throws IOException {
+        // earlyS7 slice 0: the second-level split of setupTerrain. The six names are
+        // registered in the timings table; the driver's three sit on scheduleBuilds'
+        // previously unbracketed spans (the fingerprint recording, the scheduler
+        // hand-off) and on the drain's carrier conversion; the store's three split
+        // stUpload's interior (allocation, the two write spans, the sorted insert).
+        String timings = read(TIMINGS);
+        for (String name : new String[]{"stLightFingerprint", "stBuildIssue", "stToRaw",
+                "stSlabAlloc", "stSlabWrite", "stSortedPut"}) {
+            assertTrue(timings.contains("\"" + name + "\""),
+                    name + " is registered in FramePassTimings");
+        }
+        String driver = read(DRIVER);
+        for (String name : new String[]{"stLightFingerprint", "stBuildIssue", "stToRaw"}) {
+            assertEquals(1, count(driver, "FramePassTimings.begin(\"" + name + "\")"),
+                    name + " must open exactly once in the driver");
+            assertEquals(1, count(driver, "FramePassTimings.end(\"" + name + "\")"),
+                    name + " must close exactly once in the driver");
+        }
+        String store = read(STORE);
+        assertEquals(1, count(store, "FramePassTimings.begin(\"stSlabAlloc\")"),
+                "the allocation span opens once in the store");
+        assertEquals(1, count(store, "FramePassTimings.end(\"stSlabAlloc\")"),
+                "the allocation span closes once in the store");
+        assertEquals(2, count(store, "FramePassTimings.begin(\"stSlabWrite\")"),
+                "the write span opens at the layer writers and at the auxiliary columns");
+        assertEquals(2, count(store, "FramePassTimings.end(\"stSlabWrite\")"),
+                "the write span closes at the layer writers and at the auxiliary columns");
+        assertEquals(1, count(store, "FramePassTimings.begin(\"stSortedPut\")"),
+                "the sorted-insert span opens once in the store's upload path");
+        assertEquals(1, count(store, "FramePassTimings.end(\"stSortedPut\")"),
+                "the sorted-insert span closes once in the store's upload path");
     }
 
     @Test

@@ -129,7 +129,7 @@ class TerrainDrawStageTest {
         return new TerrainStageProgram(TerrainPassKind.MAIN_SOLID,
                 bundle, AttachmentFormatKey.of(new int[]{44}, 0, 0),
                 BlendStateSpec.opaque(1), 0.0f, true, true, DescriptorBindingPlan.empty(),
-                false, general);
+                false, general, org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
     }
 
     @Test
