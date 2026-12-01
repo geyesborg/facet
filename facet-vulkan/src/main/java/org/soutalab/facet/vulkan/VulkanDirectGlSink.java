@@ -958,11 +958,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         ? state.viewportWidth() : targets.width())
                 .height(state.viewportHeight() > 0
                         ? state.viewportHeight() : targets.height())
-                .minDepth(0.0f).maxDepth(1.0f);
+                // The guest's glDepthRange, carried in the extended state: this seat
+                // used to hardcode the full range, so a narrowed range never reached
+                // the viewport (state census A-1).
+                .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
         VK10.vkCmdSetViewport(cmd, 0, viewport);
         VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
         writeDrawScissor(scissor.get(0), state, targets.width(), targets.height());
         VK10.vkCmdSetScissor(cmd, 0, scissor);
+        // The tracked blend constants ride the dynamic state (VK_DYNAMIC_STATE_BLEND_CONSTANTS
+        // is in the pipeline's dynamic list): without this call a guest's glBlendColor
+        // was recorded in the extended state and never reached a draw (state census A-2).
+        VK10.vkCmdSetBlendConstants(cmd, stack.floats(
+                state.blendConstantR(), state.blendConstantG(),
+                state.blendConstantB(), state.blendConstantA()));
     }
 
     static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
@@ -1079,10 +1088,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .reference(ext.stencilRef());
             VkStencilOpState stencilBack = VkStencilOpState
                     .calloc(stack)
-                    .failOp(ext.stencilFail()).passOp(ext.stencilPass())
-                    .depthFailOp(ext.stencilDepthFail()).compareOp(ext.stencilFunc())
-                    .compareMask(ext.stencilFuncMask()).writeMask(ext.stencilWriteMask())
-                    .reference(ext.stencilRef());
+                    .failOp(ext.backStencilFail()).passOp(ext.backStencilPass())
+                    .depthFailOp(ext.backStencilDepthFail()).compareOp(ext.backStencilFunc())
+                    .compareMask(ext.backStencilFuncMask()).writeMask(ext.backStencilWriteMask())
+                    .reference(ext.backStencilRef());
             VkPipelineDepthStencilStateCreateInfo depthStencil = VkPipelineDepthStencilStateCreateInfo
                     .calloc(stack).sType$Default()
                     .depthTestEnable(key.depthTestEnabled())
@@ -1094,7 +1103,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             VkPipelineColorBlendAttachmentState.Buffer attachment = null;
             VkPipelineColorBlendStateCreateInfo blending = VkPipelineColorBlendStateCreateInfo
                     .calloc(stack).sType$Default()
-                    .logicOpEnable(key.logicOpEnabled()).logicOp(ext.logicOp());
+                    // logicOpEnable is only valid where the device was created with the
+                    // logicOp feature; setting it unconditionally was
+                    // VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607 on
+                    // any device that does not report the feature (state census B-4).
+                    .logicOpEnable(key.logicOpEnabled() && this.context.logicOpEnabled())
+                    .logicOp(ext.logicOp());
             if (colorFormat != VK10.VK_FORMAT_UNDEFINED) {
                 attachment = VkPipelineColorBlendAttachmentState.calloc(1, stack);
                 attachment.get(0)
@@ -1108,7 +1122,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType$Default().pDynamicStates(stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                            VK10.VK_DYNAMIC_STATE_SCISSOR));
+                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
                     .colorAttachmentCount(colorFormat == VK10.VK_FORMAT_UNDEFINED ? 0 : 1)
@@ -1160,7 +1174,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         };
     }
 
-    private static int polygonOf(int mode) {
+    private int polygonOf(int mode) {
+        // LINE and POINT modes require the fillModeNonSolid feature; where the device
+        // was not created with it, the mode degrades to FILL rather than naming a mode
+        // the device cannot execute (state census B-5).
+        if (!this.context.fillModeNonSolidEnabled()) {
+            return VK10.VK_POLYGON_MODE_FILL;
+        }
         return switch (mode) {
             case RenderStateKey.POLYGON_LINE -> VK10.VK_POLYGON_MODE_LINE;
             case RenderStateKey.POLYGON_POINT -> VK10.VK_POLYGON_MODE_POINT;
