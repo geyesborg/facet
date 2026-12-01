@@ -239,7 +239,8 @@ class PackClipCullTrimContractTest {
         return new PackPipelineFactory.GraphicsRequest(
                 cacheKey, vertexWords, new int[0], null, 0L,
                 List.of(), 0, null,
-                true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
     }
 
     private static void assertGateRejects(int[] words) {
@@ -662,7 +663,8 @@ class PackClipCullTrimContractTest {
                 new PackPipelineFactory.GraphicsRequest(
                         "shadow@2048x2048/1/126", trimmed.vertexWords(), new int[0],
                         trimmed.geometryWords(), 0L, List.of(), 0, null,
-                        true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
+                        true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                        org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT),
                 true, true, 8, 8, 8));
     }
 
@@ -724,7 +726,8 @@ class PackClipCullTrimContractTest {
                 new PackPipelineFactory.GraphicsRequest(
                         "shadow@2048x2048/1/126", trimmed.vertexWords(), new int[0],
                         trimmed.geometryWords(), 0L, List.of(), 0, null,
-                        true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST),
+                        true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                        org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT),
                 true, true, 8, 8, 8));
     }
 

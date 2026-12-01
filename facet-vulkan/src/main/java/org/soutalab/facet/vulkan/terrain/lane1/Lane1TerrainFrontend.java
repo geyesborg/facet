@@ -1656,9 +1656,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             boolean translucent = kind == 2;
             BlendStateSpec blend = BlendStateSpec.uniform(
                     translucent ? AttachmentBlendSpec.alphaBlend() : AttachmentBlendSpec.opaque(), 1);
+            // The records carry the cull decision the pipelines are built with
+            // (pipelineFor reads faceCullEnabled and nothing else): the axis stream
+            // culls back faces - its winding guarantee (see pipelineFor) makes every
+            // packed quad front-facing from its outward side only - while the general
+            // stream carries arbitrary model geometry and stays double-sided.
             axisPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(axisWords, fragmentWords), formats, blend,
-                    alphaCutoff(kind), !translucent, false, plan);
+                    alphaCutoff(kind), !translucent, true, plan);
             generalPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(generalWords, generalFragmentWords), formats, blend,
                     alphaCutoff(kind), !translucent, false, plan);
@@ -1721,6 +1726,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
+    /**
+     * The cull mode the pipeline for {@code program} is built with, derived from the
+     * program record alone: {@code faceCullEnabled} maps to back-face culling, disabled
+     * maps to no culling. This is the only place the record's cull declaration becomes
+     * pipeline state, so the declared value and the built pipeline cannot diverge
+     * (BH17-C3: the axis records declared no culling while this seat hardcoded it on).
+     */
+    static int cullModeFor(TerrainStageProgram program) {
+        return program.faceCullEnabled()
+                ? VK10.VK_CULL_MODE_BACK_BIT
+                : VK10.VK_CULL_MODE_NONE;
+    }
+
     private long pipelineFor(long renderPass, int kindOrdinal, boolean general,
                              TerrainStageProgram program) {
         PipelineKey key = new PipelineKey(renderPass, kindOrdinal, general);
@@ -1756,13 +1774,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO)
                     .polygonMode(VK10.VK_POLYGON_MODE_FILL)
-                    // Axis stream: back-face culling is on - the vertex stage mirrors the
-                    // corner U by word0 bit 20 (negativeFacing), so every packed quad winds
-                    // CCW from its outward side (transmission item 14). That CCW is OpenGL's:
-                    // the framebuffer test needs FRONT_FACE (VK_FRONT_FACE_CLOCKWISE).
-                    // The general stream carries arbitrary model geometry and stays
-                    // double-sided.
-                    .cullMode(general ? VK10.VK_CULL_MODE_NONE : VK10.VK_CULL_MODE_BACK_BIT)
+                    // The cull mode comes from the program record alone (cullModeFor):
+                    // the record is the single source of truth for pipeline state. The
+                    // axis records carry faceCullEnabled because the vertex stage mirrors
+                    // the corner U by word0 bit 20 (negativeFacing), so every packed quad
+                    // winds CCW from its outward side (transmission item 14). That CCW is
+                    // OpenGL's: the framebuffer test needs FRONT_FACE
+                    // (VK_FRONT_FACE_CLOCKWISE). The general records leave culling off:
+                    // that stream carries arbitrary model geometry and stays double-sided.
+                    .cullMode(cullModeFor(program))
                     .frontFace(FRONT_FACE)
                     .lineWidth(1.0f);
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo

@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import java.nio.IntBuffer;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
 
 /**
  * The read side of the copy, extracted from {@code VulkanBackendAdapter} (refactoring plan R11).
@@ -355,6 +356,12 @@ final class CopyReadSide {
     public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
             int format, int type, long address) {
         return this.textureCopyService.facet$readPixels(readFbo, x, y, width, height, format, type, address);
+    }
+
+    /** As {@link #facet$readPixels(int, int, int, int, int, int, int, long)}, bounded to a pack buffer's remaining bytes. */
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
+        return this.textureCopyService.facet$readPixels(readFbo, x, y, width, height, format, type, address, capacity);
     }
 
     /** The backend side of {@code glGetTexImage}, which is the read the game's own screenshot makes. */
@@ -1375,6 +1382,9 @@ final class CopyReadSide {
                         seatOwner.lane1 == null ? null : seatOwner.lane1.textureRectTableSnapshot());
                 // The terrain sampler asks the atlas for its GL name to read the game's GL_TEXTURE_MAX_LEVEL.
                 image.noteGlTextureName(atlasId);
+                // The atlas's PBR companions ride the same establishment: their upload
+                // failure is recorded on their own line and never fails the atlas itself.
+                refreshAtlasPbrCompanions(atlasId, image);
                 funnel.atlasSourceGlId = atlasId;
                 int[] atlasSize = textureSize(atlasId);
                 frame.reports.record("block atlas: gl texture " + atlasId + " " + atlasSize[0] + "x" + atlasSize[1]);
@@ -1387,6 +1397,86 @@ final class CopyReadSide {
             }
         }
         funnel.atlasRefreshCountdown--;
+    }
+
+    /**
+     * Takes the atlas's PBR companions at its mirror's establishment seat: the stitch-time
+     * offer in {@link AtlasPbrCompanionSource} is uploaded into adapter-owned textures the
+     * pack environment answers {@code normals} / {@code specular} with. The pairing is
+     * strict - the offer must name this atlas and this extent, because companions are a
+     * per-atlas layout - and the offer generation makes the establishment cadence a no-op
+     * until a new stitch publishes a new supply. A resource reload that removed the PBR
+     * resources offers an empty supply for the new stitch, and the drop below is what
+     * retires the previous stitch's companions. A companion failure never fails the atlas:
+     * their absence is the executor's constant default, which is a defined state.
+     */
+    private void refreshAtlasPbrCompanions(int atlasId, VulkanGlTexture atlas) {
+        AtlasPbrCompanionSource.Companions offer = AtlasPbrCompanionSource.current();
+        boolean paired = offer != null && offer.atlasTextureId() == atlasId
+                && offer.width() == atlas.width() && offer.height() == atlas.height();
+        if (!paired) {
+            dropAtlasPbrCompanions();
+            return;
+        }
+        if (offer.generation() == seatOwner.atlasPbrGeneration) {
+            return;
+        }
+        try {
+            VulkanGlTexture normals = uploadAtlasCompanion(offer.normalsLevels(), atlas.width(), atlas.height());
+            VulkanGlTexture specular = uploadAtlasCompanion(offer.specularLevels(), atlas.width(), atlas.height());
+            dropAtlasPbrCompanions();
+            seatOwner.atlasNormalsTexture = normals;
+            seatOwner.atlasSpecularTexture = specular;
+            seatOwner.atlasPbrGeneration = offer.generation();
+            frame.reports.record("block atlas PBR companions: normals="
+                    + (normals == null ? "none" : offer.normalsSprites() + " sprites")
+                    + " specular=" + (specular == null ? "none" : offer.specularSprites() + " sprites"));
+        } catch (RuntimeException | LinkageError error) {
+            dropAtlasPbrCompanions();
+            frame.reports.record("block atlas PBR companion upload failed: "
+                    + Lane2ImmediateRecorder.describe(error));
+        }
+    }
+
+    /** Uploads one companion kind's composed levels into a fresh texture; null levels = no supply for the kind. */
+    private VulkanGlTexture uploadAtlasCompanion(byte[][] levels, int width, int height) {
+        if (levels == null) {
+            return null;
+        }
+        VulkanGlTexture texture = VulkanGlTexture.create(frame.context, width, height, true);
+        try {
+            java.nio.ByteBuffer[] buffers = new java.nio.ByteBuffer[levels.length];
+            for (int level = 0; level < levels.length; level++) {
+                buffers[level] = org.lwjgl.BufferUtils.createByteBuffer(levels[level].length);
+                buffers[level].put(levels[level]);
+                buffers[level].flip();
+            }
+            // The patch upload on a fresh texture: the composed levels are whole-canvas
+            // images, so the patch baseline defines every level the composer did not
+            // reach and the whole-image arrival raises the sampler's reach to the deepest
+            // composed level - the same content-backed reach the base atlas itself has.
+            if (!texture.uploadPatchedLevels(width, height, 0, 0, buffers, levels.length)
+                    || !texture.hasFullContent()) {
+                throw new IllegalStateException("companion level upload refused");
+            }
+            return texture;
+        } catch (RuntimeException | LinkageError error) {
+            texture.delete();
+            throw error;
+        }
+    }
+
+    /** Deletes the held companions, if any; the two names return to the constant defaults. */
+    private void dropAtlasPbrCompanions() {
+        if (seatOwner.atlasNormalsTexture != null) {
+            seatOwner.atlasNormalsTexture.delete();
+            seatOwner.atlasNormalsTexture = null;
+        }
+        if (seatOwner.atlasSpecularTexture != null) {
+            seatOwner.atlasSpecularTexture.delete();
+            seatOwner.atlasSpecularTexture = null;
+        }
+        seatOwner.atlasPbrGeneration = -1L;
     }
 
     /**

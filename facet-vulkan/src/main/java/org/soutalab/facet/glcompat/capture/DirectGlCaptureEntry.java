@@ -306,14 +306,81 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /**
+     * The extensions this converter advertises on the fabricated {@code GLCapabilities}: an
+     * explicit whitelist, derived from the converter's own evidence - an extension is claimed
+     * only when <b>every</b> entry point it defines passes {@link #isImplemented(String)} (a
+     * substantive table semantics or a direct route; a {@code SEM_NOOP} row and an unknown
+     * symbol do not count), the shader compiler accepts the stages the extension needs, and the
+     * sink executes the feature. Everything else advertises {@code false}, so a mod branching
+     * on extension presence falls back instead of walking a path whose calls would land on
+     * no-op trampolines and fail silently (Neon ruling via the GL45 advertising census:
+     * no global fake advertisement; the compat floor is carried by {@link GlContextTerms}).
+     * <p>
+     * The derivation, per entry (defining entry points in parentheses):
+     * <ul>
+     * <li>{@code GL_ARB_vertex_buffer_object} (glBindBuffer, glBufferData, glBufferSubData,
+     * glMapBuffer, glUnmapBuffer, gen/delete/is and the buffer queries - all substantive
+     * semantics);</li>
+     * <li>{@code GL_ARB_vertex_array_object} (glGenVertexArrays, glBindVertexArray,
+     * glDeleteVertexArrays, glIsVertexArray - all substantive);</li>
+     * <li>{@code GL_ARB_buffer_storage} (glBufferStorage, glNamedBufferStorage - both
+     * {@code SEM_BUFFER_DATA}; the mirror machinery is built on this storage);</li>
+     * <li>{@code GL_ARB_copy_image} (glCopyImageSubData - {@code SEM_COPY_IMAGE_SUB_DATA},
+     * served in full);</li>
+     * <li>{@code GL_ARB_multi_draw_indirect} (glMultiDrawArraysIndirect,
+     * glMultiDrawElementsIndirect - both direct routes into the multi-draw executor);</li>
+     * <li>{@code GL_ARB_compute_shader} (glDispatchCompute, glDispatchComputeIndirect - direct
+     * routes; the compiler's compute lowering and the sink's dispatch execute them);</li>
+     * <li>{@code GL_ARB_clip_control} (glClipControl - direct route into the clip-control
+     * ledger the present path consumes).</li>
+     * </ul>
+     * Deliberate under-claims, recorded rather than argued around: families whose defining
+     * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the framebuffer
+     * attach family, the shader lifecycle family, instanced draws, {@code glWaitSync},
+     * {@code glFlushMappedBufferRange}) fail the predicate by its own design and stay
+     * unadvertised until those rows gain substantive semantics or direct routes;
+     * {@code GL_ARB_draw_indirect} is incomplete on this surface - glDrawElementsIndirect
+     * carries a direct route but glDrawArraysIndirect is a counted no-op arrival here (its
+     * route serves transformed callers only), so the pair does not pass; the DSA and
+     * transform-feedback families have load-bearing members that are plain no-ops or not
+     * registered at all; storage images are refused by the compiler, so
+     * {@code GL_ARB_shader_image_load_store} stays unadvertised even though its two entry
+     * points are implemented. Individually registered functions keep executing when called
+     * directly - capability flags and function addresses are independent surfaces.
+     */
+    private static final java.util.Set<String> SUPPORTED_EXTENSIONS = java.util.Set.of(
+            "GL_ARB_vertex_buffer_object",
+            "GL_ARB_vertex_array_object",
+            "GL_ARB_buffer_storage",
+            "GL_ARB_copy_image",
+            "GL_ARB_multi_draw_indirect",
+            "GL_ARB_compute_shader",
+            "GL_ARB_clip_control");
+
+    /**
+     * {@return the extension-name set {@link #installFirstCapabilities()} hands to the
+     * capabilities constructor: the {@link #SUPPORTED_EXTENSIONS} whitelist plus the version
+     * pseudo-extensions up to the version the context terms advertise (read from
+     * {@link GlContextTerms}, the one source - a literal list here used to stop at OpenGL30
+     * while the terms already reported 3.3, so the flags and the version string told two
+     * stories)}.
+     */
+    static java.util.Set<String> advertisedExtensionNames() {
+        java.util.Set<String> extensions = new java.util.HashSet<>(SUPPORTED_EXTENSIONS);
+        extensions.addAll(GlContextTerms.current().versionPseudoExtensions());
+        return extensions;
+    }
+
+    /**
      * Builds LWJGL3's {@code GLCapabilities} from this entry and installs it; must be called
-     * <b>before</b> anything else creates one. The extension set carries every {@code GL_*} name
-     * the capabilities class declares plus the version pseudo-extensions up to the version the
-     * context terms advertise (read from {@link GlContextTerms}, the one source - a literal list
-     * here used to stop at OpenGL30 while the terms already reported 3.3, so the flags and the
-     * version string told two stories) - an empty set leaves the generated classes' addresses at
-     * zero and aborts the JVM on first use (measured 2026-10-15 against the old stub, whose
-     * identity answers this entry preserves). Failure is logged and never fatal.
+     * <b>before</b> anything else creates one. The extension set is the
+     * {@link #advertisedExtensionNames()} whitelist - before the whitelist disposition this
+     * seat claimed every {@code GL_*} name the capabilities class declares, which sent mods
+     * branching on extension presence down paths the converter cannot execute. An empty set
+     * is still not an option: it leaves the generated classes' addresses at zero and aborts
+     * the JVM on first use (measured 2026-10-15 against the old stub, whose identity answers
+     * this entry preserves); the whitelist is non-empty and every name in it is a field the
+     * capabilities class declares. Failure is logged and never fatal.
      */
     public static synchronized void installFirstCapabilities() {
         if (installed == null || capabilitiesInstalled) {
@@ -321,15 +388,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         try {
             Class<?> capabilitiesClass = Class.forName("org.lwjgl.opengl.GLCapabilities");
-            java.util.Set<String> extensions = new java.util.HashSet<>();
-            java.util.Set<String> advertisedVersions = new java.util.HashSet<>(
-                    GlContextTerms.current().versionPseudoExtensions());
-            for (java.lang.reflect.Field field : capabilitiesClass.getFields()) {
-                String name = field.getName();
-                if (name.startsWith("GL_") || advertisedVersions.contains(name)) {
-                    extensions.add(name);
-                }
-            }
+            java.util.Set<String> extensions = advertisedExtensionNames();
             java.lang.reflect.Constructor<?> constructor = capabilitiesClass.getDeclaredConstructor(
                     FunctionProvider.class, java.util.Set.class, boolean.class,
                     java.util.function.IntFunction.class);
@@ -1219,6 +1278,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // projection keeps closed).
             case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
                 Lane2StateMirror.current().setBlendEnabled(enabled); break; // GL_BLEND
+            // GL_STENCIL_TEST and GL_COLOR_LOGIC_OP are written through to the mirror's
+            // register key, the GL_BLEND pattern applied to the converter-owned bits:
+            // the key is the only seed a converter excursion reads for these two, and a
+            // raw enable that landed only in the flat record below left the key stale,
+            // so the excursion inherited stencil/logic-op off whatever the guest set
+            // (state census B-7).
+            case 0x0B90: Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
+            case 0x0BF2: Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
             case 0x0C11: NativeRasterState.current().noteScissorToggle();
                 NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
@@ -1272,6 +1339,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
                 return vulkan != null ? vulkan.facet$lightingEnabled() : GlsmEnableState.current().enabled(0x0B50);
             }
+            // The register key is the authority for these two, as it is for the three
+            // above: setCapability writes raw changes through to it, so the query
+            // answers from the same record the converter seeds from.
+            case 0x0B90: return Lane2StateMirror.current().register().key().stencilTestEnabled(); // GL_STENCIL_TEST
+            case 0x0BF2: return Lane2StateMirror.current().register().key().logicOpEnabled(); // GL_COLOR_LOGIC_OP
             default: break;
         }
         return GlsmEnableState.current().enabled(cap);
@@ -1460,12 +1532,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     + " rect=" + x + "," + y + " " + width + "x" + height
                     + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
         }
-        String pboRefusal = TextureCaptureStore.pixelBufferRefusal(this.pixelPackBuffer, address, "glReadPixels");
-        if (pboRefusal != null) {
-            if (this.pixelBufferRefusals < 8) {
-                this.pixelBufferRefusals++;
-                System.out.println("[Facet] FACET_PBO_REFUSED " + pboRefusal);
-            }
+        if (this.pixelPackBuffer > 0) {
+            serveReadPixelsIntoPackBuffer(x, y, width, height, format, type, address);
             this.readPixelsCalls++;
             return;
         }
@@ -1485,6 +1553,61 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             if (readPixelsRefusals < 8) {
                 readPixelsRefusals++;
                 System.out.println("[Facet] FACET_READ_PIXELS failed: " + error);
+            }
+        }
+    }
+
+    /** The bounded FACET_PBO_REFUSED note: the first few refusals are logged, all are counted here. */
+    private void notePboRefusal(String refusal) {
+        if (this.pixelBufferRefusals < 8) {
+            this.pixelBufferRefusals++;
+            System.out.println("[Facet] FACET_PBO_REFUSED " + refusal);
+        }
+    }
+
+    /**
+     * A {@code glReadPixels} with {@code GL_PIXEL_PACK_BUFFER} bound: the address argument is an
+     * offset into the bound buffer, and the destination is that buffer's recorded storage - the
+     * same resolution {@link #serveGetTexImage} makes for its pack form. The offset is never
+     * dereferenced as a client pointer (the audit #360 refusal this replaces); it is resolved
+     * against the buffer's recorded size and the backend's capacity form carries the bound to
+     * the write seat, so a rectangle that does not fit is a counted refusal, never a write past
+     * the storage's end. A bound buffer with no recorded storage, or an offset outside its
+     * recorded size, is likewise a counted refusal - nothing is zero-filled in its place.
+     * Content only the GPU holds stays the backend's refusal, exactly as the client-pointer
+     * form answers it. A served readback is a write to the buffer's content, so the storage's
+     * generation is bumped: adopted copies of the buffer read as stale, and a following map of
+     * the buffer (which returns this same storage) observes the pixels.
+     */
+    private void serveReadPixelsIntoPackBuffer(int x, int y, int width, int height, int format, int type, long offset) {
+        ByteBuffer storage = GlsmBufferState.current().storage(this.pixelPackBuffer);
+        int logicalSize = storage == null ? 0
+                : BufferStorageRecord.current().logicalSizeOf(this.pixelPackBuffer, storage.capacity());
+        long capacity = storage == null ? -1L : TextureCaptureStore.packReadbackCapacity(logicalSize, offset);
+        if (capacity < 0L) {
+            notePboRefusal("glReadPixels with a pixel pack buffer bound (buffer=" + this.pixelPackBuffer
+                    + " offset=" + offset + "): " + (storage == null
+                            ? "the bound buffer has no recorded storage to resolve the offset against"
+                            : "the offset is outside the buffer's recorded size " + logicalSize));
+            return;
+        }
+        try {
+            boolean served = vulkanBackend() != null
+                    && vulkanBackend().facet$readPixels(FramebufferBindings.current().readFramebuffer(),
+                            x, y, width, height, format, type, MemoryUtil.memAddress(storage) + offset, capacity);
+            if (served) {
+                GlsmBufferState.current().noteStorageWrite(this.pixelPackBuffer);
+            } else if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS refused into pack buffer=" + this.pixelPackBuffer
+                        + " offset=" + offset + " rect=" + x + "," + y + " " + width + "x" + height
+                        + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
+            }
+        } catch (RuntimeException | LinkageError error) {
+            if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS failed into pack buffer=" + this.pixelPackBuffer
+                        + ": " + error);
             }
         }
     }
@@ -1793,6 +1916,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 ByteBuffer out = destination.duplicate();
                 out.position((int) writeOffset);
                 out.put(slice);
+                // The destination write lands in the mirror only, like the sub-data
+                // route's: without this record an adopted copy of the destination
+                // never read as stale and kept serving the pre-copy bytes (the copy
+                // seat was the one mirror write with no generation record).
+                GlsmBufferState.current().noteStorageWrite(writeName, writeOffset, size);
             }
         } catch (RuntimeException ignored) {
             // A closed or mapped destination keeps its previous content, as the GL copy would have refused.
@@ -3327,7 +3455,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         // The write lands in the mirror only (this route never forwards to the resource
         // store), so it is recorded on the mirror's generation: an adopted copy of this
         // buffer reads as stale from here and is re-adopted at the next point of need.
-        GlsmBufferState.current().noteStorageWrite(name);
+        // The range is named, so the adoption's repair copies only this range instead
+        // of re-adopting the whole buffer (shadow-diff-sync ruling, 2026-12-01).
+        GlsmBufferState.current().noteStorageWrite(name, offset, size);
     }
 
     private long mapBuffer(GlFn fn, long[] c) {
@@ -3337,8 +3467,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     private long unmapBuffer(GlFn fn, long[] c) {
-        NativeGeometryBuffer mapped = NativeGeometryBuffer.find(bufferFor(fn, c));
-        return mapped == null || mapped.unmap() ? 1L : 0L;
+        int name = bufferFor(fn, c);
+        NativeGeometryBuffer mapped = NativeGeometryBuffer.find(name);
+        if (mapped == null) {
+            // A mirror name's map writes land in the storage itself, so the unmap is
+            // their only observable flush point. Route it through the same record the
+            // static route uses, so the write is recorded (generation + full-range
+            // dirty) identically on both doors; this dispatch used to answer the
+            // unmap with no record at all, leaving adopted copies stale-blind to
+            // everything a mapping wrote (shadow-diff-sync ruling, 2026-12-01).
+            return BufferStorageRecord.unmap(name) ? 1L : 0L;
+        }
+        return mapped.unmap() ? 1L : 0L;
     }
 
     private void bufferData(GlFn fn, long[] c) {
@@ -3855,14 +3995,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         int value;
         switch (pname) {
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - two limits
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                MemoryUtil.memPutInt(out, dimension);
-                MemoryUtil.memPutInt(out + 4, dimension);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the device's viewport limits, both components
+                MemoryUtil.memPutInt(out, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+                MemoryUtil.memPutInt(out + 4, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
                 return;
             }
             case 0x0BA2: // GL_VIEWPORT
@@ -4027,22 +4162,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, GlsmImmediateState.current().blue(), asDouble);
                 putFloatOrDouble(out, 3, GlsmImmediateState.current().alpha(), asDouble);
                 return;
-            case 0x0B70: // GL_DEPTH_RANGE
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x0B70: { // GL_DEPTH_RANGE - the recorded range, the ledger GLSMQueries answers from
+                putFloatOrDouble(out, 0, (float) GLStateManager.ctx().viewportState.depthRangeNear, asDouble);
+                putFloatOrDouble(out, 1, (float) GLStateManager.ctx().viewportState.depthRangeFar, asDouble);
                 return;
+            }
             case 0x0B21: // GL_LINE_WIDTH
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().lineWidth(), asDouble);
                 return;
             case 0x0B11: // GL_POINT_SIZE
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().pointSize(), asDouble);
                 return;
-            case 0x8005: // GL_BLEND_COLOR - the constant blend colour is never recorded; GL's initial value is black
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 0.0f, asDouble);
-                putFloatOrDouble(out, 2, 0.0f, asDouble);
-                putFloatOrDouble(out, 3, 0.0f, asDouble);
+            case 0x8005: { // GL_BLEND_COLOR - the recorded constant colour (GLSMBlend records every glBlendColor)
+                putFloatOrDouble(out, 0, GLStateManager.ctx().blendState.getBlendColorR(), asDouble);
+                putFloatOrDouble(out, 1, GLStateManager.ctx().blendState.getBlendColorG(), asDouble);
+                putFloatOrDouble(out, 2, GLStateManager.ctx().blendState.getBlendColorB(), asDouble);
+                putFloatOrDouble(out, 3, GLStateManager.ctx().blendState.getBlendColorA(), asDouble);
                 return;
+            }
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 return;
@@ -4068,14 +4205,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                putFloatOrDouble(out, 0, dimension, asDouble);
-                putFloatOrDouble(out, 1, dimension, asDouble);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the float spelling of the int answer
+                putFloatOrDouble(out, 0, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(), asDouble);
+                putFloatOrDouble(out, 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight(), asDouble);
                 return;
             }
             case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - points are not rasterized; one supported size
