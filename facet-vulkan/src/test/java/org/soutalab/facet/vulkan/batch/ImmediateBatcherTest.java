@@ -168,6 +168,38 @@ class ImmediateBatcherTest {
     }
 
     /**
+     * The plan is a view over the batcher's kept workspace, so the entry count is a value
+     * of the plan, not the backing arrays' length: a small frame after a large one must
+     * report its own count and its own entries (read inside its frame, the plan's
+     * contract), never the stale capacity of the frame before.
+     */
+    @Test
+    void planEntryCountIsTheFramesOwnNotTheWorkspaceCapacity() {
+        DirectStagingRing ring = new DirectStagingRing(2, 1 << 20);
+        ImmediateBatcher batcher = new ImmediateBatcher();
+
+        batcher.beginFrame(ring);
+        for (int i = 0; i < 40; i++) {
+            // Distinct instance records keep the items unfused: 40 entries.
+            assertTrue(batcher.captureQuads(1, 10 + i, 0, 0, 0, 100 + i, false,
+                    vertices(1), 1, BYTES_PER_VERTEX));
+        }
+        BatchPlan large = batcher.endFrame();
+        assertEquals(40, large.entryCount());
+        assertEquals(10, large.pipelineKey(0));
+        assertEquals(49, large.pipelineKey(39));
+
+        ring.advanceFrame();
+        batcher.beginFrame(ring);
+        assertTrue(batcher.captureQuads(1, 77, 0, 0, 0, false, vertices(1), 1, BYTES_PER_VERTEX));
+        BatchPlan small = batcher.endFrame();
+        assertEquals(1, small.sourceItems());
+        assertEquals(1, small.entryCount());
+        assertEquals(77, small.pipelineKey(0));
+        assertEquals(6, small.indexCount(0));
+    }
+
+    /**
      * The int[] merge sort that replaced the boxed {@code Integer[]} ranking must produce the
      * identical plan the old algorithm produced. The oracle below is that old algorithm -
      * boxed sort with the same rank comparator, then the same fusion rule - run over the item
