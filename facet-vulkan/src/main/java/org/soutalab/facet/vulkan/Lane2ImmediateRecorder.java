@@ -9651,6 +9651,17 @@ public final class Lane2ImmediateRecorder {
         // funnel instead of drawn. The registration copies the bytes out now: the
         // source memory is the game's and may be rewritten the moment this returns.
         facet$captureLane2Input(formatId, vertexAddress, vertexCount, drawMode);
+        if (facet$shadowSupplySweepActive()) {
+            // The shadow supply sweep's own draw (R-176 ruling): the batch was
+            // registered above as a shadow-only capture input, and the fixed path
+            // must neither prepare nor draw it - the pack's shadow window is its
+            // only consumer, and a fixed-path group for it would either draw the
+            // caster into the main view or be counted as a suppressed main group
+            // at the settle, neither of which the sweep's draws are. Accepted,
+            // on the null renderer's rule: the batch is accounted for, in the
+            // ledger, and deliberately not drawn here.
+            return true;
+        }
         // The entry flush of the font batching (task-59): anything submitted while a glyph run is held means the run
         // came before this batch, so it goes out now - before this one is appended. This is the whole ordering
         // argument; without it a held quad would land after content that vanilla drew before it.
@@ -11398,6 +11409,19 @@ this.frame.frameBufferOpen = false;
     }
 
     /**
+     * Whether the frame's open capture is inside the shadow supply sweep
+     * (R-176 ruling): the sweep drives renderers the game's own pass culled, and
+     * while it runs, this backend's seats treat every offered batch as the
+     * sweep's own - registered shadow-only, never prepared, never drawn, never
+     * held. With no capture open, or outside the sweep's bracket, this is false
+     * and every seat behaves exactly as before the ruling.
+     */
+    private boolean facet$shadowSupplySweepActive() {
+        org.soutalab.facet.vulkan.pack.Lane2CaptureSession session = this.frame.captureSession();
+        return session != null && session.shadowSupplySweepActive();
+    }
+
+    /**
      * Registers one offered batch into the open capture, when the batch is a
      * main-target draw of the world pass. The fixed path proceeds untouched either
      * way; this seat only observes and copies.
@@ -11530,6 +11554,18 @@ this.frame.frameBufferOpen = false;
      * a capture, since a flush never draws another target's groups.
      */
     private boolean facet$holdForCapture() {
+        if (facet$shadowSupplySweepActive()) {
+            // Inside the shadow supply sweep (R-176 ruling) there is nothing to
+            // hold: the sweep's own draws never enter this queue (the submit seat
+            // short-circuits them into the capture), so no marker may name them,
+            // and the capture's own queued main groups stay exactly as they are
+            // for the next ordinary hold after the sweep ends - the watermarks
+            // are cumulative over the queue, and the settle's success drop takes
+            // the queue whole, so an unmarked group cannot be stranded by this
+            // return. Returning true keeps the caller's flush from drawing the
+            // capture's inputs mid-pass.
+            return true;
+        }
         if (!this.frame.captureActive() || !this.targetRegistry.currentIsMain()) {
             return false;
         }

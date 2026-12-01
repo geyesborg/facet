@@ -97,7 +97,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (input.castsShadow() && input.translucent() == translucentPhase) {
+            if (isShadowInput(input, translucentPhase)) {
                 // The pack's content directives gate the caster kinds: a kind
                 // the pack turned off is consumed as skipped under its own
                 // reason, never drawn and never lost. Water casters carry no
@@ -180,6 +180,18 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
+     * Whether an input belongs to the shadow window's call for one translucency
+     * phase: the kind casters, and the shadow supply sweep's inputs (R-176
+     * ruling) - a shadow-only input is eligible whatever its kind, because the
+     * sweep drove it precisely for this window; the pack's directive gate is
+     * applied by the caller, unchanged for both populations.
+     */
+    static boolean isShadowInput(Lane2CaptureLedger.Input input, boolean translucentPhase) {
+        return (input.castsShadow() || input.shadowOnly())
+                && input.translucent() == translucentPhase;
+    }
+
+    /**
      * Whether an input belongs to the translucent tail window: the tail-window kinds
      * and the translucent entity-window inputs, minus the hand. The tail is the part
      * of the post-translucent scene the {@code depthtex2} snapshot includes; the
@@ -188,7 +200,11 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * no gap.
      */
     static boolean isTailInput(Lane2CaptureLedger.Input input) {
-        return !isHandInput(input)
+        // The shadowOnly guard is stated, not left to the window arithmetic
+        // (R-176 ruling): a shadow supply input belongs to the shadow window
+        // alone, whatever its kind or translucency says.
+        return !input.shadowOnly()
+                && !isHandInput(input)
                 && (input.window() == Lane2CaptureLedger.Window.TRANSLUCENT_TAIL
                         || (input.window() == Lane2CaptureLedger.Window.ENTITIES
                                 && input.translucent()));
@@ -196,7 +212,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
 
     /** Whether an input is a hand draw, consumed by the hand window after the snapshot. */
     static boolean isHandInput(Lane2CaptureLedger.Input input) {
-        return input.kind() == Lane2CaptureLedger.InputKind.HAND;
+        return !input.shadowOnly()
+                && input.kind() == Lane2CaptureLedger.InputKind.HAND;
     }
 
     // ------------------------------------------------------------------ emit

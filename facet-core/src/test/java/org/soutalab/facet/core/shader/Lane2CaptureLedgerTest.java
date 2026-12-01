@@ -202,6 +202,79 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void shadowOnlyInputsBelongToTheShadowWindowAlone() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        long main = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        long sweepTesr = ledger.capture(Lane2CaptureLedger.InputKind.TESR, false, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE, true);
+        long sweepHand = ledger.capture(Lane2CaptureLedger.InputKind.HAND, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE, true);
+        var inputs = ledger.inputs();
+        // The plain form stays a main-pass input, classified by kind as before.
+        assertFalse(inputs.get(0).shadowOnly());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(0).window());
+        // The sweep's mark outranks the kind classification: even a HAND input,
+        // whose kind belongs to the tail, is the shadow window's alone.
+        assertTrue(inputs.get(1).shadowOnly());
+        assertEquals(Lane2CaptureLedger.Window.SHADOW, inputs.get(1).window());
+        assertTrue(inputs.get(2).shadowOnly());
+        assertEquals(Lane2CaptureLedger.Window.SHADOW, inputs.get(2).window());
+        ledger.seal();
+        // The main view refuses a shadow-only input, drawn or skipped, and the
+        // refusal is counted as unmatched - never absorbed into the main law.
+        assertFalse(ledger.consumeDrawnMain(sweepTesr));
+        assertFalse(ledger.consumeSkippedMain(sweepHand, Lane2CaptureLedger.SkipReason.NO_PROGRAM));
+        assertEquals(2L, ledger.counters().unmatchedConsume());
+        assertEquals(0L, ledger.counters().drawnMain());
+        // The shadow view consumes it normally, independently of the main view.
+        assertTrue(ledger.consumeDrawnShadow(sweepTesr));
+        assertTrue(ledger.consumeDrawnMain(main));
+        var counters = ledger.counters();
+        assertEquals(3L, counters.captured());
+        assertEquals(1L, counters.capturedMain());
+        assertEquals(2L, counters.capturedShadowOnly());
+        assertEquals(counters.captured(), counters.capturedMain() + counters.capturedShadowOnly());
+    }
+
+    @Test
+    void bothConservationLawsHoldOverAMixedCapture() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        long mainCaster = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        long sky = ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        // A non-caster kind driven by the sweep is shadow-eligible through the
+        // mark alone; a caster kind driven by the sweep is eligible once, not twice.
+        long sweepParticle = ledger.capture(Lane2CaptureLedger.InputKind.PARTICLE, true, true, 5, 4, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE, true);
+        long sweepCaster = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE, true);
+        var before = ledger.counters();
+        assertEquals(4L, before.captured());
+        assertEquals(2L, before.capturedMain());
+        assertEquals(2L, before.capturedShadowOnly());
+        assertEquals(3L, before.shadowEligible());
+        // The main law's population excludes the sweep's inputs: only the main
+        // caster and the sky are unconsumed in the main view.
+        assertEquals(2L, before.unconsumedMain());
+        assertEquals(3L, before.unconsumedShadow());
+        ledger.seal();
+        assertTrue(ledger.consumeDrawnMain(mainCaster));
+        assertTrue(ledger.consumeDrawnMain(sky));
+        // The shadow window consumes each eligible input exactly once: the main
+        // caster through its kind, the sweep's inputs through their mark.
+        assertTrue(ledger.consumeDrawnShadow(mainCaster));
+        assertTrue(ledger.consumeDrawnShadow(sweepParticle));
+        assertTrue(ledger.consumeSkippedShadow(sweepCaster, Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE));
+        var counters = ledger.counters();
+        assertEquals(0L, counters.unconsumedMain());
+        assertEquals(0L, counters.unconsumedShadow());
+        assertEquals(2L, counters.drawnMain());
+        assertEquals(2L, counters.drawnShadow());
+        // A frame with no sweep at all keeps the pre-ruling split exactly.
+        Lane2CaptureLedger plain = new Lane2CaptureLedger(4);
+        plain.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        var plainCounters = plain.counters();
+        assertEquals(1L, plainCounters.capturedMain());
+        assertEquals(0L, plainCounters.capturedShadowOnly());
+        assertEquals(1L, plainCounters.shadowEligible());
+    }
+
+    @Test
     void growthPastTheHintStillAccountsExactly() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(2);
         for (int i = 0; i < 300; i++) {

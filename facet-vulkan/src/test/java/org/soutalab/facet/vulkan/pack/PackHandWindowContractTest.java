@@ -21,7 +21,7 @@ class PackHandWindowContractTest {
     private static Lane2CaptureLedger.Input input(Lane2CaptureLedger.InputKind kind,
                                                   boolean translucent) {
         return new Lane2CaptureLedger.Input(1L, kind, translucent, true, 0, 4, 0, 0, true,
-                Lane2CaptureLedger.SkySubStage.NONE);
+                Lane2CaptureLedger.SkySubStage.NONE, false);
     }
 
     /** The tail predicate as it stood before the split (the oracle). */

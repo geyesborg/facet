@@ -70,6 +70,7 @@ public final class Lane2CaptureSession {
     private final List<Payload> payloads = new ArrayList<>();
     private long shadowGatheredBlockEntities;
     private long shadowBlockEntityCastersDrawn;
+    private boolean shadowSupplySweepActive;
 
     public Lane2CaptureSession(long frameId) {
         this.frameId = frameId;
@@ -96,7 +97,32 @@ public final class Lane2CaptureSession {
     }
 
     /**
-     * Registers one captured input and its payload.
+     * Opens the shadow supply sweep (R-176 ruling, NEON-R176-RULING-2026-12-01):
+     * while it is open, captures register as shadow-only inputs - the sweep drives
+     * renderers the game's own pass never issued draws for, and the pack's shadow
+     * window is those inputs' only consumer. The sweep's driver (the forge122
+     * world-pass seat) brackets its drive with this and
+     * {@link #endShadowSupplySweep()}; outside the bracket every capture is a
+     * main-pass input exactly as before.
+     */
+    public void beginShadowSupplySweep() {
+        this.shadowSupplySweepActive = true;
+    }
+
+    /** Closes the shadow supply sweep; see {@link #beginShadowSupplySweep()}. */
+    public void endShadowSupplySweep() {
+        this.shadowSupplySweepActive = false;
+    }
+
+    /** Whether the shadow supply sweep is open on this session right now. */
+    public boolean shadowSupplySweepActive() {
+        return shadowSupplySweepActive;
+    }
+
+    /**
+     * Registers one captured input and its payload. Inside the shadow supply
+     * sweep the input is registered shadow-only (the sweep flag is passed
+     * through to the ledger unchanged); outside it, as a main-pass input.
      *
      * @return the input's sequential id, or -1 when the session is no longer open
      *         (the ledger counts the late capture; the payload is not stored)
@@ -107,7 +133,7 @@ public final class Lane2CaptureSession {
                         Lane2CaptureLedger.SkySubStage skySubStage, Payload payload) {
         long id = ledger.capture(kind, translucent, samplesTexture,
                 payload.formatId(), payload.vertexCount(), payload.drawMode(),
-                boundTextureName, texture2dEnabled, skySubStage);
+                boundTextureName, texture2dEnabled, skySubStage, shadowSupplySweepActive);
         if (id < 0L) {
             return -1L;
         }
