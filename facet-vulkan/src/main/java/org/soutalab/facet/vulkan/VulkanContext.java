@@ -3312,20 +3312,30 @@ public final class VulkanContext {
             }
             this.idleDeferredFenceCount = 0;
             // The bindless binding dies before the shared quad index buffer and the frame-linear ring
-            // (plan section 2.1's fixed order): its descriptor array and deferred-release queue are
-            // drained against a device the teardown wait above has already confirmed idle.
-            if (this.bindlessBinding != null) {
-                this.bindlessBinding.delete();
-                this.bindlessBinding = null;
-            }
-            if (this.sharedQuadIndexBuffer != null) {
-                this.sharedQuadIndexBuffer.delete();
-                this.sharedQuadIndexBuffer = null;
-            }
-            destroyStaging();
-            destroyTextureStagingBacking();
+            // (plan section 2.1's fixed order). The whole group - bindless, quad index, both staging
+            // backings and the upload ring - is gated on ringDrained, the one confirmation that
+            // postdates the teardown flush: queued submissions read the staging bytes and the ring,
+            // so destroying any of them on an unconfirmed drain is the use-after-free the ring's own
+            // gate exists to prevent (DS audit L-4: the staging destroys used to run ungated, beside
+            // a comment claiming an idle confirmation that only ringDrained establishes). When the
+            // drain did not confirm, the group is left to the process teardown, the same disposition
+            // as the held deferred submissions above; the device is destroyed below regardless.
             if (ringDrained) {
+                if (this.bindlessBinding != null) {
+                    this.bindlessBinding.delete();
+                    this.bindlessBinding = null;
+                }
+                if (this.sharedQuadIndexBuffer != null) {
+                    this.sharedQuadIndexBuffer.delete();
+                    this.sharedQuadIndexBuffer = null;
+                }
+                destroyStaging();
+                destroyTextureStagingBacking();
                 destroyUploadRing();
+            } else {
+                System.out.println("[Facet] FACET_TEARDOWN the bindless binding, shared quad index"
+                        + " buffer, staging backings and upload ring are NOT destroyed (the teardown"
+                        + " drain did not confirm idle); they are left to the process teardown");
             }
             savePipelineCache();
             for (Long ballast : EXPERIMENT_BALLAST) {
