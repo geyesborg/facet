@@ -1007,7 +1007,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
         viewport.get(0)
                 .x(state.viewportX())
-                .y(flip ? PresentFlip.flipY(frameHeight, state.viewportY(), vpHeight)
+                .y(flip ? PresentFlip.flipViewportY(frameHeight, state.viewportY())
                         : state.viewportY())
                 .width(vpWidth)
                 .height(flip ? -vpHeight : vpHeight)
