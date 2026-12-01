@@ -6,6 +6,7 @@ package org.soutalab.facet.vulkan.pack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.PackMatrixMath;
+import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.PackVertexRepack;
 
@@ -50,6 +51,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * caster is distance-gated (the pre-#442 behavior).
      */
     private float shadowEntityCullDistance = -1.0f;
+    /** The bound frame's sky and weather display policy (the pack's own directives). */
+    private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
+
 
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
@@ -63,13 +67,17 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     /** Binds the executor recording this frame (called by the executor itself). */
     void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
               boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
-              float shadowEntityCullDistance) {
+              float shadowEntityCullDistance,
+              PackSkyWeatherDirectives skyWeatherDirectives) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
         this.shadowRenderEntities = shadowRenderEntities;
         this.shadowRenderBlockEntities = shadowRenderBlockEntities;
         this.shadowEntityCullDistance = shadowEntityCullDistance;
+        this.skyWeatherDirectives = skyWeatherDirectives == null
+                ? PackSkyWeatherDirectives.DEFAULTS : skyWeatherDirectives;
+
     }
 
     /** Releases the frame binding at the end of the recording. */
@@ -203,9 +211,36 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.window() == Lane2CaptureLedger.Window.SKY) {
-                emit(input, input.programName(), false, cmd, target);
+                // The pack's sky display directives gate the feature parts: an
+                // input whose feature the pack turned off is consumed as
+                // skipped under its own reason, never drawn and never lost -
+                // the same consumption shape as the shadow window's casters.
+                if (skyInputDisabled(skyWeatherDirectives, input)) {
+                    session.ledger().consumeSkippedMain(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.programName(), false, cmd, target);
+                }
             }
         }
+    }
+
+    /**
+     * Whether a sky input's feature is turned off by the frame's sky/weather
+     * directives: the input's sub-stage names the feature - the sun, moon and
+     * star quads carry their own sub-stages, and the disc parts (the dome and
+     * horizon plane at {@code NONE}, the sunset glow fan, the below-horizon
+     * void) follow the sky disc toggle, being the disc itself rather than a
+     * body on it.
+     */
+    static boolean skyInputDisabled(PackSkyWeatherDirectives directives,
+                                    Lane2CaptureLedger.Input input) {
+        return switch (input.skySubStage()) {
+            case SUN -> !directives.renderSun();
+            case MOON -> !directives.renderMoon();
+            case STARS -> !directives.renderStars();
+            case NONE, SUNSET, VOID -> !directives.renderSkyDisc();
+        };
     }
 
     // ------------------------------------------------------------------ entities
@@ -233,9 +268,32 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (isTailInput(input)) {
-                emit(input, input.programName(), false, cmd, target);
+                // The pack's weather directive gates the weather inputs: a
+                // turned-off input is consumed as skipped under its own
+                // reason, never drawn and never lost.
+                if (tailInputDisabled(skyWeatherDirectives, input)) {
+                    session.ledger().consumeSkippedMain(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.programName(), false, cmd, target);
+                }
             }
         }
+    }
+
+    /**
+     * Whether a tail input is turned off by the frame's sky/weather
+     * directives: only the weather inputs (the rain and snow streaks of the
+     * weather phase) carry a directive in this window. Every other tail kind
+     * keeps drawing - in particular the particles are not the weather
+     * toggle's seat: the weather particles ride inside the shared particle
+     * draws with no per-particle provenance (the named remainder on
+     * {@link PackSkyWeatherDirectives}).
+     */
+    static boolean tailInputDisabled(PackSkyWeatherDirectives directives,
+                                     Lane2CaptureLedger.Input input) {
+        return input.kind() == Lane2CaptureLedger.InputKind.WEATHER
+                && !directives.renderWeather();
     }
 
     // ------------------------------------------------------------------ hand
