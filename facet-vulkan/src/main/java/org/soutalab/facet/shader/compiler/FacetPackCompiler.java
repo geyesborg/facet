@@ -1136,7 +1136,8 @@ public final class FacetPackCompiler {
         // the hand is seated after both snapshots, so it leaks into neither.
         // The halves share the output list - the stage's attachment scope is one
         // contract, split in time - while their input lists are split per half
-        // (O-3, above).
+        // (O-3, above). The depthtex semantics this order implements are
+        // canonical in docs/shaderpack-semantics.md (Depth textures).
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
                 opaqueKinds,
@@ -1353,6 +1354,17 @@ public final class FacetPackCompiler {
         return new PackExecutionPlan.PassViewport(data.scale(), data.viewportX(), data.viewportY());
     }
 
+    /**
+     * The single seat that decides a fullscreen pass's flip set (flip parity,
+     * canonical in docs/shaderpack-semantics.md): the set starts as the pass's
+     * draw-buffer outputs - the implicit flip - and the pack's explicit flip
+     * directives then apply as absolutes. The plan carries the result as the
+     * pass's flipTargets and the executor applies it mechanically; no other
+     * seat re-decides it. Compute passes hold no flip at all (issue #429
+     * §8-1(b)): a compute pass reads and writes its targets through the
+     * read-side image in place, so it takes no part in flip parity and
+     * {@code OrderedPass.ComputePass} carries no flip field.
+     */
     private static List<String> fullscreenFlips(ProgramSource source, List<String> outputs,
                                                 Set<String> renderTargetNames) {
         Set<String> flips = new LinkedHashSet<>(outputs);
@@ -1477,6 +1489,32 @@ public final class FacetPackCompiler {
                 }
                 if (cs.getIndirectPointer() != null) {
                     computeIndirectPointers.put(cs.getName(), cs.getIndirectPointer());
+                }
+                // Compute passes never flip (issue #429 §8-1(b)): a target
+                // one compute pass both samples and stores is read and
+                // written through the same read-side image, in place - the
+                // executor's storage path binds the read view and records
+                // the write on the read target. A pack expecting ping-pong
+                // here would read its own writes back, so the shape is
+                // named in the log instead of being flipped or refused.
+                for (String target : inputs) {
+                    if (outputs.contains(target)) {
+                        ShaderLogger.LOGGER.warn(
+                                "Compute pass {} binds target {} as both sampled and storage;"
+                                        + " compute passes do not ping-pong, so the target is"
+                                        + " treated as the same read image (in-place, no flip)",
+                                cs.getName(), target);
+                    }
+                }
+                // A flip.* directive addressed to a compute pass has no
+                // meaning - flip parity lives in fullscreenFlips alone -
+                // and is ignored rather than refused, with the ignore made
+                // visible here.
+                if (!directives.getExplicitFlips(cs.getName()).isEmpty()) {
+                    ShaderLogger.LOGGER.warn(
+                            "flip.* directives addressed to compute pass {} are unsupported"
+                                    + " and ignored; compute passes never flip",
+                            cs.getName());
                 }
                 // Every compute pass carries the compute-entry barrier,
                 // BEGIN included (EXE-02): the executor records frame setup

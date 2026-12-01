@@ -42,6 +42,7 @@ class PresentedGeneralSlabStoreTest {
 
     @Test
     void presentedGeneralReReadResolvesCellsThroughTheRectTable() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         TerrainSectionStore store = newStore();
         try {
             SectionGeometry geometry = new SectionGeometry(
@@ -69,11 +70,13 @@ class PresentedGeneralSlabStoreTest {
             assertFalse(store.capturePresentedGeneralSlab(1, 1, 1, rectTable(), 64.0f, 32.0f));
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 
     @Test
     void outOfTableTextureIndexFallsBackToRectZero() {
+        SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         TerrainSectionStore store = newStore();
         try {
             // Index 40 is outside the 16-entry table: the vertex stage's rule resolves
@@ -88,6 +91,7 @@ class PresentedGeneralSlabStoreTest {
             assertTrue(summary.contains("tex=40/cell=(0,0):1"), summary);
         } finally {
             SectionQuadCensus.clearSection(13, 2, 13);
+            SectionQuadCensus.resetWatchedForTest();
         }
     }
 }
