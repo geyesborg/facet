@@ -119,7 +119,7 @@ public final class VulkanImmediateFormats {
     public static final int POSITION_TEX_COLOR = 2;
     /** The block layout, with its packed light and normal. */
     public static final int BLOCK = 3;
-    /** The item and entity layout: position, texture, colour and a normal the shaders do not read. */
+    /** The item and entity layout: position, texture, colour and a normal the lit shaders read. */
     public static final int ITEM = 4;
     /** Particles: position, texture, colour and a light map. */
     public static final int PARTICLE = 5;
@@ -149,6 +149,35 @@ public final class VulkanImmediateFormats {
                 return id > 0;
         }
     }
+
+    /**
+     * {@return whether a layout carries a normal element a fixed-function lighting evaluation
+     * can consume}.
+     *
+     * <p>This is the set of layouts whose draws can be lit from their own normals: the four
+     * textured-family layouts below, plus {@link #ITEM}, whose family has its own lit pipeline.
+     * The recorder attaches the lighting payload to exactly this set (BH-29): a payload on a
+     * layout outside it would land on bytes the layout's shaders read as fog - the flat-sky
+     * failure the payload rule exists to prevent - and a layout inside it that is denied the
+     * payload renders unlit however the game set its lights (paintings and fireballs in
+     * {@code POSITION_TEX_NORMAL}, mod entities and TESRs in {@code POSITION_TEX_COLOR_NORMAL}).
+     * {@code BLOCK} is not in the set: its normal is packed into the block renderer's own
+     * lighting, which is a different seat. {@code PARTICLE} is not either: the particle layouts
+     * that arrive carrying a trailing normal are compacted into the normal-less particle layout
+     * before a pipeline ever sees them.
+     */
+    public static boolean carriesNormal(int id) {
+        switch (id) {
+            case ITEM:                      // 4
+            case POSITION_TEX_COLOR_NORMAL: // 8
+            case POSITION_TEX_NORMAL:       // 9
+            case POSITION_NORMAL:           // 10
+            case POSITION_TEX_NORMAL_FLOAT: // 11
+                return true;
+            default:
+                return false;
+        }
+    }
     /** Position, texture, colour and a normal: 28 bytes, the widest of the standard formats. */
     public static final int POSITION_TEX_COLOR_NORMAL = 8;
     /**
@@ -168,8 +197,9 @@ public final class VulkanImmediateFormats {
      * Position, a normal and a padding byte: 16 bytes, no colour and no texture.
      * <p>
      * {@code DefaultVertexFormats.POSITION_NORMAL}. Its one user is {@code Render.renderOffsetAABB}, the white box drawn
-     * for an entity whose renderer is missing. Nothing in this renderer evaluates fixed-function lighting, so the normal is
-     * not read; it is carried for the stride, because the vertices arrive with it in them.
+     * for an entity whose renderer is missing. The normal is read by this layout's lit variant when the batch was
+     * offered with lighting on (BH-29); it is carried for the stride either way, because the vertices arrive with it
+     * in them.
      */
     public static final int POSITION_NORMAL = 10;
 
