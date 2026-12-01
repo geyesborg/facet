@@ -36,6 +36,7 @@ class GlCapsHonestyContractTest {
         Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
         installed.setAccessible(true);
         installed.set(null, null);
+        GlContextTerms.resetForTest();
     }
 
     @Test
@@ -61,6 +62,44 @@ class GlCapsHonestyContractTest {
     void noExtensionIsAdvertised() {
         assertEquals(0, DirectGlCaptureEntry.getInteger(0x821D),
                 "GL_NUM_EXTENSIONS is 0: the extension string names nothing");
+    }
+
+    @Test
+    void combinedImageUnitsAndFragmentOutputsIsItsOwnLimit() {
+        // Issue #438: 0x8F39 is GL_MAX_COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS, not a
+        // spelling of the combined texture count - that count is 0x8B4D and is unchanged.
+        assertEquals(DirectGlCaptureEntry.COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS,
+                DirectGlCaptureEntry.getInteger(0x8F39));
+        assertEquals(8, DirectGlCaptureEntry.getInteger(0x8F39),
+                "0 image units served + 8 writable fragment outputs");
+        assertEquals(64, DirectGlCaptureEntry.getInteger(0x8B4D),
+                "GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS was already correct and does not move");
+    }
+
+    @Test
+    void profileMaskClaimsTheCompatibilityBit() {
+        // Issue #438: a 3.3 compatibility context must report
+        // GL_CONTEXT_COMPATIBILITY_PROFILE_BIT; the mask used to fall through to 0.
+        assertEquals(GlContextTerms.COMPATIBILITY_PROFILE_BIT, DirectGlCaptureEntry.getInteger(0x9126),
+                "GL_CONTEXT_PROFILE_MASK under the default (compatibility) terms");
+    }
+
+    @Test
+    void maxSamplesStaysZeroWhileNoMultisampleIsServed() {
+        // Issue #438, recorded rather than "fixed" to the spec minimum: the serving code
+        // creates every image single-sample (renderbufferStorageMultisample records the
+        // requested count and never honors it), so 4 would advertise MSAA that does not
+        // exist. The pin holds the honest 0 until real multisample serving lands.
+        assertEquals(0, DirectGlCaptureEntry.getInteger(0x8D57), "GL_MAX_SAMPLES");
+        assertEquals(0, DirectGlCaptureEntry.getInteger(0x80A9), "GL_SAMPLES tells the same story");
+    }
+
+    @Test
+    void majorVersionIntegerPathIsIntact() {
+        // 0x821B is GL_MAJOR_VERSION: the hint's string switch no longer mislabels it, and
+        // the integer path still answers it from the terms.
+        assertEquals(3, DirectGlCaptureEntry.getInteger(0x821B));
+        assertEquals(3, DirectGlCaptureEntry.getInteger(0x821C), "GL_MINOR_VERSION");
     }
 
     private static Path findRepoFile(String repoRelative) {

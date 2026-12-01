@@ -3723,7 +3723,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x0C33: return 0; // GL_STEREO
             case 0x80A8: return 0; // GL_SAMPLE_BUFFERS
             case 0x80A9: return 0; // GL_SAMPLES
-            case 0x8D57: return 0; // GL_MAX_SAMPLES
+            case 0x8D57: // GL_MAX_SAMPLES - 0, deliberately (verified for issue #438):
+                // renderbufferStorageMultisample records the requested count and never honors
+                // it - the sink texture is created single-sample, and every image creation in
+                // the tree is VK_SAMPLE_COUNT_1_BIT. The spec minimum of 4 would advertise
+                // MSAA this renderer does not serve; the honest answer stays 0, in one story
+                // with SAMPLE_BUFFERS/SAMPLES above. If real multisample serving lands, this
+                // answer must rise with it.
+                return 0;
             case 0x0B40: // GL_POLYGON_MODE - the rasterizer only fills, and glPolygonMode is a recorded no-op
                 return 0x1B02; // GL_FILL
             case 0x0C40: // GL_RENDER_MODE - no feedback or selection mode is ever entered
@@ -3793,8 +3800,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x821C: // GL_MINOR_VERSION
                 return GlContextTerms.current().minor();
             case 0x9126: { // GL_CONTEXT_PROFILE_MASK
-                // Answered only when the latched terms make a profile claim; the default terms predate the
-                // profile concept, so the query keeps falling through to the MIN_VALUE answer.
+                // Every latched terms value is 3.3 and makes its profile claim (core or
+                // compatibility bit - issue #438); the MIN_VALUE fallthrough is retained only
+                // as a guard against a future terms value that claims nothing.
                 int mask = GlContextTerms.current().profileMask();
                 return mask >= 0 ? mask : Integer.MIN_VALUE;
             }
@@ -3814,8 +3822,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return TEXTURE_UNITS_PER_STAGE;
             case 0x8B4C: // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS - the pipeline binds vertex-stage samplers too
                 return TEXTURE_UNITS_PER_STAGE;
-            case 0x8F39: // GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS - per-stage x the two stages served
-                return TEXTURE_UNITS_COMBINED;
+            case 0x8F39: // GL_MAX_COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS - served image units
+                // plus writable fragment outputs (issue #438: this pname is not a texture count)
+                return COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS;
             case 0x8B4D: // GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS as LWJGL2 names it (GL20's constant is 35661)
                 return TEXTURE_UNITS_COMBINED;
             // The scalar compute limits: the device values the snapshot publishes. The indexed

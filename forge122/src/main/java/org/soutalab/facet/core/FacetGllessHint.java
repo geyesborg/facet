@@ -242,10 +242,13 @@ public final class FacetGllessHint {
                         + value + " count=0");
                 break;
             case 0x8B8C: // GL_SHADING_LANGUAGE_VERSION
-            case 0x821B: // GL_SHADING_LANGUAGE_VERSION_ARB - the same question, the ARB spelling
                 // From the one terms, like the version string above: this seat used to answer a
                 // fixed "1.20" (the GLSL of the old 3.0 floor) even when the terms reported
                 // 3.3 - the GL45 advertising disposition (2026-11-30) made it follow the terms.
+                // 0x821B is not here: it is GL_MAJOR_VERSION, an integer query (the capture
+                // entry's integer path answers it from the same terms) - it used to sit in
+                // this switch mislabeled as GL_SHADING_LANGUAGE_VERSION_ARB, which is 0x8B8C
+                // itself (issue #438).
                 value = org.soutalab.facet.glcompat.capture.GlContextTerms.current().glslVersionString();
                 break;
             default:
@@ -1026,10 +1029,12 @@ public final class FacetGllessHint {
             case 0x8B4C: // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS - same per-stage count
                 value = 32;
                 break;
-            case 0x8F39: // GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS - the stub's TEXTURE_UNITS_COMBINED;
-                // unanswered before this case existed, so the default 0 below sized GLSM's
-                // sampler-object cache to an empty array
-                value = 64;
+            case 0x8F39: // GL_MAX_COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS - served image units
+                // plus writable fragment outputs, from the capture entry's one constant
+                // (issue #438: this pname is not a texture count - the combined texture
+                // count is 0x8B4D below)
+                value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                        .COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS;
                 break;
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - no anisotropic filtering
                 value = 1;
