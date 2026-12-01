@@ -988,7 +988,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         rect.offset().set(x, y);
         rect.extent().set(right - x, bottom - y);
     }
-    }
 
     // -- pipeline cache --------------------------------------------------------
 
