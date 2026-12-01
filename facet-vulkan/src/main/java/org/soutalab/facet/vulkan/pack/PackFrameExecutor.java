@@ -1718,6 +1718,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean nearest = pack.executionPlan().targetNamed(name)
                     .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
                     .orElse(false);
+            // The shadow depth targets' hardware filtering form (the pack's
+            // shadowHardwareFiltering directive, resolved into the spec at
+            // compile time): a comparison sampler for a target whose pack
+            // disabled hardware filtering takes a single nearest comparison
+            // instead of the hardware-filtered (linear) form, so a pack doing
+            // its own manual PCF is not filtered twice. The *Nearest word
+            // above already forces the same form and keeps precedence; a
+            // plain (non-shadow) read of the depth target is not a comparison
+            // and keeps the plan's filtering.
+            if (shadowSampler && !nearest && pack.executionPlan().targetNamed(name)
+                    .map(spec -> spec.kind()
+                                    == org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
+                            && !spec.hardwareFiltering())
+                    .orElse(false)) {
+                nearest = true;
+            }
             long sampler = textures.sampler(
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
                             !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),

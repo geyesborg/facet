@@ -59,6 +59,13 @@ public record PackExecutionPlan(
      * {@code nearestFilter} asks for nearest instead of linear filtering when the
      * target is sampled (the pack's per-buffer {@code *Nearest} directives; only
      * the shadow buffers carry such directives today).
+     * {@code hardwareFiltering} is the shadow depth targets' sampling form (the
+     * pack's {@code shadowHardwareFiltering} directive, already resolved against
+     * the undeclared default by the compiler): a comparison sampler bound for
+     * the target filters in hardware (linear) when true and takes a single
+     * nearest comparison when false. It is only read for
+     * {@link Kind#SHADOW_MAP} targets sampled through a shadow sampler; every
+     * other target carries true and never consults it.
      */
     public record RenderTargetSpec(
             String name,
@@ -73,7 +80,8 @@ public record PackExecutionPlan(
             int fixedWidth,
             int fixedHeight,
             boolean clearColorFromFog,
-            boolean nearestFilter) {
+            boolean nearestFilter,
+            boolean hardwareFiltering) {
 
         public RenderTargetSpec {
             Objects.requireNonNull(name, "name");
@@ -96,7 +104,7 @@ public record PackExecutionPlan(
                 String name, Kind kind, int format, float sizeScale, boolean pingPong,
                 float[] clearColor) {
             this(name, kind, format, sizeScale, pingPong, clearColor,
-                    true, false, sizeScale, 0, 0, false, false);
+                    true, false, sizeScale, 0, 0, false, false, true);
         }
 
         private static float[] checkedClearColor(float[] clearColor) {
@@ -135,6 +143,7 @@ public record PackExecutionPlan(
             return format == spec.format && pingPong == spec.pingPong
                     && clear == spec.clear && mipmapEnabled == spec.mipmapEnabled
                     && nearestFilter == spec.nearestFilter
+                    && hardwareFiltering == spec.hardwareFiltering
                     && Float.compare(sizeScale, spec.sizeScale) == 0
                     && Float.compare(sizeScaleY, spec.sizeScaleY) == 0
                     && fixedWidth == spec.fixedWidth && fixedHeight == spec.fixedHeight
@@ -147,7 +156,7 @@ public record PackExecutionPlan(
         public int hashCode() {
             int result = Objects.hash(name, kind, format, sizeScale, pingPong,
                     clear, mipmapEnabled, sizeScaleY, fixedWidth, fixedHeight,
-                    clearColorFromFog, nearestFilter);
+                    clearColorFromFog, nearestFilter, hardwareFiltering);
             return 31 * result + Arrays.hashCode(clearColor);
         }
 
