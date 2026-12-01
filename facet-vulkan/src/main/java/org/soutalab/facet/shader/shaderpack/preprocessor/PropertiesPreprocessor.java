@@ -126,7 +126,25 @@ public class PropertiesPreprocessor {
 				builder.append(tok.getText());
 			}
 		} catch (final Exception e) {
-			ShaderLogger.LOGGER.error("Properties pre-processing failed", e);
+			// BH20-C4: a failing directive must fail the load, not silently
+			// truncate it. This catch used to log and return whatever partial
+			// output had accumulated, so one bad line dropped every directive
+			// after it and the pack half-loaded. The GLSL side (JcppProcessor)
+			// rethrows; properties now follow the same contract.
+			throw new RuntimeException("Properties pre-processing failed", e);
+		}
+
+		// BH20-C4, the live channel: jcpp 1.4.14 reports directive failures
+		// (#error, a bad #define, a missing #include, a broken #if) to the
+		// listener instead of throwing, and DefaultPreprocessorListener only
+		// counts them - so the token loop above completes "successfully" over
+		// a source whose directives were dropped. Nobody read the count, and
+		// the pack half-loaded. Fail on any counted error; the two message
+		// classes PropertyCollectingListener suppresses (unknown directives,
+		// i.e. #-comment lines) never reach the counter.
+		if (listener.getErrors() > 0) {
+			throw new RuntimeException("Properties pre-processing failed: "
+					+ listener.getErrors() + " preprocessor error(s)");
 		}
 
 		source = builder.toString();

@@ -23,9 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Issue #429 section 3: translucent terrain sections emit back-to-front. The retired
  * lineage mechanism sorted quads within a section into a rewritten index buffer; Lane 1
- * has no index buffer, so the contract lives at section granularity over the draw stage's
- * CPU emission: sections are ordered by descending squared distance from a sort origin
- * to the section centre, a section's own quads keep slab order (one range draw), and the
+ * has no index buffer, so the contract lives over the draw stage's CPU emission:
+ * sections are ordered by descending squared distance from a sort origin
+ * to the section centre, and within a section the quads are ordered by centroid
+ * distance (BH-02, {@link TranslucentInSectionOrderContractTest}) - the two identical
+ * quads below tie on centroid and keep slab order as one range draw. The
  * origin only advances once the camera has moved at least one block (hysteresis), so a
  * sub-block drift cannot flip near-tie sections. Translucent kinds never take the GPU
  * indirect path, whose atomic-append order carries no back-to-front meaning.

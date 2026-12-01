@@ -21,7 +21,7 @@ import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,19 +31,19 @@ public class ShaderTransformer {
 
     private static final Set<String> loggedNegotiations = new HashSet<>();
 
-    private record VersionRequirement(String keyword, int minVersion, BooleanSupplier supported) {}
+    private record VersionRequirement(String keyword, int minVersion, Predicate<PackCompilerCapabilities> supported) {}
 
     private static final VersionRequirement[] VERSION_REQUIREMENTS = {
-            new VersionRequirement("std430", 430, () -> PackCompilerCapabilities.active().supportsSSBO()),
-            new VersionRequirement("iimage", 420, () -> PackCompilerCapabilities.active().supportsImageLoadStore()),
-            new VersionRequirement("uimage", 420, () -> PackCompilerCapabilities.active().supportsImageLoadStore()),
-            new VersionRequirement("imageLoad", 420, () -> PackCompilerCapabilities.active().supportsImageLoadStore()),
-            new VersionRequirement("imageStore", 420, () -> PackCompilerCapabilities.active().supportsImageLoadStore()),
-            new VersionRequirement("uint", 130, () -> PackCompilerCapabilities.active().maxGlslVersion() >= 130),
-            new VersionRequirement("uvec2", 130, () -> PackCompilerCapabilities.active().maxGlslVersion() >= 130),
-            new VersionRequirement("uvec3", 130, () -> PackCompilerCapabilities.active().maxGlslVersion() >= 130),
-            new VersionRequirement("uvec4", 130, () -> PackCompilerCapabilities.active().maxGlslVersion() >= 130),
-            new VersionRequirement("flat", 130, () -> PackCompilerCapabilities.active().maxGlslVersion() >= 130),
+            new VersionRequirement("std430", 430, caps -> caps.supportsSSBO()),
+            new VersionRequirement("iimage", 420, caps -> caps.supportsImageLoadStore()),
+            new VersionRequirement("uimage", 420, caps -> caps.supportsImageLoadStore()),
+            new VersionRequirement("imageLoad", 420, caps -> caps.supportsImageLoadStore()),
+            new VersionRequirement("imageStore", 420, caps -> caps.supportsImageLoadStore()),
+            new VersionRequirement("uint", 130, caps -> caps.maxGlslVersion() >= 130),
+            new VersionRequirement("uvec2", 130, caps -> caps.maxGlslVersion() >= 130),
+            new VersionRequirement("uvec3", 130, caps -> caps.maxGlslVersion() >= 130),
+            new VersionRequirement("uvec4", 130, caps -> caps.maxGlslVersion() >= 130),
+            new VersionRequirement("flat", 130, caps -> caps.maxGlslVersion() >= 130),
     };
 
     record NegotiationResult(int targetVersion, String profile, String error) {
@@ -83,21 +83,37 @@ public class ShaderTransformer {
                 "Shader requires GLSL " + effectiveVersion + " but hardware max is " + maxGlsl);
     }
 
+    // The hoist tables are a pure function of the capabilities of the compile in
+    // progress (BH20-C1: they used to be frozen from whichever capabilities were
+    // active when this class happened to initialise, so a later compile under
+    // different caps reused the first compile's hoist rules). They are rebuilt
+    // whenever the active capabilities change; under a single set of caps the
+    // derived tables are exactly the ones the old class-init derivation built.
+    private static volatile PackCompilerCapabilities hoistCaps;
     private static volatile Pattern hoistPattern;
     private static volatile Object2IntMap<String> keywordToVersion;
     private static volatile int maxSupportedHoistVersion;
 
-    static {
-        init();
+    private static void ensureHoistState() {
+        PackCompilerCapabilities caps = PackCompilerCapabilities.active();
+        if (caps.equals(hoistCaps)) {
+            return;
+        }
+        synchronized (ShaderTransformer.class) {
+            if (caps.equals(hoistCaps)) {
+                return;
+            }
+            buildHoistState(caps);
+        }
     }
 
-    public static void init() {
+    private static void buildHoistState(PackCompilerCapabilities caps) {
         StringBuilder patternBuilder = new StringBuilder();
         Object2IntOpenHashMap<String> versionMap = new Object2IntOpenHashMap<>();
         int maxVersion = 0;
 
         for (VersionRequirement req : VERSION_REQUIREMENTS) {
-            if (req.supported.getAsBoolean()) {
+            if (req.supported.test(caps)) {
                 if (!patternBuilder.isEmpty()) {
                     patternBuilder.append('|');
                 }
@@ -108,11 +124,10 @@ public class ShaderTransformer {
             }
         }
 
-        if (!patternBuilder.isEmpty()) {
-            hoistPattern = Pattern.compile(patternBuilder.toString());
-            keywordToVersion = versionMap;
-        }
+        hoistPattern = patternBuilder.isEmpty() ? null : Pattern.compile(patternBuilder.toString());
+        keywordToVersion = patternBuilder.isEmpty() ? null : versionMap;
         maxSupportedHoistVersion = maxVersion;
+        hoistCaps = caps;
     }
 
     static void clearSessionState() {
@@ -122,6 +137,7 @@ public class ShaderTransformer {
     }
 
     private static int getRequiredVersion(String shaderSource, int declaredVersion) {
+        ensureHoistState();
         Pattern pat = hoistPattern;
         Object2IntMap<String> map = keywordToVersion;
         if (pat == null || map == null || declaredVersion >= maxSupportedHoistVersion) {
@@ -357,7 +373,7 @@ public class ShaderTransformer {
             case FACET_TERRAIN -> {
                 FacetTerrainTransformer.transform(transformer, parameters, versionInt);
                 patchMultiTexCoord3(transformer, parameters);
-                replaceMidTexCoord(transformer, MID_TEX_SCALE);
+                replaceMidTexCoord(transformer, parameters, MID_TEX_SCALE);
                 replaceMCEntity(transformer, parameters);
                 replaceTangent(transformer, parameters);
                 replaceMidBlock(transformer, parameters);
@@ -384,7 +400,15 @@ public class ShaderTransformer {
         }
     }
 
-    public static void replaceMidTexCoord(Transformer transformer, float textureScale) {
+    public static void replaceMidTexCoord(Transformer transformer, Parameters parameters, float textureScale) {
+        // The fetch the replacement calls (facet_fetchMidRaw) is declared by the terrain
+        // fetch header, which only the vertex stage carries; in a fragment or geometry
+        // tree the rewrite would strip the declaration and leave calls to an undeclared
+        // function, refusing the whole terrain program. The sibling replacements
+        // (replaceMCEntity, replaceTangent) guard on the same premise.
+        if (parameters.type != ShaderType.VERTEX) {
+            return;
+        }
         int type = transformer.findType("mc_midTexCoord");
         if (type != 0) {
             transformer.removeVariable("mc_midTexCoord");

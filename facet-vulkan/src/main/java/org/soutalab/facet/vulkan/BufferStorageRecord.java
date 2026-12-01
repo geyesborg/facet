@@ -63,6 +63,7 @@ public final class BufferStorageRecord {
             // kept the previous storage and size, so the buffer still mapped and still answered the old extent (#387).
             this.store.remove(name);
             this.logicalSize.put(name, 0);
+            GlsmBufferState.current().noteRespec(name);
             GlsmBufferState.current().noteStorageWrite(name);
             return;
         }
@@ -89,6 +90,10 @@ public final class BufferStorageRecord {
         }
         // A respec is a content write (the storage block may have been replaced, and is
         // rewritten or cleared either way): adopted copies of the old bytes are stale.
+        // It is also the one wholesale redefinition, so it is recorded as a respec
+        // beside the write: the adoption tells "same-size rewrite, repair by range"
+        // from "redefined, re-adopt in full" by the respec generation alone.
+        GlsmBufferState.current().noteRespec(name);
         GlsmBufferState.current().noteStorageWrite(name);
     }
 

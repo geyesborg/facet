@@ -104,7 +104,7 @@ class DirectGlMainTargetBracketContractTest {
                 "neither the draw nor the held emit ends the coalesced instance per entrance");
         // The side path closes the held instance first, then runs its own paired bracket.
         int close = body.indexOf("closeOpenMainRendering(cmd)");
-        int sideBegin = body.indexOf("beginSideRendering(cmd, stack, fbo)");
+        int sideBegin = body.indexOf("beginSideRendering(cmd, stack, fbo, targets)");
         assertTrue(close >= 0 && close < sideBegin,
                 "a side draw closes the held main instance before its own bracket opens");
         assertTrue(body.contains("finishSideRendering(cmd, stack, fbo)"),
@@ -122,7 +122,7 @@ class DirectGlMainTargetBracketContractTest {
         assertTrue(!body.contains("VulkanDynamicRendering.endRendering(cmd)"),
                 "a main clear does not end the instance it joined");
         int close = body.indexOf("closeOpenMainRendering(cmd)");
-        int sideBegin = body.indexOf("beginSideRendering(cmd, stack, fbo)");
+        int sideBegin = body.indexOf("beginSideRendering(cmd, stack, fbo, targets)");
         assertTrue(close >= 0 && close < sideBegin,
                 "a side clear closes the held main instance before its own bracket opens");
         assertTrue(body.contains("finishSideRendering(cmd, stack, fbo)"),

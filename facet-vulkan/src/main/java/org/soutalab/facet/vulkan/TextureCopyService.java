@@ -1182,12 +1182,29 @@ public final class TextureCopyService {
      * but named in the log instead of silent.
      *
      * @param readFbo the GL name bound to {@code GL_READ_FRAMEBUFFER} (0 = the window)
-     * @param address the caller's destination address (a PBO binding is an offset - refused)
+     * @param address the caller's destination address (a raw PBO offset is never dereferenced;
+     *                a bound pack buffer reaches this seat already resolved by the capture
+     *                layer, through the capacity form below)
      * @return whether the pixels were written
      */
     public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
             int format, int type, long address) {
+        return facet$readPixels(readFbo, x, y, width, height, format, type, address, Long.MAX_VALUE);
+    }
+
+    /**
+     * As {@link #facet$readPixels(int, int, int, int, int, int, int, long)}, writing at most
+     * {@code capacity} bytes: the destination may be a pixel pack buffer's storage, whose end
+     * is known, rather than a client pointer. Every form this seat serves writes four bytes per
+     * pixel, so a rectangle that does not fit the capacity is a refusal before any byte moves -
+     * the same bound {@code facet$getTexImage}'s capacity form carries.
+     */
+    public boolean facet$readPixels(int readFbo, int x, int y, int width, int height,
+            int format, int type, long address, long capacity) {
         if (address == 0L || width <= 0 || height <= 0) {
+            return false;
+        }
+        if (!readPixelsFitsCapacity(width, height, capacity)) {
             return false;
         }
         // GL_UNSIGNED_BYTE (0x1401) is the only type the callers a readback can serve need; GL_RGBA (0x1908) and
@@ -1442,6 +1459,16 @@ public final class TextureCopyService {
         this.textureCopiesRefused++;
         this.lastTextureCopyRefusal = reason;
         return "refused-" + reason;
+    }
+
+    /**
+     * Whether a readback rectangle fits a destination of {@code capacity} bytes. Every form
+     * {@code facet$readPixels} serves writes four bytes per pixel. The comparison divides the
+     * capacity instead of multiplying the pixel count: {@code width * height} fits a long, but
+     * times four it would not, and an overflowed product must never read as fitting.
+     */
+    static boolean readPixelsFitsCapacity(int width, int height, long capacity) {
+        return width > 0 && height > 0 && capacity >= 0L && (long) width * (long) height <= capacity / 4L;
     }
 
     /** Copy bounds without overflowing an int sum; all callers check this before readback or Vulkan recording. */
