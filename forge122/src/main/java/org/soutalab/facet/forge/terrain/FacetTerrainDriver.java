@@ -24,12 +24,14 @@ import org.soutalab.facet.impl.render.terrain.sprite.SpriteUtil;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -195,7 +197,8 @@ public final class FacetTerrainDriver {
     private boolean sweepKeysDirty = true;
     /** Gates the per-tick bookkeeping (diff, light promotion, fingerprint sweep) to client ticks. */
     private final TickGate tickGate = new TickGate();
-    private final Map<Long, CompletableFuture<MeshBuffers>> pending = new HashMap<>();
+    private final Long2ObjectOpenHashMap<CompletableFuture<MeshBuffers>> pending =
+            new Long2ObjectOpenHashMap<>();
     /** Frame-counter stamp of each dirty key's current stay in {@link #dirty} (R-124 oldest-age readout). */
     private final Long2LongOpenHashMap dirtySinceFrame = new Long2LongOpenHashMap();
     /** Wall-clock stamp (millis) of each pending key's build issue (R-124 oldest-age readout). */
@@ -224,7 +227,7 @@ public final class FacetTerrainDriver {
     private int visibleSectionCount;
 
     /** Sections whose upload the store refused, with the frame at which a retry is due. */
-    private final Map<Long, Long> starvedUntil = new HashMap<>();
+    private final Long2LongOpenHashMap starvedUntil = new Long2LongOpenHashMap();
 
     /**
      * The block-entity index the per-tick diff maintains for {@link #renderBlockEntities}:
@@ -1540,15 +1543,16 @@ public final class FacetTerrainDriver {
             return;
         }
         int uploads = 0;
-        Iterator<Map.Entry<Long, CompletableFuture<MeshBuffers>>> it = pending.entrySet().iterator();
+        ObjectIterator<Long2ObjectMap.Entry<Long, CompletableFuture<MeshBuffers>>> it =
+                pending.long2ObjectEntrySet().iterator();
         while (it.hasNext() && uploads < MAX_UPLOADS_PER_FRAME) {
-            Map.Entry<Long, CompletableFuture<MeshBuffers>> entry = it.next();
+            Long2ObjectMap.Entry<Long, CompletableFuture<MeshBuffers>> entry = it.next();
             CompletableFuture<MeshBuffers> future = entry.getValue();
             if (!future.isDone()) {
                 continue;
             }
             it.remove();
-            long k = entry.getKey();
+            long k = entry.getLongKey();
             pendingSinceMillis.remove(k);
             int buildGeneration = pendingBuildGenerations.remove(k);
             if (future.isCancelled()) {
