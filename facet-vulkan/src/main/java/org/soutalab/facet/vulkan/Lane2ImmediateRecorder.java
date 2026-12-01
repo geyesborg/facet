@@ -378,40 +378,6 @@ public final class Lane2ImmediateRecorder {
     /** Host-side state bracket for pack terrain executions; see {@link PackStageStateGuard}. */
     final PackStageStateGuard packStageStateGuard = new PackStageStateGuard();
 
-    static final boolean PACK_TERRAIN_PROGRAMS =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.packTerrainPrograms", "true"));
-
-    /**
-     * The item 328 rebuild discipline, applied to the pack route's shadow stage (shadow-diff-1): when on,
-     * a shadow-stage batch rebuild that the frame's {@link TerrainFrameBudget} allowance does not cover is
-     * deferred and the stored batch is drawn as-is (last-good reuse), instead of the pack route's usual
-     * unconditional retire-and-rebuild. Off by default - the pack route then behaves exactly as before,
-     * and the budget is never consulted or noted from this path.
-     */
-    static final boolean PACK_SHADOW_REBUILD_BUDGET =
-            DebugProps.bool("facet.vulkan.packShadowRebuildBudget");
-
-    /**
-     * The Angelica (Iris) shadow result-cache shape, applied to the pack route's shadow stage
-     * (alpha-shadow-cache-form; supersedes the alpha-shadow-interval record-skipping shape as the
-     * replacement candidate): when on via {@code -Dfacet.vulkan.packShadowCache}, a recorded shadow
-     * stage's terrain result - the chain pair's colour slots plus its depth - is blit-copied into a
-     * dedicated snapshot chain pair ({@code ShadowRenderTargets.captureTerrainSnapshot} in the Angelica
-     * reference). A later shadow stage whose gate passes restores the snapshot into the live pair with
-     * the reverse copies ({@code restoreTerrainSnapshot}) and returns without recording terrain, so the
-     * presentation of the capture instant is held explicitly in the snapshot images and re-presented -
-     * unlike the interval shape, which simply left the live pair unsampled-over and let any other writer
-     * of the pair disturb the "cached" map. The redraw gate is Angelica's pair of conditions: the sun's
-     * rotation since the capture reaching {@code 0.03} degrees (the {@code ShadowGraphGate} threshold,
-     * scaled by elevation) or the snapshot's age exceeding 250 ms (at most four terrain redraws a
-     * second), plus the caster-set condition from the same relay list: the shadow camera having moved
-     * a block or more since the capture (a new shadow list's worth of casters). Entity and other non-terrain casters are never part of the snapshot: they are recorded by
-     * their own paths after the terrain stage, fresh every frame, over the restored terrain map. Off by
-     * default - the state below is then never touched and the stage records exactly as before.
-     */
-    static final boolean PACK_SHADOW_CACHE =
-            DebugProps.bool("facet.vulkan.packShadowCache");
-
     /** Angelica's snapshot age cap: a snapshot older than this is never restored (250 ms). */
     static final long PACK_SHADOW_CACHE_MAX_AGE_NANOS = 250_000_000L;
 
@@ -1603,14 +1569,6 @@ public final class Lane2ImmediateRecorder {
      */
     long lastChainInputRecordedBatches = -1L;
 
-    /**
-     * Lab switch for the one ordering change this task makes: register the chain's reported input image before the
-     * preflight that judges it. Default on; {@code -Dfacet.vulkan.chainPreflightAdoption=false} restores the old
-     * order in the same jar, which is the A/B the chain's {@code postChains} counter is read against.
-     */
-    static final boolean CHAIN_PREFLIGHT_ADOPTION =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.chainPreflightAdoption", "true"));
-
     /** The framebuffer identity of the last bind the game made, i.e. what it is rendering into now. */
     long currentFramebufferIdentity;
 
@@ -2481,19 +2439,6 @@ public final class Lane2ImmediateRecorder {
      * so a test against it stayed true for a whole screen session. See {@link #facet$frameSerial()}.
      */
     long lastDrawnOffTargetPresent = -1L;
-
-    /**
-     * OPT-09/BH-36: the terrain indirect path, on unless asked off with {@code -Dfacet.vulkan.indirectTerrain=false}.
-     * <p>
-     * The acceptance the plan names - identical submitted geometry and transparent order against the direct path -
-     * was taken on the r213-indirect leg (frames=100/189, scene=terrain, AMD RX 6400): every batch offered went
-     * indirect (offers=1725 calls=1725 draws=37162 fallbacks=0), the fixture's presented-image gate passed, and the
-     * device's device contract line reports multiDrawIndirect=true. The path still declines a batch whose index
-     * source is not uniform (BH-02's rule) or a device without the feature, and this flag remains for a leg that
-     * wants the direct path back.
-     */
-    static final boolean TERRAIN_INDIRECT_ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.indirectTerrain", "true"));
 
     /**
      * E10-a's shadow-generation census (item 723, {@link VulkanGpuTerrainCensus}): created
