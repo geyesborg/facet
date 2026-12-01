@@ -167,15 +167,17 @@ class Stage6MigrationWiringTest {
                         "this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,"),
                 "the capture call appears twice in the wiring: the attempt and the mid-flush retry");
         int capture = backend.indexOf("boolean facet$tryCaptureBatchGroup(");
-        // The window covers the capture method's body; widened from 9000 when the R-155 line
-        // twin construction lengthened the wiring inside it (the retry call sat at its edge).
+        // The window covers the capture method's body; widened from 9000 - first for the
+        // R-155 line twin construction, then to 12000 when the stage-3 distance block
+        // ahead of the attempt pushed the attempt itself to ~9150 and the retry to
+        // ~10300 - with the needles below unchanged in what they prove.
         String body = backend.substring(capture, capture + 12000);
         int attempt = body.indexOf("boolean captured = this.batchBatcher.captureQuads(");
         int flush = body.indexOf("facet$flushBatchSegment();", attempt);
         int retry = body.indexOf("captured = this.batchBatcher.captureQuads(", flush);
         assertTrue(attempt >= 0 && flush > attempt && retry > flush,
                 "the retry follows the segment flush inside the capture");
-        assertTrue(body.contains("recordIndex, ordered, vertices"),
+        assertTrue(body.contains("recordIndex, ordered, distanceKey, vertices"),
                 "both attempts hand the batcher the same record index");
     }
 
