@@ -247,6 +247,10 @@ public abstract class RenderGlobalAnchorMixin {
                     this.world == null ? 0L : this.world.getTotalWorldTime());
         }
         FacetTerrainDriver renderer = facet$driver();
+        // A new pass' entity drive begins here: the entity shadow supply
+        // sweep's driven set starts empty, and this loop's drives fill it
+        // before the sweep reads it at the end of the same call.
+        renderer.clearMainDrivenEntities();
         org.soutalab.facet.vulkan.FramePassTimings.begin("entCull");
         for(Entity entity : celeritas$collectedEntities[pass]) {
             boolean facet$isItemFrame = org.soutalab.facet.vulkan.UpstreamArrivalCensus.ENABLED
@@ -277,6 +281,7 @@ public abstract class RenderGlobalAnchorMixin {
                 }
                 org.soutalab.facet.vulkan.FramePassTimings.begin("entDraw");
                 this.renderManager.renderEntityStatic(entity, partialTicks, false);
+                renderer.noteMainPassEntityDriven(entity);
                 org.soutalab.facet.vulkan.FramePassTimings.end("entDraw");
 
                 if (this.isOutlineActive(entity, renderViewEntity, camera))
@@ -292,6 +297,59 @@ public abstract class RenderGlobalAnchorMixin {
             }
         }
         org.soutalab.facet.vulkan.FramePassTimings.end("entCull");
+        facet$shadowSupplyEntitySweep(partialTicks, pass, renderViewX, renderViewY, renderViewZ);
+    }
+
+    /**
+     * The entity shadow supply sweep (R-176 Slice 3, ruling (f)): at the end
+     * of the entity drive, while both dispatchers' state is still this
+     * frame's, drive the entities the shadow camera finds renderable that
+     * the main drive did not drive, so the pack's shadow window receives
+     * their casters. The gate is the block-entity sweep's own three
+     * conditions, with the plan condition narrowed to the shadow pass'
+     * entity directive, and every condition failing is an immediate return.
+     * The verdict the sweep re-checks is the main drive's own, re-based on
+     * the shadow camera: the subchunk visibility walk (which only knows the
+     * main frustum) is replaced by the render manager's shouldRender against
+     * the shadow frustum, the riding bypass and the world-bounds sanity are
+     * kept, and the first-person exclusion is lifted - the view entity casts
+     * a shadow too, and the main drive never drove it in first person, so
+     * driving it here is a supply, not a second drive. The drive appends
+     * nothing to the outline or multipass lists. The whole drive runs inside
+     * the session's sweep bracket and under a matrix push/pop, exactly as
+     * the block-entity sweep's seat does.
+     */
+    private void facet$shadowSupplyEntitySweep(float partialTicks, int pass,
+                                               double renderViewX, double renderViewY,
+                                               double renderViewZ) {
+        org.soutalab.facet.vulkan.pack.Lane2CaptureSession session =
+                org.soutalab.facet.vulkan.pack.ShaderPackRuntime.seatCaptureSession();
+        if (session == null || !org.soutalab.facet.vulkan.FrameCoordinator.captureActiveAny()) {
+            return;
+        }
+        ICamera shadowCamera = org.soutalab.facet.forge.ui.ShaderPackAccess.shadowEntitySupplyCameraOrNull();
+        if (shadowCamera == null) {
+            return;
+        }
+        if (celeritas$collectedEntities == null || celeritas$collectedEntities[pass] == null) {
+            return;
+        }
+        EntityPlayerSP player = this.mc.player;
+        BlockPos.MutableBlockPos entityBlockPos = new BlockPos.MutableBlockPos();
+        session.beginShadowSupplySweep();
+        net.minecraft.client.renderer.GlStateManager.pushMatrix();
+        try {
+            facet$driver().renderShadowSupplyEntities(celeritas$collectedEntities[pass], session,
+                    entity -> (this.renderManager.shouldRender(entity, shadowCamera,
+                            renderViewX, renderViewY, renderViewZ)
+                            || entity.isRidingOrBeingRiddenBy(player))
+                            && (entity.posY >= 0.0D && entity.posY < 256.0D
+                            && this.world.isBlockLoaded(entityBlockPos.setPos(entity))),
+                    entity -> this.renderManager.renderEntityStatic(entity, partialTicks, false));
+        } finally {
+            net.minecraft.client.renderer.GlStateManager.popMatrix();
+            session.endShadowSupplySweep();
+        }
     }
 
     // The following two redirects force light updates to trigger chunk updates and not check vanilla's chunk renderer

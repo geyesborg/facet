@@ -445,6 +445,24 @@ public final class ShaderPackAccess {
      *         null when the sweep must not run this pass
      */
     public static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull() {
+        return shadowSupplyCameraOrNull(false);
+    }
+
+    /**
+     * The entity shadow supply sweep's gate and camera (R-176 Slice 3,
+     * ruling (f)): the block-entity sweep's gate with the plan condition
+     * narrowed to the shadow pass' entity directive - a pack that asks its
+     * shadow pass for block-entity casters only does not earn an entity
+     * sweep, and one that asks for entities only still does.
+     *
+     * @return the shadow viewpoint as a culling camera over the fed state, or
+     *         null when the entity sweep must not run this pass
+     */
+    public static net.minecraft.client.renderer.culling.ICamera shadowEntitySupplyCameraOrNull() {
+        return shadowSupplyCameraOrNull(true);
+    }
+
+    private static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull(boolean entitiesOnly) {
         if (passFeedPending) {
             return null;
         }
@@ -463,7 +481,8 @@ public final class ShaderPackAccess {
         for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
                 : pack.executionPlan().passes()) {
             if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
-                    && (shadow.renderBlockEntities() || shadow.renderEntities())) {
+                    && (entitiesOnly ? shadow.renderEntities()
+                            : shadow.renderBlockEntities() || shadow.renderEntities())) {
                 due = true;
                 break;
             }

@@ -263,6 +263,20 @@ public final class FacetTerrainDriver {
      */
     private final Set<TileEntity> mainDrivenBlockEntities =
             Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * The entities the current pass' main drive has already rendered - the
+     * entity shadow supply sweep's exclusion set (R-176 Slice 3, ruling
+     * (d)/(f)): the twin of {@link #mainDrivenBlockEntities} for the entity
+     * loop, which lives in the mixin seat rather than in this driver. The
+     * mixin clears it at the head of every pass' entity drive
+     * ({@link #clearMainDrivenEntities}), records each drive into it
+     * ({@link #noteMainPassEntityDriven}), and the sweep adds its own drives
+     * as it makes them, so an entity is driven exactly once per pass.
+     * Identity-based and frame-local for the same reasons as the
+     * block-entity set; emptied, never rebuilt.
+     */
+    private final Set<net.minecraft.entity.Entity> mainDrivenEntities =
+            Collections.newSetFromMap(new IdentityHashMap<>());
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
@@ -585,6 +599,7 @@ public final class FacetTerrainDriver {
         tileEntitySectionBoxes.clear();
         unsectionedTileEntities.clear();
         mainDrivenBlockEntities.clear();
+        mainDrivenEntities.clear();
         tileEntityPopulation = 0;
         tileEntityIndexBuilt = false;
         dirty.clear();
@@ -2122,6 +2137,163 @@ public final class FacetTerrainDriver {
 
         ShadowSweepOutcome outcome() {
             return new ShadowSweepOutcome(frustumHits, mainDriven, driven, failures);
+        }
+    }
+
+    /**
+     * Empties the entity shadow supply sweep's driven set: the mixin seat
+     * calls this at the head of every pass' entity drive, before the loop's
+     * first drive can record into it.
+     */
+    public void clearMainDrivenEntities() {
+        mainDrivenEntities.clear();
+    }
+
+    /**
+     * Records one entity the main pass drove - the mixin seat's entity loop
+     * calls this at its renderEntityStatic seat - into the entity shadow
+     * supply sweep's driven set.
+     */
+    public void noteMainPassEntityDriven(net.minecraft.entity.Entity entity) {
+        mainDrivenEntities.add(entity);
+    }
+
+    /** One entity shadow supply sweep's census: shadow-camera hits, split by who drove them, and failures. */
+    public record EntityShadowSweepOutcome(long frustumHits, long mainDriven, long driven, long failures) {
+        static final EntityShadowSweepOutcome ZERO = new EntityShadowSweepOutcome(0L, 0L, 0L, 0L);
+    }
+
+    /**
+     * The entity sweep's renderability verdict, re-based on the shadow
+     * camera: the production verdict is the main drive's own gates with the
+     * viewpoint swapped - the render manager's shouldRender against the
+     * shadow frustum (in place of the main pass' subchunk visibility walk,
+     * which only knows the main frustum), the main drive's riding bypass,
+     * and its world-bounds sanity (inside the world height, over a loaded
+     * block). The first-person exclusion is deliberately NOT part of the
+     * verdict: lifting it is ruling (f)'s second difference, and it lives
+     * here, in the verdict's definition, rather than as a special case in
+     * the sweep.
+     */
+    @FunctionalInterface
+    public interface EntityShadowGate {
+        boolean shouldRender(net.minecraft.entity.Entity entity);
+    }
+
+    /** The entity sweep's drive seam: renders one entity through the vanilla render manager. */
+    @FunctionalInterface
+    public interface EntityDrive {
+        void render(net.minecraft.entity.Entity entity);
+    }
+
+    /**
+     * The entity shadow supply sweep (R-176 Slice 3, ruling (f)): drives,
+     * through the vanilla render manager and under the caller's sweep
+     * bracket, the entities the shadow camera finds renderable that this
+     * pass' main drive did not drive - the casters whose geometry the pack's
+     * shadow window can only consume if somebody issues the draw, which the
+     * game's own pass never does for casters outside its frustum. The drive
+     * form is the main pass' own ({@code renderEntityStatic(entity,
+     * partialTicks, false)}): the matrices and the render manager's viewer
+     * state stay at the main viewpoint - only the culling camera differs -
+     * and the drive appends nothing to the outline or multipass lists, which
+     * are the main pass' own bookkeeping. Every drive is isolated per
+     * entity: a throwing renderer costs that one caster its shadow, never
+     * the frame.
+     * <p>
+     * Candidates are the pass' gathered entity list - the same cached set
+     * the main drive walked - supplied by the mixin seat. A candidate counts
+     * as a hit when the gate's verdict accepts it; the census is noted into
+     * the capture session beside the outcome.
+     *
+     * @param session the open capture session the census is noted into, or
+     *                null to count only into the returned outcome
+     */
+    public EntityShadowSweepOutcome renderShadowSupplyEntities(
+            Iterable<net.minecraft.entity.Entity> candidates,
+            org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+            EntityShadowGate gate, EntityDrive drive) {
+        return new EntityShadowSweep(mainDrivenEntities, session, gate, drive).sweep(candidates);
+    }
+
+    /**
+     * One entity sweep's per-candidate accounting (R-176 Slice 3): the
+     * shadow-camera verdict, the driven set's exactly-once mark, and the
+     * isolated drive - the entity twin of {@link ShadowSweep}, kept apart
+     * from the driver so the contract tests can run the whole discipline
+     * over stub entities with a recording drive.
+     */
+    static final class EntityShadowSweep {
+        private final Set<net.minecraft.entity.Entity> drivenSet;
+        private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession session;
+        private final EntityShadowGate gate;
+        private final EntityDrive drive;
+        private long frustumHits;
+        private long mainDriven;
+        private long driven;
+        private long failures;
+
+        EntityShadowSweep(Set<net.minecraft.entity.Entity> drivenSet,
+                          org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
+                          EntityShadowGate gate, EntityDrive drive) {
+            this.drivenSet = drivenSet;
+            this.session = session;
+            this.gate = gate;
+            this.drive = drive;
+        }
+
+        EntityShadowSweepOutcome sweep(Iterable<net.minecraft.entity.Entity> candidates) {
+            for (net.minecraft.entity.Entity entity : candidates) {
+                consider(entity);
+            }
+            return outcome();
+        }
+
+        private void consider(net.minecraft.entity.Entity entity) {
+            boolean renderable;
+            try {
+                renderable = gate.shouldRender(entity);
+            } catch (Throwable failure) {
+                // A verdict that throws when evaluated (a renderer's
+                // shouldRender is guest code) cannot be frustum-tested; the
+                // failure is this one entity's, counted and isolated.
+                noteFailure();
+                return;
+            }
+            if (!renderable) {
+                return;
+            }
+            frustumHits++;
+            if (session != null) {
+                session.noteShadowEntitySweepFrustumHit();
+            }
+            if (!drivenSet.add(entity)) {
+                mainDriven++;
+                if (session != null) {
+                    session.noteShadowEntitySweepMainDriven();
+                }
+                return;
+            }
+            try {
+                drive.render(entity);
+                driven++;
+                if (session != null) {
+                    session.noteShadowEntitySweepDriven();
+                }
+            } catch (Throwable failure) {
+                noteFailure();
+            }
+        }
+
+        private void noteFailure() {
+            failures++;
+            if (session != null) {
+                session.noteShadowEntitySweepFailure();
+            }
+        }
+
+        EntityShadowSweepOutcome outcome() {
+            return new EntityShadowSweepOutcome(frustumHits, mainDriven, driven, failures);
         }
     }
 }
