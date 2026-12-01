@@ -18,7 +18,6 @@ import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.nio.LongBuffer;
-import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -336,8 +335,15 @@ final class PackDescriptorManager implements AutoCloseable {
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkWriteDescriptorSet.Buffer vkWrites = VkWriteDescriptorSet.calloc(writes.size(), stack);
-            List<VkDescriptorBufferInfo.Buffer> bufferInfos = new ArrayList<>();
-            List<VkDescriptorImageInfo.Buffer> imageInfos = new ArrayList<>();
+            // The info structs are stack-allocated; the arrays only keep their
+            // references alive until vkUpdateDescriptorSets returns (DS PERF P-8:
+            // no per-call lists on this seat).
+            VkDescriptorBufferInfo.Buffer[] bufferInfos =
+                    new VkDescriptorBufferInfo.Buffer[writes.size()];
+            VkDescriptorImageInfo.Buffer[] imageInfos =
+                    new VkDescriptorImageInfo.Buffer[writes.size()];
+            int bufferInfoCount = 0;
+            int imageInfoCount = 0;
             for (int i = 0; i < writes.size(); i++) {
                 Write write = writes.get(i);
                 VkWriteDescriptorSet vkWrite = vkWrites.get(i)
@@ -352,7 +358,7 @@ final class PackDescriptorManager implements AutoCloseable {
                     VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack);
                     info.get(0).buffer(write.buffer()).offset(write.bufferOffset())
                             .range(write.bufferRange());
-                    bufferInfos.add(info);
+                    bufferInfos[bufferInfoCount++] = info;
                     vkWrite.pBufferInfo(info);
                 } else {
                     if (!imageWriteIsLive(write)) {
@@ -368,7 +374,7 @@ final class PackDescriptorManager implements AutoCloseable {
                     VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack);
                     info.get(0).imageView(write.imageView()).sampler(write.sampler())
                             .imageLayout(write.imageLayout());
-                    imageInfos.add(info);
+                    imageInfos[imageInfoCount++] = info;
                     vkWrite.pImageInfo(info);
                 }
             }
