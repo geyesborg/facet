@@ -1027,8 +1027,11 @@ public final class FacetGllessHint {
                 // sampler-object cache to an empty array
                 value = 64;
                 break;
-            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - no anisotropic filtering
-                value = 1;
+            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the published device cap
+                // (GlAnisotropyCap), the same answer the capture router gives; this seat is
+                // the pre-provider window, where no device has published yet and the cap
+                // honestly reads 1
+                value = org.soutalab.facet.vulkan.GlAnisotropyCap.maxTextureMaxAnisotropyInt();
                 break;
             case 0x8CDF: // GL_MAX_COLOR_ATTACHMENTS - the MRT ledger size, the stub's COLOR_ATTACHMENT_SLOTS:
                 // a chain target holds a colour image per slot and a pass is built with that many attachments
