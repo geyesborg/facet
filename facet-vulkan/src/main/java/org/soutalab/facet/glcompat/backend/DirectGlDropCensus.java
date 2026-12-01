@@ -397,9 +397,9 @@ public final class DirectGlDropCensus {
                 // marks a list longer than the recorded width.
                 int recorded = Math.min(RING_ATTRIB_COUNTS[slot], MAX_RECORDED_ATTRIB_CAPS);
                 tail.append(" caps=[");
-                for (int i = 0; i < recorded; i++) {
-                    if (i > 0) tail.append(',');
-                    tail.append(RING_ATTRIB_CAPS[slot][i]);
+                for (int c = 0; c < recorded; c++) {
+                    if (c > 0) tail.append(',');
+                    tail.append(RING_ATTRIB_CAPS[slot][c]);
                 }
                 tail.append(']');
                 if (RING_ATTRIB_COUNTS[slot] > recorded) {
