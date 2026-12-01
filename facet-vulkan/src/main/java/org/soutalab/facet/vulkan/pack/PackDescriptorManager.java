@@ -19,6 +19,7 @@ import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -111,29 +112,82 @@ final class PackDescriptorManager implements AutoCloseable {
     // never reset while a submitted frame still references it, and no per-set free
     // is needed. This is the managed lifetime the ruling's prerequisite asks for.
 
+    /** Window-pool set capacity of a quiet frame; the pool grows to the frame's demand. */
+    static final int WINDOW_POOL_MIN_SETS = 8192;
+    /** Window-pool per-type descriptor floor (the pre-growth budget). */
+    static final int WINDOW_POOL_MIN_DESCRIPTORS_PER_TYPE = 65536;
+    /** Per-set allowance a grown pool budgets for a type no program needs more of. */
+    static final int WINDOW_POOL_DESCRIPTORS_PER_SET_FLOOR = 8;
+
     private final long[] windowPools;
+    private final int[] windowPoolCapacities;
     private int windowSlot = -1;
+    private int windowDemand;
     private long windowSetsAllocated;
+    /** The largest per-set descriptor count of each kind across the registered programs. */
+    private final EnumMap<DescriptorBindingPlan.Kind, Integer> windowMaxPerSetByKind =
+            new EnumMap<>(DescriptorBindingPlan.Kind.class);
 
     PackDescriptorManager(VulkanContext context, int slots) {
         this.context = context;
         this.slots = slots;
         this.windowPools = new long[slots];
+        this.windowPoolCapacities = new int[slots];
     }
 
-    /** Begins one frame slot's window recording: its pool resets for reuse. */
-    void beginWindowFrame(int slot) {
+    /**
+     * Begins one frame slot's window recording: its pool resets for reuse.
+     * {@code windowDrawDemand} is the frame's counted window-draw demand (the
+     * executor's BH10-4 count of the sealed capture). A pool created below the
+     * demand's size is destroyed here - at the same waited seat that makes the
+     * reset legal - and recreated at the demand's size by the first allocation,
+     * so the pool's set cap is a quiet frame's floor, not a budget the windows
+     * can exhaust (R-213: the descriptor-pool remainder of the window-cap
+     * family, in the demand-driven form BH10-4 prescribed for it).
+     */
+    void beginWindowFrame(int slot, int windowDrawDemand) {
         int index = Math.floorMod(slot, slots);
         this.windowSlot = index;
+        this.windowDemand = windowDrawDemand;
         if (windowPools[index] != 0L) {
-            vkResetDescriptorPool(context.device(), windowPools[index], 0);
+            if (windowPoolCapacities[index] < windowPoolMaxSets(windowDrawDemand)) {
+                vkDestroyDescriptorPool(context.device(), windowPools[index], 0);
+                windowPools[index] = 0L;
+                windowPoolCapacities[index] = 0;
+            } else {
+                vkResetDescriptorPool(context.device(), windowPools[index], 0);
+            }
         }
+    }
+
+    /** The window pool's set capacity for a frame's counted window-draw demand. */
+    static int windowPoolMaxSets(int windowDrawDemand) {
+        int sets = WINDOW_POOL_MIN_SETS;
+        while (sets < windowDrawDemand) {
+            sets <<= 1;
+        }
+        return sets;
+    }
+
+    /**
+     * The window pool's descriptor budget of one type: the historical floor,
+     * or the set capacity scaled by the largest per-set count of the type any
+     * registered program carries, whichever is larger. A pool whose set cap
+     * fits the demand but whose type budget does not would exhaust mid-frame
+     * in exactly the shape the set cap's growth exists to prevent.
+     */
+    static int windowPoolDescriptorCount(int maxSets, int maxPerSetOfType) {
+        long scaled = (long) maxSets
+                * Math.max(WINDOW_POOL_DESCRIPTORS_PER_SET_FLOOR, maxPerSetOfType);
+        return (int) Math.min(Integer.MAX_VALUE,
+                Math.max(WINDOW_POOL_MIN_DESCRIPTORS_PER_TYPE, scaled));
     }
 
     /**
      * Allocates one fresh descriptor set for a window draw of {@code programKey} in
-     * the current window slot, or 0 when the pool is exhausted for this frame (the
-     * caller counts the draw as a staging skip rather than reusing a live set).
+     * the current window slot, or 0 when the allocation itself fails. The pool is
+     * sized to the frame's counted demand, so exhaustion is not a frame outcome;
+     * the caller counts the draw as a staging skip rather than reusing a live set.
      */
     long allocateWindowSet(String programKey) {
         if (windowSlot < 0) {
@@ -165,6 +219,7 @@ final class PackDescriptorManager implements AutoCloseable {
         }
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            int maxSets = windowPoolMaxSets(windowDemand);
             int[] types = {
                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -172,19 +227,28 @@ final class PackDescriptorManager implements AutoCloseable {
                     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                     VK_DESCRIPTOR_TYPE_SAMPLER};
+            DescriptorBindingPlan.Kind[] kinds = {
+                    DescriptorBindingPlan.Kind.UNIFORM_BUFFER,
+                    DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                    DescriptorBindingPlan.Kind.SAMPLED_IMAGE,
+                    DescriptorBindingPlan.Kind.STORAGE_IMAGE,
+                    DescriptorBindingPlan.Kind.STORAGE_BUFFER,
+                    DescriptorBindingPlan.Kind.SAMPLER};
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(types.length, stack);
             for (int i = 0; i < types.length; i++) {
-                sizes.get(i).type(types[i]).descriptorCount(65536);
+                sizes.get(i).type(types[i]).descriptorCount(windowPoolDescriptorCount(
+                        maxSets, windowMaxPerSetByKind.getOrDefault(kinds[i], 0)));
             }
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
-                    .maxSets(8192)
+                    .maxSets(maxSets)
                     .pPoolSizes(sizes);
             LongBuffer handle = stack.mallocLong(1);
             if (vkCreateDescriptorPool(device, poolInfo, null, handle) != VK_SUCCESS) {
                 throw new IllegalStateException("vkCreateDescriptorPool failed for pack window descriptors");
             }
             windowPools[slot] = handle.get(0);
+            windowPoolCapacities[slot] = maxSets;
         }
     }
 
@@ -247,6 +311,16 @@ final class PackDescriptorManager implements AutoCloseable {
             }
             program.pipelineLayout = handle.get(0);
         }
+        // The window pool budgets each type by the largest per-set count any
+        // program carries; registrations precede window allocation (they
+        // happen at pack compile), so the maxima are complete when a pool is
+        // created and are recomputed into a pool recreated for a larger demand.
+        EnumMap<DescriptorBindingPlan.Kind, Integer> perSet =
+                new EnumMap<>(DescriptorBindingPlan.Kind.class);
+        for (LayoutBinding binding : bindings) {
+            perSet.merge(binding.kind(), Math.max(binding.count(), 1), Integer::sum);
+        }
+        perSet.forEach((kind, count) -> windowMaxPerSetByKind.merge(kind, count, Math::max));
         programs.put(programKey, program);
     }
 
