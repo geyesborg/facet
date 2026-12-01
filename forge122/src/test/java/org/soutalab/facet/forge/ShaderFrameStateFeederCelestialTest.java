@@ -145,7 +145,7 @@ class ShaderFrameStateFeederCelestialTest {
         float distance = state.shadowDistance;
         CameraPose pose = ShaderFrameStateFeeder.shadowCameraPose(
                 state.cameraPosition, lightDir, distance);
-        FrustumPlanes frustum = environmentShadowFrustum(state, lightDir);
+        FrustumPlanes frustum = environmentShadowFrustum(state, 0.15f, -40.0f);
 
         // The player, relative to the pose (the culling stage's convention): inside.
         double relX = state.cameraPosition.x - pose.x();
@@ -176,12 +176,15 @@ class ShaderFrameStateFeederCelestialTest {
     }
 
     @Test
-    void shadowFrustumDepthFollowsThePackDistance() {
+    void shadowFrustumDepthFollowsThePackFarPlane() {
+        // The far plane is the pack's own directive value on the state (the
+        // pre-directive form derived it as twice the shadow distance).
         ShaderFrameState state = new ShaderFrameState();
         state.shadowDistance = 256.0f;
+        state.shadowFarPlane = 512.0f;
         ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
         Vector3f lightDir = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.15f, 0.0f);
-        FrustumPlanes frustum = environmentShadowFrustum(state, lightDir);
+        FrustumPlanes frustum = environmentShadowFrustum(state, 0.15f, 0.0f);
 
         // Depth 1.9 * 256 along the view axis from the pose: inside the far plane.
         float inside = -1.9f * 256.0f;
@@ -195,10 +198,195 @@ class ShaderFrameStateFeederCelestialTest {
                 "depth 538 of a 256-extent shadow reads inside the far plane");
     }
 
+    @Test
+    void shadowAngleFoldsTheNightHalfCycleBack() {
+        // The Iris fold (hunt H1-02): shadowAngle is the casting body's angle
+        // within its own half cycle, always in [0, 0.5). Day scalars pass
+        // through; night scalars - the moon's half - fold back by 0.5, so a
+        // pack reading shadowAngle at midnight sees 0.25, not 0.75.
+        assertEquals(0.0f, ShaderFrameStateFeeder.packShadowAngle(0.0f), EPS);
+        assertEquals(0.25f, ShaderFrameStateFeeder.packShadowAngle(0.25f), EPS);
+        assertEquals(0.4999f, ShaderFrameStateFeeder.packShadowAngle(0.4999f), EPS);
+        assertEquals(0.0f, ShaderFrameStateFeeder.packShadowAngle(0.5f), EPS);
+        assertEquals(0.25f, ShaderFrameStateFeeder.packShadowAngle(0.75f), EPS);
+        assertEquals(0.499f, ShaderFrameStateFeeder.packShadowAngle(0.999f), EPS);
+    }
+
+    @Test
+    void environmentShadowDirectionRunsOnTheRawCelestialAngle() {
+        // Hunt H1-01: the environment's shadow pose must derive from the raw
+        // game angle, the input fillCelestialAndShadow builds the shadow
+        // matrices from. At noon the state carries sunAngle 0.25 (the pack
+        // scalar) beside celestialAngle 0.0; the direction built from the
+        // scalar - the old seat - pointed at the western horizon (-1, 0, 0)
+        // while the matrices looked straight down.
+        ShaderFrameState state = new ShaderFrameState();
+        state.celestialAngle = 0.0f;
+        state.sunAngle = ShaderFrameStateFeeder.packScalarAngle(0.0f);
+        assertVec(ShaderFrameStateFeeder.shadowCameraOf(state).lightDirection(),
+                0f, 1f, 0f, EPS);
+
+        state.celestialAngle = 0.25f;
+        state.sunAngle = ShaderFrameStateFeeder.packScalarAngle(0.25f);
+        assertVec(ShaderFrameStateFeeder.shadowCameraOf(state).lightDirection(),
+                -1f, 0f, 0f, EPS);
+
+        // By night the casting body is the moon: the direction is the negated
+        // sun of the raw angle, not the (risen) sun of the shifted scalar.
+        state.celestialAngle = 0.6f;
+        state.sunAngle = ShaderFrameStateFeeder.packScalarAngle(0.6f);
+        Vector3f expected = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.6f, 0.0f);
+        Vector3f actual = ShaderFrameStateFeeder.shadowCameraOf(state).lightDirection();
+        assertVec(actual, expected.x, expected.y, expected.z, EPS);
+        assertTrue(actual.y > 0.0f, "the moon is up at celestial 0.6: " + actual);
+    }
+
+    @Test
+    void shadowSnapDeltaRoundsTheViewAxesToTheIntervalGrid() {
+        // EXE-07: the texel snap carries the camera into the shadow view frame,
+        // rounds x/y to the interval grid and carries the difference back; the
+        // depth axis is never snapped.
+        org.joml.Matrix3f identity = new org.joml.Matrix3f();
+        org.joml.Vector3d delta = ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, new org.joml.Vector3d(10.3, 64.7, -5.2), 2.0f);
+        assertEquals(-0.3, delta.x, 1e-9);
+        assertEquals(-0.7, delta.y, 1e-9);
+        assertEquals(0.0, delta.z, 1e-9);
+        // A camera already on the grid does not move.
+        org.joml.Vector3d still = ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, new org.joml.Vector3d(10.0, 64.0, -5.2), 2.0f);
+        assertEquals(0.0, still.length(), 1e-12);
+    }
+
+    @Test
+    void shadowSnapDeltaIsZeroWhenTheIntervalDisablesSnapping() {
+        org.joml.Matrix3f identity = new org.joml.Matrix3f();
+        org.joml.Vector3d camera = new org.joml.Vector3d(10.3, 64.7, -5.2);
+        assertEquals(0.0, ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, camera, 0.0f).length(), 0.0);
+        assertEquals(0.0, ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, camera, -2.0f).length(), 0.0);
+        assertEquals(0.0, ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, camera, Float.NaN).length(), 0.0);
+    }
+
+    @Test
+    void shadowProjectionUsesThePacksFovAndPlanes() {
+        // EXE-07: a declared shadow fov switches the orthographic box to a
+        // perspective frustum of square aspect on the pack's own planes.
+        ShaderFrameState state = new ShaderFrameState();
+        state.shadowFov = 90.0f;
+        state.shadowNearPlane = 1.0f;
+        state.shadowFarPlane = 300.0f;
+        ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
+        // 1 / tan(45 degrees) = 1 on both axes of the square frustum.
+        assertEquals(1.0f, state.shadowProjection.m00(), 1e-3f);
+        assertEquals(state.shadowProjection.m00(), state.shadowProjection.m11(), 1e-6f);
+        // The perspective depth row: -(far + near) / (far - near).
+        assertEquals(-(301.0f / 299.0f), state.shadowProjection.m22(), 1e-4f);
+    }
+
+    @Test
+    void shadowProjectionStaysOrthographicWithoutAFov() {
+        // EXE-07: without an fov the projection stays the orthographic box,
+        // now bounded by the pack's near/far planes instead of the derived far.
+        ShaderFrameState state = new ShaderFrameState();
+        state.shadowDistance = 160.0f;
+        state.shadowNearPlane = 0.05f;
+        state.shadowFarPlane = 256.0f;
+        ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
+        assertEquals(1.0f / 160.0f, state.shadowProjection.m00(), 1e-6f);
+        assertEquals(1.0f / 160.0f, state.shadowProjection.m11(), 1e-6f);
+        assertEquals(-2.0f / (256.0f - 0.05f), state.shadowProjection.m22(), 1e-5f);
+    }
+
+    @Test
+    void shadowViewRotationLooksDownTheLightDirection() {
+        // H1-10: the Iris rotation sequence's third row is the light direction
+        // itself - the view looks straight down -lightDir at every hour, by
+        // day and by night, under any sun path tilt. (JOML accessors are
+        // m<column><row>: the third row reads (m02, m12, m22).)
+        float[] celestials = {0.0f, 0.1f, 0.25f, 0.4f, 0.5f, 0.6f, 0.75f, 0.9f};
+        float[] rotations = {0.0f, -40.0f, 30.0f};
+        for (float celestial : celestials) {
+            for (float rotation : rotations) {
+                Matrix4f view = ShaderFrameStateFeeder.shadowViewRotation(celestial, rotation);
+                Vector3f light = ShaderFrameStateFeeder.shadowLightDirectionWorld(celestial, rotation);
+                assertVec(new Vector3f(view.m02(), view.m12(), view.m22()),
+                        light.x, light.y, light.z, 1e-5f);
+            }
+        }
+    }
+
+    @Test
+    void shadowViewRotationMatchesTheIrisDawnVector() {
+        // Iris's own ShadowMatrices test vector (its Tests class, tolerance
+        // 5e-4): at the dawn input - folded shadow angle 0.03451777, sun path
+        // rotation 0 - the baseline rotation's rows are the ones below. The
+        // feeder input whose folded angle equals that input is celestial
+        // 0.78451777 (pack scalar 0.03451777, the sun just up).
+        Matrix4f view = ShaderFrameStateFeeder.shadowViewRotation(0.78451777f, 0.0f);
+        float tol = 5e-4f;
+        assertVec(new Vector3f(view.m00(), view.m10(), view.m20()),
+                0.2154504f, -0.9765147f, 0.0f, tol);
+        assertVec(new Vector3f(view.m01(), view.m11(), view.m21()),
+                0.0f, 0.0f, -1.0f, tol);
+        assertVec(new Vector3f(view.m02(), view.m12(), view.m22()),
+                0.9765147f, 0.2154504f, 0.0f, tol);
+    }
+
+    @Test
+    void shadowViewRotationIsContinuousThroughTheZenith() {
+        // H1-10: stepping the celestial angle finely across noon and across
+        // midnight moves every rotation element by a sampling step only. The
+        // lookAt form snapped an element by ~2 at the |lightDir.y| >= 0.999 up
+        // flip just before noon.
+        assertContinuousAcross(0.0f, 0.0f);
+        assertContinuousAcross(0.0f, -40.0f);
+        assertContinuousAcross(0.5f, 0.0f);
+        assertContinuousAcross(0.5f, -40.0f);
+    }
+
+    private static void assertContinuousAcross(float centre, float sunPathRotation) {
+        float[] flat = new float[16];
+        float[] prevFlat = new float[16];
+        boolean havePrev = false;
+        for (int i = 0; i <= 200; i++) {
+            float celestial = centre - 0.01f + 0.02f * i / 200.0f;
+            ShaderFrameStateFeeder.shadowViewRotation(celestial, sunPathRotation).get(flat);
+            if (havePrev) {
+                for (int e = 0; e < 16; e++) {
+                    assertTrue(Math.abs(flat[e] - prevFlat[e]) < 0.01f,
+                            "rotation element " + e + " snaps near celestial " + celestial
+                                    + " at sunPathRotation " + sunPathRotation);
+                }
+            }
+            System.arraycopy(flat, 0, prevFlat, 0, 16);
+            havePrev = true;
+        }
+    }
+
+    @Test
+    void shadowViewCarriesTheEyeToTheOrigin() {
+        // The composed view is rotation * translation by -eye: the shadow
+        // camera position (lightDir * distance) lands on the origin, and the
+        // world origin lands at (0, 0, -distance) on the view axis.
+        ShaderFrameState state = new ShaderFrameState();
+        state.shadowIntervalSize = 0.0f;
+        state.sunPathRotation = -40.0f;
+        ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
+        Vector3f light = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.15f, -40.0f);
+        Vector3f eye = new Vector3f(light).mul(state.shadowDistance);
+        assertVec(state.shadowModelView.transformPosition(new Vector3f(eye)), 0f, 0f, 0f, 1e-3f);
+        assertVec(state.shadowModelView.transformPosition(new Vector3f()),
+                0f, 0f, -state.shadowDistance, 1e-3f);
+    }
+
     /** The environment's composition: projection * the view rotation only (T0-4c). */
-    private static FrustumPlanes environmentShadowFrustum(ShaderFrameState state, Vector3f lightDir) {
+    private static FrustumPlanes environmentShadowFrustum(ShaderFrameState state, float celestialAngle,
+                                                          float sunPathRotation) {
         Matrix4f combined = new Matrix4f(state.shadowProjection)
-                .mul(ShaderFrameStateFeeder.shadowViewRotation(lightDir));
+                .mul(ShaderFrameStateFeeder.shadowViewRotation(celestialAngle, sunPathRotation));
         return ShaderFrameStateFeeder.frustumFromMatrix(combined);
     }
 }

@@ -449,6 +449,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private long heldLane2Dropped;
     /** Held entries consumed through the fixed path at a failed settle. */
     private long heldEntriesReplayed;
+    /**
+     * Held entries whose settle callback threw (BH1-1): isolated per entry and counted here, so a
+     * callback failure is never a silent drop - the entry is neither dropped, emitted nor replayed,
+     * and this counter is the difference the settle census would otherwise hide.
+     */
+    private long heldEntrySettleFailures;
     /** Lane 3 main-target draws held during a capture (emitted at the settle). */
     private long lane3HeldDraws;
     /** Lane 3 side-FBO draws executed during a capture (not held; censused). */
@@ -540,6 +546,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * drop. Failure: every held entry is consumed once, in hold order, through the
      * fixed path - the Lane 2 markers flush the queued main groups up to their
      * watermark, so the frame is drawn exactly as if no capture had opened.
+     * <p>
+     * Each entry's callback is isolated (BH1-1): the callbacks are real drawing (a
+     * Lane 3 emit, a Lane 2 flush, a Lane 1 layer draw, a held clear's replay), and
+     * the queue is cleared before the loop, so one throwing entry must not take the
+     * entries behind it - or, on the success path, the captured groups' drop behind
+     * the loop - down with it. A throwing entry is counted in
+     * {@link #heldEntrySettleFailures} and recorded; it is the only settle outcome
+     * that is neither a drop, an emit nor a replay.
      */
     @Override
     public void settleCapture(long settleFrameId, boolean packSucceeded) {
@@ -553,7 +567,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.heldEntries.clear();
         if (packSucceeded) {
             for (HeldEntry entry : entries) {
-                entry.onPackSuccess();
+                try {
+                    entry.onPackSuccess();
+                } catch (Throwable failure) {
+                    this.heldEntrySettleFailures++;
+                    this.reports.record("settleCapture(frame " + settleFrameId + "): held "
+                            + entry.kind() + " entry's success callback failed: " + failure);
+                    continue;
+                }
                 switch (entry.kind()) {
                     case CLEAR -> this.heldClearsDropped++;
                     case LANE1 -> this.heldLane1Dropped++;
@@ -569,7 +590,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lane2CapturesSettledSuccess++;
         } else {
             for (HeldEntry entry : entries) {
-                entry.onPackFailure();
+                try {
+                    entry.onPackFailure();
+                } catch (Throwable failure) {
+                    this.heldEntrySettleFailures++;
+                    this.reports.record("settleCapture(frame " + settleFrameId + "): held "
+                            + entry.kind() + " entry's failure replay failed: " + failure);
+                    continue;
+                }
                 this.heldEntriesReplayed++;
             }
             this.lane2CapturesSettledFailure++;
@@ -600,6 +628,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     long heldLane2Dropped() { return this.heldLane2Dropped; }
 
     long heldEntriesReplayed() { return this.heldEntriesReplayed; }
+
+    long heldEntrySettleFailures() { return this.heldEntrySettleFailures; }
 
     long lane3HeldDraws() { return this.lane3HeldDraws; }
 
@@ -1094,31 +1124,41 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             if (waitArray != null) {
                 stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
             }
-            if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
-                this.failImmediateSubmits--;
-                throw new IllegalStateException("injected immediate submit failure before queue ownership");
+            try {
+                if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
+                    this.failImmediateSubmits--;
+                    throw new IllegalStateException("injected immediate submit failure before queue ownership");
+                }
+                if (FAIL_SUBMITS_REMAINING > 0) {
+                    // Test-only injection, so the fail-closed paths can be exercised instead of merely compiled: the
+                    // submission is treated as refused by the driver, which is the case the audit's E asks to be shown to
+                    // end in bounded time rather than in a wait for a signal that never comes.
+                    FAIL_SUBMITS_REMAINING--;
+                    this.reports.record("injected submit failure (" + FAIL_SUBMITS_REMAINING + " left): this submission is not sent");
+                    throw new IllegalStateException("injected submit failure before queue ownership");
+                }
+                if (VulkanSubmitFault.shouldFail("fenced")) {
+                    // The failure is raised exactly where a driver refusal would be, before the queue has seen anything, so
+                    // the code's own pre-submit rules apply: what is already recorded stays recorded and nothing in flight is
+                    // touched. That is the property this switch exists to check.
+                    check(org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST, "vkQueueSubmit (injected)");
+                }
+                long submitStartedNanos = System.nanoTime();
+                // One vkQueueSubmit arms ONE fence, so ~9 recordings a frame were ~9 driver calls. The batch keeps
+                // every VkSubmitInfo and submits them together at the frame's flush points: same queue order, one
+                // call, and the shared batch fence stands in for the slot's own fence via the reclaim callback.
+                this.facet$submitSlotDeferred(this.commandBuffer, waitArray, stageArray, signalArray);
+                submitQueueNanos += System.nanoTime() - submitStartedNanos;
+                submitQueueCalls++;
+            } catch (RuntimeException | Error failure) {
+                // The submission never reached the queue, so the borrow's acquire wait consumed
+                // above is still owed: hand it back (BH1-2) or the signaled semaphore is waited by
+                // nobody, drained by nobody, and its pool slot never comes back.
+                if (waitArray != null) {
+                    this.funnel.frameTarget.facet$restorePresentAcquireWait();
+                }
+                throw failure;
             }
-            if (FAIL_SUBMITS_REMAINING > 0) {
-                // Test-only injection, so the fail-closed paths can be exercised instead of merely compiled: the
-                // submission is treated as refused by the driver, which is the case the audit's E asks to be shown to
-                // end in bounded time rather than in a wait for a signal that never comes.
-                FAIL_SUBMITS_REMAINING--;
-                this.reports.record("injected submit failure (" + FAIL_SUBMITS_REMAINING + " left): this submission is not sent");
-                throw new IllegalStateException("injected submit failure before queue ownership");
-            }
-            if (VulkanSubmitFault.shouldFail("fenced")) {
-                // The failure is raised exactly where a driver refusal would be, before the queue has seen anything, so
-                // the code's own pre-submit rules apply: what is already recorded stays recorded and nothing in flight is
-                // touched. That is the property this switch exists to check.
-                check(org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST, "vkQueueSubmit (injected)");
-            }
-            long submitStartedNanos = System.nanoTime();
-            // One vkQueueSubmit arms ONE fence, so ~9 recordings a frame were ~9 driver calls. The batch keeps
-            // every VkSubmitInfo and submits them together at the frame's flush points: same queue order, one
-            // call, and the shared batch fence stands in for the slot's own fence via the reclaim callback.
-            this.facet$submitSlotDeferred(this.commandBuffer, waitArray, stageArray, signalArray);
-            submitQueueNanos += System.nanoTime() - submitStartedNanos;
-            submitQueueCalls++;
 
             this.facet$noteDirectSubmit();
             facet$noteSubmissionBookkeeping();
@@ -1171,29 +1211,38 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         if (waitArray != null) {
             stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
         }
-        check(vkEndCommandBuffer(this.commandBuffer), "vkEndCommandBuffer(frame)");
-        this.commandState.end();
-        // The flag clears here, where the recording ends - the same seat submitCommands uses. It used to clear
-        // at this method's head, as a re-entry guard, and everything recorded between that clear and this end
-        // (the upload flush, the HiZ build, the frame-end timestamp) then ran under a flag that already called
-        // the buffer closed while it was genuinely still recording: the divergence the R-111 census measured
-        // (RM-L2: 109 of 110 closed attempts at the HiZ seat, every one with commandState.recording() true).
-        // The re-entry the head clear guarded against is the defensive second call from the present path,
-        // which arrives after this call returns and still finds the flag false (Q12-3).
-        this.frameBufferOpen = (false);
-        if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
-            this.failImmediateSubmits--;
-            throw new IllegalStateException("injected immediate submit failure before queue ownership");
+        try {
+            check(vkEndCommandBuffer(this.commandBuffer), "vkEndCommandBuffer(frame)");
+            this.commandState.end();
+            // The flag clears here, where the recording ends - the same seat submitCommands uses. It used to clear
+            // at this method's head, as a re-entry guard, and everything recorded between that clear and this end
+            // (the upload flush, the HiZ build, the frame-end timestamp) then ran under a flag that already called
+            // the buffer closed while it was genuinely still recording: the divergence the R-111 census measured
+            // (RM-L2: 109 of 110 closed attempts at the HiZ seat, every one with commandState.recording() true).
+            // The re-entry the head clear guarded against is the defensive second call from the present path,
+            // which arrives after this call returns and still finds the flag false (Q12-3).
+            this.frameBufferOpen = (false);
+            if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
+                this.failImmediateSubmits--;
+                throw new IllegalStateException("injected immediate submit failure before queue ownership");
+            }
+            if (FAIL_SUBMITS_REMAINING > 0) {
+                FAIL_SUBMITS_REMAINING--;
+                this.reports.record("injected submit failure (" + FAIL_SUBMITS_REMAINING + " left): this submission is not sent");
+                throw new IllegalStateException("injected submit failure before queue ownership");
+            }
+            if (VulkanSubmitFault.shouldFail("fenced")) {
+                check(org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST, "vkQueueSubmit (injected)");
+            }
+            this.facet$submitSlotDeferred(this.commandBuffer, waitArray, stageArray, signalArray);
+        } catch (RuntimeException | Error failure) {
+            // The submission never reached the queue, so the borrow's acquire wait consumed
+            // above is still owed: hand it back (BH1-2), as on the direct submit path.
+            if (waitArray != null) {
+                this.funnel.frameTarget.facet$restorePresentAcquireWait();
+            }
+            throw failure;
         }
-        if (FAIL_SUBMITS_REMAINING > 0) {
-            FAIL_SUBMITS_REMAINING--;
-            this.reports.record("injected submit failure (" + FAIL_SUBMITS_REMAINING + " left): this submission is not sent");
-            throw new IllegalStateException("injected submit failure before queue ownership");
-        }
-        if (VulkanSubmitFault.shouldFail("fenced")) {
-            check(org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST, "vkQueueSubmit (injected)");
-        }
-        this.facet$submitSlotDeferred(this.commandBuffer, waitArray, stageArray, signalArray);
         facet$noteSubmissionBookkeeping();
     }
 
@@ -2784,6 +2833,13 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.noteStalled();
                     this.frameBufferOpen = false;
                     this.funnel.frameTarget.abandonFrame("frame slot timeline wait failed: " + result);
+                    // The failed frame's pack seat closes with it (D7 seat ruling, as on the
+                    // timeout branch above: endNativeFrame on every exit path - BH1-3, this
+                    // branch used to be the one exit that skipped it).
+                    org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(
+                            org.soutalab.facet.vulkan.pack.ShaderPackRuntime.SeatCloseReason.STALL);
+                    // The Lane 3 frame publication closes with it (same all-exit discipline).
+                    DirectGlFrameBridge.unbindFrame();
                     return false;
                 }
                 this.scheduler.noteSlotWait(true);
@@ -2878,6 +2934,13 @@ public void setLastFrameReachedQueue(boolean reached) {
                 // The abandon-path flag clear, as in the timeout branch above (bughunt LANE-05 #3).
                 this.frameBufferOpen = false;
                 this.funnel.frameTarget.abandonFrame("frame slot fence failed: " + result);
+                // The failed frame's pack seat closes with it (D7 seat ruling, as on the
+                // timeout branch above: endNativeFrame on every exit path - BH1-3, this
+                // branch used to be the one exit that skipped it).
+                org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(
+                        org.soutalab.facet.vulkan.pack.ShaderPackRuntime.SeatCloseReason.STALL);
+                // The Lane 3 frame publication closes with it (same all-exit discipline).
+                DirectGlFrameBridge.unbindFrame();
                 return false;
             }
             this.scheduler.noteSlotWait(true);

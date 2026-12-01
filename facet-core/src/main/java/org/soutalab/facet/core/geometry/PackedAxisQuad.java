@@ -13,12 +13,20 @@ import java.lang.foreign.ValueLayout;
  * Bit layout, four 32-bit words:
  * <ul>
  *   <li>word 0: block-local min corner x/y/z at 6 bits each (the 18&sup3; meshing snapshot fits, with
- *       headroom), then the axis (0=X, 1=Y, 2=Z) at 2 bits and the facing sign at 1 bit.</li>
+ *       headroom), then the axis (0=X, 1=Y, 2=Z) at 2 bits and the facing sign at 1 bit. Bits
+ *       21..24 and 25..28 hold the high four bits of cell U and V, respectively (the 12-bit
+ *       texture cells). Bit 29 holds the top bit of the baked vertex-colour alpha byte of the
+ *       face's representative baked quad (the alpha FaceBakery / a mod baker wrote into the
+ *       quad's vertex colour; 255 for the canonical opaque faces FaceBakery produces), whose
+ *       low seven bits ride in word 3's flags byte. Bits 30..31 stay reserved.</li>
  *   <li>word 1: U/V extents at 6 bits each, stored as extent-1 (a quad spans 1..64 blocks), then the
  *       texture index at 20 bits (an index into the single bindless texture table).</li>
- *   <li>word 2: the texture cell origin U/V at 8 bits each, sky light and block light at 4 bits each,
+ *   <li>word 2: the low eight bits of the texture cell origin U/V, sky light and block light at 4 bits each,
  *       then the fixed-point shade byte.</li>
- *   <li>word 3: the tint R/G/B bytes, then a flags byte (bit 0: the tint is present).</li>
+ *   <li>word 3: the tint R/G/B bytes, then a flags byte: bit 0 is the tint-present flag, and
+ *       bits 1..7 hold the low seven bits of the baked vertex-colour alpha byte. The split
+ *       placement is what lets the 12-bit cells and the alpha byte coexist in the 16-byte
+ *       record with neither losing fidelity.</li>
  * </ul>
  * The layout is a contract: later stages generate and consume exactly these bits, so the field
  * boundaries are pinned by the layout contract test, not by convention.
@@ -33,6 +41,9 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
             ValueLayout.JAVA_INT.withName("word2"),
             ValueLayout.JAVA_INT.withName("word3"));
 
+    public static final int CELL_BITS = 12;
+    public static final int CELL_MASK = (1 << CELL_BITS) - 1;
+
     public static final int FLAG_TINT_PRESENT = 0x1;
 
     static {
@@ -42,11 +53,33 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         }
     }
 
-    /** Builds a quad from its decoded fields, range-checking every one against its bit width. */
+    /** The alpha byte of a quad that carries no baked alpha: fully opaque (255 / 255). */
+    public static final int NO_ALPHA = 255;
+
+    /**
+     * Builds a quad from its decoded fields, range-checking every one against its bit width.
+     * The baked alpha defaults to {@link #NO_ALPHA} (opaque).
+     */
     public static PackedAxisQuad of(int minX, int minY, int minZ, int axis, boolean negativeFacing,
                                     int extentU, int extentV, int textureIndex,
                                     int cellU, int cellV, int skyLight, int blockLight, int shade,
                                     int tintR, int tintG, int tintB, int flags) {
+        return of(minX, minY, minZ, axis, negativeFacing, extentU, extentV, textureIndex,
+                cellU, cellV, skyLight, blockLight, shade, tintR, tintG, tintB, flags, NO_ALPHA);
+    }
+
+    /**
+     * Builds a quad from its decoded fields, range-checking every one against its bit width.
+     *
+     * @param alpha the baked vertex-colour alpha byte (0..255) of the face's representative
+     *              baked quad - the value a shaderpack sees as the terrain vertex colour's
+     *              alpha (WATER-02: the pre-fix fetch hardcoded 1.0 and crushed the
+     *              translucency of quads whose baker wrote a real alpha).
+     */
+    public static PackedAxisQuad of(int minX, int minY, int minZ, int axis, boolean negativeFacing,
+                                    int extentU, int extentV, int textureIndex,
+                                    int cellU, int cellV, int skyLight, int blockLight, int shade,
+                                    int tintR, int tintG, int tintB, int flags, int alpha) {
         requireRange("minX", minX, 0, 63);
         requireRange("minY", minY, 0, 63);
         requireRange("minZ", minZ, 0, 63);
@@ -54,8 +87,8 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         requireRange("extentU", extentU, 1, 64);
         requireRange("extentV", extentV, 1, 64);
         requireRange("textureIndex", textureIndex, 0, (1 << 20) - 1);
-        requireRange("cellU", cellU, 0, 255);
-        requireRange("cellV", cellV, 0, 255);
+        requireRange("cellU", cellU, 0, CELL_MASK);
+        requireRange("cellV", cellV, 0, CELL_MASK);
         requireRange("skyLight", skyLight, 0, 15);
         requireRange("blockLight", blockLight, 0, 15);
         requireRange("shade", shade, 0, 255);
@@ -63,10 +96,18 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         requireRange("tintG", tintG, 0, 255);
         requireRange("tintB", tintB, 0, 255);
         requireRange("flags", flags, 0, 255);
-        int w0 = minX | (minY << 6) | (minZ << 12) | (axis << 18) | ((negativeFacing ? 1 : 0) << 20);
+        requireRange("alpha", alpha, 0, 255);
+        if ((flags & ~FLAG_TINT_PRESENT) != 0) {
+            throw new IllegalArgumentException("flags = " + flags + " sets bits outside"
+                    + " FLAG_TINT_PRESENT; bits 1..7 of the stored flags byte carry the"
+                    + " baked alpha's low seven bits");
+        }
+        int w0 = minX | (minY << 6) | (minZ << 12) | (axis << 18) | ((negativeFacing ? 1 : 0) << 20)
+                | ((alpha >>> 7) << 29);
+        w0 |= ((cellU >>> 8) << 21) | ((cellV >>> 8) << 25);
         int w1 = (extentU - 1) | ((extentV - 1) << 6) | (textureIndex << 12);
-        int w2 = cellU | (cellV << 8) | (skyLight << 16) | (blockLight << 20) | (shade << 24);
-        int w3 = tintR | (tintG << 8) | (tintB << 16) | (flags << 24);
+        int w2 = (cellU & 0xFF) | ((cellV & 0xFF) << 8) | (skyLight << 16) | (blockLight << 20) | (shade << 24);
+        int w3 = tintR | (tintG << 8) | (tintB << 16) | (flags << 24) | ((alpha & 0x7F) << 25);
         return new PackedAxisQuad(w0, w1, w2, w3);
     }
 
@@ -97,6 +138,14 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         return ((word0 >>> 20) & 0x1) != 0;
     }
 
+    /**
+     * Baked vertex-colour alpha byte (0..255) of the face's representative baked quad:
+     * the low seven bits from word 3's flags byte, the top bit from word 0 bit 29.
+     */
+    public int alpha() {
+        return ((word3 >>> 25) & 0x7F) | (((word0 >>> 29) & 0x1) << 7);
+    }
+
     /** Quad extent along the face's U axis, in blocks (1..64). */
     public int extentU() {
         return (word1 & 0x3F) + 1;
@@ -111,12 +160,27 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         return word1 >>> 12;
     }
 
+    /** Packs a CPU-side cell key without discarding either axis. */
+    public static int packCell(int u, int v) {
+        requireRange("cellU", u, 0, CELL_MASK);
+        requireRange("cellV", v, 0, CELL_MASK);
+        return u | (v << CELL_BITS);
+    }
+
+    public static int cellU(int key) {
+        return key & CELL_MASK;
+    }
+
+    public static int cellV(int key) {
+        return (key >>> CELL_BITS) & CELL_MASK;
+    }
+
     public int cellU() {
-        return word2 & 0xFF;
+        return (word2 & 0xFF) | (((word0 >>> 21) & 0xF) << 8);
     }
 
     public int cellV() {
-        return (word2 >>> 8) & 0xFF;
+        return ((word2 >>> 8) & 0xFF) | (((word0 >>> 25) & 0xF) << 8);
     }
 
     public int skyLight() {
@@ -145,7 +209,8 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
     }
 
     public int flags() {
-        return (word3 >>> 24) & 0xFF;
+        // Bits 1..7 of the stored flags byte are the baked alpha's low bits, not flags.
+        return (word3 >>> 24) & FLAG_TINT_PRESENT;
     }
 
     public boolean hasTint() {
