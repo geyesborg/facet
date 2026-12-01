@@ -151,6 +151,21 @@ public final class VulkanSwapchain {
     private static final java.util.concurrent.atomic.AtomicLong PRESENT_SUPPORT_REFUSALS =
             new java.util.concurrent.atomic.AtomicLong();
 
+    /** Counts one present-support refusal (BH-19), from whichever seat reaches it first. */
+    static void notePresentSupportRefusal() {
+        PRESENT_SUPPORT_REFUSALS.incrementAndGet();
+    }
+
+    /** {@return the present-support refusals counted so far (BH-19), synthetic or real}. */
+    public static long presentSupportRefusals() {
+        return PRESENT_SUPPORT_REFUSALS.get();
+    }
+
+    /** Whether the BH-19 synthetic hook forces every present query to answer "cannot present". */
+    static boolean assumeNoPresentSupport() {
+        return ASSUME_NO_PRESENT_SUPPORT;
+    }
+
     // ---- the present-mode contract (task-56) ---------------------------------------------------------------------
     //
     // VSync is a swapchain *creation* parameter, so the contract says three things: which mode means VSync on (FIFO -
@@ -1007,6 +1022,33 @@ public final class VulkanSwapchain {
             // be re-initialised against.
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        if (attempt == null) {
+            return null;
+        }
+        return buildForSurface(context, window, attempt.surface, attempt.platform, width, height, reasons, outcome);
+    }
+
+    /** A created surface and the platform name diagnostics call it by; the swapchain is built from it separately. */
+    private static final class SurfaceAttempt {
+        final long surface;
+        final String platform;
+
+        SurfaceAttempt(long surface, String platform) {
+            this.surface = surface;
+            this.platform = platform;
+        }
+    }
+
+    /**
+     * Creates the surface for the window - the whole platform dispatch, SDL first - without building a
+     * swapchain on it. Split out of {@link #create} so device selection can create the same surface as a
+     * present probe (BH-19): present support is a property of a (device, family, surface) triple, so the
+     * probe and the swapchain must be asking about the same surface. Returns {@code null} with the
+     * reason appended when no surface could be created; the caller owns a returned surface.
+     */
+    private static SurfaceAttempt createSurfaceAttempt(VulkanContext context, long window,
+                                                       List<String> reasons) {
         if (FacetWindow.sdl()) {
             String compositor = FacetWindow.sdlCompositor();
             String where = compositor == null ? "sdl" : compositor.toLowerCase(java.util.Locale.ROOT);
@@ -1062,8 +1104,7 @@ public final class VulkanSwapchain {
                     }
                     System.out.println("[Facet] FACET_SURFACE_WIN32 created=true hwnd=0x"
                             + Long.toHexString(hwnd) + " hinstance=0x" + Long.toHexString(hinstance));
-                    return buildForSurface(context, window, handle.get(0), "win32-raw",
-                            width, height, reasons, outcome);
+                    return new SurfaceAttempt(handle.get(0), "win32-raw");
                 }
             }
             if (compositor != null && compositor.equalsIgnoreCase("X11")) {
@@ -1092,7 +1133,7 @@ public final class VulkanSwapchain {
                     }
                     surface = handle.get(0);
                 }
-                return buildForSurface(context, window, surface, where, width, height, reasons, outcome);
+                return new SurfaceAttempt(surface, where);
             }
             long sdlWindow = FacetWindow.sdlWindowPointer();
             if (sdlWindow == 0L) {
@@ -1135,7 +1176,7 @@ public final class VulkanSwapchain {
                         return null;
                     }
                     surface = handle.get(0);
-                    return buildForSurface(context, window, surface, where + "-wayland-raw", width, height, reasons, outcome);
+                    return new SurfaceAttempt(surface, where + "-wayland-raw");
                 }
                 if (compositor != null && compositor.equalsIgnoreCase("COCOA")) {
                     // macOS: SDL builds the surface from the window's CAMetalLayer through
@@ -1156,7 +1197,7 @@ public final class VulkanSwapchain {
                 }
                 surface = handle.get(0);
             }
-            return buildForSurface(context, window, surface, where, width, height, reasons, outcome);
+            return new SurfaceAttempt(surface, where);
         }
         int platformId = GLFW.glfwGetPlatform();
         String platform;
@@ -1209,7 +1250,42 @@ public final class VulkanSwapchain {
             }
         }
 
-        return buildForSurface(context, window, surface, platform, width, height, reasons, outcome);
+        return new SurfaceAttempt(surface, platform);
+    }
+
+    /**
+     * Creates a surface for the window without building a swapchain, for the BH-19 present probe at
+     * device-selection time. The caller owns the returned surface and destroys it with
+     * {@code vkDestroySurfaceKHR} once selection has read its answers.
+     *
+     * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended to {@code reasons}
+     */
+    static long createProbeSurface(VulkanContext context, long window, List<String> reasons) {
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        return attempt == null ? VK_NULL_HANDLE : attempt.surface;
+    }
+
+    /**
+     * The window the present path presents to, resolved exactly the way {@code PresentSwapchain}
+     * resolves it (SDL's own pointer when SDL owns the window, else the current GLFW context, else the
+     * LWJGL2 Display window), so a selection-time probe surface is created for the window the frames
+     * will actually reach. Zero when no window can be resolved - headless and probe contexts - which
+     * is a normal state, not a failure: selection then proceeds unprobed.
+     */
+    static long currentWindowHandle() {
+        // On Cleanroom 0.7 the window is SDL's and the GLFW class is not on the runtime classpath at
+        // all: SDL answers first and the GLFW branch is never reached there.
+        long window = FacetWindow.sdl() ? FacetWindow.sdlWindowPointer()
+                : org.lwjgl.glfw.GLFW.glfwGetCurrentContext();
+        if (window == 0L) {
+            try {
+                Class<?> display = Class.forName("org.lwjgl.opengl.Display");
+                window = ((Long) display.getMethod("getWindow").invoke(null)).longValue();
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                // Fall through: no window means no probe surface.
+            }
+        }
+        return window;
     }
 
     /** Builds the swapchain for an already-created surface; the platform name is for diagnostics. */
@@ -1234,9 +1310,12 @@ public final class VulkanSwapchain {
         //      refused. Measured on this workspace, no such device exists among the three enumerated (AMD RADV family
         //      0 presents, Intel ANV family 0 presents, and the third device is refused earlier), so the cost is
         //      currently zero here and is named rather than assumed elsewhere.
-        // The device/queue *selection* half - folding this check into candidate choice so another device or family can
-        // be considered - is what the contract test below exercises synthetically; on this machine the branch is
-        // otherwise unreachable, because the chosen family presents on every enumerated device.
+        // The device/queue *selection* half is folded into candidate choice at context creation: when a window
+        // can be resolved there, selection probes with a surface built by this same dispatch and passes over
+        // devices and families that cannot present to it, so the configuration this check refuses is one
+        // selection could not see (no window at creation time) or the synthetic contract hook's. On this
+        // machine the branch is otherwise unreachable, because the chosen family presents on every
+        // enumerated device.
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer supported = stack.mallocInt(1);
             boolean forcedUnsupported = ASSUME_NO_PRESENT_SUPPORT;
@@ -1247,7 +1326,7 @@ public final class VulkanSwapchain {
             }
             if (result != VK_SUCCESS || supported.get(0) != VK_TRUE) {
                 if (forcedUnsupported) {
-                    PRESENT_SUPPORT_REFUSALS.incrementAndGet();
+                    notePresentSupportRefusal();
                 }
                 reasons.add("queue family " + context.queueFamilyIndex() + " cannot present to the surface"
                         + " (VkResult " + result + ", supported=" + (result == VK_SUCCESS ? supported.get(0) : -1)
