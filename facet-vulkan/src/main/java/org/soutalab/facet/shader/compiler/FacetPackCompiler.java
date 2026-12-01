@@ -568,8 +568,10 @@ public final class FacetPackCompiler {
         // ProgramDirectives of their own, so their declarations are read off
         // the source directly. The setup group joins too: it is a program of
         // the pack like any other, and a buffer it writes under a mipmap
-        // declaration needs the chain to exist.
-        for (ComputeSource[][] groups : computeGroupsOf(programSet)) {
+        // declaration needs the chain to exist - on current main it rides
+        // computeGroupsOf's SETUP group like every other compute group.
+        for (ComputeGroup computeGroup : computeGroupsOf(programSet)) {
+            ComputeSource[][] groups = computeGroup.sources();
             if (groups == null) {
                 continue;
             }
@@ -581,9 +583,6 @@ public final class FacetPackCompiler {
                     mipmapped.addAll(computeMipmappedBuffers(cs));
                 }
             }
-        }
-        for (ComputeSource cs : programSet.getSetup()) {
-            mipmapped.addAll(computeMipmappedBuffers(cs));
         }
         return mipmapped;
     }
