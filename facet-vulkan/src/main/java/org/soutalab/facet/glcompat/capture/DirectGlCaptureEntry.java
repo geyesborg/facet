@@ -1201,6 +1201,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // projection keeps closed).
             case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
                 Lane2StateMirror.current().setBlendEnabled(enabled); break; // GL_BLEND
+            // GL_STENCIL_TEST and GL_COLOR_LOGIC_OP are written through to the mirror's
+            // register key, the GL_BLEND pattern applied to the converter-owned bits:
+            // the key is the only seed a converter excursion reads for these two, and a
+            // raw enable that landed only in the flat record below left the key stale,
+            // so the excursion inherited stencil/logic-op off whatever the guest set
+            // (state census B-7).
+            case 0x0B90: Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
+            case 0x0BF2: Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
             case 0x0C11: NativeRasterState.current().noteScissorToggle();
                 NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
@@ -1254,6 +1262,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
                 return vulkan != null ? vulkan.facet$lightingEnabled() : GlsmEnableState.current().enabled(0x0B50);
             }
+            // The register key is the authority for these two, as it is for the three
+            // above: setCapability writes raw changes through to it, so the query
+            // answers from the same record the converter seeds from.
+            case 0x0B90: return Lane2StateMirror.current().register().key().stencilTestEnabled(); // GL_STENCIL_TEST
+            case 0x0BF2: return Lane2StateMirror.current().register().key().logicOpEnabled(); // GL_COLOR_LOGIC_OP
             default: break;
         }
         return GlsmEnableState.current().enabled(cap);
@@ -1442,12 +1455,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     + " rect=" + x + "," + y + " " + width + "x" + height
                     + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
         }
-        String pboRefusal = TextureCaptureStore.pixelBufferRefusal(this.pixelPackBuffer, address, "glReadPixels");
-        if (pboRefusal != null) {
-            if (this.pixelBufferRefusals < 8) {
-                this.pixelBufferRefusals++;
-                System.out.println("[Facet] FACET_PBO_REFUSED " + pboRefusal);
-            }
+        if (this.pixelPackBuffer > 0) {
+            serveReadPixelsIntoPackBuffer(x, y, width, height, format, type, address);
             this.readPixelsCalls++;
             return;
         }
@@ -1467,6 +1476,61 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             if (readPixelsRefusals < 8) {
                 readPixelsRefusals++;
                 System.out.println("[Facet] FACET_READ_PIXELS failed: " + error);
+            }
+        }
+    }
+
+    /** The bounded FACET_PBO_REFUSED note: the first few refusals are logged, all are counted here. */
+    private void notePboRefusal(String refusal) {
+        if (this.pixelBufferRefusals < 8) {
+            this.pixelBufferRefusals++;
+            System.out.println("[Facet] FACET_PBO_REFUSED " + refusal);
+        }
+    }
+
+    /**
+     * A {@code glReadPixels} with {@code GL_PIXEL_PACK_BUFFER} bound: the address argument is an
+     * offset into the bound buffer, and the destination is that buffer's recorded storage - the
+     * same resolution {@link #serveGetTexImage} makes for its pack form. The offset is never
+     * dereferenced as a client pointer (the audit #360 refusal this replaces); it is resolved
+     * against the buffer's recorded size and the backend's capacity form carries the bound to
+     * the write seat, so a rectangle that does not fit is a counted refusal, never a write past
+     * the storage's end. A bound buffer with no recorded storage, or an offset outside its
+     * recorded size, is likewise a counted refusal - nothing is zero-filled in its place.
+     * Content only the GPU holds stays the backend's refusal, exactly as the client-pointer
+     * form answers it. A served readback is a write to the buffer's content, so the storage's
+     * generation is bumped: adopted copies of the buffer read as stale, and a following map of
+     * the buffer (which returns this same storage) observes the pixels.
+     */
+    private void serveReadPixelsIntoPackBuffer(int x, int y, int width, int height, int format, int type, long offset) {
+        ByteBuffer storage = GlsmBufferState.current().storage(this.pixelPackBuffer);
+        int logicalSize = storage == null ? 0
+                : BufferStorageRecord.current().logicalSizeOf(this.pixelPackBuffer, storage.capacity());
+        long capacity = storage == null ? -1L : TextureCaptureStore.packReadbackCapacity(logicalSize, offset);
+        if (capacity < 0L) {
+            notePboRefusal("glReadPixels with a pixel pack buffer bound (buffer=" + this.pixelPackBuffer
+                    + " offset=" + offset + "): " + (storage == null
+                            ? "the bound buffer has no recorded storage to resolve the offset against"
+                            : "the offset is outside the buffer's recorded size " + logicalSize));
+            return;
+        }
+        try {
+            boolean served = vulkanBackend() != null
+                    && vulkanBackend().facet$readPixels(FramebufferBindings.current().readFramebuffer(),
+                            x, y, width, height, format, type, MemoryUtil.memAddress(storage) + offset, capacity);
+            if (served) {
+                GlsmBufferState.current().noteStorageWrite(this.pixelPackBuffer);
+            } else if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS refused into pack buffer=" + this.pixelPackBuffer
+                        + " offset=" + offset + " rect=" + x + "," + y + " " + width + "x" + height
+                        + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
+            }
+        } catch (RuntimeException | LinkageError error) {
+            if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS failed into pack buffer=" + this.pixelPackBuffer
+                        + ": " + error);
             }
         }
     }
@@ -3843,14 +3907,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         int value;
         switch (pname) {
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - two limits
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                MemoryUtil.memPutInt(out, dimension);
-                MemoryUtil.memPutInt(out + 4, dimension);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the device's viewport limits, both components
+                MemoryUtil.memPutInt(out, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+                MemoryUtil.memPutInt(out + 4, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
                 return;
             }
             case 0x0BA2: // GL_VIEWPORT
@@ -4015,22 +4074,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, GlsmImmediateState.current().blue(), asDouble);
                 putFloatOrDouble(out, 3, GlsmImmediateState.current().alpha(), asDouble);
                 return;
-            case 0x0B70: // GL_DEPTH_RANGE
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x0B70: { // GL_DEPTH_RANGE - the recorded range, the ledger GLSMQueries answers from
+                putFloatOrDouble(out, 0, (float) GLStateManager.ctx().viewportState.depthRangeNear, asDouble);
+                putFloatOrDouble(out, 1, (float) GLStateManager.ctx().viewportState.depthRangeFar, asDouble);
                 return;
+            }
             case 0x0B21: // GL_LINE_WIDTH
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().lineWidth(), asDouble);
                 return;
             case 0x0B11: // GL_POINT_SIZE
                 putFloatOrDouble(out, 0, GlsmImmediateState.current().pointSize(), asDouble);
                 return;
-            case 0x8005: // GL_BLEND_COLOR - the constant blend colour is never recorded; GL's initial value is black
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
-                putFloatOrDouble(out, 1, 0.0f, asDouble);
-                putFloatOrDouble(out, 2, 0.0f, asDouble);
-                putFloatOrDouble(out, 3, 0.0f, asDouble);
+            case 0x8005: { // GL_BLEND_COLOR - the recorded constant colour (GLSMBlend records every glBlendColor)
+                putFloatOrDouble(out, 0, GLStateManager.ctx().blendState.getBlendColorR(), asDouble);
+                putFloatOrDouble(out, 1, GLStateManager.ctx().blendState.getBlendColorG(), asDouble);
+                putFloatOrDouble(out, 2, GLStateManager.ctx().blendState.getBlendColorB(), asDouble);
+                putFloatOrDouble(out, 3, GLStateManager.ctx().blendState.getBlendColorA(), asDouble);
                 return;
+            }
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 return;
@@ -4056,14 +4117,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
-            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS
-                int dimension = 16384;
-                Lane2ImmediateRecorder vulkan = vulkanBackend();
-                if (vulkan != null) {
-                    dimension = vulkan.facet$maxTextureSize();
-                }
-                putFloatOrDouble(out, 0, dimension, asDouble);
-                putFloatOrDouble(out, 1, dimension, asDouble);
+            case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the float spelling of the int answer
+                putFloatOrDouble(out, 0, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(), asDouble);
+                putFloatOrDouble(out, 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight(), asDouble);
                 return;
             }
             case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - points are not rasterized; one supported size
