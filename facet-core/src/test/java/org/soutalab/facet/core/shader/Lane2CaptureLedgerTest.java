@@ -67,8 +67,10 @@ class Lane2CaptureLedgerTest {
     @Test
     void destroyAndWorldBorderResolveTheirPhasePrograms() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
-        ledger.capture(Lane2CaptureLedger.InputKind.DESTROY, true, true, 3, 24, 7, 0, false);
-        ledger.capture(Lane2CaptureLedger.InputKind.WORLD_BORDER, true, true, 3, 24, 7, 0, false);
+        ledger.capture(Lane2CaptureLedger.InputKind.DESTROY, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        ledger.capture(Lane2CaptureLedger.InputKind.WORLD_BORDER, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
         var inputs = ledger.inputs();
         // BH10-2: the world-pass tails outside the seven sections carry the
         // programs Iris's own render conditions select for those phases, so
