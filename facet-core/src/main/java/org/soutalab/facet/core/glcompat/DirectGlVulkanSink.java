@@ -115,8 +115,25 @@ public interface DirectGlVulkanSink {
     /** Framebuffer operations: a mod's custom FBO becomes an isolated transient-slab target. */
     interface FramebufferOps {
 
-        /** Creates a framebuffer over existing texture ids and returns its target id. */
+        /**
+         * Creates a framebuffer over existing texture ids and returns its target id. The
+         * colour array is in attachment-point order: entry {@code i} is the texture bound at
+         * the guest's colour attachment point {@code i}, or 0 where that point has no image.
+         */
         long createFramebuffer(long[] colorTextureIds, long depthTextureId, int width, int height);
+
+        /**
+         * Declares a framebuffer's current draw-buffer routing, resolved from the guest's
+         * {@code glDrawBuffers} state by the executor: entry {@code i} is the attachment
+         * point (an index into the {@link #createFramebuffer} colour array) that fragment
+         * output location {@code i} lands on, or -1 where the guest's draw buffer is
+         * {@code GL_NONE} and the output is discarded. Fragment outputs past the routing's
+         * length are discarded. The executor pushes the routing once after creation and
+         * whenever the guest's draw buffers change; the sink validates it at draw time and
+         * answers a routing that names a point with no image as a counted refusal, never
+         * as a silent fall back to point 0. A null or empty routing changes nothing.
+         */
+        default void setDrawBuffers(long framebufferId, int[] attachmentPoints) {}
 
         void destroyFramebuffer(long framebufferId);
 
