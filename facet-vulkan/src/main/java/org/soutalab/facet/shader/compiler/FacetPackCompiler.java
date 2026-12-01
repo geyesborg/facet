@@ -1206,7 +1206,7 @@ public final class FacetPackCompiler {
             ProgramSource src = packFinal.get();
             Optional<PackSpirvCompiler.CompiledProgram> compiled = compileFullscreenPass(
                     src, directives, caps, uniformLayout,
-                    TextureStage.COMPOSITE_AND_FINAL, enablement);
+                    TextureStage.COMPOSITE_AND_FINAL, enablement, true);
             if (compiled.isPresent()) {
                 namedBindings.put(src.getName(), compiled.get().namedBindings());
                 passes.add(new OrderedPass.FinalPass(
@@ -1955,9 +1955,30 @@ public final class FacetPackCompiler {
             PackUniformLayout uniformLayout,
             TextureStage stage,
             EnablementFilter enablement) {
+        return compileFullscreenPass(src, directives, caps, uniformLayout, stage, enablement, false);
+    }
+
+    /**
+     * As {@link #compileFullscreenPass(ProgramSource, PackDirectives, PackCompilerCapabilities,
+     * PackUniformLayout, TextureStage, EnablementFilter)}, with {@code finalPass} naming the
+     * pack's final stage: its program compiles through the FinalPass entry (P21), so a final
+     * that reads window coordinates takes the borrowed-present flip injection. Every other
+     * fullscreen stage compiles through the plain entry and is never injected.
+     */
+    private Optional<PackSpirvCompiler.CompiledProgram> compileFullscreenPass(
+            ProgramSource src,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            EnablementFilter enablement,
+            boolean finalPass) {
         return patchFullscreenSource(src, directives, caps, stage, enablement).map(patched -> trimToLimits(src.getName(),
-                spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
-                        patched.geometry(), uniformLayout),
+                finalPass
+                        ? spirvCompiler.compileGraphicsFinalPass(src.getName(), patched.vertex(),
+                                patched.fragment(), patched.geometry(), uniformLayout)
+                        : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
+                                patched.geometry(), uniformLayout),
                 caps));
     }
 
@@ -2017,7 +2038,7 @@ public final class FacetPackCompiler {
             return Optional.empty();
         }
         return Optional.of(trimToLimits(PRESENT_FINAL_NAME,
-                spirvCompiler.compileGraphics(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
+                spirvCompiler.compileGraphicsFinalPass(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
                         transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
                 caps));
     }

@@ -61,6 +61,7 @@ import org.lwjgl.vulkan.VkPipelineDepthStencilStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineInputAssemblyStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo;
+import org.lwjgl.vulkan.VkPushConstantRange;
 import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
@@ -392,7 +393,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             try {
                 VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                applyDynamicState(cmd, stack, targets, drawState);
+                applyDynamicState(cmd, stack, targets, drawState, drawLayout, mainTarget);
                 if (programSet != null) {
                     VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout,
                             UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
@@ -471,7 +472,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ensureMainRendering(cmd, stack, main);
             VK10.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            applyDynamicState(cmd, stack, main, drawState);
+            applyDynamicState(cmd, stack, main, drawState, layout, true);
             if (programSet != null) {
                 VK10.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
                         UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
@@ -978,22 +979,37 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         BackendCallCounters.noteBarrier();
     }
 
+    /** The P21 flip push range every sink pipeline layout declares: facet_fragCoordY, 8 bytes of fragment stage at offset 0. */
+    private static VkPushConstantRange.Buffer flipPushRange(MemoryStack stack) {
+        VkPushConstantRange.Buffer range = VkPushConstantRange.calloc(1, stack);
+        range.get(0).stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
+        return range;
+    }
+
     private static void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
-                                          ExtendedFixedState state) {
+                                          ExtendedFixedState state, long pipelineLayout, boolean mainTarget) {
+        // P21: a main-target draw over the borrowed present image takes the flipped form -
+        // the guest's GL-order viewport and scissor convert to the image's display order.
+        // An offscreen draw (renderTargetId != 0) keeps the positive form and (+1, 0) even
+        // during a borrowed frame: its FBO image is owned and stays in GL order.
+        boolean flip = mainTarget && FrameCoordinator.mainTargetBorrowedAny();
+        int frameHeight = targets.height();
+        int vpWidth = state.viewportWidth() > 0 ? state.viewportWidth() : targets.width();
+        int vpHeight = state.viewportHeight() > 0 ? state.viewportHeight() : targets.height();
         VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
         viewport.get(0)
-                .x(state.viewportX()).y(state.viewportY())
-                .width(state.viewportWidth() > 0
-                        ? state.viewportWidth() : targets.width())
-                .height(state.viewportHeight() > 0
-                        ? state.viewportHeight() : targets.height())
+                .x(state.viewportX())
+                .y(flip ? PresentFlip.flipY(frameHeight, state.viewportY(), vpHeight)
+                        : state.viewportY())
+                .width(vpWidth)
+                .height(flip ? -vpHeight : vpHeight)
                 // The guest's glDepthRange, carried in the extended state: this seat
                 // used to hardcode the full range, so a narrowed range never reached
                 // the viewport (state census A-1).
                 .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
         VK10.vkCmdSetViewport(cmd, 0, viewport);
         VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
-        writeDrawScissor(scissor.get(0), state, targets.width(), targets.height());
+        writeDrawScissor(scissor.get(0), state, targets.width(), targets.height(), flip);
         VK10.vkCmdSetScissor(cmd, 0, scissor);
         // The tracked blend constants ride the dynamic state (VK_DYNAMIC_STATE_BLEND_CONSTANTS
         // is in the pipeline's dynamic list): without this call a guest's glBlendColor
@@ -1001,9 +1017,23 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         VK10.vkCmdSetBlendConstants(cmd, stack.floats(
                 state.blendConstantR(), state.blendConstantG(),
                 state.blendConstantB(), state.blendConstantA()));
+        // The pipelines declare VK_DYNAMIC_STATE_FRONT_FACE, so the face is issued at every
+        // draw: the state's baked base, inverted on the borrowed target (whose negative
+        // viewport mirrors the winding). The facet_fragCoordY push is likewise always
+        // written, so a fragment that took the translator's flip injection never reads an
+        // unwritten push constant.
+        VK13.vkCmdSetFrontFace(cmd, PresentFlip.frontFace(frontFaceOf(state.frontFaceCcw()), flip));
+        VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                stack.floats(PresentFlip.fragCoordScale(flip),
+                        PresentFlip.fragCoordBias(flip, frameHeight)));
     }
 
     static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
+        writeDrawScissor(rect, state, width, height, false);
+    }
+
+    static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height,
+                                 boolean flip) {
         if (!state.scissorTestEnabled() || state.scissorWidth() < 0 || state.scissorHeight() < 0) {
             rect.offset().set(0, 0);
             rect.extent().set(width, height);
@@ -1014,7 +1044,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         int y = Math.clamp(state.scissorY(), 0, height);
         int right = Math.clamp((long) state.scissorX() + state.scissorWidth(), x, width);
         int bottom = Math.clamp((long) state.scissorY() + state.scissorHeight(), y, height);
-        rect.offset().set(x, y);
+        // The clamped box is GL order; on the borrowed target its rows convert to display order.
+        rect.offset().set(x, flip ? PresentFlip.flipY(height, y, bottom - y) : y);
         rect.extent().set(right - x, bottom - y);
     }
 
@@ -1164,7 +1195,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType$Default().pDynamicStates(stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS));
+                            VK10.VK_DYNAMIC_STATE_SCISSOR, VK10.VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                            VK13.VK_DYNAMIC_STATE_FRONT_FACE));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
                     .colorAttachmentCount(colorFormats.size())
@@ -1277,7 +1309,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         "vkCreateDescriptorSetLayout(converter samplers)");
                 this.samplerSetLayout = layout.get(0);
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-                        .pSetLayouts(stack.longs(this.uniformSetLayout, this.samplerSetLayout));
+                        .pSetLayouts(stack.longs(this.uniformSetLayout, this.samplerSetLayout))
+                        .pPushConstantRanges(flipPushRange(stack));
                 LongBuffer handle = stack.longs(0);
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter)");
@@ -1570,7 +1603,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             long setLayout = handle.get(0);
             try {
                 var pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-                        .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout));
+                        .pSetLayouts(stack.longs(setLayout, this.samplerSetLayout))
+                        .pPushConstantRanges(flipPushRange(stack));
                 check(VK10.vkCreatePipelineLayout(this.device, pipelineLayoutInfo, null, handle),
                         "vkCreatePipelineLayout(converter program blocks)");
                 return new BlockLayout(setLayout, handle.get(0));
@@ -2017,6 +2051,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (x0 >= x1 || y0 >= y1) {
             return;
         }
+        if (framebufferId == 0 && FrameCoordinator.mainTargetBorrowedAny()) {
+            // P21: the borrowed image is display order and the clear rectangle (the guest's
+            // GL scissor box) is GL order: convert its Y to display rows. The full-frame
+            // rectangle is its own conversion and passes through unchanged in effect.
+            int displayY = PresentFlip.flipY(targets.height(), y0, y1 - y0);
+            y1 = displayY + (y1 - y0);
+            y0 = displayY;
+        }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkClearAttachment.Buffer attachments = VkClearAttachment.calloc(count, stack);
@@ -2082,10 +2124,23 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (region == null) {
             return;
         }
+        // P21: exactly one side borrowed (FBO 0 over a live borrow) means the two images
+        // disagree about row order: the borrowed side's GL-order Y endpoints convert to
+        // display order, and the transfer must run as a blit - a plain copy cannot flip.
+        // Both sides borrowed is the same image (refused below as a self-blit); neither
+        // borrowed is the GL-order pair the straight conversion already serves.
+        boolean srcBorrowed = srcId == 0 && FrameCoordinator.mainTargetBorrowedAny();
+        boolean dstBorrowed = dstId == 0 && FrameCoordinator.mainTargetBorrowedAny();
+        boolean forceBlit = srcBorrowed != dstBorrowed;
+        if (forceBlit) {
+            region = facet$flipBlitRegionY(region, srcBorrowed, dstBorrowed,
+                    src.targets.height(), dst.targets.height());
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            BlitTransfer color = blitTransfer(cmd, stack, src.color, dst.color, region, VK10.VK_IMAGE_ASPECT_COLOR_BIT);
+            BlitTransfer color = blitTransfer(cmd, stack, src.color, dst.color, region, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
+                    forceBlit);
             BlitTransfer depthStencil = blitTransfer(cmd, stack, src.depth, dst.depth, region,
-                    VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT);
+                    VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT, forceBlit);
             if (color == null && depthStencil == null) {
                 return;
             }
@@ -2162,8 +2217,34 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                                 int sourceLayout, int destinationLayout, boolean copy, int filter) {
     }
 
+    /**
+     * The P21 blit conversion: the borrowed side's GL-order Y endpoints become
+     * display-order endpoints (the other side's rows already agree with its image).
+     */
+    static BlitRegion facet$flipBlitRegionY(BlitRegion region, boolean srcBorrowed, boolean dstBorrowed,
+                                            int srcHeight, int dstHeight) {
+        int srcY0 = region.srcY0();
+        int srcY1 = region.srcY1();
+        int dstY0 = region.dstY0();
+        int dstY1 = region.dstY1();
+        if (srcBorrowed) {
+            int[] flipped = PresentFlip.flipBlitAxis(srcHeight, srcY0, srcY1);
+            srcY0 = flipped[0];
+            srcY1 = flipped[1];
+        }
+        if (dstBorrowed) {
+            int[] flipped = PresentFlip.flipBlitAxis(dstHeight, dstY0, dstY1);
+            dstY0 = flipped[0];
+            dstY1 = flipped[1];
+        }
+        return new BlitRegion(region.srcX0(), srcY0, region.srcX1(), srcY1,
+                region.dstX0(), dstY0, region.dstX1(), dstY1,
+                region.aspectMask(), region.linearFilter());
+    }
+
     private BlitTransfer blitTransfer(VkCommandBuffer cmd, MemoryStack stack, FramebufferImage source,
-                                      FramebufferImage destination, BlitRegion region, int requestedAspects) {
+                                      FramebufferImage destination, BlitRegion region, int requestedAspects,
+                                      boolean forceBlit) {
         if (source == null || destination == null || source.handle() == destination.handle()) {
             return null;
         }
@@ -2183,7 +2264,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 || (dstFeatures & VK11.VK_FORMAT_FEATURE_TRANSFER_DST_BIT) == 0) {
             return null;
         }
-        boolean copy = sameFormat && region.srcX1() - region.srcX0() == region.dstX1() - region.dstX0()
+        boolean copy = !forceBlit && sameFormat && region.srcX1() - region.srcX0() == region.dstX1() - region.dstX0()
                 && region.srcY1() - region.srcY0() == region.dstY1() - region.dstY0();
         boolean linear = color && region.linearFilter();
         if (!copy && ((srcFeatures & VK10.VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0

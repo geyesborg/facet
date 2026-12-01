@@ -466,6 +466,14 @@ final class PresentSwapchain {
             facet$noteBorrowBypass("extent");
             return;
         }
+        // 6. The Lane 1 sampled-texel capture is armed (P21 section 3.3): the capture fragment
+        //    reads gl_FragCoord as an SSBO texel address, and the borrowed image's display-order
+        //    rows would mirror the captured band. The diagnostic keeps the owned image and the
+        //    composed present while it is armed - it is a leg instrument, never a shipping frame.
+        if (org.soutalab.facet.vulkan.terrain.lane1.SampledTexelCapture.armed()) {
+            facet$noteBorrowBypass("sample-capture");
+            return;
+        }
         target.borrowNextPresentImage(frame.context.presentEngine(), (int) (frame.frameId & 1L));
         // The borrow's fatal verdict (DP-16): the call's boolean used to be the only output, so an
         // out-of-date or lost-surface acquire latched nothing here - the rebuild the composed

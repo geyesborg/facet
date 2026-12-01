@@ -338,12 +338,12 @@ public final class ModGlslTranslator {
      * one. Never throws: a source outside the subset comes back with {@link Result#failure}.
      */
     public static Result translate(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, null, false, true, null, false);
+        return translate(vertexSource, fragmentSource, null, false, true, null, false, false);
     }
 
     /** Lane 3 always declares the std140 block at set 0, binding 0. */
     public static Result translateDirect(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, null, true, false, null, false);
+        return translate(vertexSource, fragmentSource, null, true, false, null, false, true);
     }
 
     /**
@@ -361,13 +361,27 @@ public final class ModGlslTranslator {
      * block the executor does supply.
      */
     public static Result translatePack(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, null, false, false, null, true);
+        return translate(vertexSource, fragmentSource, null, false, false, null, true, false);
     }
 
     /** As {@link #translatePack(String, String)}, with the program's geometry stage. */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        @Nullable String geometrySource) {
-        return translate(vertexSource, fragmentSource, geometrySource, false, false, null, true);
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, null, true, false);
+    }
+
+    /**
+     * The pack entry for the FINAL pass only (P21): the one pack program that renders into
+     * the swapchain image, which - when the frame target is borrowed - is in display order
+     * while every other pack target stays in GL order. Its fragment stage therefore takes
+     * the branchless {@code facet_fragCoordY} injection (see {@code facet$injectFragCoordFlip});
+     * every other pack program keeps the plain pack lowering, so no mid pass ever sees the
+     * push constant or a flipped coordinate.
+     */
+    public static Result translatePackFinalPass(String vertexSource, String fragmentSource,
+                                                @Nullable String geometrySource,
+                                                @Nullable PackUniformLayout packLayout) {
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true, true);
     }
 
     /**
@@ -390,7 +404,7 @@ public final class ModGlslTranslator {
      */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        PackUniformLayout packLayout) {
-        return translate(vertexSource, fragmentSource, null, false, false, packLayout, true);
+        return translate(vertexSource, fragmentSource, null, false, false, packLayout, true, false);
     }
 
     /**
@@ -402,7 +416,7 @@ public final class ModGlslTranslator {
      */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        @Nullable String geometrySource, PackUniformLayout packLayout) {
-        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true);
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true, false);
     }
 
     /**
@@ -569,10 +583,11 @@ public final class ModGlslTranslator {
 
     private static Result translate(String vertexSource, String fragmentSource,
                                     @Nullable String geometrySource, boolean direct,
-                                    boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {
+                                    boolean extractShared, PackUniformLayout packLayout, boolean packRoute,
+                                    boolean injectFragCoordYFlip) {
         try {
             return translateOrThrow(vertexSource, fragmentSource, geometrySource, direct, extractShared,
-                    packLayout, packRoute);
+                    packLayout, packRoute, injectFragCoordYFlip);
         } catch (IllegalArgumentException outside) {
             return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
                     Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of(), null);
@@ -618,7 +633,8 @@ public final class ModGlslTranslator {
 
     private static Result translateOrThrow(String vertexSource, String fragmentSource,
                                            @Nullable String geometrySource, boolean direct,
-                                           boolean extractShared, PackUniformLayout packLayout, boolean packRoute) {
+                                           boolean extractShared, PackUniformLayout packLayout, boolean packRoute,
+                                           boolean injectFragCoordYFlip) {
         if (vertexSource == null) {
             vertexSource = FIXED_FUNCTION_VERTEX;
         }
@@ -670,9 +686,12 @@ public final class ModGlslTranslator {
             }
         }
 
-        // gl_FragCoord needs no fix-up: this renderer keeps images in GL's row order (row 0 at the bottom: the
-        // projection only has its depth remapped and viewports keep GL's y), so Vulkan's upper-left origin counts the
-        // same rows GL's lower-left origin does.
+        // gl_FragCoord needs no fix-up on the owned targets: this renderer keeps its own images in GL's row
+        // order (row 0 at the bottom: the projection only has its depth remapped and viewports keep GL's y), so
+        // Vulkan's upper-left origin counts the same rows GL's lower-left origin does. The borrowed present
+        // image is the one exception - it is in display order - and the routes that can draw into it
+        // (translateDirect, translatePackFinalPass) carry injectFragCoordYFlip, which rewrites the fragment
+        // stage's window-coordinate reads branchlessly at assembly (facet$injectFragCoordFlip below).
         Map<String, Declaration> uniforms = new LinkedHashMap<>();
         for (List<Declaration> stage : List.of(vertexDecls, fragmentDecls, geometryDecls)) {
             for (Declaration d : stage) {
@@ -953,6 +972,16 @@ public final class ModGlslTranslator {
         // program linked before selection takes the buffer route above 128 bytes: always valid, because the
         // buffer route does not depend on the push limit at all.
         boolean uniformsViaBuffer = direct || blockSize > ModPushConstantLimit.limit();
+        if (injectFragCoordYFlip && !uniformsViaBuffer && !members.isEmpty()
+                && facet$fragCoordFlipReferenced(fragment)) {
+            // The flip rides its own 8-byte push constant block (facet$injectFragCoordFlip), and GLSL
+            // allows ONE push constant block per stage: a program whose uniform block itself travels
+            // as push constants cannot take a second one. Such a program takes the buffer route for
+            // its uniform block instead - the binding plan already carries that shape - so the flip
+            // block is the stage's only push block. (The direct route never reaches this: it is
+            // always on the buffer route.)
+            uniformsViaBuffer = true;
+        }
         List<ImageBinding> images = new ArrayList<>();
         for (Declaration d : uniforms.values()) {
             if (isImageType(d.type)) {
@@ -1525,6 +1554,9 @@ public final class ModGlslTranslator {
                 .append(geometryText == null
                         ? "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n" : "")
                 .append("}\n");
+        if (injectFragCoordYFlip) {
+            fragment = facet$injectFragCoordFlip(fs, fragment);
+        }
         fs.append(fragment).append("\nvoid main() {\n    facet_user_main();\n}\n");
         return new Result(vs.toString(), fs.toString(), Collections.unmodifiableList(attributes),
                 Collections.unmodifiableList(members), blockSize, Collections.unmodifiableList(samplers),
@@ -1535,6 +1567,90 @@ public final class ModGlslTranslator {
                 Collections.unmodifiableList(glsmExtracted),
                 Collections.unmodifiableList(blocks),
                 geometryText);
+    }
+
+    // -- the borrowed-present window-coordinate flip (P21) ---------------------------------------
+
+    private static final java.util.regex.Pattern FRAG_COORD_TOKEN =
+            java.util.regex.Pattern.compile("\\bgl_FragCoord\\b");
+    private static final java.util.regex.Pattern DFDY_TOKEN =
+            java.util.regex.Pattern.compile("\\bdFdy\\b");
+    private static final java.util.regex.Pattern DFDY_FINE_TOKEN =
+            java.util.regex.Pattern.compile("\\bdFdyFine\\b");
+    private static final java.util.regex.Pattern DFDY_COARSE_TOKEN =
+            java.util.regex.Pattern.compile("\\bdFdyCoarse\\b");
+    private static final java.util.regex.Pattern POINT_COORD_TOKEN =
+            java.util.regex.Pattern.compile("\\bgl_PointCoord\\b");
+
+    /** Whether a lowered fragment body reads any window coordinate the borrowed-present flip rewrites. */
+    static boolean facet$fragCoordFlipReferenced(String fragmentBody) {
+        return FRAG_COORD_TOKEN.matcher(fragmentBody).find()
+                || DFDY_TOKEN.matcher(fragmentBody).find()
+                || DFDY_FINE_TOKEN.matcher(fragmentBody).find()
+                || DFDY_COARSE_TOKEN.matcher(fragmentBody).find()
+                || POINT_COORD_TOKEN.matcher(fragmentBody).find();
+    }
+
+    /**
+     * The branchless {@code facet_fragCoordY} injection (Neon ruling P21): on the routes that can
+     * draw into the borrowed present image, a fragment stage that reads window coordinates gets
+     * an 8-byte push constant {@code facet_fragCoordY = (scale, bias)} - {@code (+1, 0)} on owned
+     * targets, {@code (-1, frameHeight)} on the borrowed one - and its reads are rewritten onto
+     * wrapper functions that apply the ruling's formulas: {@code gl_FragCoord.y} becomes
+     * {@code y * scale + bias}, the {@code dFdy} family scales by {@code scale}, and
+     * {@code gl_PointCoord.y} becomes {@code y * scale + max(0, -scale)}. A fragment that reads
+     * none of them is returned unchanged, and only the wrapper families actually read are
+     * declared. The push block is the stage's only one: the assembly's caller forced the buffer
+     * route for the uniform block whenever this injection can fire over a push-routed block.
+     *
+     * @param fs       the fragment stage's builder, holding everything before the body; the
+     *                 push block and wrappers are appended to it
+     * @param fragment the lowered fragment body
+     * @return the rewritten body (or the body unchanged when nothing is read)
+     */
+    private static String facet$injectFragCoordFlip(StringBuilder fs, String fragment) {
+        boolean fragCoord = FRAG_COORD_TOKEN.matcher(fragment).find();
+        boolean dFdy = DFDY_TOKEN.matcher(fragment).find();
+        boolean dFdyFine = DFDY_FINE_TOKEN.matcher(fragment).find();
+        boolean dFdyCoarse = DFDY_COARSE_TOKEN.matcher(fragment).find();
+        boolean pointCoord = POINT_COORD_TOKEN.matcher(fragment).find();
+        if (!fragCoord && !dFdy && !dFdyFine && !dFdyCoarse && !pointCoord) {
+            return fragment;
+        }
+        fs.append("layout(push_constant) uniform FacetFragCoordFlip { vec2 facet_fragCoordY; };\n");
+        if (fragCoord) {
+            fs.append("vec4 facet_fragCoord() { return vec4(gl_FragCoord.x, "
+                    + "gl_FragCoord.y * facet_fragCoordY.x + facet_fragCoordY.y, "
+                    + "gl_FragCoord.z, gl_FragCoord.w); }\n");
+            fragment = FRAG_COORD_TOKEN.matcher(fragment).replaceAll("facet_fragCoord()");
+        }
+        if (dFdy) {
+            facet$appendDerivativeWrappers(fs, "dFdy", "facet_dFdy");
+            fragment = DFDY_TOKEN.matcher(fragment).replaceAll("facet_dFdy");
+        }
+        if (dFdyFine) {
+            facet$appendDerivativeWrappers(fs, "dFdyFine", "facet_dFdyFine");
+            fragment = DFDY_FINE_TOKEN.matcher(fragment).replaceAll("facet_dFdyFine");
+        }
+        if (dFdyCoarse) {
+            facet$appendDerivativeWrappers(fs, "dFdyCoarse", "facet_dFdyCoarse");
+            fragment = DFDY_COARSE_TOKEN.matcher(fragment).replaceAll("facet_dFdyCoarse");
+        }
+        if (pointCoord) {
+            fs.append("vec2 facet_pointCoord() { return vec2(gl_PointCoord.x, "
+                    + "gl_PointCoord.y * facet_fragCoordY.x + max(0.0, -facet_fragCoordY.x)); }\n");
+            fragment = POINT_COORD_TOKEN.matcher(fragment).replaceAll("facet_pointCoord()");
+        }
+        return fragment;
+    }
+
+    /** The four overloads of one derivative wrapper family: the value scales by facet_fragCoordY.x. */
+    private static void facet$appendDerivativeWrappers(StringBuilder fs, String builtin, String wrapper) {
+        for (String type : new String[] {"float", "vec2", "vec3", "vec4"}) {
+            fs.append(type).append(' ').append(wrapper).append('(').append(type)
+                    .append(" facet_v) { return ").append(builtin)
+                    .append("(facet_v) * facet_fragCoordY.x; }\n");
+        }
     }
 
     // -- synthesized vertex outputs for fragment-only varyings ----------------------------------

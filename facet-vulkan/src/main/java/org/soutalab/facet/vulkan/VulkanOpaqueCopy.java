@@ -65,7 +65,7 @@ final class VulkanOpaqueCopy {
         check(vkCreateDescriptorSetLayout(device, setInfo, null, handle), "create opaque-copy descriptor layout");
         this.setLayout = handle.get(0);
         VkPushConstantRange.Buffer range = VkPushConstantRange.calloc(1, stack);
-        range.get(0).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(16);
+        range.get(0).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(24);
         VkPipelineLayoutCreateInfo layoutInfo = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
                 .pSetLayouts(stack.longs(this.setLayout)).pPushConstantRanges(range);
         check(vkCreatePipelineLayout(device, layoutInfo, null, handle), "create opaque-copy pipeline layout");
@@ -167,7 +167,7 @@ final class VulkanOpaqueCopy {
 
     /** Source is GENERAL and destination is TRANSFER_DST. Ends with scratch in GENERAL. */
     void record(VkCommandBuffer command, long source, int sx, int sy, long destination, int dx, int dy,
-            int width, int height, MemoryStack stack) {
+            int width, int height, int sourceHeight, boolean sourceFlipped, MemoryStack stack) {
         Scratch s = this.scratch;
         if (s == null || s.width != width || s.height != height || s.sourceImage != source) {
             throw new IllegalStateException("scratch or source not ready");
@@ -186,7 +186,11 @@ final class VulkanOpaqueCopy {
                 0, null, null, b);
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipelineLayout, 0, stack.longs(s.set), null);
-        vkCmdPushConstants(command, this.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, stack.ints(sx, sy, width, height));
+        // A flipped source (the borrowed present image, P21) stores display-order rows:
+        // srcHeight + flipY let the shader fetch the GL rectangle's rows mirrored, so the
+        // scratch - and the mirror copied out of it - stays in GL order.
+        vkCmdPushConstants(command, this.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                stack.ints(sx, sy, width, height, sourceHeight, sourceFlipped ? 1 : 0));
         vkCmdDispatch(command, (width + 7) / 8, (height + 7) / 8, 1);
         b.get(0).oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
                 .srcAccessMask(VK_ACCESS_SHADER_WRITE_BIT).dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT);
