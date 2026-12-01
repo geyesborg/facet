@@ -2117,9 +2117,27 @@ public final class FacetTerrainDriver {
             }
         }
 
-        /** Candidates from a raw walk: the renderer check is the walker's own, as in the main drive. */
+        /**
+         * Candidates from a raw walk: the renderer check is the walker's own, as in
+         * the main drive. The walk runs over a snapshot taken at walk start, the
+         * same discipline as the main drive's fallback walk
+         * ({@link FacetTerrainDriver#walkLoadedTileEntities}): the walk calls
+         * arbitrary mod code - the pass predicate, the render box, and above all
+         * the drive's renderers - which may load or unload tile entities while it
+         * runs, and iterating a live source (the world's loaded list, or
+         * RenderGlobal's {@code setTileEntities}) directly throws
+         * ConcurrentModificationException in that case (the R-122 defect, observed
+         * again on this sweep with a pack active - the sweep is the one walk the
+         * main path's snapshot move did not reach). The population visited is the
+         * one present when the walk starts, the same semantics the per-tick index
+         * gives the indexed path.
+         */
         void considerWalked(Iterable<TileEntity> candidates) {
+            List<TileEntity> snapshot = new ArrayList<>();
             for (TileEntity te : candidates) {
+                snapshot.add(te);
+            }
+            for (TileEntity te : snapshot) {
                 consider(te, true);
             }
         }
