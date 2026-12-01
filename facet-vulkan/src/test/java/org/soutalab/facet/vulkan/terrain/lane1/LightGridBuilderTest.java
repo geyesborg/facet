@@ -28,13 +28,46 @@ class LightGridBuilderTest {
                     new LightGridBuilder.PointLight(8, 64, 8, 12f, 1f, 0.5f, 0.25f, 2f);
             LightGridBuilder.Result result = build(List.of(light), 8, 64, 8, ubo, masks);
             assertEquals(1, result.lightCount());
-            assertEquals(8f, ubo.get(ValueLayout.JAVA_FLOAT, 0L), 0.001f);
+            // The UBO position is camera-relative (CS-4): the light sits at
+            // the build centre, so the stored position is the zero vector.
+            assertEquals(0f, ubo.get(ValueLayout.JAVA_FLOAT, 0L), 0.001f);
+            assertEquals(0f, ubo.get(ValueLayout.JAVA_FLOAT, 4L), 0.001f);
+            assertEquals(0f, ubo.get(ValueLayout.JAVA_FLOAT, 8L), 0.001f);
             assertEquals(12f, ubo.get(ValueLayout.JAVA_FLOAT, 12L), 0.001f);
             assertEquals(2f, ubo.get(ValueLayout.JAVA_FLOAT, 28L), 0.001f);
             // The centre cluster of the grid (camera section) is (8, 4, 8) in cluster coords.
             int cluster = (4 * LightGridBuilder.CLUSTER_Z + 8) * LightGridBuilder.CLUSTER_X + 8;
             long mask = masks.get(ValueLayout.JAVA_LONG, (long) cluster * 8L);
             assertEquals(1L, mask, "the centre cluster sees light 0");
+        }
+    }
+
+    @Test
+    void largeCoordinateLightKeepsSubBlockPrecisionInTheUbo() {
+        // CS-4: at the world border an absolute float32 position quantizes
+        // to 2-block steps; the camera-relative store must keep the exact
+        // sub-block offset, and the light must land in the cluster its
+        // double-precision position dictates.
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(LightGridBuilder.UBO_BYTES);
+            MemorySegment masks = arena.allocate(LightGridBuilder.CLUSTER_MASK_BYTES);
+            double cx = 29_999_900.25;
+            double cy = 64.5;
+            double cz = -29_999_900.75;
+            LightGridBuilder.PointLight light = new LightGridBuilder.PointLight(
+                    cx + 3.125, cy - 1.5, cz + 4.25, 12f, 1f, 1f, 1f, 2f);
+            LightGridBuilder.Result result = build(List.of(light), cx, cy, cz, ubo, masks);
+            assertEquals(1, result.lightCount());
+            assertEquals(3.125f, ubo.get(ValueLayout.JAVA_FLOAT, 0L), 1e-4f);
+            assertEquals(-1.5f, ubo.get(ValueLayout.JAVA_FLOAT, 4L), 1e-4f);
+            assertEquals(4.25f, ubo.get(ValueLayout.JAVA_FLOAT, 8L), 1e-4f);
+            int cellX = (int) Math.floor((light.x() - result.originX()) / 16.0);
+            int cellY = (int) Math.floor((light.y() - result.originY()) / 16.0);
+            int cellZ = (int) Math.floor((light.z() - result.originZ()) / 16.0);
+            int cluster = (cellY * LightGridBuilder.CLUSTER_Z + cellZ)
+                    * LightGridBuilder.CLUSTER_X + cellX;
+            assertEquals(1L, masks.get(ValueLayout.JAVA_LONG, (long) cluster * 8L),
+                    "the light's own cluster sees light 0");
         }
     }
 
@@ -165,9 +198,9 @@ class LightGridBuilderTest {
                 continue;
             }
             long base = (long) slot * LightGridBuilder.LIGHT_RECORD_BYTES;
-            ubo.set(ValueLayout.JAVA_FLOAT, base, (float) light.x());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 4L, (float) light.y());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 8L, (float) light.z());
+            ubo.set(ValueLayout.JAVA_FLOAT, base, (float) (light.x() - centerX));
+            ubo.set(ValueLayout.JAVA_FLOAT, base + 4L, (float) (light.y() - centerY));
+            ubo.set(ValueLayout.JAVA_FLOAT, base + 8L, (float) (light.z() - centerZ));
             ubo.set(ValueLayout.JAVA_FLOAT, base + 12L, light.radius());
             ubo.set(ValueLayout.JAVA_FLOAT, base + 16L, light.red());
             ubo.set(ValueLayout.JAVA_FLOAT, base + 20L, light.green());

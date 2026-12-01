@@ -655,7 +655,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                           float fogDensity, int fogMode, long frameId) {
         prepareFrame(viewProj16, new CameraPose(camX, camY, camZ, 0.0f, 0.0f),
                 FrustumPlanes.of(frustumCoefficients), lights, fogColorRgba,
-                fogStart, fogEnd, fogDensity, fogMode, frameId);
+                fogStart, fogEnd, fogDensity, fogMode, 0, frameId);
     }
 
     /** Publishes the matching transform, origin and planes from the extractor. */
@@ -663,12 +663,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                           float[] fogColorRgba, float fogStart, float fogEnd,
                                           float fogDensity, int fogMode, long frameId) {
         prepareFrame(view.viewProj(), view.origin(), view.planes(), lights, fogColorRgba,
-                fogStart, fogEnd, fogDensity, fogMode, frameId);
+                fogStart, fogEnd, fogDensity, fogMode, 0, frameId);
+    }
+
+    /**
+     * The fog-shape form: {@code fogShape} 0 is spherical (the vanilla
+     * default), 1 is cylindrical. The shape occupies the FogBlock field the
+     * camera position used to fill - the fragment stage now measures fog
+     * distance over the camera-relative varying, so the absolute camera
+     * position no longer rides the block at all (CS-4).
+     */
+    public synchronized void prepareFrame(FrustumExtractor.View view, List<LightGridBuilder.PointLight> lights,
+                                          float[] fogColorRgba, float fogStart, float fogEnd,
+                                          float fogDensity, int fogMode, int fogShape, long frameId) {
+        prepareFrame(view.viewProj(), view.origin(), view.planes(), lights, fogColorRgba,
+                fogStart, fogEnd, fogDensity, fogMode, fogShape, frameId);
     }
 
     private void prepareFrame(float[] viewProj16, CameraPose origin, FrustumPlanes frustum,
                               List<LightGridBuilder.PointLight> lights, float[] fogColorRgba,
-                              float fogStart, float fogEnd, float fogDensity, int fogMode, long frameId) {
+                              float fogStart, float fogEnd, float fogDensity, int fogMode,
+                              int fogShape, long frameId) {
         CameraSection nextCamera = CameraSection.of(origin);
         if (cameraSection == null || this.frameId != frameId) {
             hiZGuarded = cameraSection != null && (
@@ -713,9 +728,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             fog.set(ValueLayout.JAVA_FLOAT, 4L, fogColorRgba[1]);
             fog.set(ValueLayout.JAVA_FLOAT, 8L, fogColorRgba[2]);
             fog.set(ValueLayout.JAVA_FLOAT, 12L, fogColorRgba[3]);
-            fog.set(ValueLayout.JAVA_FLOAT, 16L, (float) camX);
-            fog.set(ValueLayout.JAVA_FLOAT, 20L, (float) camY);
-            fog.set(ValueLayout.JAVA_FLOAT, 24L, (float) camZ);
+            fog.set(ValueLayout.JAVA_INT, 16L, fogShape);
+            fog.set(ValueLayout.JAVA_INT, 20L, 0);
+            fog.set(ValueLayout.JAVA_INT, 24L, 0);
             fog.set(ValueLayout.JAVA_FLOAT, 28L, fogStart);
             fog.set(ValueLayout.JAVA_FLOAT, 32L, fogEnd);
             fog.set(ValueLayout.JAVA_FLOAT, 36L, fogDensity);
@@ -1641,7 +1656,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         IntBuffer ints = push.asIntBuffer();
         ints.position(16);
         ints.put(cameraSection.x()).put(cameraSection.y()).put(cameraSection.z()).put(0);
-        ints.put(gridOriginX).put(gridOriginY).put(gridOriginZ).put(0);
+        // The grid origin rides as SECTION coordinates (CS-4): the shader
+        // subtracts them from the quad's section in int32, exact at any
+        // world coordinate. The block-coordinate origin is always a
+        // multiple of 16 (sectionFloor minus whole cells), so the shift is
+        // exact, negative origins included.
+        ints.put(gridOriginX >> 4).put(gridOriginY >> 4).put(gridOriginZ >> 4).put(0);
         ints.position(24);
         ints.put(lightCount);
         floats.position(25);
