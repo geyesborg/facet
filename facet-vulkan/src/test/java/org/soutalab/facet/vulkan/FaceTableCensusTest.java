@@ -27,7 +27,7 @@ class FaceTableCensusTest {
     void notedBuildRendersGenerationAtlasWatchedMissingAndCell00() {
         // Cell (7,3) packed = 7 | 3<<8; the missing sprite at cell (0,0).
         FaceTableCensus.noteBuild(3, 1024, 1024, 512,
-                List.of(face("minecraft:concrete:0", 1234, 56, 7 | (3 << 8))),
+                List.of(face("minecraft:concrete:0", 1234, 56, org.soutalab.facet.core.geometry.PackedAxisQuad.packCell(7, 3))),
                 "minecraft:missingno", 437, 0,
                 "minecraft:blocks/stone", 12, 1);
         String summary = FaceTableCensus.summary();

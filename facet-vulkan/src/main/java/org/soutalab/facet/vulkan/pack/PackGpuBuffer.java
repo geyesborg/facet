@@ -83,11 +83,22 @@ final class PackGpuBuffer implements AutoCloseable {
                 throw new IllegalStateException("vkAllocateMemory failed: " + result);
             }
             this.memory = handle.get(0);
-            vkBindBufferMemory(device, buffer, memory, 0L);
+            // The bind and map results are checked like the create and allocate
+            // results above (BH6-1): on failure the buffer and its allocation
+            // are destroyed before the throw, because a constructor that throws
+            // hands the caller no object whose close() could reap them.
+            result = vkBindBufferMemory(device, buffer, memory, 0L);
+            if (result != VK_SUCCESS) {
+                vkDestroyBuffer(device, buffer, null);
+                vkFreeMemory(device, memory, null);
+                throw new IllegalStateException("vkBindBufferMemory failed: " + result);
+            }
 
             org.lwjgl.PointerBuffer dataPointer = stack.mallocPointer(1);
             int mapResult = vkMapMemory(device, memory, 0L, sizeBytes, 0, dataPointer);
             if (mapResult != VK_SUCCESS || dataPointer.get(0) == 0L) {
+                vkDestroyBuffer(device, buffer, null);
+                vkFreeMemory(device, memory, null);
                 throw new IllegalStateException("vkMapMemory failed: " + mapResult);
             }
             this.mapped = MemorySegment.ofAddress(dataPointer.get(0)).reinterpret(sizeBytes);
