@@ -85,6 +85,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private SectionDesc[] cacheDescs = new SectionDesc[0];
     private TerrainSectionStore.LayerRange[][] cacheRanges = new TerrainSectionStore.LayerRange[0][];
     private float[][] cacheCentroids = new float[0][];
+    private boolean[] cacheCoplanar = new boolean[0];
     private int[] cacheSlots = new int[0];
     private int cacheCount;
     private int[] packed = new int[0];
@@ -102,19 +103,37 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // distance from the same sort origin to each quad's centroid (retained by the store
     // at upload), then merged into runs of slab-consecutive quads, one packed command
     // per run. A section with a single translucent quad, or without retained centroids,
-    // keeps the two range commands it has always emitted. The plans are rebuilt exactly
-    // when the section order is (a rebuilt visible cache, or the sort origin advancing),
-    // never per frame. The sort origin only advances once the camera has moved at least
-    // one block from it (the lineage hysteresis): a rebuilt visible cache re-measures
-    // against the SAME origin, so near-tie sections cannot swap order frame to frame
-    // while the camera drifts sub-block.
-    private long cacheStamp;
+    // keeps the two range commands it has always emitted. A section whose translucent
+    // quads all lie on one plane (the store's coplanar flag - a flat water surface is
+    // the common case) also keeps its range commands: within one plane the draw order
+    // cannot change the blended result, so the plan would only split commands.
+    // The plans are rebuilt exactly when the section order is, never per frame. The
+    // order itself is rebuilt only when (a) the camera has moved at least one block
+    // from the sort origin, (b) the store's translucent generation moved (an upload or
+    // removal touched a section carrying translucent quads), or (c) the visible
+    // cache's translucent fingerprint changed. W2 decoupled the re-sort from the
+    // visible-cache stamp: under flight the pose changes every frame, the cache
+    // rebuilds with it, and the old stamp coupling forced a full re-sort plus plan
+    // rebuild on every one of those frames. The sort origin only advances once the
+    // camera has moved at least one block from it (the lineage hysteresis): a rebuild
+    // re-measures against the SAME origin, so near-tie sections cannot swap order
+    // frame to frame while the camera drifts sub-block.
     private int[] translucentOrder = new int[0];
     private int[] translucentScratch = new int[0];
     private double[] translucentDistances = new double[0];
     private double[] translucentDistScratch = new double[0];
     private int translucentCount;
-    private long translucentStamp = -1L;
+    // The translucent fingerprint of the current visible cache: how many visible
+    // sections carry translucent quads, and a hash of their (cache index, descriptor
+    // slot) sequence in cache order. The order array indexes the cache, so skipping a
+    // re-sort is sound exactly while this fingerprint stands: any change to a
+    // translucent section's cache position or identity changes it, while churn among
+    // opaque sections after the last translucent one leaves it untouched.
+    private int translucentVisibleCount;
+    private long translucentVisibleHash;
+    private int sortedVisibleCount = -1;
+    private long sortedVisibleHash;
+    private long sortedTranslucentGeneration = -1L;
     private double sortOriginX;
     private double sortOriginY;
     private double sortOriginZ;
@@ -126,7 +145,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // covers translucentPlanQuads[e] quads. An entry with plan count 0 has no plan and
     // emits its layer ranges directly. Plan commands already carry the section's slot:
     // slots are a property of the visible cache the plans were built against, and the
-    // plans die with that cache's stamp.
+    // plans die with that cache.
     private int[] translucentPlan = new int[0];
     private int translucentPlanCommandTotal;
     private int[] translucentPlanStart = new int[0];
@@ -287,18 +306,28 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 || !java.util.Objects.equals(culling, cachedCulling)
                 || cachedMainFrustum != mainFrustum
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
-            List<SectionDesc> descriptors = store.descriptors();
-            if (descriptors.size() > cacheSlots.length) {
-                int capacity = Math.max(descriptors.size(), Math.max(16, cacheSlots.length * 2));
+            // W2: one snapshot call replaces the per-section synchronized lookups
+            // (a binary search and a hash lookup per visible section per rebuild).
+            // The snapshot's arrays are consistent under one generation; a residency
+            // change after it was built bumps the generation and the next pass
+            // rebuilds, and the slab ranges it carries are timeline-deferred frees,
+            // so reading them for this pass stays valid.
+            TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
+            SectionDesc[] descriptors = snapshot.descs();
+            if (descriptors.length > cacheSlots.length) {
+                int capacity = Math.max(descriptors.length, Math.max(16, cacheSlots.length * 2));
                 cacheSlots = Arrays.copyOf(cacheSlots, capacity);
                 cacheDescs = Arrays.copyOf(cacheDescs, capacity);
                 cacheRanges = Arrays.copyOf(cacheRanges, capacity);
                 cacheCentroids = Arrays.copyOf(cacheCentroids, capacity);
+                cacheCoplanar = Arrays.copyOf(cacheCoplanar, capacity);
                 packed = new int[capacity * 8];
             }
             int count = 0;
-            for (int slot = 0; slot < descriptors.size(); slot++) {
-                SectionDesc desc = descriptors.get(slot);
+            translucentVisibleCount = 0;
+            translucentVisibleHash = 0L;
+            for (int slot = 0; slot < descriptors.length; slot++) {
+                SectionDesc desc = descriptors[slot];
                 boolean visible = kind.isShadow()
                         ? TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
                                 mainFrustum, mainPose, world.shadowDistance(), desc)
@@ -309,16 +338,19 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
                     continue;
                 }
-                TerrainSectionStore.LayerRange[] layerRanges = store.layerRangesRef(
-                        TerrainSectionStore.sectionKey(desc.sectionX(), desc.sectionY(), desc.sectionZ()));
-                if (layerRanges == null) {
-                    continue;
-                }
                 cacheDescs[count] = desc;
-                cacheRanges[count] = layerRanges;
-                cacheCentroids[count] = store.translucentCentroidsRef(
-                        desc.sectionX(), desc.sectionY(), desc.sectionZ());
-                cacheSlots[count++] = slot;
+                cacheRanges[count] = snapshot.layers()[slot];
+                cacheCentroids[count] = snapshot.translucentCentroids()[slot];
+                cacheCoplanar[count] = snapshot.translucentCoplanar()[slot];
+                cacheSlots[count] = slot;
+                TerrainSectionStore.LayerRange translucentRange =
+                        cacheRanges[count][TerrainSectionStore.LAYER_TRANSLUCENT];
+                if (translucentRange.axisQuadCount() + translucentRange.generalQuadCount() > 0) {
+                    translucentVisibleCount++;
+                    translucentVisibleHash = translucentVisibleHash * 31L + count;
+                    translucentVisibleHash = translucentVisibleHash * 31L + slot;
+                }
+                count++;
             }
             if (count < cacheCount) {
                 Arrays.fill(cacheDescs, count, cacheCount, null);
@@ -334,8 +366,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedCulling = culling;
             cachedMainFrustum = mainFrustum;
             cachedMainPose = mainPose;
-
-            cacheStamp++;
         }
         // Opaque passes group streams to limit pipeline switches. Translucent passes emit
         // their sections back-to-front (see ensureTranslucentOrder); within a section the
@@ -344,7 +374,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         boolean translucent = isTranslucent(kind);
         boolean groupStreams = !translucent;
         if (translucent) {
-            ensureTranslucentOrder(pose);
+            ensureTranslucentOrder(pose, store.translucentGeneration());
             // The packed array is sized for two commands per cached section; plans split
             // a section's ranges into runs, so grow it to this pass's exact command total
             // (plan commands plus at most two range commands per unplanned entry).
@@ -469,17 +499,21 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     }
 
     /**
-     * (Re)builds the translucent emission order over the current visible cache. Runs when
-     * the cache was rebuilt or the camera moved at least one block from the sort origin;
-     * the origin itself only advances on that move, so a rebuild re-measures against the
-     * same reference and the order of surviving sections is stable.
+     * (Re)builds the translucent emission order over the current visible cache. Runs
+     * when the camera moved at least one block from the sort origin, when the store's
+     * translucent generation moved (an upload or removal touched a section carrying
+     * translucent quads), or when the visible cache's translucent fingerprint changed;
+     * the origin itself only advances on the move, so a rebuild re-measures against
+     * the same reference and the order of surviving sections is stable.
      */
-    private void ensureTranslucentOrder(CameraPose pose) {
+    private void ensureTranslucentOrder(CameraPose pose, long translucentGeneration) {
         double dx = pose.x() - sortOriginX;
         double dy = pose.y() - sortOriginY;
         double dz = pose.z() - sortOriginZ;
         boolean moved = !sortOriginSet || dx * dx + dy * dy + dz * dz >= 1.0;
-        if (!moved && translucentStamp == cacheStamp) {
+        if (!moved && translucentGeneration == sortedTranslucentGeneration
+                && translucentVisibleCount == sortedVisibleCount
+                && translucentVisibleHash == sortedVisibleHash) {
             return;
         }
         if (moved) {
@@ -512,7 +546,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         mergeSortBackToFront(0, count);
         translucentCount = count;
-        translucentStamp = cacheStamp;
+        sortedTranslucentGeneration = translucentGeneration;
+        sortedVisibleCount = translucentVisibleCount;
+        sortedVisibleHash = translucentVisibleHash;
         buildTranslucentPlans(count);
     }
 
@@ -526,7 +562,11 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * one packed command carrying the run's true firstQuad, so every fetch (quad record,
      * auxiliary columns - all indexed from the absolute quad index) reads exactly the
      * geometry it read before; only the issue order changes. Entries that do not qualify
-     * keep plan count 0 and emit their layer ranges directly.
+     * keep plan count 0 and emit their layer ranges directly - including coplanar
+     * sections (W2): when every translucent quad of a section lies on one plane, the
+     * in-section order cannot change the blended result, so the section emits its one
+     * or two range commands instead of up to one command per quad (a full water
+     * section was 256).
      * <p>
      * The known worst case is a section whose sorted order alternates streams or slab
      * neighbours per quad: it produces one command per quad and, under a program pair
@@ -552,7 +592,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int axisCount = range.axisQuadCount();
             int quadCount = axisCount + range.generalQuadCount();
             float[] centroids = cacheCentroids[i];
-            if (quadCount < 2 || centroids == null || centroids.length < quadCount * 3) {
+            if (quadCount < 2 || cacheCoplanar[i] || centroids == null
+                    || centroids.length < quadCount * 3) {
                 continue;
             }
             if (quadOrderScratch.length < quadCount) {
