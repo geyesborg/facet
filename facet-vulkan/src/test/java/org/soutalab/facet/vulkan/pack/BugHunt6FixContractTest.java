@@ -42,7 +42,7 @@ class BugHunt6FixContractTest {
         String source = source("PackTextures.java");
         assertEquals(3, occurrences(source, "ownedImages.add(owned);"),
                 "exactly the three creation sites register an owned image");
-        assertRegistersBeforeView(source, "private TextureImage createStoragePlaceholder()");
+        assertRegistersBeforeView(source, "private TextureImage createStoragePlaceholder(");
         assertRegistersBeforeView(source, "private void createCenterDepthImage()");
         assertRegistersBeforeView(source, "TextureImage uploadRgba(TextureType type");
     }
@@ -108,7 +108,7 @@ class BugHunt6FixContractTest {
         int assigned = constructor.indexOf("this.uniforms = builtUniforms;");
         assertTrue(assigned > rollback,
                 "the fields are assigned only after the guarded build has succeeded");
-        assertTrue(constructor.contains("builtTextures.loadCustomTextures(byStage);")
+        assertTrue(constructor.contains("getCustomTextureDataMap().forEach(builtTextures::loadCustomTextures);")
                         && constructor.contains("builtTextures.loadNoise("),
                 "the texture loads run inside the guarded build, on the local");
         String registration = constructor.substring(assigned);
