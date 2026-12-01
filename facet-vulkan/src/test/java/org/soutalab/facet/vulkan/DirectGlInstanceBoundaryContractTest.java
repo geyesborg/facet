@@ -61,7 +61,7 @@ class DirectGlInstanceBoundaryContractTest {
         String body = methodBody(read(SINK_SOURCE), "public void memoryBarrier(",
                 "// -- the coalesced main bracket");
         int close = body.indexOf("closeOpenMainRendering(cmd)");
-        int record = body.indexOf("vkCmdPipelineBarrier2");
+        int record = body.indexOf("VK13.vkCmdPipelineBarrier2(cmd");
         assertTrue(close >= 0 && close < record,
                 "the guest memory barrier closes the held main instance before its"
                         + " barrier records - a barrier inside the instance is the"
