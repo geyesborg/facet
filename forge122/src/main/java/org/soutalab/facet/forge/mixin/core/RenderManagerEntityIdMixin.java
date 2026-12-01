@@ -35,6 +35,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * {@code require = 0} and a swallowed failure, like every other capture in
  * this package: a build without the method must degrade to "no id captured",
  * never to a client that will not start.
+ * <p>
+ * The same seat opens the player bracket: when the rendered entity is the
+ * local player, the capture stamps its draws as the player's, the fact the
+ * shadow window's {@code shadowPlayer} gate reads (the id maps carry no
+ * entry for the player, so the id alone cannot name it).
  */
 @Mixin(RenderManager.class)
 public class RenderManagerEntityIdMixin {
@@ -47,6 +52,9 @@ public class RenderManagerEntityIdMixin {
             FacetBackend backend = FacetBackends.current();
             if (backend != null) {
                 backend.pushCurrentEntityId(facet$resolveEntityId(entity));
+                if (facet$isLocalPlayer(entity)) {
+                    backend.pushCurrentEntityPlayer();
+                }
             }
         } catch (RuntimeException | LinkageError ignored) {
             // A capture must never break the frame the game is drawing.
@@ -60,10 +68,29 @@ public class RenderManagerEntityIdMixin {
         try {
             FacetBackend backend = FacetBackends.current();
             if (backend != null) {
+                if (facet$isLocalPlayer(entity)) {
+                    backend.popCurrentEntityPlayer();
+                }
                 backend.popCurrentEntityId();
             }
         } catch (RuntimeException | LinkageError ignored) {
             // A capture must never break the frame the game is drawing.
+        }
+    }
+
+    /**
+     * Whether the entity being rendered is the local player: the identity the
+     * shadow window's {@code shadowPlayer} gate needs. The pack-space entity id
+     * cannot name the player (the id maps carry no entry for it), so the fact
+     * rides its own bracket beside the id bracket.
+     */
+    @Unique
+    private static boolean facet$isLocalPlayer(Entity entity) {
+        try {
+            return entity != null
+                    && entity == net.minecraft.client.Minecraft.getMinecraft().player;
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
         }
     }
 

@@ -261,6 +261,25 @@ public final class ShaderFrameState {
     public boolean isHurt = false;
     public boolean isInvisible = false;
     public boolean isBurning = false;
+
+    /**
+     * Whether the player's main hand is the right hand (the packs'
+     * {@code isRightHanded}), filled by the host feeder each frame from the
+     * game settings' main hand (R-218). True - the game's own default main
+     * hand - until a feeder reads a frame.
+     */
+    public boolean isRightHanded = true;
+
+    /**
+     * The player entity's own look direction (the packs'
+     * {@code playerLookVector}), filled by the host feeder each frame from
+     * the player's look vector (R-218). NOT the camera forward: the two
+     * coincide only in first person, and the camera vector must not be
+     * substituted. (0, 0, -1) - the game's north-facing spawn look - until
+     * a feeder reads a frame; the feeder keeps the last value while no
+     * player exists.
+     */
+    public final Vector3f playerLookVector = new Vector3f(0.0f, 0.0f, -1.0f);
     public float playerMood = 0.0f;
     public float currentPlayerHealth = 1.0f;
     public float maxPlayerHealth = 20.0f;

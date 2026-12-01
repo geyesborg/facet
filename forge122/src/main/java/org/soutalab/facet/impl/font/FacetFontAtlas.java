@@ -8,7 +8,10 @@ import net.minecraft.util.ResourceLocation;
 
 import java.awt.Graphics;
 import java.awt.image.BufferedImage;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.imageio.ImageIO;
 import org.soutalab.facet.core.DebugProps;
@@ -42,6 +45,9 @@ public final class FacetFontAtlas {
     /** The texture the whole font is bound under once built. */
     private static final ResourceLocation ATLAS_LOCATION = new ResourceLocation("facet", "textures/font/atlas");
 
+    /** The ASCII sheet every build loads, named once so the load sites share the failure wording. */
+    private static final ResourceLocation ASCII_LOCATION = new ResourceLocation("textures/font/ascii.png");
+
     /** Read once: the mirror request runs on every atlas rebuild and the dump path on every dump decision. */
     private static final boolean MIRROR_FONT_ATLAS = DebugProps.bool("facet.debug.mirrorFontAtlas");
     private static final String ATLAS_DUMP = System.getProperty("facet.fontAtlas.dump");
@@ -73,6 +79,66 @@ public final class FacetFontAtlas {
     private static long atlasImageBytes;
 
     private static boolean buildFailed;
+
+    /**
+     * Abnormal sheet-load failures during rasterisation, counted since start: a sheet a pack ships but that
+     * cannot be read or decoded, a runtime failure inside a pack's resource path, and a failed diagnostic
+     * dump write. A sheet no pack ships is the expected case - {@link FileNotFoundException} from the
+     * resource manager - and is neither logged nor counted: a missing page is how a pack without the full
+     * unicode set says so, and its cell stays blank exactly as the per-page path drew it. Before this count
+     * existed, every load site below swallowed its exceptions silently (#436), so a corrupt font PNG or an
+     * I/O failure surfaced only as blank glyphs, with no log line and no number anywhere to diagnose from.
+     */
+    private static final AtomicInteger LOAD_FAILURES = new AtomicInteger();
+    private static final AtomicInteger LOAD_FAILURES_LOGGED = new AtomicInteger();
+    /** Warning lines printed for load failures; the count itself is not capped. */
+    private static final int LOAD_FAILURE_LOG_LIMIT = 8;
+
+    /** {@return how many abnormal sheet-load failures rasterisation has recorded}. */
+    public static int loadFailureCount() {
+        return LOAD_FAILURES.get();
+    }
+
+    /** Drops the failure counters; legs and tests use it to read a clean window. */
+    static void resetLoadFailures() {
+        LOAD_FAILURES.set(0);
+        LOAD_FAILURES_LOGGED.set(0);
+    }
+
+    private static void noteLoadFailure(String what, Throwable failure) {
+        LOAD_FAILURES.incrementAndGet();
+        if (LOAD_FAILURES_LOGGED.incrementAndGet() <= LOAD_FAILURE_LOG_LIMIT) {
+            System.out.println("[Facet] font atlas: failed to load " + what + ": " + failure);
+        }
+    }
+
+    /** Opens one sheet's stream; {@link FileNotFoundException} from it is the expected absence case. */
+    interface SheetOpener {
+        InputStream open() throws IOException;
+    }
+
+    /**
+     * {@return the decoded sheet behind {@code opener}, or null when there is nothing to draw}. Absence
+     * ({@link FileNotFoundException}) returns null quietly; every other failure - an I/O error, a decode
+     * error, undecodable bytes, a runtime failure inside a pack - is counted and warned about
+     * (rate-limited) via {@link #noteLoadFailure} before returning null, so each caller's blank-cell
+     * behaviour is unchanged but no longer silent.
+     */
+    static BufferedImage loadSheet(String what, ResourceLocation location, SheetOpener opener) {
+        try (InputStream stream = opener.open()) {
+            BufferedImage image = ImageIO.read(stream);
+            if (image == null) {
+                noteLoadFailure(what + " " + location, new IOException("undecodable image data"));
+                return null;
+            }
+            return image;
+        } catch (FileNotFoundException absent) {
+            return null;
+        } catch (Exception failure) {
+            noteLoadFailure(what + " " + location, failure);
+            return null;
+        }
+    }
 
     /**
      * {@return whether the atlas path is the active one}. When the flag is off or the build failed, every caller takes
@@ -168,7 +234,7 @@ public final class FacetFontAtlas {
         registerAtlasRemaps();
         System.out.println("[Facet] font atlas built: " + atlasW + "x" + atlasH
                 + " unicodeDim=" + unicodeDim + " asciiDim=" + asciiDim + " texture=" + atlasName
-                + " imageBytes=" + atlasImageBytes
+                + " imageBytes=" + atlasImageBytes + " loadFailures=" + loadFailureCount()
                 + " format=" + (org.soutalab.facet.vulkan.GrayAlphaImage.isGrayAlpha(image) ? "gray+alpha" : "argb"));
         if (MIRROR_FONT_ATLAS) {
             // Reproducing the tester's black screen needs a group that samples this atlas; menus that draw text through
@@ -230,20 +296,21 @@ public final class FacetFontAtlas {
         for (int p = 0; p < 256; p++) {
             ResourceLocation pageLoc = new ResourceLocation(
                     String.format("textures/font/unicode_page_%02x.png", p));
-            try (InputStream stream = mc.getResourceManager().getResource(pageLoc).getInputStream()) {
-                measuredPage = ImageIO.read(stream).getWidth();
+            BufferedImage page = loadSheet("unicode page", pageLoc,
+                    () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
+            if (page != null) {
+                measuredPage = page.getWidth();
                 break;
-            } catch (Exception ignored) {
-                // A page that is not there just stays blank; try the next.
             }
+            // A page that is not there just stays blank; try the next.
         }
         int measuredAscii = 128;
-        try (InputStream stream = mc.getResourceManager()
-                .getResource(new ResourceLocation("textures/font/ascii.png")).getInputStream()) {
-            measuredAscii = ImageIO.read(stream).getWidth();
-        } catch (Exception ignored) {
-            // 128 is the vanilla sheet; a missing one draws a blank strip like a missing page.
+        BufferedImage asciiSheet = loadSheet("ascii sheet", ASCII_LOCATION,
+                () -> mc.getResourceManager().getResource(ASCII_LOCATION).getInputStream());
+        if (asciiSheet != null) {
+            measuredAscii = asciiSheet.getWidth();
         }
+        // 128 is the vanilla sheet size; a missing one draws a blank strip like a missing page.
         unicodeDim = measuredPage;
         asciiDim = measuredAscii;
         atlasW = 16 * unicodeDim;
@@ -265,7 +332,10 @@ public final class FacetFontAtlas {
                     out.setRGB(0, 0, atlasW, atlasH, image.getRGB(0, 0, atlasW, atlasH, null, 0, atlasW), 0, atlasW);
                 }
                 ImageIO.write(out, "png", new java.io.File(dump));
-            } catch (java.io.IOException ignored) {
+            } catch (IOException failure) {
+                // The dump is a diagnostic the operator asked for by name; failing to write it is an
+                // abnormal I/O failure, counted like the sheet loads above (#436).
+                noteLoadFailure("atlas dump " + dump, failure);
             }
         }
         builtPackSignature = packSignature(mc);
@@ -286,23 +356,20 @@ public final class FacetFontAtlas {
         for (int p = 0; p < 256; p++) {
             ResourceLocation pageLoc = new ResourceLocation(
                     String.format("textures/font/unicode_page_%02x.png", p));
-            try (InputStream stream = mc.getResourceManager().getResource(pageLoc).getInputStream()) {
-                BufferedImage page = ImageIO.read(stream);
-                if (page.getWidth() != unicodeDim || page.getHeight() != unicodeDim || !org.soutalab.facet.vulkan
-                        .GrayAlphaImage.blit(image, page, (p & 15) * unicodeDim, (p >> 4) * unicodeDim)) {
-                    return null;
-                }
-            } catch (Exception ignored) {
-            }
-        }
-        try (InputStream stream = mc.getResourceManager()
-                .getResource(new ResourceLocation("textures/font/ascii.png")).getInputStream()) {
-            BufferedImage ascii = ImageIO.read(stream);
-            if (ascii.getWidth() != asciiDim || ascii.getHeight() != asciiDim
-                    || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, ascii, 0, 16 * unicodeDim)) {
+            BufferedImage page = loadSheet("unicode page", pageLoc,
+                    () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
+            // A missing page (or a counted load failure) leaves its cell blank, like the per-page path.
+            if (page != null && (page.getWidth() != unicodeDim || page.getHeight() != unicodeDim
+                    || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, page,
+                            (p & 15) * unicodeDim, (p >> 4) * unicodeDim))) {
                 return null;
             }
-        } catch (Exception ignored) {
+        }
+        BufferedImage ascii = loadSheet("ascii sheet", ASCII_LOCATION,
+                () -> mc.getResourceManager().getResource(ASCII_LOCATION).getInputStream());
+        if (ascii != null && (ascii.getWidth() != asciiDim || ascii.getHeight() != asciiDim
+                || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, ascii, 0, 16 * unicodeDim))) {
+            return null;
         }
         return image;
     }
@@ -313,17 +380,17 @@ public final class FacetFontAtlas {
         for (int p = 0; p < 256; p++) {
             ResourceLocation pageLoc = new ResourceLocation(
                     String.format("textures/font/unicode_page_%02x.png", p));
-            try (InputStream stream = mc.getResourceManager().getResource(pageLoc).getInputStream()) {
-                BufferedImage page = ImageIO.read(stream);
+            BufferedImage page = loadSheet("unicode page", pageLoc,
+                    () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
+            // A missing page (or a counted load failure) leaves its cell blank, like the per-page path.
+            if (page != null) {
                 g.drawImage(page, (p & 15) * unicodeDim, (p >> 4) * unicodeDim, null);
-            } catch (Exception ignored) {
             }
         }
-        try (InputStream stream = mc.getResourceManager()
-                .getResource(new ResourceLocation("textures/font/ascii.png")).getInputStream()) {
-            BufferedImage ascii = ImageIO.read(stream);
+        BufferedImage ascii = loadSheet("ascii sheet", ASCII_LOCATION,
+                () -> mc.getResourceManager().getResource(ASCII_LOCATION).getInputStream());
+        if (ascii != null) {
             g.drawImage(ascii, 0, 16 * unicodeDim, null);
-        } catch (Exception ignored) {
         }
         g.dispose();
         return image;

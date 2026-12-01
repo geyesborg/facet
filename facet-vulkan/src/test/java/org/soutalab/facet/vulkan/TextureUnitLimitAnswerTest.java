@@ -18,13 +18,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * <p>
  * The answers are one story (TEXUNIT-DESIGN-2026-11-17): per stage 32, the size of the
  * {@code NativeTextureBindings} ledger; combined 64, per-stage times the two stages (vertex and
- * fragment) whose sampler descriptors the mod-program pipeline binds. Combined is asked on two
- * pnames: 0x8F39, and 0x8B4D - the value LWJGL2's GL20 assigns to
+ * fragment) whose sampler descriptors the mod-program pipeline binds. The combined count is
+ * asked on 0x8B4D - the value LWJGL2's GL20 assigns to
  * {@code GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS} (35661, javap-verified on the game's 2.9.4 jar).
  * GLSM sizes its sampler-object cache from the LWJGL2 constant, so the 16 this stub used to
  * return on 0x8B4D under a geometry label sized that cache to 16 and the first deferred pass
  * overflowed it (leg 10, 2026-11-17). The geometry limit's own pname (0x8C29) stays unanswered:
  * geometry is not a lowered stage.
+ * <p>
+ * Correction (issue #438): this test used to also pin 64 on 0x8F39, which the design had
+ * mislabeled as a second spelling of the combined texture count. 0x8F39 is
+ * {@code GL_MAX_COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS} - a different limit (served image
+ * units plus writable fragment outputs), and it now answers that limit's own value. No
+ * in-tree consumer reads 0x8F39 for texture sizing: the sampler cache sends 0x8B4D.
  */
 class TextureUnitLimitAnswerTest {
 
@@ -60,8 +66,11 @@ class TextureUnitLimitAnswerTest {
                     "GL_MAX_TEXTURE_IMAGE_UNITS - the binding ledger's size");
             assertEquals(32, getInteger(entry, 0x8B4C),
                     "GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS - the pipeline binds vertex-stage samplers too");
-            assertEquals(64, getInteger(entry, 0x8F39),
-                    "GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS - per-stage x the two stages served");
+            assertEquals(DirectGlCaptureEntry.COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS,
+                    getInteger(entry, 0x8F39),
+                    "GL_MAX_COMBINED_IMAGE_UNITS_AND_FRAGMENT_OUTPUTS - not a texture count (issue #438)");
+            assertEquals(8, getInteger(entry, 0x8F39),
+                    "0 image units served + 8 writable fragment outputs");
             assertEquals(64, getInteger(entry, 0x8B4D),
                     "the LWJGL2 GL20 combined constant (35661) - the pname GLSM's cache sizing sends");
             assertEquals(0, getInteger(entry, 0x8C29),

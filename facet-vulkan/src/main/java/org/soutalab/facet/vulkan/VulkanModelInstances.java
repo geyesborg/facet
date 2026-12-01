@@ -167,10 +167,18 @@ final class VulkanModelInstances {
     static final class Pipeline {
         final long handle;
         final long renderPass;
+        /**
+         * The front face the rasterizer baked, from the cull state the pipeline was created
+         * for. The pipeline declares VK_DYNAMIC_STATE_FRONT_FACE (P21), so this is only the
+         * base: the recorder's issuer inverts it while the draw target is the borrowed
+         * present image.
+         */
+        final int frontFace;
 
-        Pipeline(long handle, long renderPass) {
+        Pipeline(long handle, long renderPass, int frontFace) {
             this.handle = handle;
             this.renderPass = renderPass;
+            this.frontFace = frontFace;
         }
     }
 
@@ -511,7 +519,7 @@ final class VulkanModelInstances {
         Pipeline pipeline = this.pipelines.get(key);
         if (pipeline == null) {
             pipeline = new Pipeline(createPipeline(renderPass, blend, depthTest, depthWrite, cull, depthCompareOp),
-                    renderPass);
+                    renderPass, VulkanCullState.vkFrontFace(cull));
             this.pipelines.put(key, pipeline);
         }
         return pipeline;
@@ -839,7 +847,8 @@ final class VulkanModelInstances {
                         .sType$Default().logicOpEnable(false).pAttachments(blendAttachment);
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack).sType$Default()
                         .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                VK_DYNAMIC_STATE_DEPTH_BIAS));
+                                VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE));
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default().pStages(stages).pVertexInputState(vertexInput)
                         .pInputAssemblyState(assembly).pViewportState(viewport).pRasterizationState(raster)
