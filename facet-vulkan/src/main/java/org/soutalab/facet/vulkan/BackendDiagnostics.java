@@ -702,6 +702,12 @@ final class BackendDiagnostics {
                 + " shadowSweepMainDriven=" + frame.lastCaptureShadowSweepMainDriven()
                 + " shadowSweepDriven=" + frame.lastCaptureShadowSweepDriven()
                 + " shadowSweepFailures=" + frame.lastCaptureShadowSweepFailures()
+                // The entity twin of the sweep census above (R-176 Slice 3):
+                // shadow-camera hits split the same way, failures apart.
+                + " shadowEntitySweepHits=" + frame.lastCaptureShadowEntitySweepHits()
+                + " shadowEntitySweepMainDriven=" + frame.lastCaptureShadowEntitySweepMainDriven()
+                + " shadowEntitySweepDriven=" + frame.lastCaptureShadowEntitySweepDriven()
+                + " shadowEntitySweepFailures=" + frame.lastCaptureShadowEntitySweepFailures()
                 // The last successfully settled session's pair of readings (hunt
                 // Q-4): a failed final frame overwrites the last-settled capture
                 // above, so the last good frame's breakdown is printed separately
