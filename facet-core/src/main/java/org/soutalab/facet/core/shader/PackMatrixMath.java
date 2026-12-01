@@ -33,7 +33,18 @@ public final class PackMatrixMath {
      * instead of NaNs in the uniform block.
      */
     public static boolean invert(float[] m, float[] out) {
-        float[] inv = new float[16];
+        return invert(m, out, new float[16]);
+    }
+
+    /**
+     * {@link #invert(float[], float[])} with the caller's workspace: {@code scratch}
+     * is a {@code float[16]} the adjugate is staged in, so a caller on a per-draw
+     * path pays no allocation for it. The arithmetic is the two-argument form's,
+     * operation for operation - only the workspace's source differs - and
+     * {@code scratch} may alias neither {@code m} nor {@code out}.
+     */
+    public static boolean invert(float[] m, float[] out, float[] scratch) {
+        float[] inv = scratch;
         inv[0] = m[5] * (m[10] * m[15] - m[11] * m[14])
                 - m[9] * (m[6] * m[15] - m[7] * m[14])
                 + m[13] * (m[6] * m[11] - m[7] * m[10]);

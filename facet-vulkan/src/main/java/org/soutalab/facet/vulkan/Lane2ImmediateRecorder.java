@@ -18939,13 +18939,16 @@ this.frame.frameBufferOpen = false;
         // frame - two per window over 23 windows, of which 13 are GregTech's post chain at the same full-frame
         // extent.
         // P21: a window on the borrowed present image issues the flipped form - the viewport's
-        // height negated (its origin stays 0 for the full rect) - because the borrowed image is
-        // in display order while every rectangle here is GL order. The full-rect scissor is its
-        // own flip, so only the viewport values differ; the trackers hold the issued values, so
-        // a borrowed window and an owned window never dedup against each other.
+        // height negated and its origin moved to the frame's far edge (PresentFlip.flipViewportY:
+        // a negative height maps onto the rows [origin - H, origin], so the full rect's origin is
+        // the frame height, not 0) - because the borrowed image is in display order while every
+        // rectangle here is GL order. The full-rect scissor is its own flip, so only the viewport
+        // values differ; the trackers hold the issued values, so a borrowed window and an owned
+        // window never dedup against each other.
         boolean flip = facet$currentTargetFlipped();
+        int vpY = flip ? PresentFlip.flipViewportY(areaHeight, 0) : 0;
         int vpHeight = flip ? -areaHeight : areaHeight;
-        if (this.passVpX == 0 && this.passVpY == 0 && this.passVpW == areaWidth
+        if (this.passVpX == 0 && this.passVpY == vpY && this.passVpW == areaWidth
                 && this.passVpH == vpHeight && this.passScX == 0 && this.passScY == 0
                 && this.passScW == areaWidth && this.passScH == areaHeight) {
             this.immediateStatistics.noteStateSkipsViewport();
@@ -18953,14 +18956,15 @@ this.frame.frameBufferOpen = false;
         }
         org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
         // Positive height on owned targets: see vulkanProjection() for why the Vulkan convention is used unchanged.
-        viewport.get(0).x(0.0f).y(0.0f).width(areaWidth).height(vpHeight)
+        viewport.get(0).x(0.0f).y(vpY).width(areaWidth).height(vpHeight)
                 .minDepth(0.0f).maxDepth(1.0f);
         vkCmdSetViewport(this.frame.commandBuffer, 0, viewport);
         org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
         scissor.get(0).offset().set(0, 0);
         scissor.get(0).extent().set(areaWidth, areaHeight);
         vkCmdSetScissor(this.frame.commandBuffer, 0, scissor);
-        this.passVpX = this.passVpY = 0;
+        this.passVpX = 0;
+        this.passVpY = vpY;
         this.passVpW = areaWidth;
         this.passVpH = vpHeight;
         this.passScX = this.passScY = 0;
@@ -21816,9 +21820,14 @@ this.frame.frameBufferOpen = false;
             }
             // R-155: the state's line width, on the bias's terms - the width is part of the state
             // tuple the key names (facet$sameBatchState compares it), so a state change is where a
-            // new width takes effect. A non-line donor carries 1.0, which keeps the command state
-            // truthful for a line pipeline bound later in the same execution.
-            if (donor.lineWidth != this.issuedLineWidth) {
+            // new width takes effect. The issue is gated on the bound twin being the line variant:
+            // only that pipeline declares VK_DYNAMIC_STATE_LINE_WIDTH, and setting the width while
+            // a static-width twin is bound is VUID-vkCmdDrawIndexed-None-08608 at the entry's draw
+            // (measured by leg-104-accept, both GPUs). A line twin bound later in the same
+            // execution re-issues the current state's width at its bind (bindPipeline's seat), and
+            // a state change under a bound line twin issues here, so no line draw can read a stale
+            // width - the guarantee the ungated issue was trying, and failing, to keep.
+            if (this.twin.lines && donor.lineWidth != this.issuedLineWidth) {
                 vkCmdSetLineWidth(Lane2ImmediateRecorder.this.frame.commandBuffer, donor.lineWidth);
                 this.issuedLineWidth = donor.lineWidth;
             }
@@ -22942,11 +22951,13 @@ this.frame.frameBufferOpen = false;
         int scissorHeight = rect[7];
         if (facet$currentTargetFlipped()) {
             // P21: the rectangle is GL order (facet$viewportScissorRect) and the borrowed image
-            // is display order: the issued viewport flips to a negative height at the converted
-            // origin, and the scissor converts to display rows. The trackers below hold the
-            // issued values, so a flipped rectangle never dedups against its owned twin.
+            // is display order: the issued viewport flips to a negative height at the far-edge
+            // origin (PresentFlip.flipViewportY - a negative height maps onto the rows
+            // [origin - H, origin]), and the scissor converts to display rows (flipY). The
+            // trackers below hold the issued values, so a flipped rectangle never dedups
+            // against its owned twin.
             int frameHeight = this.passAreaHeight;
-            y = PresentFlip.flipY(frameHeight, y, height);
+            y = PresentFlip.flipViewportY(frameHeight, y);
             height = -height;
             scissorY = PresentFlip.flipY(frameHeight, scissorY, scissorHeight);
         }
