@@ -428,11 +428,23 @@ final class QueuedClear {
     final int mask;
     final float[] rgba;
     final double depth;
+    /**
+     * The glColorMask channel mask (R=1, G=2, B=4, A=8) the clear was issued under. It rides
+     * the clear itself - not the ClearState reservation, which is spent at record time while
+     * the group is still queued - so the discard rescue and the in-pass replay both still
+     * know it. The buffer mask cannot carry it: a partial mask still names the colour buffer.
+     */
+    final int channelMask;
 
     QueuedClear(int mask, float[] rgba, double depth) {
+        this(mask, rgba, depth, 0xF);
+    }
+
+    QueuedClear(int mask, float[] rgba, double depth, int channelMask) {
         this.mask = mask;
         this.rgba = rgba;
         this.depth = depth;
+        this.channelMask = channelMask;
     }
 }
 

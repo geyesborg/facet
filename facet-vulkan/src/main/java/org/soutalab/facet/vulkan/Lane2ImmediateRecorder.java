@@ -6769,7 +6769,10 @@ public final class Lane2ImmediateRecorder {
                 if (group.postClears == null) {
                     group.postClears = new java.util.ArrayList<QueuedClear>(2);
                 }
-                group.postClears.add(new QueuedClear(effective, rgba, depth));
+                // The channel mask pairs with the values: both are the issue-time snapshot
+                // (mainClearValues / lastMainChannelMask), never the live mask a later draw set.
+                int channelMask = FramebufferClearState.current().lastMainChannelMask();
+                group.postClears.add(new QueuedClear(effective, rgba, depth, channelMask));
                 // The owner a discard hands the clear back under: the framebuffer this clear was issued
                 // against, which the predicate above has just shown to be the main one. Read now, while
                 // the stub still names it - the pending-mask record of it is only written at record time.
@@ -6778,7 +6781,7 @@ public final class Lane2ImmediateRecorder {
                 // the shared scratch above; the group keeps carrying the clear itself, and
                 // the issue is counted where the queue takes ownership of it.
                 this.glsmFrameState.clearState().reserveCarried(effective, rgba, depth,
-                        drawFbo, group.target);
+                        drawFbo, group.target, channelMask);
                 this.glsmFrameState.clearState().noteQueuedCarried();
                 this.mainClearsQueued++;
                 return true;
@@ -6855,7 +6858,7 @@ public final class Lane2ImmediateRecorder {
                 // the state machine, and the issue is not counted twice: it was counted
                 // when the queue took the clear.
                 this.glsmFrameState.clearState().rescueCarriedToPending(main, clear.mask,
-                        clear.rgba, clear.depth);
+                        clear.rgba, clear.depth, clear.channelMask);
                 this.mainClearsRescued++;
             }
         }
@@ -18230,7 +18233,8 @@ this.frame.frameBufferOpen = false;
         // identity; GllessFrameTarget.applyGameClears consumes it from there.
         this.glsmFrameState.clearState().latch(this.targetRegistry.mainIdentity(), mask,
                 rgba[0], rgba[1], rgba[2], rgba[3], depth,
-                FramebufferClearState.current().pendingDrawFbo());
+                FramebufferClearState.current().pendingDrawFbo(),
+                FramebufferClearState.current().lastMainChannelMask());
         this.targetStatistics.noteGameClearsLatchedForFrame();
         facet$reportGameClearLatch("frame", mask, rgba, depth);
     }
@@ -18274,6 +18278,10 @@ this.frame.frameBufferOpen = false;
         float[] rgba = new float[4];
         FramebufferClearState.current().clearColor(rgba);
         double depth = FramebufferClearState.current().depth();
+        // The channel mask this clear was issued under. The live read is the issue-time value
+        // here - this method runs synchronously inside the game's glClear, the same rule the
+        // colour read above follows; every route below carries it with the clear from here.
+        int channelMask = NativeRasterState.current().colorMask();
         long resolved = drawFbo <= 0 ? Long.MIN_VALUE
                 : this.targetRegistry.identityForFramebufferName(drawFbo);
         boolean fixtureClear = resolved != Long.MIN_VALUE && resolved != 0L
@@ -18328,7 +18336,7 @@ this.frame.frameBufferOpen = false;
                 if (group.postClears == null) {
                     group.postClears = new java.util.ArrayList<QueuedClear>(2);
                 }
-                group.postClears.add(new QueuedClear(mask, rgba, depth));
+                group.postClears.add(new QueuedClear(mask, rgba, depth, channelMask));
                 this.gameClearsQueued++;
                 this.glsmFrameState.clearState()
                         .noteRoute(GlsmFrameState.ClearRoute.QUEUED);
@@ -18345,7 +18353,7 @@ this.frame.frameBufferOpen = false;
         // submitted by the flush and then survived the latched clear that only ran at the next pass-begin).
         if (this.frame.commandState.inRenderPass() && this.activeImmediateTarget == identity) {
             java.util.List<QueuedClear> single =
-                    java.util.Collections.singletonList(new QueuedClear(mask, rgba, depth));
+                    java.util.Collections.singletonList(new QueuedClear(mask, rgba, depth, channelMask));
             facet$recordQueuedClearsInPass(single, identity);
             this.gameClearsInPassArm++;
             this.glsmFrameState.clearState().noteRoute(GlsmFrameState.ClearRoute.IN_PASS);
@@ -18402,7 +18410,7 @@ this.frame.frameBufferOpen = false;
         // latch - the registry's single record could be overwritten by another pair's
         // latch before this one was consumed; keyed by identity, it cannot.
         this.glsmFrameState.clearState().latch(identity, mask, rgba[0], rgba[1], rgba[2],
-                rgba[3], depth, drawFbo);
+                rgba[3], depth, drawFbo, channelMask);
         this.gameClearsLatchedForPairs++;
         facet$noteGameClearRoute(drawFbo, mask, "latch", identity);
     }
