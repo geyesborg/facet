@@ -31,6 +31,7 @@ import org.soutalab.facet.glcompat.GLSMTexEnvGen;
 import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.vulkan.BackendCallCounters;
 import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.CaptureUploadContext;
@@ -4061,6 +4062,54 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x846E: // GL_ALIASED_LINE_WIDTH_RANGE - the device's range, not the width currently set
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
+                return;
+            case 0x0B02: { // GL_CURRENT_NORMAL - the FFP owner's current normal (glNormal's only seat)
+                org.joml.Vector3f normal = ShaderManager.getCurrentNormal();
+                putFloatOrDouble(out, 0, normal.x, asDouble);
+                putFloatOrDouble(out, 1, normal.y, asDouble);
+                putFloatOrDouble(out, 2, normal.z, asDouble);
+                return;
+            }
+            case 0x0B03: { // GL_CURRENT_TEXTURE_COORDS - the FFP owner's current texcoord (unit 0 seat)
+                org.joml.Vector4f texCoord = ShaderManager.getCurrentTexCoord();
+                putFloatOrDouble(out, 0, texCoord.x, asDouble);
+                putFloatOrDouble(out, 1, texCoord.y, asDouble);
+                putFloatOrDouble(out, 2, texCoord.z, asDouble);
+                putFloatOrDouble(out, 3, texCoord.w, asDouble);
+                return;
+            }
+            // The raster family: glRasterPos is guard-refused in this converter (GLSMDraws), so the
+            // raster state can never leave GL's initial values; the answers below are those initials,
+            // in every component - the default's single component left the rest of the buffer stale.
+            case 0x0B04: // GL_CURRENT_RASTER_COLOR - GL's initial (1,1,1,1)
+                putFloatOrDouble(out, 0, 1.0f, asDouble);
+                putFloatOrDouble(out, 1, 1.0f, asDouble);
+                putFloatOrDouble(out, 2, 1.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
+                return;
+            case 0x0B05: // GL_CURRENT_RASTER_TEXTURE_COORDS - GL's initial (0,0,0,1)
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 0.0f, asDouble);
+                putFloatOrDouble(out, 2, 0.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
+                return;
+            case 0x0B06: // GL_CURRENT_RASTER_POSITION - GL's initial (0,0,0,1)
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 0.0f, asDouble);
+                putFloatOrDouble(out, 2, 0.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
+                return;
+            // The evaluator grid domains: no glMapGrid / glEvalCoord writer exists in this tree, so
+            // the domains hold GL's initial values for their whole life.
+            case 0x0DD0: // GL_MAP1_GRID_DOMAIN - GL's initial (0,1)
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 1.0f, asDouble);
+                return;
+            case 0x0DD2: // GL_MAP2_GRID_DOMAIN - GL's initial (0,1,0,1)
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 1.0f, asDouble);
+                putFloatOrDouble(out, 2, 0.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
                 return;
             default:
                 putFloatOrDouble(out, 0, 0.0f, asDouble);
