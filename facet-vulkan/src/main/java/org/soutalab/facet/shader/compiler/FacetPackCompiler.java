@@ -483,7 +483,8 @@ public final class FacetPackCompiler {
                 namedBindings,
                 computeModules,
                 computeIndirectPointers,
-                directives.getNoiseTextureResolution());
+                directives.getNoiseTextureResolution(),
+                dimensionName);
     }
 
     public static List<StringPair> defaultEnvironmentDefines(PackCompilerCapabilities caps) {
