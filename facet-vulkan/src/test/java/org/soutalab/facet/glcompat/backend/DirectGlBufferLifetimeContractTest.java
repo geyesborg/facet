@@ -216,6 +216,24 @@ class DirectGlBufferLifetimeContractTest {
     }
 
     @Test
+    void nativeOnlyBufferReadsBackItsBytes() {
+        DirectGlExecutor executor = new DirectGlExecutor();
+        NativeGeometryBuffer nativeBuffer = new NativeGeometryBuffer();
+        try {
+            nativeBuffer.upload(floats(5f, 6f, 7f, 8f), 8, 0);
+            executor.bindBuffer(GL_ARRAY_BUFFER, nativeBuffer.id());
+
+            ByteBuffer out = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+            executor.getBufferSubData(GL_ARRAY_BUFFER, 4, out);
+            assertEquals(6f, out.getFloat(0),
+                    "a buffer whose bytes live only in a native residence reads back adopted, not zeroed");
+            assertEquals(8f, out.getFloat(8));
+        } finally {
+            nativeBuffer.close();
+        }
+    }
+
+    @Test
     void arrayReadbacksReturnTheUploadedValues() {
         int buffer = singleton.genBuffers();
         singleton.bindBuffer(GL_ARRAY_BUFFER, buffer);

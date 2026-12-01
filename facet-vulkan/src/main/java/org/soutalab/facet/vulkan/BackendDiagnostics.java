@@ -742,9 +742,8 @@ final class BackendDiagnostics {
                 + " presentSubmitDone=" + (funnel.swapchain != null && funnel.swapchain.lastPresentSubmitDone())
                 + " depthFormat=" + org.soutalab.facet.vulkan.VulkanDepthFormat.chosenName()
                 + " depthFormatDecision=[" + org.soutalab.facet.vulkan.VulkanDepthFormat.decisionSummary() + "]"
-                // Which leg of the clear-attribution A/B this run is. On by default; the control leg sets
-                // -Dfacet.vulkan.gameClearLatch=false, and a reader of one report must be able to tell which is
-                // which without a log. Surfaced here and not in b.diagnostics(): that list is not part of the report.
+                // The clear-attribution latch state for this run, so a reader of one report can tell
+                // the configuration without a log. Surfaced here and not in b.diagnostics(): that list is not part of the report.
                 + " gameClearLatch=" + (funnel.facet$gameClearLatchEnabled() ? "on" : "off")
                 + " presentedMean=" + (funnel.swapchain != null ? funnel.swapchain.lastPresentedMean() : -1.0f)
                 + " swapPointCalls=" + present.swapPointCalls

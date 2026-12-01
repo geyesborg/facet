@@ -37,16 +37,6 @@ final class ModelReplayFastPath {
     static final boolean ENABLED = true;
 
     /**
-     * {@code -Dfacet.vulkan.replayValueVersions=false}: the control arm for the same jar.
-     * <p>
-     * With this off {@link #sameVersions} answers false for every replay, so the guard captures and compares every value
-     * the way it did before the versions existed - same jar, same scene, same counters. A saving that only exists in a
-     * cross-build comparison is not a saving, and this switch is what makes that testable in one leg pair.
-     */
-    static final boolean VALUE_VERSIONS =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.replayValueVersions", "true"));
-
-    /**
      * The raw inputs the sixteen-int state array is a function of, in the order {@link Lane2ImmediateRecorder}
      * fills them: the blend enable and its four factors and two equations, the colour mask, the alpha test's enable,
      * reference and function, the cull enable, the culled face and the front-face winding, depth
@@ -354,9 +344,6 @@ final class ModelReplayFastPath {
      * deliberately does not carry it.
      */
     static boolean sameVersions(Probe now, Probe last) {
-        if (!VALUE_VERSIONS) {
-            return false;
-        }
         return last != null
                 && now.stateVersion == last.stateVersion
                 && now.projectionVersion == last.projectionVersion

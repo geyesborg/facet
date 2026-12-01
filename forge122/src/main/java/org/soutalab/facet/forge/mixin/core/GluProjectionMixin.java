@@ -35,23 +35,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * filled in.
  * <p>
  * {@code require = 0}: a target this build does not have must degrade to "not mirrored", never to a client that will
- * not start. The lab switch ({@code -Dfacet.vulkan.mirrorGluPerspective=false}) exists so the same jar can be run
- * with and without the channel, which is the A/B the section counts are read against.
+ * not start.
  */
 @Mixin(org.lwjgl.util.glu.Project.class)
 public class GluProjectionMixin {
-    /**
-     * The channel's lab switch, read once. Default on: the hook is the correction, and the flag is there to measure it
-     * against the same jar rather than against a second build.
-     */
-    private static final boolean MIRROR_ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.mirrorGluPerspective", "true"));
-
     @Inject(method = "gluPerspective", at = @At("HEAD"), require = 0)
     private static void facet$gluPerspective(float fovy, float aspect, float near, float far, CallbackInfo info) {
-        if (!MIRROR_ENABLED) {
-            return;
-        }
         FacetBackend backend = FacetBackends.current();
         if (backend == null) {
             return;

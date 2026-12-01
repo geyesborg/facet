@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * added - the baseline verify line carries {@code pendingImmediateIndices=-3168} beside {@code modelDraws=88}. A
  * negative counter can never reach the threshold, so the bound was dead rather than tight, and the pending geometry
  * was unbounded until the next ordering flush. Flight A1 put a second family on the never-counted side - a
- * retained group accepted under {@code -Dfacet.vulkan.retainedIndexFlushExempt} - and it goes through the same
+ * retained group stamped index-flush-exempt - and it goes through the same
  * parameter, so the same one-sided mistake is available to it; the cases below cover both families.
  * <p>
  * What these tests can prove: the arithmetic of the two cases. They prove nothing about a frame - a green test here

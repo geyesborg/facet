@@ -51,11 +51,6 @@ public final class FacetFontAtlas {
     /** Read once: the mirror request runs on every atlas rebuild and the dump path on every dump decision. */
     private static final boolean MIRROR_FONT_ATLAS = DebugProps.bool("facet.debug.mirrorFontAtlas");
     private static final String ATLAS_DUMP = System.getProperty("facet.fontAtlas.dump");
-    /** Property switch: the atlas is the default path; {@code =false} restores the per-page path for A/B work. */
-    private static final boolean ENABLED = DebugProps.bool("facet.fontAtlas", true);
-
-    /** Property switch: {@code =false} keeps the atlas as ARGB (item 523 A/B and rollback). */
-    private static final boolean GRAY_ATLAS = DebugProps.bool("facet.fontAtlas.gray", true);
 
     /** The unicode page edge length this build measured from the resources (vanilla ships 256). */
     private static int unicodeDim = 256;
@@ -141,11 +136,11 @@ public final class FacetFontAtlas {
     }
 
     /**
-     * {@return whether the atlas path is the active one}. When the flag is off or the build failed, every caller takes
+     * {@return whether the atlas path is the active one}. When the build failed, every caller takes
      * the per-page path it took before.
      */
     public static boolean active() {
-        if (!ENABLED || buildFailed) {
+        if (buildFailed) {
             return false;
         }
         if (atlasTexture == null) {
@@ -349,9 +344,6 @@ public final class FacetFontAtlas {
      * and the caller builds the ARGB image exactly as before, so a coloured or odd-sized pack loses nothing.
      */
     private static BufferedImage rasteriseGrayAlpha(Minecraft mc) {
-        if (!GRAY_ATLAS) {
-            return null;
-        }
         BufferedImage image = org.soutalab.facet.vulkan.GrayAlphaImage.create(atlasW, atlasH);
         for (int p = 0; p < 256; p++) {
             ResourceLocation pageLoc = new ResourceLocation(

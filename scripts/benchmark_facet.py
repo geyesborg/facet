@@ -157,14 +157,6 @@ CONFIGS = {
         "jvmArgs": [],
         "native": False,
     },
-    "facet-gl-only": {
-        "jar": FACET_JAR,
-        "what": "Facet fork with the native model draws disabled (-Dfacet.vulkan.modelDraw=false). The "
-                "terrain backend stays Vulkan, so this is NOT a GL reference; it is only a labelled "
-                "substitute for use if the pinned upstream jar cannot be run",
-        "jvmArgs": ["-Dfacet.vulkan.modelDraw=false"],
-        "native": True,
-    },
 }
 
 DEFAULT_CONFIGS = "facet,reference-celeritas-989ebf2e"

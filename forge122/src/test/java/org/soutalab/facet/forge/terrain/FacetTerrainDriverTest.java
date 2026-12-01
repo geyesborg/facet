@@ -1,5 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
@@ -775,8 +777,8 @@ class FacetTerrainDriverTest {
         long[] keys = new long[12];
         double[] distances = new double[12];
         // Camera at section (0,0,0)'s centre: distances grow with the section's x.
-        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, Map.of(),
-                java.util.Set.of(), 100L, 8, 8, 8, 2, keys, distances);
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, new Long2LongOpenHashMap(),
+                new LongOpenHashSet(), 100L, 8, 8, 8, 2, keys, distances);
         assertEquals(2, picks);
         assertEquals(sectionKey(0, 0, 0), keys[0]);
         assertEquals(sectionKey(1, 0, 0), keys[1]);
@@ -793,11 +795,11 @@ class FacetTerrainDriverTest {
         double[] distances = new double[12];
         // The nearest section is on refusal cooldown past this frame; the second's
         // cooldown has expired, so it is schedulable again.
-        Map<Long, Long> starved = Map.of(
-                sectionKey(0, 0, 0), 101L,
-                sectionKey(1, 0, 0), 100L);
+        Long2LongOpenHashMap starved = new Long2LongOpenHashMap();
+        starved.put(sectionKey(0, 0, 0), 101L);
+        starved.put(sectionKey(1, 0, 0), 100L);
         int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved,
-                java.util.Set.of(), 100L, 8, 8, 8, 12, keys, distances);
+                new LongOpenHashSet(), 100L, 8, 8, 8, 12, keys, distances);
         assertEquals(2, picks);
         assertEquals(sectionKey(1, 0, 0), keys[0]);
         assertEquals(sectionKey(2, 0, 0), keys[1]);
@@ -815,8 +817,10 @@ class FacetTerrainDriverTest {
         dirty.add(sectionKey(2, 0, 0));
         long[] keys = new long[12];
         double[] distances = new double[12];
-        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, Map.of(),
-                java.util.Set.of(sectionKey(0, 0, 0)), 100L,
+        LongOpenHashSet inFlight = new LongOpenHashSet();
+        inFlight.add(sectionKey(0, 0, 0));
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, new Long2LongOpenHashMap(),
+                inFlight, 100L,
                 8, 8, 8, 2, keys, distances);
         assertEquals(2, picks);
         assertEquals(sectionKey(1, 0, 0), keys[0]);
@@ -857,10 +861,12 @@ class FacetTerrainDriverTest {
             oracle.sort((a, b) -> Double.compare(
                     oracleDistance(coords.get(a), camX, camY, camZ),
                     oracleDistance(coords.get(b), camX, camY, camZ)));
+            Long2LongOpenHashMap starvedPrimitive = new Long2LongOpenHashMap();
+            starved.forEach(starvedPrimitive::put);
             long[] keys = new long[12];
             double[] distances = new double[12];
-            int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved,
-                    java.util.Set.of(), frame, camX, camY, camZ, 12, keys, distances);
+            int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starvedPrimitive,
+                    new LongOpenHashSet(), frame, camX, camY, camZ, 12, keys, distances);
             int expected = Math.min(12, oracle.size());
             assertEquals(expected, picks, "trial " + trial);
             for (int i = 0; i < expected; i++) {
@@ -883,12 +889,208 @@ class FacetTerrainDriverTest {
         long[] keys = new long[12];
         double[] distances = new double[12];
         assertEquals(0, FacetTerrainDriver.pickNearestBuilds(
-                new LongOpenHashSet(), Map.of(), java.util.Set.of(), 0L,
+                new LongOpenHashSet(), new Long2LongOpenHashMap(), new LongOpenHashSet(), 0L,
                 0, 0, 0, 12, keys, distances));
         LongOpenHashSet dirty = new LongOpenHashSet();
         dirty.add(sectionKey(0, 0, 0));
         assertEquals(0, FacetTerrainDriver.pickNearestBuilds(
-                dirty, Map.of(), java.util.Set.of(), 0L, 0, 0, 0, 0, keys, distances));
+                dirty, new Long2LongOpenHashMap(), new LongOpenHashSet(), 0L,
+                0, 0, 0, 0, keys, distances));
+    }
+
+    // ------------------------------------------------------------------
+    // Warmrise W1: the build supply's fan-out brakes (W1-1/W1-2), the
+    // never-built ghost purge (W1-3), the snapshot budget cap and the
+    // zero-allocation strip hash (W1-4), the supply split readouts (W1-5).
+    // ------------------------------------------------------------------
+
+    @Test
+    void markAreaFullColumnArrivalForAnUnseenColumnAddsNothing() {
+        // W1-1: the vanilla chunk-arrival notification reports one whole new
+        // column as a full-height block area. For a column the loaded-set diff
+        // has never registered, the neighbour expansion would re-queue the
+        // eight already-resident neighbour columns wholesale (the measured
+        // 4.6x supply amplification); the column's own sections are the
+        // diff's seat, so nothing is queued here at all.
+        FacetTerrainDriver driver = driverWithPresentShell();
+        driver.scheduleRebuildForBlockArea(0, 0, 0, 15, 255, 15, false);
+        assertEquals(0, longSet(driver, "dirty").size(),
+                "a brand-new column's arrival queues no neighbour fan-out");
+    }
+
+    @Test
+    void markAreaFullColumnResendForAKnownColumnExpandsToNeighbours() {
+        // W1-1: a full-column call for a column the diff already knows (a
+        // re-send, not an arrival) keeps the expansion exactly as before.
+        FacetTerrainDriver driver = driverWithPresentShell();
+        longSet(driver, "loadedChunkColumns")
+                .add(net.minecraft.util.math.ChunkPos.asLong(0, 0));
+        driver.scheduleRebuildForBlockArea(0, 0, 0, 15, 255, 15, false);
+        LongOpenHashSet dirty = longSet(driver, "dirty");
+        assertTrue(dirty.contains(key(-1, 0, 0)), "the low neighbour column joins");
+        assertTrue(dirty.contains(key(1, 0, 0)), "the high neighbour column joins");
+        assertTrue(dirty.contains(key(0, 1, 0)), "the column's own sections join");
+        assertEquals(18, dirty.size(),
+                "the 3x3 columns over the shell's two section heights");
+    }
+
+    @Test
+    void markAreaTallPartialAreaIsNeverSuppressed() {
+        // W1-1: only the exact full-column shape is an arrival. A tall area
+        // that is not block-aligned on every axis (here minX = 1) is a
+        // genuine edit shape and keeps the expansion even for a column the
+        // diff has not registered.
+        FacetTerrainDriver driver = driverWithPresentShell();
+        driver.scheduleRebuildForBlockArea(1, 0, 0, 15, 255, 15, false);
+        assertFalse(longSet(driver, "dirty").isEmpty(),
+                "a partial area is never mistaken for a chunk arrival");
+    }
+
+    @Test
+    void vanishFanOutRequeuesOnlyTheSixFaceNeighbours() {
+        // W1-2: a section that emptied inside its still-loaded column
+        // re-queues the six face neighbours only. The diagonal neighbours
+        // share no face with it and stay out even when present and resident.
+        FacetTerrainDriver driver = driverWithPresentShell();
+        LongOpenHashSet resident = longSet(driver, "resident");
+        // Every neighbour of (0, 1, 0) the shell holds, diagonals included.
+        for (int x = -1; x <= 1; x++) {
+            for (int y = 0; y <= 1; y++) {
+                for (int z = -1; z <= 1; z++) {
+                    if (x != 0 || y != 1 || z != 0) {
+                        resident.add(key(x, y, z));
+                    }
+                }
+            }
+        }
+        int requeued = driver.requeueFaceNeighbours(0, 1, 0);
+        LongOpenHashSet dirty = longSet(driver, "dirty");
+        assertEquals(5, requeued, "the +Y face neighbour is outside the shell");
+        assertEquals(5, dirty.size());
+        assertTrue(dirty.contains(key(1, 1, 0)));
+        assertTrue(dirty.contains(key(-1, 1, 0)));
+        assertTrue(dirty.contains(key(0, 0, 0)));
+        assertTrue(dirty.contains(key(0, 1, 1)));
+        assertTrue(dirty.contains(key(0, 1, -1)));
+        assertFalse(dirty.contains(key(1, 1, 1)), "a diagonal shares no face");
+        assertFalse(dirty.contains(key(1, 0, 0)), "a diagonal shares no face");
+    }
+
+    @Test
+    void vanishFanOutIsGatedOnTheColumnStayingLoaded() throws Exception {
+        // W1-2's other half, pinned at the source like the R2-7 pin: the
+        // diff consults loadedChunkColumns before fanning out, so a vanish
+        // caused by the column unloading itself re-queues nothing - the
+        // neighbours are at the view's edge and unload right behind it.
+        String source = readMainSource(
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        int seat = source.indexOf("private void diffLoadedSections");
+        assertTrue(seat >= 0);
+        String body = source.substring(seat, seat + 9000);
+        assertTrue(body.contains("loadedChunkColumns.contains"),
+                "the vanish fan-out is gated on the column staying loaded");
+        assertTrue(body.contains("requeueFaceNeighbours(x, y, z)"),
+                "the fan-out goes through the six-face seat");
+    }
+
+    @Test
+    void purgeVanishedGhostsDropsNeverBuiltQueueEntries() {
+        // W1-3: a section queued at the view edge and unloaded before its
+        // build ever issued is a ghost. The purge takes it out of dirty
+        // (with its age and cooldown stamps) and out of pending (cancelled),
+        // while a queued section that is still present is untouched.
+        FacetTerrainDriver driver = driverWithPresentShell();
+        LongOpenHashSet dirty = longSet(driver, "dirty");
+        long live = key(0, 0, 0);
+        long ghost = key(9, 9, 9);
+        long ghostPending = key(10, 9, 9);
+        dirty.add(live);
+        dirty.add(ghost);
+        @SuppressWarnings("unchecked")
+        Long2ObjectMap<CompletableFuture<MeshBuffers>> pending =
+                (Long2ObjectMap<CompletableFuture<MeshBuffers>>) field(driver, "pending");
+        pending.put(ghostPending, CompletableFuture.completedFuture(null));
+        Long2LongOpenHashMap since =
+                (Long2LongOpenHashMap) field(driver, "dirtySinceFrame");
+        since.put(ghost, 3L);
+        Long2LongOpenHashMap starved =
+                (Long2LongOpenHashMap) field(driver, "starvedUntil");
+        starved.put(ghost, 999L);
+
+        int purged = driver.purgeVanishedGhosts();
+
+        assertEquals(2, purged);
+        assertTrue(dirty.contains(live), "a present section keeps its queue seat");
+        assertFalse(dirty.contains(ghost), "the ghost leaves the queue");
+        assertFalse(since.containsKey(ghost), "the ghost's age stamp goes with it");
+        assertFalse(starved.containsKey(ghost), "the ghost's cooldown goes with it");
+        assertTrue(pending.isEmpty(), "the ghost's pending build is cancelled out");
+    }
+
+    @Test
+    void snapshotFrameCapKeepsTheFullRateWhileLoadingIn() {
+        // W1-4: the initial fill streams at the full count cap; once the
+        // world is loaded the flight cap applies and the wall budget bounds.
+        assertEquals(12, FacetTerrainDriver.snapshotFrameCap(0));
+        assertEquals(12, FacetTerrainDriver.snapshotFrameCap(255));
+        assertEquals(4, FacetTerrainDriver.snapshotFrameCap(256));
+        assertEquals(4, FacetTerrainDriver.snapshotFrameCap(4096));
+    }
+
+    @Test
+    void stripHashMatchesTheAllocatingReference() {
+        // W1-4: the reused-scratch form must produce bit-identical values to
+        // the allocating form it replaced - the fingerprint is a recorded
+        // change detector, so a silent value change would re-dirty every
+        // resident section once and read as a light change. The widest
+        // extent also walks the scratch's growth path.
+        byte[] data = lightArray();
+        for (int[] extent : new int[][]{{15, 15, 0, 15}, {0, 0, 0, 0},
+                {0, 15, 0, 15}, {3, 12, 2, 9}, {0, 0, 0, 15}}) {
+            assertEquals(referenceStripHash(data, extent[0], extent[1], extent[2], extent[3]),
+                    FacetTerrainDriver.stripHash(data, extent[0], extent[1], extent[2], extent[3]),
+                    "extent " + java.util.Arrays.toString(extent));
+        }
+    }
+
+    /** The pre-W1-4 allocating strip hash, kept as the value oracle. */
+    private static int referenceStripHash(byte[] data, int x0, int x1, int z0, int z1) {
+        int cells = 16 * (x1 - x0 + 1) * (z1 - z0 + 1);
+        byte[] packed = new byte[(cells + 1) >>> 1];
+        int i = 0;
+        for (int y = 0; y < 16; y++) {
+            for (int z = z0; z <= z1; z++) {
+                for (int x = x0; x <= x1; x++) {
+                    int index = (y << 8) | (z << 4) | x;
+                    int b = data[index >> 1];
+                    int nibble = (index & 1) == 0 ? b & 15 : (b >> 4) & 15;
+                    if ((i & 1) == 0) {
+                        packed[i >> 1] = (byte) nibble;
+                    } else {
+                        packed[i >> 1] |= (byte) (nibble << 4);
+                    }
+                    i++;
+                }
+            }
+        }
+        return FacetTerrainDriver.fingerprintWords(packed);
+    }
+
+    @Test
+    void setupStatsDrainLineCarriesTheWarmriseSupplySplit() {
+        // W1-5: the acceptance leg reads the suppressed arrivals, the vanish
+        // share and the ghost purge as their own keys on the stats line.
+        FacetTerrainDriver.SetupStats stats = new FacetTerrainDriver.SetupStats();
+        stats.noteFrame(false, 0, 0, 0, 0, 0);
+        stats.noteMarkAreaSuppressed();
+        stats.noteVanishRequeued(7);
+        stats.noteDirtyPurged(4);
+        String line = stats.drainLine(0L, 0L);
+        assertTrue(line.contains("markAreaCalls=1"), line);
+        assertTrue(line.contains("markAreaSuppressed=1"), line);
+        assertTrue(line.contains("vanishRequeued=7"), line);
+        assertTrue(line.contains("dirtyPurged=4"), line);
+        assertNull(stats.drainLine(0L, 0L), "the drain reset the window");
     }
 
     @Test

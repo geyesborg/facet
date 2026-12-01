@@ -101,8 +101,15 @@ class AtlasPerAxisBasisPinTest {
         assertTrue(frontend.contains("this.atlasCellsV = atlasHeight / 16.0f;"),
                 "atlasCellsV is no longer derived from the atlas height");
         String shaders = source(LANE1_SHADERS);
+        // The consumer's spelling moved to a factored reciprocal with the
+        // explicit-gradient fetch (NEON-SEAT-BUNDLE S6): 1.0 / vec2 is
+        // component-wise in GLSL, so each component is still divided by its
+        // OWN axis of fog.atlasCells - the invariant this pin exists for.
         assertTrue(shaders.contains(
-                        "(fragCell + fract(fragLocalUv)) / max(fog.atlasCells, vec2(1.0))"),
+                        "vec2 invCells = 1.0 / max(fog.atlasCells, vec2(1.0));"),
+                "the built-in fragment no longer derives its per-axis reciprocal "
+                        + "from fog.atlasCells");
+        assertTrue(shaders.contains("(fragCell + fract(fragLocalUv)) * invCells"),
                 "the built-in fragment no longer divides the cell by the per-axis "
                         + "fog.atlasCells");
         assertFalse(shaders.contains("atlasCellsAcross"),

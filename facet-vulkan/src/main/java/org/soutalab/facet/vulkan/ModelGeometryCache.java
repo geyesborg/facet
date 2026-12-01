@@ -29,8 +29,6 @@ import org.soutalab.facet.core.DebugProps;
  */
 public final class ModelGeometryCache {
 
-    /** Whether the meshes are built from the captured display lists (lab switch: off leaves GL drawing them). */
-    private static final boolean MODEL_MESH_BUILD = DebugProps.bool("facet.vulkan.modelMeshBuild", true);
     /** A limit on how many quads go into one mesh, so a single quad can be drawn on its own (0 = no limit). */
     private static final int MODEL_QUAD_LIMIT = Integer.getInteger("facet.vulkan.modelQuadLimit", 0).intValue();
 
@@ -94,7 +92,7 @@ public final class ModelGeometryCache {
      * Exactly one retry per (list, capture version) prevents runaway rebuilds.
      */
     boolean requestMissingCapturedListRebuild(int listId, int capturedQuads, int captureVersion) {
-        if (listId <= 0 || capturedQuads <= 0 || !MODEL_MESH_BUILD) {
+        if (listId <= 0 || capturedQuads <= 0) {
             return false;
         }
         if (this.missingRecoveryVersion != captureVersion) {
@@ -164,7 +162,7 @@ public final class ModelGeometryCache {
 
     /** {@return whether the build is enabled at all} - the draw path and the report both read this. */
     public static boolean buildEnabled() {
-        return MODEL_MESH_BUILD;
+        return true;
     }
 
     /**
@@ -177,9 +175,6 @@ public final class ModelGeometryCache {
      * @return whether the table was replaced (a failed build leaves the previous table in place)
      */
     public boolean build(VulkanContext context) {
-        if (!MODEL_MESH_BUILD) {
-            return false;
-        }
         // Nothing captured has moved since the last successful build: the table cannot have changed, and skipping here
         // also spares the two maps this method allocates per call. JFR of the shipped configuration put this method and
         // its caller at 2.1% inclusive, all of it spent re-walking lists whose generations had not moved.
