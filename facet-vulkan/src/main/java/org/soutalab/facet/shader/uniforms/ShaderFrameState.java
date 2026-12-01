@@ -44,13 +44,14 @@ public final class ShaderFrameState {
     public float skyAngle = 0.0f;
 
     /**
-     * The frame's raw game celestial angle (0 at noon, 0.5 at midnight), before
-     * the quarter-cycle shift the pack scalar angles above carry. Not a pack
-     * uniform: the host's own direction derivations (the environment's shadow
-     * camera and frustum) are built on the game angle itself, and reading the
-     * shifted scalar there rotated the shadow frustum a quarter turn off the
-     * shadow matrices (hunt H1-01). Zero - noon - until a feeder has read a
-     * frame, matching the scalar defaults above.
+     * The frame's raw celestial angle exactly as the world reported it (0 at
+     * noon, 0.5 at midnight), carried beside the pack scalar angles above.
+     * Those run a quarter cycle ahead of the game angle (the packs' time
+     * derivations read 0.25 at noon); the host-side shadow camera
+     * construction contracts on this raw angle instead - the same angle the
+     * feeder built the shader-side shadow matrices from. Not a pack uniform:
+     * no member of the pack uniform block reads it. Zero - noon, the mate of
+     * sunAngle's 0.25 default - until the feeder reads a frame.
      */
     public float celestialAngle = 0.0f;
 
@@ -94,6 +95,41 @@ public final class ShaderFrameState {
      * pack supplies one.
      */
     public float shadowDistance = 160.0f;
+
+    /**
+     * The active pack's shadow camera field of view in degrees (its
+     * {@code shadow.fov} directive), refreshed by the host access seat with
+     * {@link #shadowDistance}. {@code null} - the directive's own unset value -
+     * keeps the orthographic shadow camera; a value switches the feeder's
+     * shadow projection to a perspective one with a square aspect.
+     */
+    public Float shadowFov = null;
+
+    /**
+     * The active pack's shadow camera near plane (its {@code shadow.nearPlane}
+     * directive), refreshed with {@link #shadowDistance}. 0.05 - the directive's
+     * own default - while no pack supplies one.
+     */
+    public float shadowNearPlane = 0.05f;
+
+    /**
+     * The active pack's shadow camera far plane (its {@code shadow.farPlane}
+     * directive), refreshed with {@link #shadowDistance}. 256 - the directive's
+     * own default - while no pack supplies one. (The pre-directive feeder built
+     * the far plane as twice the shadow distance; the directive form replaces
+     * that approximation.)
+     */
+    public float shadowFarPlane = 256.0f;
+
+    /**
+     * The active pack's shadow texel snapping interval in blocks (its
+     * {@code shadowIntervalSize} directive), refreshed with
+     * {@link #shadowDistance}. The feeder snaps the shadow camera centre to
+     * this grid in shadow view space so the shadow map does not swim as the
+     * camera moves. 2.0 - the directive's own default - while no pack supplies
+     * one; a non-positive value disables snapping.
+     */
+    public float shadowIntervalSize = 2.0f;
 
     /**
      * The Y the current dimension's own cloud plane renders at - the value

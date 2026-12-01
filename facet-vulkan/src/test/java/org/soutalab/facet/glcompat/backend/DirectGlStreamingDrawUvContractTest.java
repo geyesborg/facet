@@ -174,7 +174,7 @@ final class DirectGlStreamingDrawUvContractTest {
         ByteBuffer stream = sink.bufferBytes.get(span.bufferHandle());
         assertNotNull(stream, "the sink holds the streamed vertex bytes");
         for (int v = 0; v < 4; v++) {
-            int uvOffset = v * STRIDE + 16;
+            int uvOffset = (int) span.offsetBytes() + v * STRIDE + 16;
             assertEquals(uv[v][0], stream.getFloat(uvOffset), 0.0f,
                     "vertex " + v + " U at location 2's slot");
             assertEquals(uv[v][1], stream.getFloat(uvOffset + 4), 0.0f,

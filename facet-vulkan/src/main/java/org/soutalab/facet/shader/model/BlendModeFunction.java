@@ -7,6 +7,7 @@ import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.core.shader.BlendFactor;
 import org.soutalab.facet.shader.ShaderLogger;
 
+import java.util.Locale;
 import java.util.Optional;
 
 public enum BlendModeFunction {
@@ -34,9 +35,38 @@ public enum BlendModeFunction {
         try {
             return Optional.of(BlendModeFunction.valueOf(name));
         } catch (IllegalArgumentException e) {
+            // Not an enum name. Some packs spell blend factors in the camelCase form used by the
+            // GLSL / OptiFine documentation (srcAlpha, oneMinusSrcAlpha, ...); accept those too by
+            // normalizing to the enum spelling before giving up.
+            final String normalized = toEnumSpelling(name);
+
+            if (!normalized.equals(name)) {
+                try {
+                    return Optional.of(BlendModeFunction.valueOf(normalized));
+                } catch (IllegalArgumentException ignored) {
+                    // Fall through to the warning below.
+                }
+            }
+
             ShaderLogger.LOGGER.warn("Invalid blend mode! " + name);
             return Optional.empty();
         }
+    }
+
+    private static String toEnumSpelling(String name) {
+        final StringBuilder builder = new StringBuilder(name.length() + 4);
+
+        for (int i = 0; i < name.length(); i++) {
+            final char c = name.charAt(i);
+
+            if (Character.isUpperCase(c) && i > 0) {
+                builder.append('_');
+            }
+
+            builder.append(c);
+        }
+
+        return builder.toString().toUpperCase(Locale.ROOT);
     }
 
     public int getGlId() {

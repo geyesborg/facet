@@ -44,11 +44,20 @@ final class DirectGlDrawAssembler {
     final Map<Integer, DirectGlRecords.VertexArray> vertexArrays = new HashMap<>();
     int boundVertexArray;
     final float[][] genericAttribs = new float[16][4];
-    // The most recent streamed upload's sink buffer, retired by the next streamed upload
-    // (see freshStreamBuffer); 0 before the first, and forgotten when the sink is
-    // replaced (see forgetStreamBuffers).
+    // The streamed uploads' ring buffers on the current sink (see claimStreamSlice);
+    // the ids are 0 before the first upload, and forgotten when the sink is replaced
+    // (see forgetStreamBuffers). The capacity/cursor pairs are the rings' bump state.
     private long streamVertexSinkId;
     private long streamIndexSinkId;
+    private long streamVertexRingCapacity;
+    private long streamVertexRingCursor;
+    private long streamIndexRingCapacity;
+    private long streamIndexRingCursor;
+    // Reusable CPU staging for streamed uploads, one per stream kind: the sink's
+    // writeBuffer copies out of the handed segment synchronously, so a single
+    // scratch serves every upload instead of an allocateDirect per draw (R4-17).
+    private ByteBuffer streamVertexScratch;
+    private ByteBuffer streamIndexScratch;
     int droppedDraws;
     // The armed GlProbeDrawUvLog line for the draw being assembled, built beside the
     // span and consumed by submit() so the line only prints for a draw that submits.
@@ -586,6 +595,25 @@ final class DirectGlDrawAssembler {
             return;
         }
         this.shell.programStore.flushUniforms(program);
+        // The same two pushes a draw makes in submit(): the sampler textures and the
+        // block buffers are resolved against the bindings as they stand for this
+        // dispatch, so a rebind since the last dispatch is what the sink sees.
+        if (program.samplerUnits.length > 0) {
+            long[] samplerTextures = new long[program.samplerUnits.length];
+            for (int i = 0; i < samplerTextures.length; i++) {
+                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                if (name != null) {
+                    long texture = this.shell.framebufferController.sinkTextureId(name);
+                    samplerTextures[i] = texture == 0 ? name : texture;
+                }
+            }
+            this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
+        }
+        if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
+            this.shell.sink().shaderOps().setProgramBlockBuffers(program.sinkHandle,
+                    DirectGlBlockBuffers.resolve(program, this.shell.resourceStore));
+        }
         this.shell.sink().dispatchCompute(new ComputeProgramHandle(program.sinkHandle),
                 numGroupsX, numGroupsY, numGroupsZ);
     }
@@ -975,7 +1003,7 @@ final class DirectGlDrawAssembler {
             packedStride += slotBytes(attrib);
         }
         long needed = (long) packedStride * rangeCount;
-        ByteBuffer stream = streamVertexShadow(needed);
+        ByteBuffer stream = streamScratch(true, needed);
         if (stream == null) {
             return null;
         }
@@ -1007,49 +1035,110 @@ final class DirectGlDrawAssembler {
             }
         }
         stream.position(0);
-        long fresh = freshStreamBuffer(this.streamVertexSinkId, needed);
-        this.streamVertexSinkId = fresh;
-        this.shell.sink().bufferOps().writeBuffer(fresh, 0L, MemorySegment.ofBuffer(stream));
-        return new VertexBindingSpan(fresh, 0L, packedStride, rangeCount, paddedLayoutOf(attribs));
+        StreamSlice slice = claimStreamSlice(true, needed);
+        this.shell.sink().bufferOps().writeBuffer(slice.bufferId(), slice.offsetBytes(),
+                MemorySegment.ofBuffer(stream).asSlice(0L, needed));
+        return new VertexBindingSpan(slice.bufferId(), slice.offsetBytes(), packedStride,
+                rangeCount, paddedLayoutOf(attribs));
     }
 
-    private ByteBuffer streamVertexShadow(long needed) {
-        return ByteBuffer.allocateDirect((int) needed).order(ByteOrder.nativeOrder());
+    /** One claimed region of a stream ring: the sink buffer and the offset the upload lands at. */
+    private record StreamSlice(long bufferId, long offsetBytes) {
+    }
+
+    private static final long STREAM_RING_ALIGNMENT = 256L;
+    private static final long STREAM_RING_MIN_BYTES = 1L << 16;
+
+    private static long alignStreamSlice(long bytes) {
+        return (bytes + STREAM_RING_ALIGNMENT - 1) & -STREAM_RING_ALIGNMENT;
     }
 
     /**
-     * Allocates the sink buffer one streamed upload lands in, retiring the previous upload's
-     * buffer. Streamed bytes are written into a persistently mapped sink buffer and a draw
-     * reads them at frame execution time, so two streamed draws in one frame must never
-     * share a buffer: the second upload would rewrite the first draw's data in place before
-     * it executes (glprobe seat 3). Retiring the previous buffer here is safe mid-frame -
-     * the sink defers the freed range past the frame's timeline completion.
+     * Claims the next slice of one stream ring (vertex or index), growing the ring
+     * when the slice does not fit. Streamed bytes are written into a persistently
+     * mapped sink buffer and a draw reads them at frame execution time, so two
+     * streamed draws in one frame must never share bytes: the second upload would
+     * rewrite the first draw's data in place before it executes (glprobe seat 3).
+     * The original shape enforced that with one sink buffer per upload, retired by
+     * the next; the ring enforces the same invariant with offsets - slices are
+     * bump-allocated and never reused for the ring's whole life, and a ring that
+     * fills up is retired whole and replaced by a larger one. Retiring is safe
+     * mid-frame - the sink defers the freed range past the frame's timeline
+     * completion. What the ring removes is the per-draw cost the one-buffer shape
+     * paid: a vkCreateBuffer plus a fresh slab allocation (64KiB minimum) on every
+     * streamed draw (R4-17).
      */
+    private StreamSlice claimStreamSlice(boolean vertex, long bytes) {
+        long id = vertex ? this.streamVertexSinkId : this.streamIndexSinkId;
+        long capacity = vertex ? this.streamVertexRingCapacity : this.streamIndexRingCapacity;
+        long cursor = vertex ? this.streamVertexRingCursor : this.streamIndexRingCursor;
+        long aligned = alignStreamSlice(Math.max(bytes, 1L));
+        if (id == 0L || cursor + aligned > capacity) {
+            long freshCapacity = Math.max(aligned, Math.max(STREAM_RING_MIN_BYTES, capacity * 2));
+            long fresh = this.shell.sink().bufferOps().createStreamBuffer(freshCapacity, 0);
+            if (id != 0L) {
+                this.shell.sink().bufferOps().destroyBuffer(id);
+            }
+            id = fresh;
+            capacity = freshCapacity;
+            cursor = 0L;
+        }
+        long offset = cursor;
+        cursor += aligned;
+        if (vertex) {
+            this.streamVertexSinkId = id;
+            this.streamVertexRingCapacity = capacity;
+            this.streamVertexRingCursor = cursor;
+        } else {
+            this.streamIndexSinkId = id;
+            this.streamIndexRingCapacity = capacity;
+            this.streamIndexRingCursor = cursor;
+        }
+        return new StreamSlice(id, offset);
+    }
+
     /**
-     * Forgets the streamed uploads' sink buffers when the runtime's sink is replaced:
+     * The reusable CPU staging one streamed upload is packed into, grown
+     * geometrically. Safe to share across uploads because the sink's writeBuffer
+     * copies out of the segment before the next upload is packed.
+     */
+    private ByteBuffer streamScratch(boolean vertex, long needed) {
+        ByteBuffer scratch = vertex ? this.streamVertexScratch : this.streamIndexScratch;
+        if (scratch == null || scratch.capacity() < needed) {
+            long capacity = Math.max(needed, scratch == null ? 0L : scratch.capacity() * 2L);
+            scratch = ByteBuffer.allocateDirect((int) capacity).order(ByteOrder.nativeOrder());
+            if (vertex) {
+                this.streamVertexScratch = scratch;
+            } else {
+                this.streamIndexScratch = scratch;
+            }
+        }
+        scratch.clear();
+        return scratch;
+    }
+
+    /**
+     * Forgets the streamed uploads' ring buffers when the runtime's sink is replaced:
      * the ids are handles issued by the sink they were created against, so retiring
      * one against the incoming sink could destroy one of its own buffers under the
      * same number. Production connects one sink for the process lifetime, so this
-     * only ever fires across test sink swaps.
+     * only ever fires across test sink swaps. The CPU scratches are sink-independent
+     * and survive.
      */
     void forgetStreamBuffers() {
         this.streamVertexSinkId = 0L;
         this.streamIndexSinkId = 0L;
+        this.streamVertexRingCapacity = 0L;
+        this.streamVertexRingCursor = 0L;
+        this.streamIndexRingCapacity = 0L;
+        this.streamIndexRingCursor = 0L;
     }
 
-    private long freshStreamBuffer(long previous, long needed) {
-        long fresh = this.shell.sink().bufferOps().createStreamBuffer(Math.max(needed, 1L << 16), 0);
-        if (previous != 0L) {
-            this.shell.sink().bufferOps().destroyBuffer(previous);
-        }
-        return fresh;
-    }
-
-    /** Writes rebased indices into a fresh streaming index buffer and returns their span. */
+    /** Writes rebased indices into the index stream ring and returns their span. */
     private IndexSpan streamIndices(int[] values, int subtract, int glType) {
         boolean wide = glType == GL_UNSIGNED_INT;
         long bytes = (long) values.length * (wide ? 4 : 2);
-        ByteBuffer shadow = ByteBuffer.allocateDirect((int) bytes).order(ByteOrder.nativeOrder());
+        ByteBuffer shadow = streamScratch(false, bytes);
         for (int value : values) {
             if (wide) {
                 shadow.putInt(value - subtract);
@@ -1057,11 +1146,11 @@ final class DirectGlDrawAssembler {
                 shadow.putShort((short) (value - subtract));
             }
         }
-        shadow.flip();
-        long fresh = freshStreamBuffer(this.streamIndexSinkId, bytes);
-        this.streamIndexSinkId = fresh;
-        this.shell.sink().bufferOps().writeBuffer(fresh, 0L, MemorySegment.ofBuffer(shadow));
-        return new IndexSpan(fresh, 0L, values.length,
+        shadow.position(0);
+        StreamSlice slice = claimStreamSlice(false, bytes);
+        this.shell.sink().bufferOps().writeBuffer(slice.bufferId(), slice.offsetBytes(),
+                MemorySegment.ofBuffer(shadow).asSlice(0L, bytes));
+        return new IndexSpan(slice.bufferId(), slice.offsetBytes(), values.length,
                 wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
     }
 

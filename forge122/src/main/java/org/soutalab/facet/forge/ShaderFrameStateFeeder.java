@@ -8,7 +8,10 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+import org.joml.Matrix3f;
+import org.joml.Matrix3fc;
 import org.joml.Matrix4f;
+import org.joml.Vector3d;
 import org.joml.Vector3dc;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
@@ -91,9 +94,9 @@ public final class ShaderFrameStateFeeder {
         state.sunAngle = packAngle;
         state.shadowAngle = packShadowAngle(packAngle);
         state.skyAngle = packAngle;
-        // The raw game angle rides along for the host's own derivations: the
-        // environment's shadow camera and frustum are built from it, and the
-        // shifted scalar above reads a quarter turn ahead of them (H1-01).
+        // The raw angle rides on the state beside its pack form: the
+        // environment's shadow camera math contracts on the raw angle (see
+        // shadowCameraOf), and only the state survives from here to there.
         state.celestialAngle = celestial;
         state.frameTime = frameTime;
         state.frameTimeCounter = frameTimeCounter;
@@ -295,43 +298,59 @@ public final class ShaderFrameStateFeeder {
     }
 
     /**
-     * The shadow light direction the environment's shadow camera and frustum
-     * are built from: the direction derivation on the frame's RAW celestial
-     * angle, the same input {@link #fillCelestialAndShadow} builds the shadow
-     * matrices from, so the culling frustum and the matrices describe one
-     * pose. The pack scalar ({@code state.sunAngle}) runs a quarter cycle
-     * ahead of the game angle; feeding it here - as this seat once did -
-     * swung the frustum 90 degrees off the matrices and culled the terrain
-     * that should have cast (hunt H1-01).
+     * The rotation part of the shadow view, in the Iris rotation-sequence form
+     * (ShadowMatrices.createBaselineModelViewMatrix): RotX(90°) * RotZ(-360° *
+     * the casting body's celestial angle) * RotX(sunPathRotation). The casting
+     * body's own angle drives the Z turn - the sun's celestial angle by day,
+     * the moon's (half a cycle on) by night - so the rotation's third row is
+     * the light direction itself and the frame turns with the body through the
+     * zenith and midnight without a seam. Frustum planes built from projection
+     * * this rotation are relative to the shadow pose, the convention the
+     * culling stage pairs them under.
+     *
+     * <p>The lookAt form this replaces (diagnosis H1-10) picked its up by a
+     * |lightDir.y| threshold: just before the noon zenith the up flipped
+     * between (0, 1, 0) and (1, 0, 0) and the shadow map's in-plane orientation
+     * snapped while the light direction itself moved smoothly. No up choice
+     * repairs that - the roll is what the sequence fixes.
      */
-    static Vector3f environmentShadowLightDirection(ShaderFrameState state) {
-        return shadowLightDirectionWorld(state.celestialAngle, state.sunPathRotation);
+    static Matrix4f shadowViewRotation(float celestialAngle, float sunPathRotationDegrees) {
+        Vector3f sun = sunDirectionWorld(celestialAngle, sunPathRotationDegrees);
+        float lightCelestial = sun.y >= 0.0f ? celestialAngle : celestialAngle - 0.5f;
+        return new Matrix4f()
+                .rotateX((float) Math.toRadians(90.0))
+                .rotateZ(-lightCelestial * (float) (Math.PI * 2.0))
+                .rotateX((float) Math.toRadians(sunPathRotationDegrees));
     }
 
     /**
-     * A lookAt up vector that never degenerates against the light direction: world
-     * up, unless the light runs near-parallel to it (the sun near the zenith, where
-     * the plain (0, 1, 0) up made the shadow view NaN), in which case the X axis
-     * takes over.
+     * The world-space shift that snaps the shadow camera centre onto the pack's
+     * texel grid (its {@code shadowIntervalSize} directive): the camera position
+     * is carried into the shadow view rotation's frame, its x/y are rounded to
+     * the interval grid, and the difference is carried back through the
+     * transposed rotation. The z (depth) component is never snapped - depth
+     * precision is the near/far planes' business. Computed in double precision:
+     * world coordinates are large and the shift itself is at most one interval.
+     * Zero when the interval is not positive and finite (snapping off).
      */
-    static Vector3f shadowUp(Vector3fc lightDir) {
-        return Math.abs(lightDir.y()) >= 0.999f
-                ? new Vector3f(1.0f, 0.0f, 0.0f)
-                : new Vector3f(0.0f, 1.0f, 0.0f);
-    }
-
-    /**
-     * The rotation part of the shadow view: the same lookAt as the full view with
-     * eye and target collapsed onto the light axis through the origin. Frustum
-     * planes built from projection * this rotation are relative to the shadow pose,
-     * the convention the culling stage pairs them under.
-     */
-    static Matrix4f shadowViewRotation(Vector3fc lightDir) {
-        Vector3f up = shadowUp(lightDir);
-        return new Matrix4f().lookAt(
-                lightDir.x(), lightDir.y(), lightDir.z(),
-                0.0f, 0.0f, 0.0f,
-                up.x, up.y, up.z);
+    static Vector3d shadowSnapDeltaWorld(Matrix3fc shadowRotation, Vector3dc cameraPosition,
+                                         float intervalSize) {
+        if (!(intervalSize > 0.0f) || !Float.isFinite(intervalSize)) {
+            return new Vector3d();
+        }
+        double cx = cameraPosition.x();
+        double cy = cameraPosition.y();
+        double cz = cameraPosition.z();
+        double vx = shadowRotation.m00() * cx + shadowRotation.m10() * cy
+                + shadowRotation.m20() * cz;
+        double vy = shadowRotation.m01() * cx + shadowRotation.m11() * cy
+                + shadowRotation.m21() * cz;
+        double dx = Math.round(vx / intervalSize) * (double) intervalSize - vx;
+        double dy = Math.round(vy / intervalSize) * (double) intervalSize - vy;
+        return new Vector3d(
+                shadowRotation.m00() * dx + shadowRotation.m01() * dy,
+                shadowRotation.m10() * dx + shadowRotation.m11() * dy,
+                shadowRotation.m20() * dx + shadowRotation.m21() * dy);
     }
 
     /** The shadow camera's pose: the frame camera displaced along the light direction. */
@@ -344,6 +363,45 @@ public final class ShaderFrameStateFeeder {
                 (float) Math.toDegrees(Math.atan2(-lightDir.x(), lightDir.z())),
                 (float) Math.toDegrees(Math.asin(
                         Math.max(-1.0f, Math.min(1.0f, -lightDir.y())))));
+    }
+
+    /**
+     * The environment's shadow camera over the fed state: the casting body's
+     * direction, the pose and the culling frustum. Built from the frame's RAW
+     * celestial angle - the angle {@link #fillCelestialAndShadow} built the
+     * shader-side shadow matrices from. The state's {@code sunAngle} is the
+     * pack scalar, a quarter cycle ahead of the raw angle; building the
+     * culling volume from it rotated the volume a quarter day-cycle away from
+     * the volume the shaders use and shifted the day/night caster flip
+     * boundary with it (BH22-1).
+     */
+    static ShadowCamera shadowCameraOf(ShaderFrameState state) {
+        Vector3f lightDir = shadowLightDirectionWorld(state.celestialAngle, state.sunPathRotation);
+        // The view rotation is built from the same angle the light direction
+        // above was derived from, so the frustum's frame is the view's frame.
+        Matrix4f shadowRotation = shadowViewRotation(state.celestialAngle, state.sunPathRotation);
+        // The pose's centre is the snapped camera position - the same delta the
+        // feeder folded into the shadow model view - so the culling frustum
+        // below (projection * rotation, pose-relative) and the shader-side view
+        // describe the same shadow camera.
+        Vector3d snapDelta = shadowSnapDeltaWorld(
+                shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
+                state.shadowIntervalSize);
+        CameraPose pose = shadowCameraPose(
+                new Vector3d(state.cameraPosition).add(snapDelta), lightDir, state.shadowDistance);
+        // The frustum is built from the projection and the view ROTATION only: its
+        // planes are relative to the shadow pose above, the convention the culling
+        // stage pairs them under (it shifts section AABBs by -pose). Folding the
+        // view's translation into the planes as well - as projection * the full
+        // model view did - displaced the frustum by the light offset a second time
+        // (diagnosis T0-4c).
+        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
+                .mul(shadowRotation);
+        return new ShadowCamera(lightDir, pose, frustumFromMatrix(shadowCombined));
+    }
+
+    /** The shadow camera's pieces: the casting body's direction, the pose and the frustum. */
+    record ShadowCamera(Vector3f lightDirection, CameraPose pose, FrustumPlanes frustum) {
     }
 
     /**
@@ -366,18 +424,44 @@ public final class ShaderFrameStateFeeder {
 
         float distance = state.shadowDistance;
         Vector3f lightDir = sunDir.y >= 0.0f ? sunDir : new Vector3f(sunDir).negate();
-        Vector3f up = shadowUp(lightDir);
         // The view is centred on the world origin with positions relative to the
-        // main camera (the Iris shadow form); only its up needed the NaN guard.
-        Matrix4f shadowView = new Matrix4f().lookAt(
-                lightDir.x * distance, lightDir.y * distance, lightDir.z * distance,
-                0.0f, 0.0f, 0.0f,
-                up.x, up.y, up.z);
+        // main camera (the Iris shadow form): the Iris rotation sequence carries
+        // the frame (see shadowViewRotation) and the eye translation rides on
+        // it - the view is the rotation times the translation by -eye, the
+        // lookAt composition with the sequence's rotation in the lookAt frame's
+        // place.
+        Matrix4f shadowView = shadowViewRotation(celestialAngle, state.sunPathRotation);
+        shadowView.translate(
+                -lightDir.x * distance, -lightDir.y * distance, -lightDir.z * distance);
+        // Texel snapping (the pack's shadowIntervalSize directive): shift the
+        // view's translation by the snapped centre's view-space delta, leaving
+        // the rotation untouched. The environment's shadow pose applies the
+        // same world-space delta, so culling and shading stay in agreement.
+        Matrix3f shadowRotation = shadowView.get3x3(new Matrix3f());
+        Vector3d snapDeltaWorld = shadowSnapDeltaWorld(
+                shadowRotation, state.cameraPosition, state.shadowIntervalSize);
+        if (snapDeltaWorld.lengthSquared() > 0.0) {
+            Vector3f snapDeltaView = shadowRotation.transform(
+                    new Vector3f((float) snapDeltaWorld.x, (float) snapDeltaWorld.y,
+                            (float) snapDeltaWorld.z));
+            shadowView.setTranslation(
+                    shadowView.m30() - snapDeltaView.x,
+                    shadowView.m31() - snapDeltaView.y,
+                    shadowView.m32() - snapDeltaView.z);
+        }
         state.shadowModelView.set(shadowView);
         state.shadowModelViewInverse.set(shadowView).invert();
-        Matrix4f shadowProjection = new Matrix4f().ortho(
-                -distance, distance, -distance, distance,
-                0.05f, distance * 2.0f);
+        // The projection carries the pack's shadow camera directives: the near
+        // and far planes are the directives' own (the pre-directive form derived
+        // the far plane as twice the distance), and a declared fov switches the
+        // orthographic box to a perspective frustum of square aspect.
+        Matrix4f shadowProjection = state.shadowFov != null
+                ? new Matrix4f().perspective(
+                        (float) Math.toRadians(state.shadowFov), 1.0f,
+                        state.shadowNearPlane, state.shadowFarPlane)
+                : new Matrix4f().ortho(
+                        -distance, distance, -distance, distance,
+                        state.shadowNearPlane, state.shadowFarPlane);
         state.shadowProjection.set(shadowProjection);
         state.shadowProjectionInverse.set(shadowProjection).invert();
     }
@@ -432,17 +516,9 @@ public final class ShaderFrameStateFeeder {
         FrustumPlanes mainFrustum = frustumFromMatrix(combined);
 
         float shadowDistance = state.shadowDistance;
-        Vector3f lightDir = environmentShadowLightDirection(state);
-        CameraPose shadowCamera = shadowCameraPose(state.cameraPosition, lightDir, shadowDistance);
-        // The frustum is built from the projection and the view ROTATION only: its
-        // planes are relative to the shadow pose above, the convention the culling
-        // stage pairs them under (it shifts section AABBs by -pose). Folding the
-        // view's translation into the planes as well - as projection * the full
-        // model view did - displaced the frustum by the light offset a second time
-        // (diagnosis T0-4c).
-        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
-                .mul(shadowViewRotation(lightDir));
-        FrustumPlanes shadowFrustum = frustumFromMatrix(shadowCombined);
+        ShadowCamera shadow = shadowCameraOf(state);
+        CameraPose shadowCamera = shadow.pose();
+        FrustumPlanes shadowFrustum = shadow.frustum();
 
         PackWeatherFeed.WeatherState weather = new PackWeatherFeed.WeatherState(
                 state.weatherParams0.x, state.weatherParams0.y, state.weatherParams0.z,
