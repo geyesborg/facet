@@ -230,8 +230,9 @@ class PackComputeLoweringContractTest {
                 layout(rgba8) uniform writeonly image2D imgOut;
                 layout(std430, binding = 5) writeonly buffer Data { float v; };
                 void main() {
-                    v = texture(texIn, vec2(0.0)).r;
-                    imageStore(imgOut, ivec2(0), vec4(v));
+                    vec4 c = texture(texIn, vec2(0.0));
+                    v = c.r;
+                    imageStore(imgOut, ivec2(0), c);
                 }
                 """;
         PackSpirvCompiler.CompiledProgram compiled =
@@ -266,8 +267,9 @@ class PackComputeLoweringContractTest {
                 layout(rgba8) uniform writeonly image2D imgOut;
                 writeonly buffer Data { float v; };
                 void main() {
-                    v = texture(texIn, vec2(0.0)).r;
-                    imageStore(imgOut, ivec2(0), vec4(v));
+                    vec4 c = texture(texIn, vec2(0.0));
+                    v = c.r;
+                    imageStore(imgOut, ivec2(0), c);
                 }
                 """;
         PackSpirvCompiler.CompiledProgram compiled =
