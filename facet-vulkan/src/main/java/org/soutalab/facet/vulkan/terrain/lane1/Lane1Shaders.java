@@ -30,6 +30,7 @@ public final class Lane1Shaders {
                 int lightBase;
                 int mcEntityBase;
                 int midTexCoordBase;
+                int midBlockBase;
             };
             vec3 relativeSectionOrigin(ivec3 section, ivec3 cameraSection, vec3 cameraFrac) {
                 return vec3(section - cameraSection) * 16.0 - cameraFrac;
