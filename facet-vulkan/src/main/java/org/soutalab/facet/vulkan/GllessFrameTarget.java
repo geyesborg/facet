@@ -108,6 +108,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
     private final VulkanContext context;
     private final int width;
     private final int height;
+
+    /** The masked clear form's pipelines for this target's context, created on first use; see {@link MaskedClearDraw}. */
+    private MaskedClearDraw maskedClearDraw;
+
+    /** {@return the masked clear form for this target's context}, creating it on first use. */
+    MaskedClearDraw facet$maskedClearDraw() {
+        if (this.maskedClearDraw == null) {
+            this.maskedClearDraw = new MaskedClearDraw(this.context);
+        }
+        return this.maskedClearDraw;
+    }
     /**
      * The format this target's frame colour image is allocated in, and its class (Stage 1 BGRA ignition,
      * QUEUE 404 rule R1 revised): {@code VK_FORMAT_R8G8B8A8_UNORM} on a classic surface, {@code
@@ -1082,6 +1093,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .consume(this.glsmFrameIdentity.getAsLong());
         }
         boolean latched = stateLatched != null;
+        // The channel mask this clear was issued under: the latched record carries it; the
+        // live path reads the stub's issue-time snapshot, taken here before consumePending
+        // spends the latch it belongs to.
+        int channelMask = latched ? stateLatched.channelMask
+                : FramebufferClearState.current().pendingChannelMask();
         boolean initializeOnly = false;
         int clears;
         float latchedRed = 0.0F;
@@ -1175,6 +1191,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             final boolean heldDepthFlag = depth;
             final float[] rgbaSnapshot = heldRgba;
             final double depthSnapshot = heldDepth;
+            final int heldChannelMask = channelMask;
             final GllessFrameTarget self = this;
             boolean held = FrameCoordinator.holdEntryAny(new FrameCoordinator.HeldEntry() {
                 @Override
@@ -1191,7 +1208,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 public void onPackFailure() {
                     VkCommandBuffer cmd = FrameCoordinator.currentCommandBufferAny();
                     if (cmd != null) {
-                        self.replayHeldClear(cmd, heldColor, heldDepthFlag, rgbaSnapshot, depthSnapshot);
+                        self.replayHeldClear(cmd, heldColor, heldDepthFlag, rgbaSnapshot, depthSnapshot,
+                                heldChannelMask);
                     }
                 }
             });
@@ -1199,13 +1217,37 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 return;
             }
         }
+        // A partial channel mask takes the masked form for the colour half: the image stays
+        // in GENERAL (no transfer move) and the depth half is untouched by the choice. The
+        // first clear is exempt - it initialises an undefined image, and a masked
+        // initialisation would leave the masked-off channels undefined for later reads.
+        boolean maskedColor = color && !first && MaskedClearDraw.requiresMaskedForm(channelMask);
         try (MemoryStack stack = stackPush()) {
             org.lwjgl.vulkan.VkImageSubresourceRange range =
                     org.lwjgl.vulkan.VkImageSubresourceRange.calloc(stack).levelCount(1).layerCount(1);
             // Both transitions are recorded before either clear: they share the one dependency below, and the
             // colour clear sitting between them used to split them into two barrier calls for no ordering gain.
-            recordGameClearsToTransfer(command, color, depth);
-            if (color) {
+            // A masked colour clear records no colour transition: its image stays in GENERAL.
+            recordGameClearsToTransfer(command, color && !maskedColor, depth);
+            if (maskedColor) {
+                float[] rgba = this.clearColourScratch;
+                if (latched || initializeOnly) {
+                    rgba[0] = latchedRed;
+                    rgba[1] = latchedGreen;
+                    rgba[2] = latchedBlue;
+                    rgba[3] = latchedAlpha;
+                } else {
+                    FramebufferClearState.current().mainClearValues(rgba);
+                }
+                // Alpha 1 on the same default-framebuffer rule the native clear below states:
+                // where the mask names alpha, the masked draw writes 1 there, not the game's
+                // clear alpha.
+                float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
+                recordMaskedColorPreBarrier(command);
+                facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
+                        this.colorFormat, VK_IMAGE_LAYOUT_GENERAL, channelMask, maskedRgba,
+                        this.width, this.height);
+            } else if (color) {
                 float[] rgba = this.clearColourScratch;
                 if (latched || initializeOnly) {
                     rgba[0] = latchedRed;
@@ -1245,10 +1287,74 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 org.lwjgl.vulkan.VK10.vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT,
                         value, range);
             }
-            recordClearToAttachment(command, color, depth);
+            if (maskedColor) {
+                recordMaskedFrameClearToAttachment(command, depth);
+            } else {
+                recordClearToAttachment(command, color, depth);
+            }
             if (color) {
                 this.colourClears++;
             }
+        }
+    }
+
+    /**
+     * The barrier a masked frame clear records before its draw: the ordering the native
+     * path gets from the colour image's transfer move, without the move. {@code GENERAL} to
+     * {@code GENERAL} - the dependency is the content: every prior attachment, transfer and
+     * shader access (the transfer move's own source set) completes and is made available
+     * before the draw's colour-attachment writes.
+     */
+    private void recordMaskedColorPreBarrier(VkCommandBuffer command) {
+        int queueFamily = this.context.queueFamilyIndex();
+        try (MemoryStack stack = stackPush()) {
+            VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
+            barriers.get(0).sType$Default().image(colorImage())
+                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                    .srcAccessMask(colorToTransferSrcAccessMask())
+                    .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+            barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+        }
+    }
+
+    /**
+     * The masked form's hand-back for the frame image, mirroring
+     * {@link #recordClearToAttachment}: the colour image never left {@code GENERAL}, so its
+     * barrier is the visibility half alone - the draw's colour-attachment writes published
+     * to the same consumers the native hand-back names (attachment, transfer read, shader
+     * read) - and the depth half is the native one's, from the transfer layout the depth
+     * clear used to the attachment layout.
+     */
+    private void recordMaskedFrameClearToAttachment(VkCommandBuffer command, boolean depth) {
+        int queueFamily = this.context.queueFamilyIndex();
+        try (MemoryStack stack = stackPush()) {
+            VkImageMemoryBarrier.Buffer barriers =
+                    VkImageMemoryBarrier.calloc(depth ? 2 : 1, stack);
+            VkImageMemoryBarrier colorBarrier = barriers.get(0);
+            colorBarrier.sType$Default().image(colorImage())
+                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(COLOR_RENDER_LAYOUT)
+                    .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                    .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+            colorBarrier.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+            if (depth) {
+                VkImageMemoryBarrier depthBarrier = barriers.get(1);
+                depthBarrier.sType$Default().image(this.depthImage)
+                        .oldLayout(DEPTH_TRANSFER_LAYOUT).newLayout(DEPTH_RENDER_LAYOUT)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+            }
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
         }
     }
 
@@ -1258,12 +1364,22 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * records, against the settle's command buffer.
      */
     void replayHeldClear(VkCommandBuffer command, boolean color, boolean depth,
-                         float[] rgba, double depthValue) {
+                         float[] rgba, double depthValue, int channelMask) {
+        // The held clear was resolved at hold time, channel mask included; a partial mask
+        // takes the masked form here exactly as the live path would have.
+        boolean maskedColor = color && MaskedClearDraw.requiresMaskedForm(channelMask);
         try (MemoryStack stack = stackPush()) {
             org.lwjgl.vulkan.VkImageSubresourceRange range =
                     org.lwjgl.vulkan.VkImageSubresourceRange.calloc(stack).levelCount(1).layerCount(1);
-            recordGameClearsToTransfer(command, color, depth);
-            if (color) {
+            recordGameClearsToTransfer(command, color && !maskedColor, depth);
+            if (maskedColor) {
+                // Alpha 1, on the same default-framebuffer rule as the live path.
+                float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
+                recordMaskedColorPreBarrier(command);
+                facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
+                        this.colorFormat, VK_IMAGE_LAYOUT_GENERAL, channelMask, maskedRgba,
+                        this.width, this.height);
+            } else if (color) {
                 org.lwjgl.vulkan.VkClearColorValue value =
                         org.lwjgl.vulkan.VkClearColorValue.calloc(stack);
                 value.float32(0, rgba[0]);
@@ -1283,7 +1399,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 org.lwjgl.vulkan.VK10.vkCmdClearDepthStencilImage(command, this.depthImage,
                         DEPTH_TRANSFER_LAYOUT, value, range);
             }
-            recordClearToAttachment(command, color, depth);
+            if (maskedColor) {
+                recordMaskedFrameClearToAttachment(command, depth);
+            } else {
+                recordClearToAttachment(command, color, depth);
+            }
             if (color) {
                 this.colourClears++;
             }
@@ -2790,6 +2910,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * The deferred clear with the pass it will be recorded in and the masked clear form: a
+     * deferred clear snapshotted under a partial channel mask takes the masked form against
+     * {@code renderPass} instead of erasing every channel natively.
+     *
+     * @return whether a clear was waiting
+     */
+    public boolean recordChainPairDeferredClear(long identity, VkCommandBuffer command, int width, int height,
+            int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
+        Pair pair = existingChainPair(identity);
+        return pair != null && pair.recordDeferredClearAttachments(command, width, height, colorAttachments,
+                renderPass, maskedDraw);
+    }
+
+    /**
      * A game's own {@code glClear} against the identity's pair, with the colour and depth the game latched.
      * <p>
      * Recorded at the point the clear was consumed, which keeps it between the draws before it and the draws after it
@@ -2803,12 +2937,22 @@ public final class GllessFrameTarget implements FrameImageTarget {
      */
     public boolean applyGameClearToChainPair(long identity, VkCommandBuffer command, int mask,
             float[] rgba, double depth) {
+        return applyGameClearToChainPair(identity, command, mask, rgba, depth, 0xF);
+    }
+
+    /**
+     * {@link #applyGameClearToChainPair(long, VkCommandBuffer, int, float[], double)} with the
+     * channel mask the clear was issued under: a partial mask takes the masked form for the
+     * colour half instead of erasing every channel.
+     */
+    public boolean applyGameClearToChainPair(long identity, VkCommandBuffer command, int mask,
+            float[] rgba, double depth, int channelMask) {
         checkAlive();
         Pair pair = existingChainPair(identity);
         if (pair == null || !pair.exists() || command == null || command.address() == 0L) {
             return false;
         }
-        pair.clearWith(command, mask, rgba, depth);
+        pair.clearWith(command, mask, rgba, depth, channelMask, facet$maskedClearDraw());
         return true;
     }
 
@@ -3582,6 +3726,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private boolean deferredClearPending;
         private final float[] deferredClearColour = new float[4];
         private float deferredClearDepth;
+        /** The channel mask in force when the clear was deferred, snapshotted with the colour under deferClear's live-read rule. */
+        private int deferredChannelMask = 0xF;
 
         /** {@return whether a clear is waiting for the pass that follows it}. */
         boolean hasDeferredClear() {
@@ -3614,6 +3760,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
             }
             FramebufferClearState.current().clearColor(this.deferredClearColour);
             this.deferredClearDepth = (float) FramebufferClearState.current().depth();
+            // The channel mask rides with the colour: this snapshot follows the same live-read
+            // rule as the colour above (deferClear runs while the game's clear state is the
+            // state the pair is being initialised under), and the in-pass recording honors a
+            // partial mask with the masked form instead of erasing every channel.
+            this.deferredChannelMask = NativeRasterState.current().colorMask();
             this.deferredClearPending = true;
             this.clears++;
         }
@@ -3688,6 +3839,18 @@ public final class GllessFrameTarget implements FrameImageTarget {
          */
         boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
                 int colorAttachments) {
+            return recordDeferredClearAttachments(command, width, height, colorAttachments, 0L, null);
+        }
+
+        /**
+         * The deferred clear with the masked form available: when the clear was deferred under
+         * a partial channel mask, the colour half is drawn through {@code maskedDraw} (every
+         * colour slot, the one colour - the same footprint the native form has here) and only
+         * the depth stays a native clear attachment. Without a pass/draw pair, or under a full
+         * mask, the recording is the native one, unchanged.
+         */
+        boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
+                int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
             if (!this.deferredClearPending) {
                 return false;
             }
@@ -3701,7 +3864,24 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 return false;
             }
             int colours = Math.max(1, Math.min(colorAttachments, 1 + this.extraColorCount));
+            boolean masked = maskedDraw != null && renderPass != 0L
+                    && MaskedClearDraw.requiresMaskedForm(this.deferredChannelMask);
             try (MemoryStack stack = stackPush()) {
+                org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
+                rect.get(0).rect().offset().set(0, 0);
+                rect.get(0).rect().extent().set(clearWidth, clearHeight);
+                rect.get(0).baseArrayLayer(0).layerCount(1);
+                if (masked) {
+                    maskedDraw.recordInPass(command, stack, renderPass, colours, -1,
+                            this.deferredChannelMask, this.deferredClearColour, 0, 0, clearWidth, clearHeight);
+                    org.lwjgl.vulkan.VkClearAttachment.Buffer depthOnly =
+                            org.lwjgl.vulkan.VkClearAttachment.calloc(1, stack);
+                    depthOnly.get(0).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
+                    depthOnly.get(0).colorAttachment(0);
+                    depthOnly.get(0).clearValue().depthStencil().depth(this.deferredClearDepth).stencil(0);
+                    vkCmdClearAttachments(command, depthOnly, rect);
+                    return true;
+                }
                 org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
                         org.lwjgl.vulkan.VkClearAttachment.calloc(colours + 1, stack);
                 for (int slot = 0; slot < colours; slot++) {
@@ -3718,10 +3898,6 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 depth.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
                 depth.colorAttachment(0);
                 depth.clearValue().depthStencil().depth(this.deferredClearDepth).stencil(0);
-                org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
-                rect.get(0).rect().offset().set(0, 0);
-                rect.get(0).rect().extent().set(clearWidth, clearHeight);
-                rect.get(0).baseArrayLayer(0).layerCount(1);
                 vkCmdClearAttachments(command, attachments, rect);
             }
             return true;
@@ -3734,7 +3910,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * issued the clear, and the mask says which buffers it names (0x4000 colour, 0x0100 depth). Unlike the
          * once-per-frame clear this may run several times in one frame - the game's own ordering, not a policy.
          */
+        /**
+         * The initialisation form of {@link #clearWith(VkCommandBuffer, int, float[], double,
+         * int, MaskedClearDraw)}: Facet's own values on a fresh pair (the sampling bootstrap),
+         * always the full mask - there is no issued game clear whose mask could apply.
+         */
         private void clearWith(VkCommandBuffer command, int mask, float[] rgba, double depthValue) {
+            clearWith(command, mask, rgba, depthValue, 0xF, facet$maskedClearDraw());
+        }
+
+        private void clearWith(VkCommandBuffer command, int mask, float[] rgba, double depthValue,
+                               int channelMask, MaskedClearDraw maskedDraw) {
             this.deferredClearPending = false;
             checkAlive();
             if (command == null || command.address() == 0L) {
@@ -3747,6 +3933,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 if (!this.acquired) {
                     recordAcquire(command);
                     this.acquired = true;
+                }
+                if ((mask & 0x4000) != 0 && MaskedClearDraw.requiresMaskedForm(channelMask)) {
+                    // A partial channel mask: the colour half takes the masked form (the
+                    // native image clear would erase the masked-off channels), the depth
+                    // half stays native. See recordMaskedClearWith.
+                    recordMaskedClearWith(command, stack, rgba, depthValue,
+                            (mask & 0x0100) != 0, channelMask, maskedDraw);
+                    this.clears++;
+                    return;
                 }
                 VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack).levelCount(1).layerCount(1);
                 // One barrier for whichever images this clear names; see the note in clear().
@@ -3776,6 +3971,115 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 }
                 recordClearToAttachment(command);
                 this.clears++;
+            }
+        }
+
+        /**
+         * The masked form of {@link #clearWith}'s colour half, for a clear issued under a
+         * partial channel mask: the colour images are NOT moved to the transfer layout (the
+         * masked draw attaches them in {@code GENERAL}, the layout they rest in), the draw
+         * writes the clear colour through the channel mask over the colour view and every
+         * extra view in one dynamic-rendering instance (one format class per tuple, so one
+         * pipeline serves them all), and the depth half - already moved to the transfer
+         * layout alone - is cleared natively as in {@link #clearWith}.
+         */
+        private void recordMaskedClearWith(VkCommandBuffer command, MemoryStack stack, float[] rgba,
+                                           double depthValue, boolean depthBit, int channelMask,
+                                           MaskedClearDraw maskedDraw) {
+            toTransfer(command, false, depthBit);
+            if (this.colorInTransfer) {
+                // A previous clear sequence left the colour in the transfer layout; its
+                // hand-back is what normally returns it, so return it here before drawing.
+                int queueFamily = context.queueFamilyIndex();
+                VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
+                barriers.get(0).sType$Default().image(this.colorImage)
+                        .oldLayout(DEPTH_TRANSFER_LAYOUT).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+                barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                this.colorInTransfer = false;
+            }
+            if (this.extraColorCount > 0) {
+                recordExtrasAcquire(command);
+            }
+            // The ordering the native path gets from the colour image's transfer move,
+            // without the move: prior attachment, transfer and shader accesses complete and
+            // are made available before the draw's writes. GENERAL to GENERAL, as in the
+            // extras' own hand-back shape.
+            {
+                int queueFamily = context.queueFamilyIndex();
+                VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
+                barriers.get(0).sType$Default().image(this.colorImage)
+                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(GllessFrameTarget.colorToTransferSrcAccessMask())
+                        .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+                barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+            }
+            long[] views = new long[1 + this.extraColorCount];
+            views[0] = this.colorView;
+            for (int i = 0; i < this.extraColorCount; i++) {
+                views[i + 1] = this.extraColorViews[i];
+            }
+            maskedDraw.recordDynamic(command, stack, views, this.formatClass.vkFormat(),
+                    VK_IMAGE_LAYOUT_GENERAL, channelMask, rgba, this.width, this.height);
+            if (depthBit) {
+                VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
+                        .levelCount(1).layerCount(1);
+                VkClearDepthStencilValue depth = VkClearDepthStencilValue.calloc(stack);
+                depth.depth((float) depthValue).stencil(0);
+                range.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
+                vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT, depth, range);
+            }
+            recordMaskedClearToAttachment(command);
+        }
+
+        /**
+         * The masked form's hand-back, mirroring {@link #recordClearToAttachment}: the colour
+         * images stay in {@code GENERAL} (no layout move happened), so the barrier is the
+         * visibility half alone - the draw's colour-attachment writes made available to the
+         * attachment reads and writes that follow - and the depth half is the native one's,
+         * from wherever the depth sits to the attachment layout.
+         */
+        private void recordMaskedClearToAttachment(VkCommandBuffer command) {
+            int colorAccess = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            int depthAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                    | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            int queueFamily = context.queueFamilyIndex();
+            try (MemoryStack stack = stackPush()) {
+                VkImageMemoryBarrier.Buffer barriers =
+                        VkImageMemoryBarrier.calloc(2 + this.extraColorCount, stack);
+                VkImageMemoryBarrier colorBarrier = barriers.get(0);
+                colorBarrier.sType$Default().image(this.colorImage)
+                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT).dstAccessMask(colorAccess);
+                colorBarrier.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                for (int i = 0; i < this.extraColorCount; i++) {
+                    VkImageMemoryBarrier extraBarrier = barriers.get(1 + i);
+                    extraBarrier.sType$Default().image(this.extraColorImages[i])
+                            .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                            .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                            .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT).dstAccessMask(colorAccess);
+                    extraBarrier.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                }
+                VkImageMemoryBarrier depthBarrier = barriers.get(1 + this.extraColorCount);
+                depthBarrier.sType$Default().image(this.depthImage)
+                        .oldLayout(depthLayout()).newLayout(DEPTH_RENDER_LAYOUT)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(depthAccess);
+                depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                depthLayout(command, DEPTH_RENDER_LAYOUT);
             }
         }
 

@@ -64,6 +64,26 @@ public final class Lane2ImmediateRecorder {
     PresentSwapchain presentSwapchain;
     VulkanBackendAdapter owner;
 
+    /**
+     * The render pass of the window currently recording, 0 between passes. The masked clear
+     * form (a partial-{@code glColorMask} clear) builds its pipeline against the pass its draw
+     * must be compatible with, and the queued-clear replay runs deep inside the group loop,
+     * far from the {@code vkCmdBeginRenderPass} that chose the pass - so the begin site
+     * publishes it here and both pass-end sites clear it.
+     */
+    long openPassRenderPass;
+
+    /** The masked clear form's pipelines, created on first use; see {@link MaskedClearDraw}. */
+    private MaskedClearDraw maskedClearDraw;
+
+    /** {@return the masked clear form for this recorder's context}, creating it on first use. */
+    MaskedClearDraw facet$maskedClearDraw() {
+        if (this.maskedClearDraw == null) {
+            this.maskedClearDraw = new MaskedClearDraw(this.context);
+        }
+        return this.maskedClearDraw;
+    }
+
     Lane2ImmediateRecorder(VulkanContext context, FrameCoordinator frame, BackendDiagnostics reports) {
         this.context = context;
         this.frame = frame;
@@ -6876,7 +6896,10 @@ public final class Lane2ImmediateRecorder {
                 if (group.postClears == null) {
                     group.postClears = new java.util.ArrayList<QueuedClear>(2);
                 }
-                group.postClears.add(new QueuedClear(effective, rgba, depth));
+                // The channel mask pairs with the values: both are the issue-time snapshot
+                // (mainClearValues / lastMainChannelMask), never the live mask a later draw set.
+                int channelMask = FramebufferClearState.current().lastMainChannelMask();
+                group.postClears.add(new QueuedClear(effective, rgba, depth, channelMask));
                 // The owner a discard hands the clear back under: the framebuffer this clear was issued
                 // against, which the predicate above has just shown to be the main one. Read now, while
                 // the stub still names it - the pending-mask record of it is only written at record time.
@@ -6885,7 +6908,7 @@ public final class Lane2ImmediateRecorder {
                 // the shared scratch above; the group keeps carrying the clear itself, and
                 // the issue is counted where the queue takes ownership of it.
                 this.glsmFrameState.clearState().reserveCarried(effective, rgba, depth,
-                        drawFbo, group.target);
+                        drawFbo, group.target, channelMask);
                 this.glsmFrameState.clearState().noteQueuedCarried();
                 this.mainClearsQueued++;
                 return true;
@@ -6962,7 +6985,7 @@ public final class Lane2ImmediateRecorder {
                 // the state machine, and the issue is not counted twice: it was counted
                 // when the queue took the clear.
                 this.glsmFrameState.clearState().rescueCarriedToPending(main, clear.mask,
-                        clear.rgba, clear.depth);
+                        clear.rgba, clear.depth, clear.channelMask);
                 this.mainClearsRescued++;
             }
         }
@@ -16611,7 +16634,7 @@ this.frame.frameBufferOpen = false;
                                         RenderTargetRegistry.ImageSlot.CHAIN_PAIR,
                                         (latchedMask & 0x4000) != 0, true);
                                 offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
-                                        latchedMask, latchedColour, latchedDepth);
+                                        latchedMask, latchedColour, latchedDepth, latched.channelMask);
                             } else if (offTarget.deferChainPairClear(chainIdentityValue, this.frame.commandBuffer)) {
                                 // The clear is recorded inside the pass below, as one vkCmdClearAttachments: the two
                                 // barriers and the two vkCmdClear*Image calls it replaces are the window's largest named
@@ -16965,6 +16988,7 @@ this.frame.frameBufferOpen = false;
         FramePassTimings.begin("winBeginPass");
         BackendCallCounters.noteFboSwitch();
         vkCmdBeginRenderPass(this.frame.commandBuffer, begin, VK_SUBPASS_CONTENTS_INLINE);
+        this.openPassRenderPass = passRenderPass;
         FramePassTimings.end("winBeginPass");
         if (this.pendingChainPairClear != 0L) {
             // The pair clear the routing deferred (GllessFrameTarget.Pair.PAIR_CLEAR_IN_PASS): one
@@ -16977,8 +17001,16 @@ this.frame.frameBufferOpen = false;
             this.pendingChainPairClearColors = 1;
             GllessFrameTarget deferredOwner = offTargetTarget();
             if (deferredOwner != null) {
+                MaskedClearDraw masked = facet$maskedClearDraw();
+                long maskedBefore = masked.maskedDraws();
                 deferredOwner.recordChainPairDeferredClear(deferredClearIdentity, this.frame.commandBuffer,
-                        passWidth, passHeight, deferredClearColors);
+                        passWidth, passHeight, deferredClearColors, passRenderPass, masked);
+                if (masked.maskedDraws() != maskedBefore) {
+                    // The masked form set the dynamic viewport and scissor to the clear rect,
+                    // which the trackers do not describe: invalidate them so the window's own
+                    // setViewportAndScissor below re-emits instead of matching a stale record.
+                    this.passVpW = this.passVpH = this.passScW = this.passScH = -1;
+                }
             }
         }
         this.activeImmediateTarget = this.targetRegistry.currentIdentity();
@@ -17026,6 +17058,7 @@ this.frame.frameBufferOpen = false;
         FramePassTimings.begin("winPassEnd");
         vkCmdEndRenderPass(this.frame.commandBuffer);
         this.frame.commandState.endPass();
+        this.openPassRenderPass = 0L;
         org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
         if (offTarget != null && windowSharedDepthUsed && windowDepthKey != 0L) {
             offTarget.recordChainPairAttachRelease(windowChainIdentity, windowDepthKey);
@@ -18184,15 +18217,21 @@ this.frame.frameBufferOpen = false;
         } else {
             float[] colour;
             double depth;
+            int channelMask;
             if (latched) {
                 colour = new float[] {pending.red, pending.green, pending.blue, pending.alpha};
                 depth = pending.depth;
+                channelMask = pending.channelMask;
             } else {
                 colour = new float[4];
                 FramebufferClearState.current().clearColor(colour);
                 depth = FramebufferClearState.current().depth();
+                // The ordinary arm reads its values live; the channel mask follows the same
+                // rule (this clear is Facet's own once-per-frame form, not an issued clear).
+                channelMask = NativeRasterState.current().colorMask();
             }
-            applied = owner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, colour, depth);
+            applied = owner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, colour, depth,
+                    channelMask);
         }
         if (!applied) {
             // The pair went away between the decision and the clear; nothing was recorded and nothing is recorded as
@@ -18650,7 +18689,8 @@ this.frame.frameBufferOpen = false;
         // identity; GllessFrameTarget.applyGameClears consumes it from there.
         this.glsmFrameState.clearState().latch(this.targetRegistry.mainIdentity(), mask,
                 rgba[0], rgba[1], rgba[2], rgba[3], depth,
-                FramebufferClearState.current().pendingDrawFbo());
+                FramebufferClearState.current().pendingDrawFbo(),
+                FramebufferClearState.current().lastMainChannelMask());
         this.targetStatistics.noteGameClearsLatchedForFrame();
         facet$reportGameClearLatch("frame", mask, rgba, depth);
     }
@@ -18694,6 +18734,10 @@ this.frame.frameBufferOpen = false;
         float[] rgba = new float[4];
         FramebufferClearState.current().clearColor(rgba);
         double depth = FramebufferClearState.current().depth();
+        // The channel mask this clear was issued under. The live read is the issue-time value
+        // here - this method runs synchronously inside the game's glClear, the same rule the
+        // colour read above follows; every route below carries it with the clear from here.
+        int channelMask = NativeRasterState.current().colorMask();
         long resolved = drawFbo <= 0 ? Long.MIN_VALUE
                 : this.targetRegistry.identityForFramebufferName(drawFbo);
         boolean fixtureClear = resolved != Long.MIN_VALUE && resolved != 0L
@@ -18748,7 +18792,7 @@ this.frame.frameBufferOpen = false;
                 if (group.postClears == null) {
                     group.postClears = new java.util.ArrayList<QueuedClear>(2);
                 }
-                group.postClears.add(new QueuedClear(mask, rgba, depth));
+                group.postClears.add(new QueuedClear(mask, rgba, depth, channelMask));
                 this.gameClearsQueued++;
                 this.glsmFrameState.clearState()
                         .noteRoute(GlsmFrameState.ClearRoute.QUEUED);
@@ -18765,7 +18809,7 @@ this.frame.frameBufferOpen = false;
         // submitted by the flush and then survived the latched clear that only ran at the next pass-begin).
         if (this.frame.commandState.inRenderPass() && this.activeImmediateTarget == identity) {
             java.util.List<QueuedClear> single =
-                    java.util.Collections.singletonList(new QueuedClear(mask, rgba, depth));
+                    java.util.Collections.singletonList(new QueuedClear(mask, rgba, depth, channelMask));
             facet$recordQueuedClearsInPass(single, identity);
             this.gameClearsInPassArm++;
             this.glsmFrameState.clearState().noteRoute(GlsmFrameState.ClearRoute.IN_PASS);
@@ -18785,7 +18829,8 @@ this.frame.frameBufferOpen = false;
                     this.frame.beginFrame(false);
                     // Outside a render pass by construction: vkCmdClearColorImage/vkCmdClearDepthStencilImage plus
                     // the pair's own acquire/clear-attachment barriers.
-                    if (pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth)) {
+                    if (pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth,
+                            channelMask)) {
                         // A mid-frame ordering point: the recording is accepted and stays open until the
                         // frame boundary submits it, exactly as submitOpenFrameBuffer's rule says.
                         this.frame.submitCommands();
@@ -18822,7 +18867,7 @@ this.frame.frameBufferOpen = false;
         // latch - the registry's single record could be overwritten by another pair's
         // latch before this one was consumed; keyed by identity, it cannot.
         this.glsmFrameState.clearState().latch(identity, mask, rgba[0], rgba[1], rgba[2],
-                rgba[3], depth, drawFbo);
+                rgba[3], depth, drawFbo, channelMask);
         this.gameClearsLatchedForPairs++;
         facet$noteGameClearRoute(drawFbo, mask, "latch", identity);
     }
@@ -18863,29 +18908,30 @@ this.frame.frameBufferOpen = false;
         int h = extent == null ? this.targetHeight : (int) extent[1];
         try (MemoryStack stack = MemoryStack.stackPush()) {
             for (QueuedClear clear : clears) {
-                int attachmentCount = ((clear.mask & 0x4000) != 0 ? 1 : 0) + ((clear.mask & 0x0100) != 0 ? 1 : 0);
-                if (attachmentCount == 0) {
+                boolean colorBit = (clear.mask & 0x4000) != 0;
+                boolean depthBit = (clear.mask & 0x0100) != 0;
+                if (!colorBit && !depthBit) {
                     continue;
                 }
-                org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
-                        org.lwjgl.vulkan.VkClearAttachment.calloc(attachmentCount, stack);
-                int at = 0;
-                if ((clear.mask & 0x4000) != 0) {
-                    org.lwjgl.vulkan.VkClearAttachment a = attachments.get(at++);
-                    a.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(0);
-                    a.clearValue().color().float32(0, clear.rgba[0]).float32(1, clear.rgba[1])
-                            .float32(2, clear.rgba[2]).float32(3, clear.rgba[3]);
+                int maskedAttachments = colorBit
+                        ? facet$maskedQueuedClearAttachments(this.openPassRenderPass) : 0;
+                if (maskedAttachments > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
+                    // A partial channel mask cannot ride vkCmdClearAttachments - it would
+                    // erase the channels GL masked off. The masked form draws the colour
+                    // through a pipeline whose write mask is the channel mask, over the same
+                    // extent, naming attachment 0 exactly as the native clear does; the depth
+                    // half (if any) stays native beside it.
+                    facet$maskedClearDraw().recordInPass(this.frame.commandBuffer, stack,
+                            this.openPassRenderPass, maskedAttachments, 0,
+                            clear.channelMask, clear.rgba, 0, 0, w, h);
+                    facet$restorePassViewportScissor(stack);
+                    if (depthBit) {
+                        facet$recordNativeQueuedClear(stack, clear, false, true, w, h);
+                    }
+                    this.gameClearsMaskedInPass++;
+                } else {
+                    facet$recordNativeQueuedClear(stack, clear, colorBit, depthBit, w, h);
                 }
-                if ((clear.mask & 0x0100) != 0) {
-                    org.lwjgl.vulkan.VkClearAttachment a = attachments.get(at);
-                    a.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
-                    a.clearValue().depthStencil().depth((float) clear.depth).stencil(0);
-                }
-                org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
-                rect.get(0).rect().offset().set(0, 0);
-                rect.get(0).rect().extent().set(w, h);
-                rect.get(0).baseArrayLayer(0).layerCount(1);
-                vkCmdClearAttachments(this.frame.commandBuffer, attachments, rect);
                 this.gameClearsAppliedInPass++;
                 if (identity == this.targetRegistry.mainIdentity() || identity == 0L) {
                     // S2-2: a main group's queued clears are the carried main clears (the
@@ -18898,6 +18944,78 @@ this.frame.frameBufferOpen = false;
     }
 
 
+    /**
+     * {@return how many colour attachments a masked queued clear may name in {@code renderPass},
+     * or 0 when the count is not known exactly}. The masked form's pipeline must declare the
+     * pass' own attachment count, so only the passes whose count this recorder knows take it:
+     * a chain-pair pass answers its count, and every other window pass here is a one-colour
+     * frame pass by construction (the native clear beside it names attachment 0 the same way).
+     * The pure half of the rule is factored out so it can be pinned without a device:
+     * {@link #facet$maskedClearAttachmentCount(boolean, int)}.
+     */
+    int facet$maskedQueuedClearAttachments(long renderPass) {
+        if (renderPass == 0L) {
+            return 0;
+        }
+        return facet$maskedClearAttachmentCount(isChainPairRenderPass(renderPass),
+                chainPairRenderPassColorCount(renderPass));
+    }
+
+    /** The count rule behind {@link #facet$maskedQueuedClearAttachments}: chain-pair passes answer their own count (0 = unknown, no masked form), the rest are one-colour. */
+    static int facet$maskedClearAttachmentCount(boolean chainPairPass, int chainPairColorCount) {
+        return chainPairPass ? chainPairColorCount : 1;
+    }
+
+
+    /** Records one queued clear (or one buffer half of it) as a native {@code vkCmdClearAttachments}. */
+    private void facet$recordNativeQueuedClear(MemoryStack stack, QueuedClear clear,
+                                               boolean colorBit, boolean depthBit, int w, int h) {
+        int attachmentCount = (colorBit ? 1 : 0) + (depthBit ? 1 : 0);
+        org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
+                org.lwjgl.vulkan.VkClearAttachment.calloc(attachmentCount, stack);
+        int at = 0;
+        if (colorBit) {
+            org.lwjgl.vulkan.VkClearAttachment a = attachments.get(at++);
+            a.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(0);
+            a.clearValue().color().float32(0, clear.rgba[0]).float32(1, clear.rgba[1])
+                    .float32(2, clear.rgba[2]).float32(3, clear.rgba[3]);
+        }
+        if (depthBit) {
+            org.lwjgl.vulkan.VkClearAttachment a = attachments.get(at);
+            a.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
+            a.clearValue().depthStencil().depth((float) clear.depth).stencil(0);
+        }
+        org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
+        rect.get(0).rect().offset().set(0, 0);
+        rect.get(0).rect().extent().set(w, h);
+        rect.get(0).baseArrayLayer(0).layerCount(1);
+        vkCmdClearAttachments(this.frame.commandBuffer, attachments, rect);
+    }
+
+
+    /**
+     * Re-emits the dynamic viewport and scissor the pass trackers hold, after a masked clear
+     * draw replaced them with the clear rect. The trackers are the record of what the buffer
+     * has, and the masked draw is the one writer that does not go through them - so the
+     * values are emitted unconditionally here and the trackers stay truthful.
+     */
+    private void facet$restorePassViewportScissor(MemoryStack stack) {
+        if (this.passVpW <= 0 || this.passScW <= 0) {
+            // The trackers hold their never-matching sentinels: no pass state was ever set
+            // through them, so there is nothing to restore - the next group emits its own.
+            return;
+        }
+        org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+        viewport.get(0).x(this.passVpX).y(this.passVpY).width(this.passVpW).height(this.passVpH)
+                .minDepth(0.0f).maxDepth(1.0f);
+        vkCmdSetViewport(this.frame.commandBuffer, 0, viewport);
+        org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
+        scissor.get(0).offset().set(this.passScX, this.passScY);
+        scissor.get(0).extent().set(this.passScW, this.passScH);
+        vkCmdSetScissor(this.frame.commandBuffer, 0, scissor);
+    }
+
+
     /** Bounded log for {@link #facet$gameClear}: which route each non-main clear took. */
     int gameClearApplyLogs;
 
@@ -18907,6 +19025,9 @@ this.frame.frameBufferOpen = false;
     int gameClearsLatchedForPairs;
 
     long gameClearsAppliedInPass;
+
+    /** Queued clears whose colour half took the masked form (a partial channel mask), of {@link #gameClearsAppliedInPass}. */
+    long gameClearsMaskedInPass;
 
     /** Clears submitted as a one-off command buffer after the ordering flush already sent the draws (fixture clear-order). */
     int gameClearsSubmittedStandalone;
@@ -23205,6 +23326,7 @@ this.frame.frameBufferOpen = false;
         if (this.frame.commandState.inRenderPass()) {
             vkCmdEndRenderPass(this.frame.commandBuffer);
             this.frame.commandState.endPass();
+            this.openPassRenderPass = 0L;
         }
         try {
             this.frame.facet$finishFrameBuffer();
