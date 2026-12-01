@@ -1136,7 +1136,8 @@ public final class FacetPackCompiler {
         // the hand is seated after both snapshots, so it leaks into neither.
         // The halves share the output list - the stage's attachment scope is one
         // contract, split in time - while their input lists are split per half
-        // (O-3, above).
+        // (O-3, above). The depthtex semantics this order implements are
+        // canonical in docs/shaderpack-semantics.md (Depth textures).
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
                 opaqueKinds,
@@ -1354,12 +1355,13 @@ public final class FacetPackCompiler {
     }
 
     /**
-     * The single seat of flip parity (issue #429 §8-1(a)): the flip set of
-     * every flipping fullscreen pass (begin, prepare, deferred, composite)
-     * is decided here and nowhere else, as the DRAWBUFFERS outputs'
-     * implicit flips with the pack's explicit {@code flip.*} directives
-     * applied as absolute overrides. Compute passes hold no flip at all
-     * (§8-1(b)): a compute pass reads and writes its targets through the
+     * The single seat that decides a fullscreen pass's flip set (flip parity,
+     * canonical in docs/shaderpack-semantics.md): the set starts as the pass's
+     * draw-buffer outputs - the implicit flip - and the pack's explicit flip
+     * directives then apply as absolutes. The plan carries the result as the
+     * pass's flipTargets and the executor applies it mechanically; no other
+     * seat re-decides it. Compute passes hold no flip at all (issue #429
+     * §8-1(b)): a compute pass reads and writes its targets through the
      * read-side image in place, so it takes no part in flip parity and
      * {@code OrderedPass.ComputePass} carries no flip field.
      */
