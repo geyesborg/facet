@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -691,5 +692,100 @@ class TerrainSectionStoreTest {
             assertEquals(mid[i], column.get(ValueLayout.JAVA_FLOAT, (long) i * 4L),
                     "raw path: axis layers first, then general layers");
         }
+    }
+
+    // ---------------------------------------------------------------
+    // W2: resident snapshot, translucent generation, coplanar reduction
+    // ---------------------------------------------------------------
+
+    /** An up-facing quad in the y=14 plane: the flat-water shape. */
+    private static PackedAxisQuad waterQuad(int minX, int minZ, int extentU, int extentV) {
+        return PackedAxisQuad.of(minX, 14, minZ, 1, false, extentU, extentV, 3, 0, 0,
+                15, 15, 255, 0, 0, 0, 0);
+    }
+
+    private static SectionGeometry translucentGeometry(List<PackedAxisQuad> axis,
+                                                       List<GeneralQuad> general) {
+        return new SectionGeometry(List.of(), List.of(), axis,
+                List.of(), List.of(), general, new short[0]);
+    }
+
+    @Test
+    void snapshotMarksFlatWaterCoplanarAndCarriesCentroids() {
+        TerrainSectionStore store = newStore();
+        store.upload(0, 0, 0, translucentGeometry(List.of(
+                waterQuad(0, 0, 16, 16), waterQuad(0, 0, 8, 8)), List.of()), 1L);
+        TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
+        assertEquals(1, snapshot.descs().length);
+        assertTrue(snapshot.translucentCoplanar()[0],
+                "two up-facing quads in one y plane are coplanar");
+        assertArrayEquals(new float[]{8f, 14f, 8f, 4f, 14f, 4f},
+                snapshot.translucentCentroids()[0], 0.0f);
+        assertSame(snapshot, store.snapshot(),
+                "an unchanged residency serves the cached snapshot");
+    }
+
+    @Test
+    void snapshotMarksSteppedWaterNotCoplanar() {
+        TerrainSectionStore store = newStore();
+        store.upload(0, 0, 0, translucentGeometry(List.of(
+                waterQuad(0, 0, 16, 16),
+                PackedAxisQuad.of(0, 10, 0, 1, false, 16, 16, 3, 0, 0,
+                        15, 15, 255, 0, 0, 0, 0)), List.of()), 1L);
+        assertFalse(store.snapshot().translucentCoplanar()[0],
+                "quads on two different y planes are not coplanar");
+    }
+
+    @Test
+    void snapshotMarksFlatGeneralQuadsCoplanar() {
+        TerrainSectionStore store = newStore();
+        float[] flat = {0f, 14.5f, 0f, 16f, 14.5f, 0f, 16f, 14.5f, 16f, 0f, 14.5f, 16f};
+        float[] flatSmall = {0f, 14.5f, 0f, 8f, 14.5f, 0f, 8f, 14.5f, 8f, 0f, 14.5f, 8f};
+        store.upload(0, 0, 0, translucentGeometry(List.of(), List.of(
+                new GeneralQuad(flat, 1, 0, 0, 0),
+                new GeneralQuad(flatSmall, 1, 0, 0, 0))), 1L);
+        TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
+        assertTrue(snapshot.translucentCoplanar()[0],
+                "two general quads sharing the y=14.5 plane are coplanar");
+        assertArrayEquals(new float[]{8f, 14.5f, 8f, 4f, 14.5f, 4f},
+                snapshot.translucentCentroids()[0], 0.0f);
+    }
+
+    @Test
+    void translucentGenerationMovesOnlyWithTranslucentResidency() {
+        TerrainSectionStore store = newStore();
+        assertEquals(0L, store.translucentGeneration());
+        store.upload(0, 0, 0, geometry(2, new short[0]), 1L);
+        assertEquals(0L, store.translucentGeneration(),
+                "an opaque-only upload leaves the translucent generation alone");
+        store.upload(1, 0, 0, translucentGeometry(List.of(waterQuad(0, 0, 16, 16)),
+                List.of()), 1L);
+        assertEquals(1L, store.translucentGeneration());
+        assertEquals(1L, store.snapshot().translucentGeneration(),
+                "the snapshot carries the same translucent generation");
+        store.upload(0, 0, 0, geometry(3, new short[0]), 2L);
+        assertEquals(1L, store.translucentGeneration(),
+                "an opaque-only re-upload leaves it alone too");
+        store.remove(0, 0, 0, 3L);
+        assertEquals(1L, store.translucentGeneration(),
+                "removing an opaque-only section leaves it alone");
+        store.remove(1, 0, 0, 3L);
+        assertEquals(2L, store.translucentGeneration(),
+                "removing a translucent section bumps it");
+    }
+
+    @Test
+    void rawUploadDerivesTheSameTranslucentMeta() {
+        SectionGeometry geometry = translucentGeometry(List.of(
+                waterQuad(0, 0, 16, 16), waterQuad(0, 0, 8, 8)), List.of());
+        TerrainSectionStore objectStore = newStore();
+        objectStore.upload(0, 0, 0, geometry, 1L);
+        TerrainSectionStore rawStore = newStore();
+        rawStore.uploadRaw(0, 0, 0, rawOf(geometry, false), 1L);
+        TerrainSectionStore.ResidentSnapshot viaObject = objectStore.snapshot();
+        TerrainSectionStore.ResidentSnapshot viaRaw = rawStore.snapshot();
+        assertEquals(viaObject.translucentCoplanar()[0], viaRaw.translucentCoplanar()[0]);
+        assertArrayEquals(viaObject.translucentCentroids()[0],
+                viaRaw.translucentCentroids()[0], 0.0f);
     }
 }

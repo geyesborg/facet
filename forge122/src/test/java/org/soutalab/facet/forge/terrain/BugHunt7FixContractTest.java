@@ -118,6 +118,10 @@ class BugHunt7FixContractTest {
 
     // ---------------------------------------------------------------------------------------------
     // BH7-3: a vanished section re-queues its still-loaded neighbours; appearances do not
+    // (the fan-out was narrowed by warmrise W1-2: still-loaded column only, six face
+    // neighbours only - the 26-neighbour cube was a quarter of all dirty supply in
+    // sustained flight, and the diagonal neighbours share no face with the vanished
+    // section, so the occlusion culling never reads them against it)
     // ---------------------------------------------------------------------------------------------
 
     @Test
@@ -126,13 +130,19 @@ class BugHunt7FixContractTest {
         int vanish = driver.indexOf("// Sections that vanished");
         int appear = driver.indexOf("// Sections that appeared", vanish);
         String branch = driver.substring(vanish, appear);
-        assertTrue(branch.contains("for (int dx = -1; dx <= 1; dx++)"),
-                "the vanish branch scans the 26 neighbours");
-        assertTrue(branch.contains("present.contains(nk)"),
+        assertTrue(branch.contains("loadedChunkColumns.contains("),
+                "the fan-out only fires when the vanished section's column stayed loaded");
+        assertTrue(branch.contains("requeueFaceNeighbours(x, y, z)"),
+                "the vanish branch re-queues through the face-neighbour helper");
+        int helper = driver.indexOf("int requeueFaceNeighbours(int x, int y, int z)");
+        String body = driver.substring(helper, Math.min(driver.length(), helper + 900));
+        assertTrue(body.contains("FACE_NEIGHBOUR_OFFSETS"),
+                "the helper scans the six face neighbours, not the 26-neighbour cube");
+        assertTrue(body.contains("present.contains(nk)"),
                 "only still-loaded neighbours are re-queued");
-        assertTrue(branch.contains("resident.contains(nk) || pending.containsKey(nk)"),
+        assertTrue(body.contains("resident.contains(nk) || pending.containsKey(nk)"),
                 "resident and in-flight neighbours are both re-queued");
-        assertTrue(branch.contains("markDirty(nk)"),
+        assertTrue(body.contains("markDirty(nk)"),
                 "the re-queue goes through markDirty");
     }
 

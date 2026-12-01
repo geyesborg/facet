@@ -28,6 +28,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
 import java.util.ArrayList;
@@ -65,6 +66,23 @@ public final class FacetTerrainDriver {
      * a budget of 12 drains a load backlog over a second or two without hitching frames.
      */
     private static final int MAX_SNAPSHOTS_PER_FRAME = 12;
+    /**
+     * Snapshots taken per frame at most once the world is loaded in (warmrise W1-4):
+     * in steady flight the count cap is not the real bound - the wall budget below
+     * is - and this only keeps one pathological fill from multiplying it.
+     */
+    private static final int MAX_SNAPSHOTS_PER_FRAME_FLIGHT = 4;
+    /**
+     * Wall budget for one frame's snapshot fills once the world is loaded in
+     * (warmrise W1-4): the fixed count of 12 allowed up to ~6 ms of render-thread
+     * fill per frame, which is what pinned stAsync at +3.1 ms in sustained flight
+     * once the build supply outran the drain. 400 us of fills per frame still
+     * drains 250-500 sections/s at flight frame rates, well above the true
+     * new-section supply (~156/s after W1-1/W1-2). Overridable for validation
+     * only, via {@code facet.lane1.snapshotBudgetUs}.
+     */
+    private static final long SNAPSHOT_BUDGET_NANOS =
+            Long.getLong("facet.lane1.snapshotBudgetUs", 400L) * 1_000L;
     /** Finished builds uploaded per frame at most. */
     private static final int MAX_UPLOADS_PER_FRAME = 160;
 
@@ -306,6 +324,9 @@ public final class FacetTerrainDriver {
     public FacetTerrainDriver() {
         instance = this;
         pendingBuildGenerations.defaultReturnValue(-1);
+        // Absent reads as "not starved": pickNearestBuilds compares the primitive
+        // value directly, with no boxed lookup on the per-frame walk (warmrise W1-3).
+        starvedUntil.defaultReturnValue(0L);
     }
 
     /** The live driver, or null before the world renderer exists. */
@@ -474,6 +495,10 @@ public final class FacetTerrainDriver {
      * diff, {@code dirtyAddedBySweep} for the light-fingerprint sweep; {@code markAreaAdded}
      * was already here) against the window's {@code snapshots} outflow, and count the builds
      * the drain dropped ({@code buildFailures*}) that used to leave no trace at all.
+     * The warmrise additions split the supply once more: {@code markAreaSuppressed} counts
+     * the whole-column arrivals whose neighbour fan-out W1-1 held back, {@code vanishRequeued}
+     * carries the vanish fan-out's share out of {@code dirtyAddedByDiff}, and
+     * {@code dirtyPurged} counts the never-built ghost entries W1-3 swept from the queue.
      */
     static final class SetupStats {
         private long frames;
@@ -488,7 +513,10 @@ public final class FacetTerrainDriver {
         private long refusedUploads;
         private long markAreaCalls;
         private long markAreaAdded;
+        private long markAreaSuppressed;
         private long dirtyAddedByDiff;
+        private long vanishRequeued;
+        private long dirtyPurged;
         private long dirtyAddedBySweep;
         private long buildFailuresExceptional;
         private long buildFailuresCancelled;
@@ -515,8 +543,24 @@ public final class FacetTerrainDriver {
             markAreaAdded += added;
         }
 
+        /** A whole-column arrival whose 3x3 fan-out W1-1 suppressed: a call, no supply. */
+        void noteMarkAreaSuppressed() {
+            markAreaCalls++;
+            markAreaSuppressed++;
+        }
+
         void noteDirtyAddedByDiff(int added) {
             dirtyAddedByDiff += added;
+        }
+
+        /** Vanish fan-out re-queues, split out of the diff supply (warmrise W1-5). */
+        void noteVanishRequeued(int added) {
+            vanishRequeued += added;
+        }
+
+        /** Never-built queue entries the diff purged as vanished ghosts (warmrise W1-5). */
+        void noteDirtyPurged(int purged) {
+            dirtyPurged += purged;
         }
 
         void noteDirtyAddedBySweep(int added) {
@@ -552,7 +596,10 @@ public final class FacetTerrainDriver {
                     + " refusedUploads=" + refusedUploads
                     + " markAreaCalls=" + markAreaCalls
                     + " markAreaAdded=" + markAreaAdded
+                    + " markAreaSuppressed=" + markAreaSuppressed
                     + " dirtyAddedByDiff=" + dirtyAddedByDiff
+                    + " vanishRequeued=" + vanishRequeued
+                    + " dirtyPurged=" + dirtyPurged
                     + " dirtyAddedBySweep=" + dirtyAddedBySweep
                     + " buildFailures=" + (buildFailuresExceptional + buildFailuresCancelled)
                     + " buildFailuresExceptional=" + buildFailuresExceptional
@@ -572,7 +619,10 @@ public final class FacetTerrainDriver {
             refusedUploads = 0L;
             markAreaCalls = 0L;
             markAreaAdded = 0L;
+            markAreaSuppressed = 0L;
             dirtyAddedByDiff = 0L;
+            vanishRequeued = 0L;
+            dirtyPurged = 0L;
             dirtyAddedBySweep = 0L;
             buildFailuresExceptional = 0L;
             buildFailuresCancelled = 0L;
@@ -599,6 +649,7 @@ public final class FacetTerrainDriver {
         animatedTextures.clear();
         lightFingerprints.clear();
         present.clear();
+        loadedChunkColumns.clear();
         tileEntitiesBySection.clear();
         tileEntitySectionBoxes.clear();
         unsectionedTileEntities.clear();
@@ -661,6 +712,28 @@ public final class FacetTerrainDriver {
         int x0 = minX >> 4, x1 = maxX >> 4;
         int y0 = minY >> 4, y1 = maxY >> 4;
         int z0 = minZ >> 4, z1 = maxZ >> 4;
+        // The vanilla chunk-arrival notification (NetHandlerPlayClient.handleChunkData)
+        // reports one whole new column as a full-height block area. For a column the
+        // loaded-set diff has never registered, the expansion below would re-queue
+        // the eight already-resident neighbour columns wholesale - measured at ~4.6x
+        // the true build supply in sustained flight (warmrise seat 1a: markAreaAdded
+        // was 75% of all dirty supply). The column's own sections are queued by
+        // diffLoadedSections when it registers them, and the border light side is
+        // R2-12's seat, so a brand-new column needs no fan-out here - the same
+        // contract the diff's appearance path already states. A full-column call
+        // for a column the diff already knows (a re-send) keeps the expansion, as
+        // does every partial area (block edits, light updates).
+        boolean fullSingleColumn = x0 == x1 && z0 == z1
+                && minY <= 0 && maxY >= 255
+                && (minX & 15) == 0 && (maxX & 15) == 15
+                && (minZ & 15) == 0 && (maxZ & 15) == 15;
+        if (fullSingleColumn && !loadedChunkColumns.contains(
+                net.minecraft.util.math.ChunkPos.asLong(x0, z0))) {
+            if (stats) {
+                setupStats.noteMarkAreaSuppressed();
+            }
+            return;
+        }
         if ((minX & 15) == 0) x0--;
         if ((maxX & 15) == 15) x1++;
         if ((minY & 15) == 0) y0--;
@@ -956,15 +1029,101 @@ public final class FacetTerrainDriver {
 
     private final LongOpenHashSet populatedChunks = new LongOpenHashSet();
 
+    /**
+     * The chunk columns the loaded-set diff has registered as loaded (warmrise W1-1):
+     * {@link #scheduleRebuildForBlockArea} reads it to tell a brand-new column's
+     * arrival notification (whose neighbour fan-out is pure re-queue waste) from a
+     * full-column re-send for a column the diff already knows. Rebuilt by every
+     * {@link #diffLoadedSections} alongside {@link #populatedChunks}.
+     */
+    private final LongOpenHashSet loadedChunkColumns = new LongOpenHashSet();
+
+    /**
+     * Re-queues the six face neighbours of a section that emptied inside its
+     * still-loaded chunk column (BH7-3, narrowed by warmrise W1-2): a neighbour
+     * joins when it is still present and either resident or in flight - an
+     * in-flight neighbour's snapshot was filled with the vanished section still
+     * present and would bake the seam hole in when it lands (dirty survives the
+     * drain, which never touches it on the success path). A neighbour that
+     * vanishes later in the same diff cleans the mark up with its own
+     * unmarkDirty and pending cancel.
+     *
+     * @return how many neighbours were newly queued
+     */
+    int requeueFaceNeighbours(int x, int y, int z) {
+        int requeued = 0;
+        for (int[] offset : FACE_NEIGHBOUR_OFFSETS) {
+            int ny = y + offset[1];
+            if (ny < 0 || ny > 15) {
+                continue;
+            }
+            long nk = key(x + offset[0], ny, z + offset[2]);
+            if (present.contains(nk)
+                    && (resident.contains(nk) || pending.containsKey(nk))
+                    && markDirty(nk)) {
+                requeued++;
+            }
+        }
+        return requeued;
+    }
+
+    /** The six face-neighbour offsets {@link #requeueFaceNeighbours} walks. */
+    private static final int[][] FACE_NEIGHBOUR_OFFSETS = {
+            {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+
+    /**
+     * Sweeps build-queue entries whose section is not in {@link #present} -
+     * sections that were queued but vanished before ever becoming resident
+     * (warmrise W1-3). Left in place, a ghost key costs the picker a scan slot
+     * every frame for the rest of the session, and a ghost that does get picked
+     * pays a full scanner fill for an unloaded chunk whose result the drain
+     * then drops. Pending ghosts are cancelled through the same discard path
+     * the vanish loop uses for residents.
+     *
+     * @return how many queue entries were purged (dirty plus pending)
+     */
+    int purgeVanishedGhosts() {
+        int purged = 0;
+        LongIterator dirtyIt = dirty.iterator();
+        while (dirtyIt.hasNext()) {
+            long k = dirtyIt.nextLong();
+            if (!present.contains(k)) {
+                dirtyIt.remove();
+                dirtySinceFrame.remove(k);
+                starvedUntil.remove(k);
+                purged++;
+            }
+        }
+        ObjectIterator<Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>>> pendingIt =
+                pending.long2ObjectEntrySet().iterator();
+        while (pendingIt.hasNext()) {
+            Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>> entry = pendingIt.next();
+            // A fastutil entry is a live view of its table slot: read the key
+            // and the value before the remove invalidates them.
+            long k = entry.getLongKey();
+            CompletableFuture<MeshBuffers> stale = entry.getValue();
+            if (!present.contains(k)) {
+                pendingIt.remove();
+                pendingSinceMillis.remove(k);
+                pendingBuildGenerations.remove(k);
+                discardPendingBuild(stale);
+                purged++;
+            }
+        }
+        return purged;
+    }
+
     private void diffLoadedSections() {
         present.clear();
         populatedChunks.clear();
+        loadedChunkColumns.clear();
         ChunkProviderClient provider = world.getChunkProvider();
         if (provider instanceof ChunkProviderClientAccessor accessor) {
             for (Chunk chunk : accessor.celeritas$getLoadedChunks().values()) {
                 if (chunk == null || chunk.isEmpty()) {
                     continue;
                 }
+                loadedChunkColumns.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
                 if (chunk.isLightPopulated()) {
                     populatedChunks.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
                 }
@@ -1002,37 +1161,29 @@ public final class FacetTerrainDriver {
                 // The scanner reads a 3x3x3 neighbourhood, so the vanished section
                 // was part of its neighbours' meshes: faces a neighbour culled
                 // against it stay culled - a hollow shell at the seam - unless the
-                // neighbour rebuilds (BH7-3). Re-queue every still-loaded neighbour:
-                // resident ones, and pending ones too, whose in-flight snapshot was
-                // filled with the vanished neighbour still present and would bake
-                // the hole in when it lands (dirty survives the drain, which never
-                // touches it on the success path). A neighbour that vanishes later
-                // in this same loop cleans the mark up with its own unmarkDirty and
-                // pending cancel above. Appearances deliberately get no fan-out:
-                // the light side of an appearance is R2-12's seat, and the block
-                // side costs overdraw only.
+                // neighbour rebuilds (BH7-3). The fan-out is deliberately narrow
+                // (warmrise W1-2): a vanish whose chunk column itself unloaded gets
+                // none - the neighbours sit at the view's outer edge, unload within
+                // a second themselves, and re-queueing them was a quarter of all
+                // dirty supply in sustained flight. A section that emptied inside
+                // its still-loaded column (a block edit hollowed it out) re-queues
+                // only the six face neighbours, the ones the neighbour occlusion
+                // culling actually reads; the twenty diagonal neighbours share no
+                // face with it. Appearances deliberately get no fan-out: the light
+                // side of an appearance is R2-12's seat, and the block side costs
+                // overdraw only.
                 int x = keyX(k), y = keyY(k), z = keyZ(k);
-                for (int dx = -1; dx <= 1; dx++) {
-                    for (int dy = -1; dy <= 1; dy++) {
-                        int ny = y + dy;
-                        if (ny < 0 || ny > 15) {
-                            continue;
-                        }
-                        for (int dz = -1; dz <= 1; dz++) {
-                            if (dx == 0 && dy == 0 && dz == 0) {
-                                continue;
-                            }
-                            long nk = key(x + dx, ny, z + dz);
-                            if (present.contains(nk)
-                                    && (resident.contains(nk) || pending.containsKey(nk))
-                                    && markDirty(nk)) {
-                                requeuedByVanish++;
-                            }
-                        }
-                    }
+                if (loadedChunkColumns.contains(
+                        net.minecraft.util.math.ChunkPos.asLong(x, z))) {
+                    requeuedByVanish += requeueFaceNeighbours(x, y, z);
                 }
             }
         }
+        // Queue entries whose section vanished before ever becoming resident:
+        // the vanish loop above walks resident only, so a section queued at the
+        // view edge and unloaded before its build ever issued would stay in the
+        // queue forever (warmrise W1-3).
+        int purgedGhosts = purgeVanishedGhosts();
         // Sections that appeared: build.
         int addedByDiff = 0;
         LongIterator presentIt = present.iterator();
@@ -1042,8 +1193,16 @@ public final class FacetTerrainDriver {
                 addedByDiff++;
             }
         }
-        if (statsActive && addedByDiff + requeuedByVanish > 0) {
-            setupStats.noteDirtyAddedByDiff(addedByDiff + requeuedByVanish);
+        if (statsActive) {
+            if (addedByDiff > 0) {
+                setupStats.noteDirtyAddedByDiff(addedByDiff);
+            }
+            if (requeuedByVanish > 0) {
+                setupStats.noteVanishRequeued(requeuedByVanish);
+            }
+            if (purgedGhosts > 0) {
+                setupStats.noteDirtyPurged(purgedGhosts);
+            }
         }
     }
 
@@ -1273,9 +1432,27 @@ public final class FacetTerrainDriver {
         return stripHash(array.getData(), x0, x1, z0, z1);
     }
 
+    /**
+     * The packing scratch {@link #stripHash} reuses (warmrise W1-4): the sweep
+     * hashes six strips per section, and the old form allocated a fresh packed
+     * array for every one (~92k arrays/s in flight). Sized for the widest real
+     * strip (a 16x16 plane = 256 cells = 128 bytes) and grown on demand, so the
+     * steady state allocates nothing. ThreadLocal because the fill and the sweep
+     * are separate call seats; the packed bytes - and therefore every hash
+     * value - are bit-identical to the allocating form.
+     */
+    private static final ThreadLocal<byte[]> STRIP_SCRATCH =
+            ThreadLocal.withInitial(() -> new byte[128]);
+
     static int stripHash(byte[] data, int x0, int x1, int z0, int z1) {
         int cells = 16 * (x1 - x0 + 1) * (z1 - z0 + 1);
-        byte[] packed = new byte[(cells + 1) >>> 1];
+        int packedLength = (cells + 1) >>> 1;
+        byte[] packed = STRIP_SCRATCH.get();
+        if (packed.length < packedLength) {
+            packed = new byte[packedLength];
+            STRIP_SCRATCH.set(packed);
+        }
+        java.util.Arrays.fill(packed, 0, packedLength, (byte) 0);
         int i = 0;
         for (int y = 0; y < 16; y++) {
             for (int z = z0; z <= z1; z++) {
@@ -1292,7 +1469,7 @@ public final class FacetTerrainDriver {
                 }
             }
         }
-        return fingerprintWords(packed);
+        return fingerprintWords(packed, packedLength);
     }
 
     private static int nibbleHash(net.minecraft.world.chunk.NibbleArray array) {
@@ -1312,11 +1489,21 @@ public final class FacetTerrainDriver {
      * step is a bijection in the word, and the final mix is a bijection per accumulator).
      */
     static int fingerprintWords(byte[] data) {
+        return fingerprintWords(data, data.length);
+    }
+
+    /**
+     * The length-bounded form of {@link #fingerprintWords(byte[])}: folds the
+     * first {@code length} bytes exactly as the whole-array form folds an array
+     * of that length (the length itself is part of the mix), so a caller with a
+     * reused scratch buffer gets bit-identical values with no copy.
+     */
+    static int fingerprintWords(byte[] data, int length) {
         long h0 = 0x9E3779B97F4A7C15L;
         long h1 = 0xC2B2AE3D27D4EB4FL;
         long h2 = 0x165667B19E3779F9L;
         long h3 = 0x85EBCA77C2B2AE63L;
-        int words = data.length >>> 3;
+        int words = length >>> 3;
         int w = 0;
         for (; w + 4 <= words; w += 4) {
             h0 = mixWord(h0, wordAt(data, w));
@@ -1327,7 +1514,7 @@ public final class FacetTerrainDriver {
         for (; w < words; w++) {
             h0 = mixWord(h0, wordAt(data, w));
         }
-        int tail = data.length & 7;
+        int tail = length & 7;
         if (tail != 0) {
             long partial = 0L;
             for (int i = 0; i < tail; i++) {
@@ -1336,7 +1523,7 @@ public final class FacetTerrainDriver {
             h1 = mixWord(h1, partial ^ ((long) tail << 56));
         }
         long combined = splitMix64(h0) ^ splitMix64(h1) ^ splitMix64(h2) ^ splitMix64(h3)
-                ^ data.length;
+                ^ length;
         return (int) (combined ^ (combined >>> 32));
     }
 
@@ -1413,12 +1600,14 @@ public final class FacetTerrainDriver {
         // size: the pending cap can only shrink the count, never change which sections
         // the walk would have reached first.
         org.soutalab.facet.vulkan.FramePassTimings.begin("stPrepare");
-        int limit = Math.min(MAX_SNAPSHOTS_PER_FRAME, MAX_PENDING_BUILDS - pending.size());
+        int limit = Math.min(snapshotFrameCap(resident.size()),
+                MAX_PENDING_BUILDS - pending.size());
         int picks = limit > 0
                 ? pickNearestBuilds(dirty, starvedUntil, pending.keySet(), frameCounter,
                         cameraX, cameraY, cameraZ, limit, buildPickKeys, buildPickDistances)
                 : 0;
         org.soutalab.facet.vulkan.FramePassTimings.end("stPrepare");
+        long budgetStart = System.nanoTime();
         int snapshots = 0;
         for (int i = 0; i < picks; i++) {
             long k = buildPickKeys[i];
@@ -1503,8 +1692,28 @@ public final class FacetTerrainDriver {
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());
             pendingBuildGenerations.put(k, faceDataGeneration);
+            if (resident.size() >= 256
+                    && (System.nanoTime() - budgetStart) >= SNAPSHOT_BUDGET_NANOS) {
+                // The frame's snapshot wall budget is spent (warmrise W1-4): the
+                // remaining picks stay in dirty for the next frame. The check runs
+                // only after an issue, so the first pick of a frame always lands
+                // and the queue can never starve outright.
+                break;
+            }
         }
         frameSnapshots = snapshots;
+    }
+
+    /**
+     * The per-frame snapshot cap by load state (warmrise W1-4): the full
+     * {@link #MAX_SNAPSHOTS_PER_FRAME} while the world is still loading in (few
+     * residents - the initial fill must not crawl), the flight cap once loaded,
+     * where the wall budget in {@link #scheduleBuilds} is the real bound.
+     */
+    static int snapshotFrameCap(int residentCount) {
+        return residentCount < 256
+                ? MAX_SNAPSHOTS_PER_FRAME
+                : MAX_SNAPSHOTS_PER_FRAME_FLIGHT;
     }
 
     /**
@@ -1522,8 +1731,8 @@ public final class FacetTerrainDriver {
      * the pass stays linear in the dirty set however large it grows. Ties keep
      * set-iteration order, as the stable sort over the same iteration order did.
      */
-    static int pickNearestBuilds(LongOpenHashSet dirty, Map<Long, Long> starvedUntil,
-                                 Set<Long> inFlight, long frameCounter,
+    static int pickNearestBuilds(LongOpenHashSet dirty, Long2LongOpenHashMap starvedUntil,
+                                 LongSet inFlight, long frameCounter,
                                  double cameraX, double cameraY,
                                  double cameraZ, int limit, long[] outKeys,
                                  double[] outDistances) {
@@ -1537,8 +1746,9 @@ public final class FacetTerrainDriver {
             if (inFlight.contains(k)) {
                 continue;
             }
-            Long starved = starvedUntil.get(k);
-            if (starved != null && starved.longValue() > frameCounter) {
+            // Primitive read (warmrise W1-3): the map's default return value is
+            // 0 ("not starved"), so an absent key compares as never cooling down.
+            if (starvedUntil.get(k) > frameCounter) {
                 continue;
             }
             double d = distanceSq(k, cameraX, cameraY, cameraZ);
