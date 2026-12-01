@@ -503,17 +503,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
     }
 
     /**
-     * Whether mod-originated {@code glMultMatrix} is applied to the matrix mirror.
-     * <p>
-     * Off by default: the route decides its caller with a stack walk, and a mod that multiplies once per object made
-     * that walk a per-draw cost. Measured on Supersymmetry: the warm frame went from 4.05 ms to 29.2 ms with the route
-     * live, while the stride-48 draw it was added for still refuses for a different reason (the projection stack), so
-     * it bought nothing and cost a third of the frame. The route stays, behind this property, for the leg that fixes
-     * the projection; the default path is the one that was measured good.
-     */
-    private static final boolean MOD_MATRIX_ROUTES = DebugProps.bool("facet.glless.modMatrixRoutes");
-
-    /**
      * Emits one legacy route whose native takes only integers: the int locals pass through unchanged and the hint
      * narrows them to the float layout the capture stores, which is the rounding GL itself performs.
      * <p>
@@ -3227,25 +3216,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 3);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glVertexPointer", "(IIIJ)V", false);
-                method.visitInsn(Opcodes.RETURN);
-                return;
-            }
-            if (MOD_MATRIX_ROUTES && "nglMultMatrixf".equals(name) && descriptor.equals("(J)V")) {
-                // The raw matrix multiply, from mod code. Vanilla's camera reaches glMultMatrix through
-                // Project.gluPerspective, which GluProjectionMixin already mirrors, so the hint decides by caller:
-                // a net.minecraft caller is skipped, a mod caller is applied. Measured need: cam72cam's
-                // RenderContext.multMatrix could never set the projection mirror, and the stride-48 item-model draw
-                // was refused with "the mirrored projection is the identity at draw time".
-                method.visitVarInsn(Opcodes.LLOAD, 0);
-                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glMultMatrixf", "(J)V", false);
-                method.visitInsn(Opcodes.RETURN);
-                return;
-            }
-            if (MOD_MATRIX_ROUTES && "nglMultMatrixd".equals(name) && descriptor.equals("(J)V")) {
-                method.visitVarInsn(Opcodes.LLOAD, 0);
-                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glMultMatrixd", "(J)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

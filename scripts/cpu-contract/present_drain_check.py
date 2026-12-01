@@ -20,8 +20,8 @@ rebuild is consumed by `consumeSwapchainRebuild()` after the present attempt ins
 half of the split as well. It also checks that
 a finish follows the drain before the gate: the drain records into the unified frame buffer, and a buffer nobody
 finishes is never queued, so drained groups would miss the very present that drained them (defect B4, proven on
-paper in OVERHAUL-B4-HARM-2026-11-26; the post-drain finish is what PRESENT_DRAIN_FINISH_GUARD gates, default on
-since that proof). It also checks the
+paper in OVERHAUL-B4-HARM-2026-11-26; the post-drain finish is unconditional - it was the
+PRESENT_DRAIN_FINISH_GUARD's on side until the R-41 migration-key removal retired the switch). It also checks the
 written-frame binding end to end (swapchain write serial -> backend presented-frame stamp -> fixture read),
 because that binding is what makes the startup image nameable by the fixture instead of "the file appeared while
 the counter read 16".
@@ -86,8 +86,8 @@ def main():
           "presentFrame no longer consumes a pending swapchain rebuild after the present attempt")
     check("flushPendingBeforeGlDraw()" in present,
           "presentFrame does not drain pending immediate work before presenting")
-    check("PRESENT_FLUSH_PENDING" in present,
-          "the drain must keep an opt-out switch for comparison legs")
+    check("PRESENT_FLUSH_PENDING" not in present and "PRESENT_DRAIN_FINISH_GUARD" not in present,
+          "the drain and its post-drain finish are unconditional (the R-41 migration switches are retired)")
     drain = present.index("flushPendingBeforeGlDraw()")
     swap = present.index("ensureSwapchainForPresent()")
     gate = present.index("if (!frame.lastFrameReachedQueue)")

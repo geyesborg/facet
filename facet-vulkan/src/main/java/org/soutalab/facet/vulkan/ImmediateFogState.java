@@ -66,13 +66,6 @@ public final class ImmediateFogState {
     }
 
     /**
-     * The kill switch, so the fog can be measured as one flag apart on one jar: with this false the family is mirrored
-     * and the push block is still written, but its selector says "no fog" - exactly the picture the path produced
-     * before the family existed.
-     */
-    static final boolean IMMEDIATE_FOG =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.immediateFog", "true"));
-    /**
      * Which distance the fog coordinate uses: {@code radial} (the distance from the eye), {@code planar} (the
      * eye-space depth) or {@code auto} (whichever the game asked for with {@code GL_NV_fog_distance}).
      * <p>
@@ -117,9 +110,9 @@ public final class ImmediateFogState {
     private int periodicLines;
     private long periodicNanos;
 
-    /** {@return whether the game's own fog state has reached this mirror at least once, with the feature on}. */
+    /** {@return whether the game's own fog state has reached this mirror at least once}. */
     boolean available() {
-        return IMMEDIATE_FOG && this.mirrored;
+        return this.mirrored;
     }
 
     // --- R-105 feed/latch census: observation only; nothing here writes the fog state above. ---
@@ -254,7 +247,7 @@ public final class ImmediateFogState {
      * such mode, it is sodium's.
      */
     int selector() {
-        if (!IMMEDIATE_FOG || !this.enabled) {
+        if (!this.enabled) {
             return 0;
         }
         int mode;
@@ -328,12 +321,12 @@ public final class ImmediateFogState {
      * call (several a frame) built two strings for nothing. The checks themselves are bounded too.
      */
     boolean logOpen() {
-        return IMMEDIATE_FOG && this.logs < LOG_LIMIT && this.logChecks++ < 4096;
+        return this.logs < LOG_LIMIT && this.logChecks++ < 4096;
     }
 
     /** A bounded record of what the game set, so a run with no fog in it can be told from a run with black fog. */
     void log(String what, long frameId) {
-        if (!IMMEDIATE_FOG || this.logs >= LOG_LIMIT) {
+        if (this.logs >= LOG_LIMIT) {
             return;
         }
         String line = what + " enabled=" + this.enabled + " glMode=" + this.glMode

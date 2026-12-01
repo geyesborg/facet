@@ -12,9 +12,7 @@ import java.util.Set;
  * The registry's single scalar uniform version made every write - including the chunk interface's
  * per-region offset write - invalidate a program's whole uniform block, so the terrain pack loop
  * re-packed, re-copied and re-claimed the block for every region. This class is the classification
- * and shared-state half of the fix, behind {@code -Dfacet.vulkan.glsmPackState} (default on since
- * the stage-1 on-default landing; {@code -Dfacet.vulkan.glsmPackState=false} opts out to the
- * original code path byte for byte):
+ * and shared-state half of the fix:
  * <ul>
  * <li>Every lowered block member is classified at link into a frequency bucket
  * ({@link Bucket}). The classification is static and name-isolated here, so the census the design
@@ -35,20 +33,13 @@ import java.util.Set;
  * <li>Everything else is {@code DYNAMIC}: program-private, packed by the member-dirty incremental
  * packer alpha-pack-uniform built (its {@code -Dfacet.vulkan.packUniformIncremental} flag was
  * absorbed here and removed at the on-default landing - the incremental packer is the DYNAMIC
- * packer, selected by this flag alone).</li>
+ * packer).</li>
  * </ul>
  * Angelica (LGPL-3.0) is the reference for the per-frame shared block's shape - one block, packed
  * once per frame, declared whole by every program - reimplemented here against facet's own
  * lowering; no Angelica code is copied in this stage.
  */
 public final class GlsmPackState {
-
-    /**
-     * Whether the GLSM pack-state route is on: {@code -Dfacet.vulkan.glsmPackState}, default on
-     * (the tree's default-on form; only an explicit {@code false} opts out).
-     */
-    public static final boolean ENABLED =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.glsmPackState", "true"));
 
     /** The frequency bucket a lowered block member belongs to; decided at link, never per frame. */
     public enum Bucket {
