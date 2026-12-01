@@ -121,6 +121,69 @@ class PackSkyWeatherWindowContractTest {
         }
     }
 
+    private static final PackSkyWeatherDirectives NO_WEATHER =
+            new PackSkyWeatherDirectives(true, true, true, true, false);
+
+    @Test
+    void weatherDirectiveDisablesOnlyTheWeatherInputs() {
+        assertTrue(PackLane2Windows.tailInputDisabled(NO_WEATHER,
+                tail(Lane2CaptureLedger.InputKind.WEATHER)));
+        // The rest of the tail is not the weather toggle's seat - the
+        // particles least of all (the weather particles have no provenance
+        // inside the shared particle draws; see the remainder test below).
+        assertFalse(PackLane2Windows.tailInputDisabled(NO_WEATHER,
+                tail(Lane2CaptureLedger.InputKind.PARTICLE)));
+        assertFalse(PackLane2Windows.tailInputDisabled(NO_WEATHER,
+                tail(Lane2CaptureLedger.InputKind.CLOUD)));
+        assertFalse(PackLane2Windows.tailInputDisabled(NO_WEATHER,
+                tail(Lane2CaptureLedger.InputKind.WATER)));
+        assertFalse(PackLane2Windows.tailInputDisabled(NO_WEATHER,
+                tail(Lane2CaptureLedger.InputKind.WORLD_BORDER)));
+    }
+
+    @Test
+    void defaultsDisableNoTailKind() {
+        for (Lane2CaptureLedger.InputKind kind : Lane2CaptureLedger.InputKind.values()) {
+            assertFalse(PackLane2Windows.tailInputDisabled(
+                    PackSkyWeatherDirectives.DEFAULTS, tail(kind)),
+                    "defaults must keep " + kind);
+        }
+    }
+
+    @Test
+    void tailWindowConsumesDisabledWeatherUnderTheDirectiveReason() throws IOException {
+        String windows = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/"
+                + "PackLane2Windows.java");
+        String tailWindow = windows.substring(
+                windows.indexOf("public void drawMainTranslucentTail"),
+                windows.indexOf("public void drawMainHand"));
+        assertTrue(tailWindow.contains("tailInputDisabled(skyWeatherDirectives, input)"),
+                "the tail window must consult the directive gate");
+        assertTrue(tailWindow.contains("consumeSkippedMain"),
+                "a disabled weather input must be consumed, not dropped");
+        assertTrue(tailWindow.contains("DISABLED_BY_DIRECTIVE"),
+                "a disabled weather input is skipped under the directive reason");
+    }
+
+    @Test
+    void compilerConsumesAllFiveGettersAndWeatherParticlesStaysTheNamedRemainder()
+            throws IOException {
+        String compiler = read("facet-vulkan/src/main/java/org/soutalab/facet/shader/compiler/"
+                + "FacetPackCompiler.java");
+        for (String getter : new String[]{"shouldRenderSun()", "shouldRenderMoon()",
+                "shouldRenderStars()", "shouldRenderSkyDisc()", "shouldRenderWeather()"}) {
+            assertTrue(compiler.contains(getter),
+                    "the compiler must consume PackDirectives." + getter);
+        }
+        // The remainder, pinned as an absence so it cannot drift silently:
+        // weatherParticles is parsed and retained on the pack side but has
+        // no consumption seat (see PackSkyWeatherDirectives) - if a future
+        // change gives it one, this pin fails and the record must be
+        // updated in the same diff.
+        assertFalse(compiler.contains("shouldRenderWeatherParticles()"),
+                "weatherParticles must stay unconsumed until it has an honest seat");
+    }
+
     @Test
     void skyWindowConsumesDisabledInputsUnderTheDirectiveReason() throws IOException {
         String windows = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/"

@@ -192,9 +192,32 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (isTailInput(input)) {
-                emit(input, input.programName(), false, cmd, target);
+                // The pack's weather directive gates the weather inputs: a
+                // turned-off input is consumed as skipped under its own
+                // reason, never drawn and never lost.
+                if (tailInputDisabled(skyWeatherDirectives, input)) {
+                    session.ledger().consumeSkippedMain(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else {
+                    emit(input, input.programName(), false, cmd, target);
+                }
             }
         }
+    }
+
+    /**
+     * Whether a tail input is turned off by the frame's sky/weather
+     * directives: only the weather inputs (the rain and snow streaks of the
+     * weather phase) carry a directive in this window. Every other tail kind
+     * keeps drawing - in particular the particles are not the weather
+     * toggle's seat: the weather particles ride inside the shared particle
+     * draws with no per-particle provenance (the named remainder on
+     * {@link PackSkyWeatherDirectives}).
+     */
+    static boolean tailInputDisabled(PackSkyWeatherDirectives directives,
+                                     Lane2CaptureLedger.Input input) {
+        return input.kind() == Lane2CaptureLedger.InputKind.WEATHER
+                && !directives.renderWeather();
     }
 
     // ------------------------------------------------------------------ hand
