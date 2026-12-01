@@ -62,10 +62,12 @@ public class AttributeParameters extends Parameters {
 
 	@Override
 	public Parameters snapshot() {
-		// This class' texture map is always null (the constructor passes null
-		// to super), so the field copy is the whole snapshot.
+		// The texture map rides along (defensively copied): the map-carrying
+		// constructor form exists, and the base class's hashCode / equals read
+		// the map, so a snapshot without it would collide a with-map key with
+		// the no-map key in the transform cache.
 		AttributeParameters copy = new AttributeParameters(
-				patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard);
+				patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard, copyTextureMap());
 		copy.type = type;
 		return copy;
 	}
