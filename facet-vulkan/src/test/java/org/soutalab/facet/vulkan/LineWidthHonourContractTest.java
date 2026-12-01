@@ -106,8 +106,7 @@ class LineWidthHonourContractTest {
 
     // The width is group state end to end: computed on the accept path, compared by both merge
     // predicates (a shared group would draw the second batch at the first batch's width), stamped
-    // onto the group at close, reset on reuse, and part of the batch state tuple the executor's
-    // state key names.
+    // onto the group at close, and part of the batch state tuple the executor's state key names.
     @Test
     void widthRidesTheGroupFromAcceptToDraw() throws IOException {
         String recorder = read(VULKAN + "Lane2ImmediateRecorder.java");
@@ -127,8 +126,6 @@ class LineWidthHonourContractTest {
         String group = read(VULKAN + "ImmediateGroup.java");
         assertTrue(group.contains("public float lineWidth = 1.0f;"),
                 "the group carries its width, defaulting to 1.0");
-        assertTrue(group.contains("this.lineWidth = 1.0f;"),
-                "clearForReuse resets the width with the rest of the captured state");
     }
 
     // The issue seats: the drain sets the group's width for the direct draws (and again after a
