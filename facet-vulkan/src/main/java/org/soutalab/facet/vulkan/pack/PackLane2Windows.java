@@ -51,8 +51,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * caster is distance-gated (the pre-#442 behavior).
      */
     private float shadowEntityCullDistance = -1.0f;
-    /** The bound frame's sky and weather display policy (the pack's own directives). */
-    private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
 
     /** The bound frame's shadowPlayer policy: the grammar's default is off. */
     private boolean shadowRenderPlayer;
@@ -61,6 +59,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     /** The bound frame's particle ordering (the pack's particles.ordering). */
     private org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering =
             org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED;
+    /** The bound frame's sky and weather display policy (the pack's own directives). */
+    private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
 
 
     public PackLane2Windows(Lane2CaptureSession session) {
@@ -308,17 +308,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (isTailInput(input, particleOrdering)) {
-                if (cloudsOff && input.kind() == Lane2CaptureLedger.InputKind.CLOUD) {
-                    // clouds=off: the captured vanilla clouds are consumed as
-                    // skipped under the directive's own reason, never drawn -
-                    // the pack's own cloud work, if any, is its programs', not
-                    // this captured geometry's.
-                    session.ledger().consumeSkippedMain(input.id(),
-                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
-                } else if (tailInputDisabled(skyWeatherDirectives, input)) {
-                    // The pack's weather directive gates the weather inputs: a
-                    // turned-off input is consumed as skipped under its own
-                    // reason, never drawn and never lost.
+                // The pack's directives gate two tail families: the weather
+                // directive gates the weather inputs, and clouds=off gates
+                // the captured vanilla clouds. A turned-off input is consumed
+                // as skipped under its own reason, never drawn and never
+                // lost - the pack's own cloud work, if any, is its
+                // programs', not this captured geometry's.
+                if (tailInputDisabled(skyWeatherDirectives, input)
+                        || (cloudsOff && input.kind() == Lane2CaptureLedger.InputKind.CLOUD)) {
                     session.ledger().consumeSkippedMain(input.id(),
                             Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
                 } else {
