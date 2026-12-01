@@ -8440,6 +8440,12 @@ public final class Lane2ImmediateRecorder {
             // Registered (allocated) but possibly never written: the pair declares GENERAL, so an UNDEFINED slot
             // sampled by a later pass (shadowcolor1) trips VUID-vkCmdDraw-None-09600.
             offTarget.initializeExtraColorIfUndefined(identity, slot, this.frame.commandBuffer);
+        } else if (image != 0L && view != 0L) {
+            // No recording seat here (mid-pass, or no command buffer yet): the in-buffer initialization above
+            // cannot run, but a slot a pair recreation left UNDEFINED trips the same VUID when the publication
+            // below hands it to a sampler - the bootstrap completes in its own submission instead, and is a
+            // no-op for a slot that was already transitioned.
+            offTarget.initializeChainPairColorForSampling(identity, slot);
         }
         if ((image == 0L || view == 0L) && this.frame.commandBuffer != null && !this.frame.commandState.inRenderPass()) {
             int allocWidth = width > 0 ? width

@@ -2302,6 +2302,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * {@return the recorded layout of the colour image at a slot of the identity's chain pair}
+     * (0 = the pair's own), {@code UNDEFINED} when the pair or the slot holds none - the slot-wise
+     * form of {@link #chainPairColorLayout(long)}.
+     */
+    public int chainPairColorLayoutAt(long identity, int slot) {
+        checkAlive();
+        Pair pair = existingChainPair(identity);
+        return pair == null ? VK_IMAGE_LAYOUT_UNDEFINED : pair.colorLayoutAt(slot);
+    }
+
+    /**
      * {@return which tuple images the identity's chain pair holds now}, 0 before any are built. Changes whenever
      * the extras are built or dropped, at any count: a framebuffer over the previous views names dead images.
      */
@@ -2623,6 +2634,52 @@ public final class GllessFrameTarget implements FrameImageTarget {
         VkCommandBuffer command = this.context.beginCommands();
         pair.clearWith(command, 0x4100, new float[4], 1.0);
         this.context.endCommands(command, "initialize framebuffer before first sample");
+    }
+
+    /**
+     * {@return whether a chain pair colour image has to be initialized before it is published for
+     * sampling}. The pure half of {@link #initializeChainPairColorForSampling(long, int)},
+     * package-private and static so the rule is pinned without a device: the bootstrap is owed
+     * exactly in the one state where no submitted command buffer has ever transitioned the image -
+     * its tracked layout is still {@code UNDEFINED}. Any other recorded layout is proof a
+     * transition already happened, and a bootstrap there would only add a submission.
+     */
+    static boolean facet$chainPairColorSamplingInitNeeded(int trackedLayout) {
+        return trackedLayout == VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+
+    /**
+     * Initializes the chain pair colour image at {@code slot} (0 = the pair's own) for sampling
+     * when it has never been transitioned, completing the bootstrap in its own submission before
+     * the caller publishes it - the discipline {@link #initializeChainPairForSampling(long)}
+     * established for slot 0 at first publication, extended to every slot and to the seats that
+     * <em>re</em>publish.
+     * <p>
+     * A recreated pair is born in {@code UNDEFINED} (see {@code Pair.ensure}), and the seats that
+     * follow a recreation - the stale-name prune and the chain-output sync in the present path -
+     * re-point a published name at the fresh image and mark the new wrapper as a pair image, whose
+     * descriptor declares {@code GENERAL}. Without this call the name stands over an image no
+     * submitted command buffer has ever transitioned, and the first sample draw trips
+     * VUID-vkCmdDraw-None-09600 (the startup-window residue: five hits on one handle while the
+     * loading screen's own framebuffer pair was recreated ahead of any draw into it). In every
+     * settled state the rule above makes this a no-op, so republishing a living image pays no
+     * submission and records no barrier.
+     */
+    public void initializeChainPairColorForSampling(long identity, int slot) {
+        checkAlive();
+        if (slot <= 0) {
+            initializeChainPairForSampling(identity);
+            return;
+        }
+        Pair pair = existingChainPair(identity);
+        if (pair == null || !facet$chainPairColorSamplingInitNeeded(pair.extraColorLayoutAt(slot))
+                || pair.extraColorImages == null || slot - 1 >= pair.extraColorCount
+                || pair.extraColorImages[slot - 1] == 0L) {
+            return;
+        }
+        VkCommandBuffer command = this.context.beginCommands();
+        initializeExtraColorIfUndefined(identity, slot, command);
+        this.context.endCommands(command, "initialize recreated framebuffer slot before republish");
     }
 
     /**
@@ -3140,6 +3197,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 return this.colorView;
             }
             return slot > 0 && slot - 1 < this.extraColorCount ? this.extraColorViews[slot - 1] : 0L;
+        }
+
+        /** The recorded layout of the colour image at a slot of this pair (0 = its own). */
+        private int colorLayoutAt(int slot) {
+            return slot <= 0 ? colorLayout() : extraColorLayoutAt(slot);
         }
 
         /** {@return the slot an image fills in this pair} (0 = its own colour image), or -1 when it fills none. */
