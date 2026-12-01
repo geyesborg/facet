@@ -144,7 +144,7 @@ class TextureCellTableRearmContractTest {
         String reload = methodBody(source, "public void reload()", 1200);
         assertTrue(reload.contains("faceData = null;"),
                 "reload drops the face table, so the rebuild seat runs again");
-        String ensure = methodBody(source, "private void ensureBuildSide()", 6000);
+        String ensure = methodBody(source, "private boolean ensureBuildSide()", 6000);
         int block = ensure.indexOf("if (faceData == null) {");
         assertTrue(block >= 0, "the rebuild block is present");
         // The window is wider than the original 1200: the rebuild block on
