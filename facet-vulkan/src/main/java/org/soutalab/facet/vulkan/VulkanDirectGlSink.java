@@ -258,6 +258,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             refuseDraw(PIPELINE_FAILED, "graphics pipeline creation failed");
             return;
         }
+        if (GuiDrawCensus.ENABLED) {
+            // The R-118 census's Lane 3 seat: one note per accepted draw, taken here - after the
+            // pipeline exists, before the direct/held split - so a held draw counts exactly once.
+            GuiDrawCensus.noteLane3Draw(state, vertices, draw);
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             UniformDraw uniforms;
             ProgramSetDraw programSet = null;

@@ -2942,6 +2942,14 @@ public final class Lane2ImmediateRecorder {
     boolean currentGroupUsed;
 
     /**
+     * The caller stack of the offer that opened the current group, captured only while the R-118 GUI
+     * draw census is enabled ({@link GuiDrawCensus#ENABLED}); null in every other run, and read by the
+     * census note at close. Captured at creation rather than close so the stack names the drawing
+     * caller, not the state change that happened to close the batch.
+     */
+    String currentGroupCensusStack;
+
+    /**
      * The open group's flush-accounting stamp (flight A1): decided where the group is created, read by the
      * accept path's counter addition in the same call, and copied onto the group at close. A separate scratch
      * rather than a read of the group-to-be because the addition runs before the group object exists.
@@ -10665,6 +10673,11 @@ public final class Lane2ImmediateRecorder {
                         this.groupChange.facet$textureAffineMoved(), this.groupChange.facet$fogMoved(), lightParamsMoved));
                 // A new matrix pair means a new group: mixing them is what placed geometry off-screen.
                 closeCurrentImmediateGroup();
+                if (GuiDrawCensus.ENABLED) {
+                    // The R-118 census's caller stack for the group opening here: this offer is its
+                    // first batch, so the stack above the accept path names the drawing caller.
+                    this.currentGroupCensusStack = GuiDrawCensus.callerStack();
+                }
                 long groupCreateStart = BATCH_TIMINGS ? System.nanoTime() : 0;
                 long groupCreateCpuStart = BATCH_TIMINGS ? threadCpuNanos() : -1L;
                 if (retained == null) {
@@ -15789,6 +15802,11 @@ this.frame.frameBufferOpen = false;
                             ? 0L : System.identityHashCode(group.prepared.pipeline),
                     group.target);
         }
+        if (GuiDrawCensus.ENABLED) {
+            // The R-118 census's queueing seat: groups built off the accept path (the native
+            // framebuffer composite, the model replays) are examined here instead.
+            GuiDrawCensus.noteGroup("lane2q", this.frame.frameId, group, null);
+        }
     }
 
 
@@ -17048,6 +17066,11 @@ this.frame.frameBufferOpen = false;
                 // reaches stdout or the report, so runs on the default flags stay comparable with older artifacts.
                 this.reports.reportGroupBounds(group);
             }
+            if (GuiDrawCensus.ENABLED) {
+                // The R-118 census's accept-path seat: every group the immediate path closes is
+                // examined here, with the caller stack captured where the group opened.
+                GuiDrawCensus.noteGroup("lane2", this.frame.frameId, group, this.currentGroupCensusStack);
+            }
         } else if (this.currentGeometryLease != null) {
             this.currentGeometryLease.close();
             this.currentGeometryLease = null;
@@ -17057,6 +17080,7 @@ this.frame.frameBufferOpen = false;
         this.currentImmediateMesh = null;
         this.currentGroupUsed = false;
         this.currentGroupIndexFlushExempt = false;
+        this.currentGroupCensusStack = null;
     }
 
 
