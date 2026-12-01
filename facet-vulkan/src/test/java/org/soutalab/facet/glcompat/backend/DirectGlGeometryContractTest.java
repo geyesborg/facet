@@ -109,9 +109,16 @@ class DirectGlGeometryContractTest {
         assertTrue(geometry.contains("layout(location = 2) out vec2 texcoord;"), geometry);
         assertTrue(geometry.contains("layout(location = 3) out vec3 tint;"), geometry);
         assertTrue(geometry.contains("facet_emitVertex();"), geometry);
+        // The depth remap belongs to the last vertex-processing stage: with a
+        // geometry stage present it moves into the emit wrapper, in the form
+        // "gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;" before the
+        // wrapper's own EmitVertex(), and the vertex stage must not remap too.
         assertTrue(geometry.contains(
-                "gl_Position = vec4(gl_Position.xy, gl_Position.w * 0.5 - gl_Position.z * 0.5, gl_Position.w);"),
+                "void facet_emitVertex() {\n    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n"
+                        + "    EmitVertex();\n}"),
                 geometry);
+        assertFalse(result.vertex().contains("gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;"),
+                "the vertex stage leaves the remap to the geometry stage's emit wrapper");
         // The call sites read facet_emitVertex(); - the one capital-E
         // EmitVertex() left in the text is the wrapper's own call.
         assertEquals(1, geometry.split("EmitVertex\\(\\)", -1).length - 1,
@@ -157,6 +164,8 @@ class DirectGlGeometryContractTest {
                 ModGlslTranslator.translateDirect(PASSTHROUGH_VSH, PASSTHROUGH_FSH, null);
         assertTrue(pair.ok(), () -> "pair lowering refused: " + pair.failure());
         assertNull(pair.geometry());
+        assertTrue(pair.vertex().contains("gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;"),
+                "without a geometry stage the vertex wrapper keeps the depth remap");
         assertEquals(pair.vertex(), nullGeometry.vertex());
         assertEquals(pair.fragment(), nullGeometry.fragment());
         assertNull(nullGeometry.geometry());
