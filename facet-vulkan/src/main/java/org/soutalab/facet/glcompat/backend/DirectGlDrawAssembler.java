@@ -44,7 +44,24 @@ final class DirectGlDrawAssembler {
     private int nextVertexArray = 1;
     final Map<Integer, DirectGlRecords.VertexArray> vertexArrays = new HashMap<>();
     int boundVertexArray;
-    final float[][] genericAttribs = new float[16][4];
+    // The current generic (non-array) vertex attribute values, one per location.
+    // GL's initial value is (0, 0, 0, 1) and the shorter vertexAttrib*f forms fill
+    // the components they do not name from it, so the rows start at that value and
+    // every writer below restates the components it leaves unnamed (BH11-6: the
+    // array used to be zero-filled, and nothing ever read it at all).
+    final float[][] genericAttribs = defaultGenericAttribs();
+    // The glPrimitiveRestartIndex value; consumed by assembleDraw while the
+    // GL_PRIMITIVE_RESTART cap is enabled (BH11-7: the setter used to be empty,
+    // so the value was not even stored).
+    private int primitiveRestartIndex;
+
+    private static float[][] defaultGenericAttribs() {
+        float[][] values = new float[16][4];
+        for (float[] row : values) {
+            row[3] = 1.0f;
+        }
+        return values;
+    }
     // The streamed uploads' ring buffers on the current sink (see claimStreamSlice);
     // the ids are 0 before the first upload, and forgotten when the sink is replaced
     // (see forgetStreamBuffers). The capacity/cursor pairs are the rings' bump state.
@@ -326,14 +343,19 @@ final class DirectGlDrawAssembler {
     }
 
     public void vertexAttrib2f(int index, float v0, float v1) {
+        // GL fills the unnamed components from the default (0, 0, 0, 1): a 2f
+        // write is the value (x, y, 0, 1), not (x, y, stale, stale).
         this.genericAttribs[index][0] = v0;
         this.genericAttribs[index][1] = v1;
+        this.genericAttribs[index][2] = 0.0f;
+        this.genericAttribs[index][3] = 1.0f;
     }
 
     public void vertexAttrib3f(int index, float v0, float v1, float v2) {
         this.genericAttribs[index][0] = v0;
         this.genericAttribs[index][1] = v1;
         this.genericAttribs[index][2] = v2;
+        this.genericAttribs[index][3] = 1.0f;
     }
 
     public void vertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
@@ -344,6 +366,7 @@ final class DirectGlDrawAssembler {
     }
 
     public void primitiveRestartIndex(int index) {
+        this.primitiveRestartIndex = index;
     }
 
     // -- draw assembly -----------------------------------------------------------------------------------
@@ -485,6 +508,65 @@ final class DirectGlDrawAssembler {
             case "uint", "uvec2", "uvec3", "uvec4" -> DECLARED_UINT;
             default -> DECLARED_OTHER;
         };
+    }
+
+    /** The component count a declared GLSL input type carries, or -1 where a generic column cannot stand in for it. */
+    private static int declaredComponentsOf(String glslType) {
+        if (glslType == null) {
+            return -1;
+        }
+        return switch (glslType) {
+            case "float", "double", "int", "uint" -> 1;
+            case "vec2", "dvec2", "ivec2", "uvec2" -> 2;
+            case "vec3", "dvec3", "ivec3", "uvec3" -> 3;
+            case "vec4", "dvec4", "ivec4", "uvec4" -> 4;
+            // A matrix input occupies consecutive locations column by column, and
+            // which locations the translator assigned is not visible from the
+            // declared type alone; matrix locations keep the previous behaviour.
+            default -> -1;
+        };
+    }
+
+    /**
+     * The draw's attribute list with a synthesized constant column for every
+     * declared program input no enabled array feeds (BH11-6). GL supplies such a
+     * location from the generic vertex attribute state on every vertex - the
+     * fixed-function colour, normal and texcoord feeds all arrive this way when a
+     * guest sets them with glColor/glNormal/glVertexAttrib4f instead of an array -
+     * so leaving the location undescribed made the shader read an undefined value
+     * where GL promises the generic one. Returns the input list unchanged when
+     * nothing is missing, so the resolved-attribute and layout caches keep their
+     * identity fast path.
+     */
+    private java.util.List<ResolvedAttrib> withGenericColumns(java.util.List<ResolvedAttrib> attribs,
+                                                              DirectGlRecords.Program program) {
+        if (program == null || program.compiled == null) {
+            return attribs;
+        }
+        java.util.Set<Integer> fed = new java.util.HashSet<>();
+        for (ResolvedAttrib attrib : attribs) {
+            fed.add(attrib.index());
+        }
+        java.util.List<ResolvedAttrib> merged = null;
+        for (var attribute : program.compiled.attributes()) {
+            int location = attribute.location();
+            if (location < 0 || location >= this.genericAttribs.length || fed.contains(location)) {
+                continue;
+            }
+            int components = declaredComponentsOf(attribute.type());
+            if (components <= 0) {
+                continue;
+            }
+            if (merged == null) {
+                merged = new java.util.ArrayList<>(attribs);
+            }
+            merged.add(ResolvedAttrib.genericColumn(location, components));
+        }
+        if (merged == null) {
+            return attribs;
+        }
+        merged.sort(java.util.Comparator.comparingInt(ResolvedAttrib::index));
+        return merged;
     }
 
     /** The declared input types of the draw's program, by location. */
@@ -692,13 +774,24 @@ final class DirectGlDrawAssembler {
 
     /** One enabled per-vertex attribute, resolved against its binding. */
     private record ResolvedAttrib(int index, int buffer, int size, int type, boolean normalized,
-                                  boolean integer, int stride, long offset) {
+                                  boolean integer, int stride, long offset, boolean generic) {
         int byteSize() {
             return size * typeSize(type);
         }
 
         int effectiveStride() {
             return stride == 0 ? byteSize() : stride;
+        }
+
+        /**
+         * The constant column for a declared program input no enabled array feeds:
+         * GL supplies the location's generic value (the vertexAttrib*f state) to
+         * every vertex, so the repack arrangement synthesizes a float column of
+         * that value instead of leaving the input to read whatever the pipeline
+         * finds at an undescribed location (BH11-6).
+         */
+        static ResolvedAttrib genericColumn(int index, int size) {
+            return new ResolvedAttrib(index, 0, size, GL_FLOAT, false, false, 0, 0L, true);
         }
     }
 
@@ -753,7 +846,7 @@ final class DirectGlDrawAssembler {
                 }
             }
             out.add(new ResolvedAttrib(index, buffer, attrib.size, attrib.type, attrib.normalized,
-                    attrib.integer, stride, offset));
+                    attrib.integer, stride, offset, false));
         }
         this.cachedAttribsVao = vao;
         this.cachedAttribsVersion = vao.attribsVersion;
@@ -1051,10 +1144,14 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.INSTANCED_DRAW_REFUSED);
             return;
         }
-        java.util.List<ResolvedAttrib> attribs = resolvedAttribs();
+        java.util.List<ResolvedAttrib> attribs = withGenericColumns(resolvedAttribs(), program);
         if (attribs.isEmpty()) {
             noteDrop(DirectGlDropCensus.Reason.NO_ATTRIBS);
             return;
+        }
+        boolean anyGeneric = false;
+        for (ResolvedAttrib attrib : attribs) {
+            anyGeneric |= attrib.generic();
         }
         if (GlProbeDiscriminatorLog.firstPlayback(this.boundVertexArray)) {
             // The glprobe seat-A discriminator's playback observation, read before the
@@ -1086,6 +1183,9 @@ final class DirectGlDrawAssembler {
             // non-canonical draw - fp2's 41 MB bake storage took exactly that
             // ride on each repack draw (shadow-diff-sync amendment, 2026-12-01).
             // A failure is noted with the failing attribute as its census context.
+            if (attrib.generic()) {
+                continue; // a synthesized constant column has no buffer to ready
+            }
             DirectGlRecords.Buffer rec = attrib.buffer() == 0 ? null
                     : this.shell.resourceStore.recordWithShadow(attrib.buffer());
             if (rec == null || rec.shadow == null) {
@@ -1097,7 +1197,10 @@ final class DirectGlDrawAssembler {
         for (ResolvedAttrib attrib : attribs) {
             canonicalStride += attrib.byteSize();
         }
-        boolean canonical = isCanonical(attribs, canonicalStride);
+        // A generic column exists only in the repack arrangement (it is synthesized
+        // per draw from the current generic values), so its presence settles the
+        // arrangement question before the canonical test runs.
+        boolean canonical = !anyGeneric && isCanonical(attribs, canonicalStride);
         if (canonical && !this.shell.resourceStore.ensureBufferInSink(attribs.get(0).buffer())) {
             noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY,
                     attribs.get(0).index(), attribs.get(0).buffer());
@@ -1216,6 +1319,17 @@ final class DirectGlDrawAssembler {
                 submit(program, PrimitiveTopology.TRIANGLES, span, indexSpan, command);
                 return;
             }
+            long restart = restartableMode(mode) ? activeRestartValue(indexType) : Long.MIN_VALUE;
+            if (restart != Long.MIN_VALUE && containsRestart(indexValues, indexCount, restart)) {
+                // Primitive restart (BH11-7): the draw submits once per segment
+                // between restart indices, each segment streamed on its own -
+                // GL's semantics for any restart value, where the sink's
+                // pipelines have no restart of their own to offer.
+                submitRestartSegments(program, topologyOf(mode), span, indexValues, indexCount,
+                        canonical ? 0 : rangeStart, indexType, mode, restart, drawVertexOffset,
+                        instanceCount, firstInstance);
+                return;
+            }
             if (!canonical || clientIndices != null || indexType == GL_UNSIGNED_BYTE) {
                 // On the repack path the indices are rebased (range start folded in); on the
                 // canonical path client indices upload as they are. Either way they ride the
@@ -1275,6 +1389,16 @@ final class DirectGlDrawAssembler {
             submit(program, PrimitiveTopology.LINE_STRIP, span, indexSpan, command);
             return;
         } else {
+            long restart = restartableMode(mode) ? activeRestartValue(GL_UNSIGNED_INT)
+                    : Long.MIN_VALUE;
+            if (restart != Long.MIN_VALUE && restart >= first && restart < (long) first + count) {
+                // Primitive restart against the implicit indices (BH11-7): the
+                // restart value names one vertex position of the range, and the
+                // draw submits as the two ranges on either side of it.
+                submitUnindexedRestartSegments(program, topologyOf(mode), span, first, count,
+                        drawFirstVertex, restart, mode, instanceCount, firstInstance);
+                return;
+            }
             command = DrawCommand.drawInstanced(count, drawFirstVertex, instanceCount, firstInstance);
         }
         submit(program, topologyOf(mode), span, indexSpan, command);
@@ -1470,6 +1594,17 @@ final class DirectGlDrawAssembler {
             int dstBase = v * packedStride;
             int cursor = dstBase;
             for (ResolvedAttrib attrib : attribs) {
+                if (attrib.generic()) {
+                    // The constant column: every vertex of the draw reads the
+                    // location's generic value, written in the stream's own
+                    // (native) order like the shadow bytes beside it.
+                    float[] value = this.genericAttribs[attrib.index()];
+                    for (int c = 0; c < attrib.size(); c++) {
+                        stream.putFloat(cursor + c * 4, value[c]);
+                    }
+                    cursor += slotBytes(attrib);
+                    continue;
+                }
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
                 ByteBuffer shadow = buffer.shadow.duplicate();
                 long src = attrib.offset() + (long) srcVertex * attrib.effectiveStride();
@@ -1598,11 +1733,16 @@ final class DirectGlDrawAssembler {
 
     /** Writes the first {@code length} rebased indices into the index stream ring and returns their span. */
     private IndexSpan streamIndices(int[] values, int length, int subtract, int glType) {
+        return streamIndices(values, 0, length, subtract, glType);
+    }
+
+    /** Writes {@code length} rebased indices starting at {@code offset} into the index stream ring. */
+    private IndexSpan streamIndices(int[] values, int offset, int length, int subtract, int glType) {
         boolean wide = glType == GL_UNSIGNED_INT;
         long bytes = (long) length * (wide ? 4 : 2);
         ByteBuffer shadow = streamScratch(false, bytes);
         for (int i = 0; i < length; i++) {
-            int value = values[i];
+            int value = values[offset + i];
             if (wide) {
                 shadow.putInt(value - subtract);
             } else {
@@ -1620,6 +1760,110 @@ final class DirectGlDrawAssembler {
     /** Writes rebased indices into the index stream ring and returns their span. */
     private IndexSpan streamIndices(int[] values, int subtract, int glType) {
         return streamIndices(values, values.length, subtract, glType);
+    }
+
+    // -- primitive restart (BH11-7) ---------------------------------------------------
+    //
+    // GL_PRIMITIVE_RESTART makes an index equal to the restart index end the
+    // current strip or fan and start a new one at the next index. Vulkan's own
+    // restart only ever triggers on the all-ones index, and the sink's pipeline
+    // key carries no restart flag, so the split happens here on the CPU: the
+    // draw submits once per segment, each with its own streamed index span -
+    // exactly GL's segment semantics, for any restart value, at a cost paid
+    // only by draws that enable restart and actually contain the value.
+
+    /** Whether primitive restart applies to this draw mode at all (the strip/fan family). */
+    private static boolean restartableMode(int mode) {
+        return mode == GL_LINE_STRIP || mode == GL_TRIANGLE_STRIP || mode == GL_TRIANGLE_FAN
+                || mode == GL_LINE_STRIP_ADJACENCY || mode == GL_TRIANGLE_STRIP_ADJACENCY;
+    }
+
+    /**
+     * The index value this draw restarts on, or {@code Long.MIN_VALUE} when
+     * restart is not in effect. The fixed-index cap restarts on the all-ones
+     * value of the index type and ignores glPrimitiveRestartIndex; the plain
+     * cap uses the stored value. An unindexed draw's implicit indices are
+     * vertex numbers, so its callers pass GL_UNSIGNED_INT as the type.
+     */
+    private long activeRestartValue(int indexType) {
+        java.util.Set<Integer> caps = this.shell.stateTracker.enabledCaps;
+        if (caps.contains(GL_PRIMITIVE_RESTART_FIXED_INDEX)) {
+            return switch (indexType) {
+                case GL_UNSIGNED_BYTE -> 0xFFL;
+                case GL_UNSIGNED_SHORT -> 0xFFFFL;
+                default -> 0xFFFF_FFFFL;
+            };
+        }
+        if (caps.contains(GL_PRIMITIVE_RESTART)) {
+            return this.primitiveRestartIndex & 0xFFFF_FFFFL;
+        }
+        return Long.MIN_VALUE;
+    }
+
+    private static boolean containsRestart(int[] values, int length, long restart) {
+        for (int i = 0; i < length; i++) {
+            if ((values[i] & 0xFFFF_FFFFL) == restart) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The fewest indices a segment of this mode needs to emit any primitive. */
+    private static int restartSegmentMinimum(int mode) {
+        return mode == GL_LINE_STRIP || mode == GL_LINE_STRIP_ADJACENCY ? 2 : 3;
+    }
+
+    /**
+     * Submits an indexed strip/fan draw as one draw per restart segment. A
+     * segment shorter than the mode's minimum emits no primitive in GL either,
+     * so it submits nothing; the restart indices themselves are never drawn.
+     */
+    private void submitRestartSegments(DirectGlRecords.Program program, PrimitiveTopology topology,
+                                       VertexBindingSpan span, int[] values, int length, int subtract,
+                                       int indexType, int mode, long restart, int vertexOffset,
+                                       int instanceCount, int firstInstance) {
+        int minimum = restartSegmentMinimum(mode);
+        int segmentStart = 0;
+        for (int i = 0; i <= length; i++) {
+            if (i == length || (values[i] & 0xFFFF_FFFFL) == restart) {
+                int segmentLength = i - segmentStart;
+                if (segmentLength >= minimum) {
+                    IndexSpan segmentSpan = streamIndices(values, segmentStart, segmentLength,
+                            subtract, indexType);
+                    if (segmentSpan == null) {
+                        noteDrop(DirectGlDropCensus.Reason.INDEX_SPAN_FAILED);
+                        return;
+                    }
+                    submit(program, topology, span, segmentSpan,
+                            DrawCommand.drawIndexedInstanced(segmentLength, 0, vertexOffset,
+                                    instanceCount, firstInstance));
+                }
+                segmentStart = i + 1;
+            }
+        }
+    }
+
+    /**
+     * The unindexed twin: the implicit indices rise monotonically from
+     * {@code first}, so the restart value occurs at most once and the draw
+     * splits into at most two contiguous ranges.
+     */
+    private void submitUnindexedRestartSegments(DirectGlRecords.Program program,
+                                                PrimitiveTopology topology, VertexBindingSpan span,
+                                                int first, int count, int drawFirstVertex,
+                                                long restart, int mode, int instanceCount,
+                                                int firstInstance) {
+        int minimum = restartSegmentMinimum(mode);
+        int split = (int) (restart - first);
+        int[][] segments = {{0, split}, {split + 1, count - split - 1}};
+        for (int[] segment : segments) {
+            if (segment[1] >= minimum) {
+                submit(program, topology, span, null,
+                        DrawCommand.drawInstanced(segment[1], drawFirstVertex + segment[0],
+                                instanceCount, firstInstance));
+            }
+        }
     }
 
     /** Expands quad indices (four per quad) into triangle indices (six per quad). */

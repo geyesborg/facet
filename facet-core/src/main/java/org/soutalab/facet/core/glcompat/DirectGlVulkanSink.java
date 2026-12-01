@@ -66,6 +66,20 @@ public interface DirectGlVulkanSink {
         /** Writes pixels into one mip level of a texture. */
         void writeTexture(long textureId, int level, int x, int y, int width, int height, MemorySegment pixels);
 
+        /**
+         * Regenerates the texture's mip chain from its level 0 (glGenerateMipmap).
+         * The default serves nothing, for sinks whose textures carry no chain.
+         */
+        default void generateMipmap(long textureId) {
+        }
+
+        /**
+         * Records the guest's GL_TEXTURE_MAX_LEVEL for the texture, capping how
+         * deep its sampler may read. The default serves nothing.
+         */
+        default void setTextureMaxLevel(long textureId, int maxLevel) {
+        }
+
         void destroyTexture(long textureId);
     }
 

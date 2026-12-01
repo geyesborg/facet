@@ -65,6 +65,9 @@ final class DirectGlRuntime {
     static final int GL_LINE_STRIP_ADJACENCY = 0x000B;
     static final int GL_TRIANGLES_ADJACENCY = 0x000C;
     static final int GL_TRIANGLE_STRIP_ADJACENCY = 0x000D;
+    static final int GL_PRIMITIVE_RESTART = 0x8F9D;
+    static final int GL_PRIMITIVE_RESTART_FIXED_INDEX = 0x8D69;
+    static final int GL_TEXTURE_MAX_LEVEL = 0x813D;
     static final int GL_TEXTURE_2D = 0x0DE1;
     static final int GL_TEXTURE_3D = 0x806F;
     static final int GL_TEXTURE_CUBE_MAP = 0x8513;
