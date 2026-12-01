@@ -41,8 +41,9 @@ import static org.lwjgl.vulkan.VK10.*;
  * records pipeline with a line-list assembly, the form the selection outline's batches take
  * now that a line group can also be captured or drawn directly through its twin. The point
  * variant ({@link #createForPoints}) is the same shape with a point-list assembly; the
- * family's vertex shaders write {@code gl_PointSize = 1.0} as their default output, which is
- * what a point rasterization consumes (the other topologies ignore the value).
+ * family's vertex shaders write the record's supplied point size (the record pad's x) as
+ * {@code gl_PointSize}, which is what a point rasterization consumes (the other topologies
+ * ignore the value).
  *
  * <p>Threading: render thread only (creation also runs on the pipeline prewarm thread, as
  * every immediate family's does, through {@link ImmediateRecordsPipelines}).
@@ -132,10 +133,10 @@ public final class VulkanImmediateColourRecordsPipeline {
      * The point-list variant.
      * <p>
      * A {@code GL_POINTS} batch expanded to one vertex per point cannot be drawn by a triangle
-     * pipeline. The size is not a pipeline property here: the family's vertex shaders write
-     * {@code gl_PointSize = 1.0} as their default output, and the accept path counts the
-     * batches that asked OpenGL for another size (pointBatchesNarrowed), on the line width's
-     * terms.
+     * pipeline. The size is not a pipeline property here: it travels per group in the draw
+     * record's pad, the family's vertex shaders write it as {@code gl_PointSize}, and the
+     * accept path counts the batches whose ask the device's effective range still clamps
+     * (pointBatchesNarrowed), on the line width's terms.
      */
     public static VulkanImmediateColourRecordsPipeline createForPoints(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
