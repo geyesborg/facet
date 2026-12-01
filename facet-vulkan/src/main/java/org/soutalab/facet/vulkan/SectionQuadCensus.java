@@ -11,8 +11,10 @@ import java.util.Map;
  * in the verification summary next to {@link FaceTableCensus}.
  * <p>
  * Three readings share the watch list (the {@code facet.debug.quadCensusSections}
- * property: {@code ;}-separated {@code x,y,z} section coordinates, default
- * {@code 14,3,12;13,2,13} - the XA exhibit's defective section and its neighbour):
+ * property: {@code ;}-separated {@code x,y,z} section coordinates, default empty
+ * (opt-in) - no section is watched until the property names it; arming
+ * {@code 14,3,12;13,2,13} watches the XA exhibit's defective section and its
+ * neighbour):
  * <ul>
  *   <li><b>Slab quad census (instrument 2).</b> The section store reads back the axis quads
  *   it just wrote for a watched section and aggregates them by (cellU, cellV, texture).
@@ -82,9 +84,23 @@ public final class SectionQuadCensus {
     private static final int TOP_ENTRIES = 16;
 
     /** The watched section keys, sorted for binary search: the gate runs per section event, so it stays allocation-free. */
-    private static final long[] WATCHED = parseWatched(
-            System.getProperty("facet.debug.quadCensusSections", "14,3,12;13,2,13"))
-            .stream().mapToLong(Long::longValue).sorted().toArray();
+    private static volatile long[] WATCHED = parseWatchSpec(
+            System.getProperty("facet.debug.quadCensusSections", ""));
+
+    /** Parses a watch spec into the sorted key array the gate binary-searches. */
+    private static long[] parseWatchSpec(String spec) {
+        return parseWatched(spec).stream().mapToLong(Long::longValue).sorted().toArray();
+    }
+
+    /** Test seam: replaces the watch list with the parsed spec (the property's own shape). */
+    public static void setWatchedForTest(String spec) {
+        WATCHED = parseWatchSpec(spec);
+    }
+
+    /** Test seam: restores the watch list to the property value (empty unless set). */
+    public static void resetWatchedForTest() {
+        WATCHED = parseWatchSpec(System.getProperty("facet.debug.quadCensusSections", ""));
+    }
 
     /** Slab aggregation per section key: aggKey -> quad count. */
     private static final Map<Long, Map<Long, Integer>> SLABS = new HashMap<>();
@@ -165,6 +181,7 @@ public final class SectionQuadCensus {
     }
 
     public static boolean isWatched(int x, int y, int z) {
+        if (WATCHED.length == 0) return false;
         return Arrays.binarySearch(WATCHED, key(x, y, z)) >= 0;
     }
 
