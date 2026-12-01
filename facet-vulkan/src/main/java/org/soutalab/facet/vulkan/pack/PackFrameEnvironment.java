@@ -59,10 +59,24 @@ public interface PackFrameEnvironment {
     /**
      * Resolves one outside-plan texture name against the frame's atlas and lightmap
      * (either may be {@code null} when the backend has no mirror yet): the seat the
-     * frame feeder's {@link #texture(String)} delegates to.
+     * frame feeder's {@link #texture(String)} delegates to. The three-argument form
+     * answers without the atlas's PBR companions (their seats stay empty); the frame
+     * feeder uses the five-argument form.
      */
     static Optional<ResolvedTexture> resolveOutsidePlan(
             String name, ResolvedTexture atlas, ResolvedTexture lightmap) {
+        return resolveOutsidePlan(name, atlas, lightmap, null, null);
+    }
+
+    /**
+     * The full outside-plan answer, with the block atlas's PBR companions: a pack's
+     * {@code normals} / {@code specular} samplers resolve to the companion textures
+     * composed from the atlas sprites' {@code _n} / {@code _s} resources when the supply
+     * exists, and stay empty - the executor's constant defaults - when it does not.
+     */
+    static Optional<ResolvedTexture> resolveOutsidePlan(
+            String name, ResolvedTexture atlas, ResolvedTexture lightmap,
+            ResolvedTexture normals, ResolvedTexture specular) {
         if (name == null) {
             return Optional.empty();
         }
@@ -71,6 +85,12 @@ public interface PackFrameEnvironment {
         }
         if (isLightmapTextureName(name)) {
             return Optional.ofNullable(lightmap);
+        }
+        if (isNormalsTextureName(name)) {
+            return Optional.ofNullable(normals);
+        }
+        if (isSpecularTextureName(name)) {
+            return Optional.ofNullable(specular);
         }
         return Optional.empty();
     }

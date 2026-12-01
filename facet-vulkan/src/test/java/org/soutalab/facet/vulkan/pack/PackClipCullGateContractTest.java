@@ -216,7 +216,8 @@ class PackClipCullGateContractTest {
         return new PackPipelineFactory.GraphicsRequest(
                 cacheKey, vertexWords, new int[0], geometryWords, 0L,
                 List.of(), 0, null,
-                true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+                true, true, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
     }
 
     @Test
