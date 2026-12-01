@@ -115,6 +115,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] faceTexture;       // [state * 6 + dir]
     private final int[] faceCell;          // [state * 6 + dir]
     private final int[] faceTintIndices;      // [state * 6 + dir]
+    private final byte[] faceAlpha;        // [state * 6 + dir] baked vertex-colour alpha of the axis face
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
     private final int[][] tintIndices;      // per state, precomputed at build (D11-b P1-2)
     private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
@@ -125,7 +126,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] generalOffset;     // per state, into the quad pool
     private final int[] generalCount;
     private final float[] quadPositions;   // pool: 12 floats per quad
-    private final int[] quadMeta;          // pool: texture, normalPacked, tintIndex, shade per quad
+    private final int[] quadMeta;          // pool: texture, normalPacked, tintIndex, shade|(alpha<<8) per quad
     private final int[] quadUvs;           // pool: 4 packed Q1.15 UV words per quad
     private final byte[] quadCullFaces;    // pool: cull facing per quad (TerrainDirs index, -1 = none)
 
@@ -153,6 +154,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.faceTexture = tables.faceTexture;
         this.faceCell = tables.faceCell;
         this.faceTintIndices = tables.faceTintIndices;
+        this.faceAlpha = tables.faceAlpha;
         this.faceGeneral = tables.faceGeneral;
         this.tintIndices = tables.tintIndices;
         this.neighborBrightness = tables.neighborBrightness;
@@ -868,6 +870,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
                     t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
                     t.faceTintIndices[id * 6 + dir] = quad.getTintIndex();
+                    t.faceAlpha[id * 6 + dir] = (byte) bakedAlphaByte(quad);
                 } else {
                     // Routing invariant (ruling section 5.3): a face whose UVs are a partial
                     // rectangle or rotated/flipped - or which has several quads - must not be
@@ -1102,32 +1105,72 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /**
      * Reads the quad's four corner atlas UVs (8 floats: u, v per corner) from its vertex data,
-     * using the {@code EnumUsage.UV} element with index 0. False when the format carries no
-     * such element, the element is not FLOAT, or the vertex data is too short.
+     * using the {@code EnumUsage.UV} element with index 0. The element's components are decoded
+     * with Forge's own packed-vertex convention (the one {@code LightUtil.unpack} defines and
+     * {@code LightUtil.pack} writes): FLOAT components carry raw float bits, unsigned integer
+     * components are normalised by the type's full mask and signed ones by half the mask. The
+     * previous FLOAT-only reading lost the UVs of any quad whose format encodes UV 0 in an
+     * integer element (a SHORT UV element is the shape the IE belt census pointed at), and with
+     * the UVs went the quad's only route into the sprite correction. False when the format
+     * carries no UV element with index 0, the element has fewer than two components, or the
+     * vertex data is too short. Package-private for the contract test.
      */
-    private static boolean extractAtlasUvs(BakedQuad quad, float[] out) {
+    static boolean extractAtlasUvs(BakedQuad quad, float[] out) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
-        int uvOffset = -1;
-        boolean uvFloat = false;
+        VertexFormatElement uvElement = null;
+        int uvByteOffset = -1;
         int elementByteOffset = 0;
         for (VertexFormatElement element : format.getElements()) {
             if (element.getUsage() == VertexFormatElement.EnumUsage.UV && element.getIndex() == 0) {
-                uvOffset = elementByteOffset / 4;
-                uvFloat = element.getType() == VertexFormatElement.EnumType.FLOAT;
+                uvElement = element;
+                uvByteOffset = elementByteOffset;
             }
             elementByteOffset += element.getSize();
         }
-        int strideInts = format.getIntegerSize();
-        if (uvOffset < 0 || !uvFloat || vertexData.length < strideInts * 4) {
+        if (uvElement == null || uvElement.getElementCount() < 2
+                || vertexData.length < format.getIntegerSize() * 4) {
             return false;
         }
+        int strideBytes = format.getSize();
+        int componentSize = uvElement.getType().getSize();
+        int mask = (256 << (8 * (componentSize - 1))) - 1;
         for (int corner = 0; corner < 4; corner++) {
-            int base = corner * strideInts + uvOffset;
-            out[corner * 2] = Float.intBitsToFloat(vertexData[base]);
-            out[corner * 2 + 1] = Float.intBitsToFloat(vertexData[base + 1]);
+            for (int i = 0; i < 2; i++) {
+                int pos = corner * strideBytes + uvByteOffset + componentSize * i;
+                int index = pos >> 2;
+                int offset = pos & 3;
+                int bits = vertexData[index] >>> (offset * 8);
+                if ((pos + componentSize - 1) / 4 != index) {
+                    bits |= vertexData[index + 1] << ((4 - offset) * 8);
+                }
+                out[corner * 2 + i] = decodePackedComponent(
+                        uvElement.getType(), bits & mask, mask);
+            }
         }
         return true;
+    }
+
+    /** One packed vertex component as a float, in {@code LightUtil.unpack}'s convention. */
+    private static float decodePackedComponent(VertexFormatElement.EnumType type,
+                                               int bits, int mask) {
+        switch (type) {
+            case FLOAT:
+                return Float.intBitsToFloat(bits);
+            case UBYTE:
+            case USHORT:
+                return (float) bits / mask;
+            case UINT:
+                return (float) ((double) (bits & 0xFFFFFFFFL) / 0xFFFFFFFFL);
+            case BYTE:
+                return (float) (byte) bits / (mask >> 1);
+            case SHORT:
+                return (float) (short) bits / (mask >> 1);
+            case INT:
+                return (float) ((double) (bits & 0xFFFFFFFFL) / (0xFFFFFFFFL >> 1));
+            default:
+                return 0.0f;
+        }
     }
 
     private static int layerOf(IBlockState state) {
@@ -1296,10 +1339,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * (ruling section 5.2). A quad whose sprite is missing/degenerate or does not contain its
      * own UV centroid is provisionally packed against what it declared and flagged for the
      * post-build correction ({@link #correctMisdeclaredSprites}); a quad with no usable UV
-     * element gets the canonical full-sprite UV. The quad's directional shade is captured
-     * alongside ({@link #bakedShadeByte}).
+     * element gets the canonical full-sprite UV - and, when its sprite is unusable too, is
+     * still flagged for the correction, which counts it (as a centroid-less candidate)
+     * instead of letting it vanish silently. The quad's directional shade is captured
+     * alongside ({@link #bakedShadeByte}), packed into the shade meta slot's low byte with
+     * the quad's baked vertex-colour alpha in the second byte ({@link #bakedAlphaByte}).
+     * Package-private for the contract test.
      */
-    private static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
+    static boolean appendQuad(List<Float> positions, List<Integer> meta, List<Integer> uvs,
                                       List<Float> atlasUvs, List<Integer> needsCorrection,
                                       AtlasSpriteIndex sprites, BakedQuad quad,
                                       List<Byte> cullFaces, int cullFace) {
@@ -1346,7 +1393,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         meta.add(sprites.indexFor(quad.getSprite()));
         meta.add(normalPacked);
         meta.add(quad.getTintIndex());
-        meta.add(bakedShadeByte(quad));
+        meta.add(bakedShadeByte(quad) | (bakedAlphaByte(quad) << 8));
 
         float[] cornerUv = new float[8];
         boolean hasUv = extractAtlasUvs(quad, cornerUv);
@@ -1384,6 +1431,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             for (int c = 0; c < 4; c++) {
                 uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]);
             }
+            if (!spriteUsable) {
+                // No usable sprite and no readable UVs: the quad still enters the
+                // correction, which cannot form a centroid for it and counts it
+                // (noFiniteUv) instead of the quad vanishing without a trace - the
+                // silent path the belt census measured (candidates=0 while belt
+                // quads sat in the pool at index 0). It can never be mis-rescued:
+                // the correction skips centroid-less candidates before any sprite
+                // lookup, so its provisional values survive untouched.
+                needsCorrection.add(poolIndex);
+            }
         }
         cullFaces.add((byte) cullFace);
         return true;
@@ -1417,6 +1474,34 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         EnumFacing face = quad.getFace();
         return face == null ? 255 : TerrainDirs.SHADE[face.getIndex()];
+    }
+
+    /**
+     * The baked vertex-colour alpha byte of one baked quad (WATER-02): bits 24..31 of corner
+     * 0's COLOR element - the top byte of the same ARGB int {@link #bakedShadeByte} reads its
+     * red channel from. FaceBakery writes 0xFF there ({@code getFaceShadeColor} composes
+     * {@code 0xFF000000 | shade}), Forge's BakedFluid writes the fluid colour's alpha, and
+     * vanilla's model renderer preserves the byte end to end (its colour multiplier touches
+     * RGB only), so this byte is the alpha the terrain vertex colour carries in vanilla. A
+     * quad whose vertex format has no COLOR element is opaque (255): vanilla's fluid
+     * renderer likewise writes alpha 1.0 for the geometry it tessellates without a baked
+     * colour.
+     */
+    static int bakedAlphaByte(BakedQuad quad) {
+        int[] vertexData = quad.getVertexData();
+        VertexFormat format = quad.getFormat();
+        int colorOffset = -1;
+        int elementByteOffset = 0;
+        for (VertexFormatElement element : format.getElements()) {
+            if (element.getUsage() == VertexFormatElement.EnumUsage.COLOR) {
+                colorOffset = elementByteOffset / 4;
+            }
+            elementByteOffset += element.getSize();
+        }
+        if (colorOffset >= 0 && vertexData.length > colorOffset) {
+            return (vertexData[colorOffset] >>> 24) & 0xFF;
+        }
+        return 255;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1483,6 +1568,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public int faceAlpha(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceAlpha[state * 6 + dir] & 0xFF : 255;
+    }
+
+    @Override
     public boolean faceEscapesToGeneral(int state, int dir) {
         return state >= 0 && state < stateCount && faceGeneral[state * 6 + dir];
     }
@@ -1539,7 +1629,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         out.textureIndex = quadMeta[poolIndex * 4];
         out.normalPacked = quadMeta[poolIndex * 4 + 1];
         out.tintIndex = quadMeta[poolIndex * 4 + 2];
-        out.shade = quadMeta[poolIndex * 4 + 3];
+        int shadeWord = quadMeta[poolIndex * 4 + 3];
+        out.shade = shadeWord & 0xFF;
+        out.alpha = (shadeWord >>> 8) & 0xFF;
         out.noGreedyWhenPack = noGreedy[state];
         System.arraycopy(quadUvs, poolIndex * 4, out.uvPacked, 0, 4);
         out.cullFace = quadCullFaces[poolIndex];
@@ -1622,6 +1714,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int[] faceTexture;
         int[] faceCell;
         int[] faceTintIndices;
+        byte[] faceAlpha;
         boolean[] faceGeneral;
         int[][] tintIndices;
         boolean[] neighborBrightness;
@@ -1657,6 +1750,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             faceCell = new int[size * 6];
             faceTintIndices = new int[size * 6];
             java.util.Arrays.fill(faceTintIndices, -1);
+            faceAlpha = new byte[size * 6];
+            java.util.Arrays.fill(faceAlpha, (byte) 0xFF);
             faceGeneral = new boolean[size * 6];
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];

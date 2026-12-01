@@ -1,6 +1,8 @@
 package org.soutalab.facet.vulkan;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -23,11 +25,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The main-target bracket contract of the production sink {@link VulkanDirectGlSink}: a
- * converter recording that names the frame's main target must open that target's rendering
- * instance (LOAD, the resume construction), record inside it, and end it in a finally.
+ * The main-target bracket contract of the production sink {@link VulkanDirectGlSink}, in its
+ * coalesced shape (bundle K, R-229): consecutive main entrances - a draw in {@code submitDraw},
+ * a clear in {@code recordFramebufferClear}, a held emit at the Lane 2 capture's settle - join
+ * the one main rendering instance the sink holds open for the frame's published recording,
+ * instead of paying a begin/end pair per entrance. Every other-kind entrance (a side draw, a
+ * side clear, a blit, a compute dispatch) closes the held instance before it records, and the
+ * side bracket stays paired exactly as it was.
  *
- * <p>Why this contract exists: the frame bridge publishes a recording buffer, not an open
+ * <p>Why the bracket exists at all: the frame bridge publishes a recording buffer, not an open
  * instance - the stage machinery opens and closes its own instances around its own recording
  * and never re-enters the converter while one is open (the converter's only entrance is the
  * runtime's interception of game GL calls, which arrive in game phases). The main path once
@@ -36,17 +42,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * VUID-vkCmdDrawIndexed-renderpass with every probe family at zero. The frame-gate contract
  * test could not see it, because it only ever asserts the gate.
  *
+ * <p>The close guarantee of the coalesced shape, as pinned here: the held state is keyed by
+ * the recording's identity - the bridge's command buffer and the published targets object,
+ * which the coordinator builds fresh at every frame-head publication - so state from an
+ * earlier frame can never be joined; it is forgotten without recording, or closed first when
+ * the same buffer is named with a different target. What this contract does not prove: the
+ * frame-end tail (a frame whose last converter entrance is a main one ends with the instance
+ * still open - no frame-end signal reaches the sink, and the pre-coalescing resume tails left
+ * it open in side-final and blit-final frames the same way) and that a real device rasterises
+ * inside the bracket. Both are the acceptance leg's evidence, not a unit test's; the fix
+ * record (BUNDLE-K-RECORDING-SHAPE-FIX-2026-12-01) carries the analysis.
+ *
  * <p>What this proves, in two halves. The wiring half is a source contract (the idiom of
- * {@link BoundTargetRoutedClearTest}): in {@code submitDraw} every refusal precedes the begin,
- * the begin precedes the draw commands, and the end sits after them; {@code
- * recordFramebufferClear} brackets {@code vkCmdClearAttachments} the same way; and the begin
- * is the resume construction, not a second begin builder. The behavioural half drives the real
- * sink against the address-only dummy buffer of {@link DirectGlFrameGateContractTest}: a
- * main-target draw refused at the program check must produce its refusal without any native
- * call - if the bracket ever moved ahead of the refusals, the begin's barrier would be the
- * first native call and this test would fault instead of passing. What neither half proves:
- * that a real device rasterises the draw inside the bracket. That is the confirmation leg's
- * evidence, not a unit test's.
+ * {@link BoundTargetRoutedClearTest}): the join sits past every refusal and ahead of the
+ * recorded commands, no per-entrance end remains on the main paths, the other-kind entrances
+ * close first, and the one opener stands on the resume construction. The behavioural half
+ * drives the real sink against the address-only dummy buffer of
+ * {@link DirectGlFrameGateContractTest}: a refused main draw and a dead-buffer held emit must
+ * produce their refusal/drop without any native call - if the bracket ever moved ahead of
+ * those exits, the begin's barrier would be the first native call and this test would fault
+ * instead of passing. Counting begins and ends behaviourally is not possible on that dummy
+ * (any native call faults), so the coalesced counts are pinned by the source half alone.
  */
 class DirectGlMainTargetBracketContractTest {
 
@@ -69,55 +85,112 @@ class DirectGlMainTargetBracketContractTest {
     // -- source contract ------------------------------------------------------
 
     @Test
-    void submitDrawBracketsTheMainTargetRecording() throws IOException {
+    void submitDrawJoinsTheCoalescedBracketAndClosesItForTheSidePath() throws IOException {
         String body = methodBody(sinkSource(), "void submitDraw(", "private VulkanGlTexture[] resolveSamplers");
-        int begin = body.indexOf("beginMainRendering(cmd, stack, main)");
-        assertTrue(begin >= 0, "the main branch opens the main target's instance");
-        // Every refusal inside the method precedes the begin: the bracket wraps only a
+        int join = body.indexOf("ensureMainRendering(cmd, stack, main)");
+        assertTrue(join >= 0, "the main branch joins the coalesced bracket");
+        // Every refusal inside the method precedes the join: the bracket wraps only a
         // recording that has already passed the gate, the target check and the pipeline.
-        assertTrue(body.lastIndexOf("refuseDraw(") < begin,
+        assertTrue(body.lastIndexOf("refuseDraw(") < join,
                 "no refusal may sit inside or after the bracket");
         int bindPipeline = body.indexOf("VK10.vkCmdBindPipeline");
         int drawIndexed = body.indexOf("VK10.vkCmdDrawIndexed(cmd");
         int draw = body.indexOf("VK10.vkCmdDraw(cmd");
-        assertTrue(begin < bindPipeline && bindPipeline < drawIndexed && bindPipeline < draw,
-                "the begin precedes the recorded draw");
-        int end = body.indexOf("VulkanDynamicRendering.endRendering(cmd)");
-        assertTrue(end > drawIndexed && end > draw,
-                "the main branch ends the instance after the draw (the finally)");
-        // The side path's bracket is untouched and still paired.
-        assertTrue(body.contains("beginSideRendering(cmd, stack, fbo)")
-                && body.contains("finishSideRendering(cmd, stack, fbo, main)"),
-                "the side bracket stays as it was");
+        assertTrue(join < bindPipeline && bindPipeline < drawIndexed && bindPipeline < draw,
+                "the join precedes the recorded draw");
+        // No per-entrance end remains anywhere in the draw seats (this body or the held
+        // emit's): the held instance is closed by the next other-kind entrance, not here.
+        assertTrue(!body.contains("VulkanDynamicRendering.endRendering(cmd)"),
+                "neither the draw nor the held emit ends the coalesced instance per entrance");
+        // The side path closes the held instance first, then runs its own paired bracket.
+        int close = body.indexOf("closeOpenMainRendering(cmd)");
+        int sideBegin = body.indexOf("beginSideRendering(cmd, stack, fbo)");
+        assertTrue(close >= 0 && close < sideBegin,
+                "a side draw closes the held main instance before its own bracket opens");
+        assertTrue(body.contains("finishSideRendering(cmd, stack, fbo)"),
+                "the side bracket stays paired, in its no-resume form");
     }
 
     @Test
-    void framebufferClearBracketsTheMainTargetRecording() throws IOException {
+    void framebufferClearJoinsTheCoalescedBracketAndClosesItForTheSidePath() throws IOException {
         String body = methodBody(sinkSource(), "private void recordFramebufferClear(",
                 "private static int vkAspects");
-        int begin = body.indexOf("beginMainRendering(cmd, stack, main)");
+        int join = body.indexOf("ensureMainRendering(cmd, stack, main)");
         int clear = body.indexOf("VK10.vkCmdClearAttachments");
-        int end = body.indexOf("VulkanDynamicRendering.endRendering(cmd)");
-        assertTrue(begin >= 0 && begin < clear && clear < end,
-                "a main-target clear is recorded inside the same begin/end bracket");
-        assertTrue(body.contains("beginSideRendering(cmd, stack, fbo)")
-                && body.contains("finishSideRendering(cmd, stack, fbo, main)"),
-                "the side bracket stays as it was");
+        assertTrue(join >= 0 && join < clear,
+                "a main-target clear is recorded inside the coalesced bracket it joins");
+        assertTrue(!body.contains("VulkanDynamicRendering.endRendering(cmd)"),
+                "a main clear does not end the instance it joined");
+        int close = body.indexOf("closeOpenMainRendering(cmd)");
+        int sideBegin = body.indexOf("beginSideRendering(cmd, stack, fbo)");
+        assertTrue(close >= 0 && close < sideBegin,
+                "a side clear closes the held main instance before its own bracket opens");
+        assertTrue(body.contains("finishSideRendering(cmd, stack, fbo)"),
+                "the side bracket stays paired, in its no-resume form");
     }
 
     @Test
-    void theBeginIsTheResumeConstructionAndHasExactlyThreeCallSites() throws IOException {
+    void theEnsureIsTheOnlyOpenerAndStandsOnTheResumeConstruction() throws IOException {
         String source = sinkSource();
-        String helper = methodBody(source, "private void beginMainRendering(", "\n    }");
-        assertTrue(helper.contains("resumeMain(cmd, stack, main)"),
-                "the main begin reuses the resume's barrier-plus-LOAD construction");
-        int calls = source.split("beginMainRendering\\(cmd, stack, main\\)", -1).length - 1;
-        // The third seat is the Lane 2 capture's held-draw emit (Sol ruling,
-        // SOL-LANE2WINDOWS-RULING-2026-11-29): a main-target draw held during the
-        // capture is emitted at the settle through the same bracket, so the count
-        // names the draw, the clear and the held emit - and nothing else.
-        assertEquals(3, calls,
-                "exactly the draw, the clear and the capture's held emit open the main target");
+        String ensure = methodBody(source, "private void ensureMainRendering(", "\n    }");
+        assertTrue(ensure.contains("this.openMainCmd == cmd && this.openMainTarget == main"),
+                "the join is keyed by the recording's buffer and published targets");
+        assertTrue(ensure.contains("beginMainRendering(cmd, stack, main)"),
+                "a miss opens through the one opener");
+        String opener = methodBody(source, "private void beginMainRendering(", "\n    }");
+        assertTrue(opener.contains("resumeMain(cmd, stack, main)"),
+                "the opener reuses the resume's barrier-plus-LOAD construction");
+        int opens = source.split("beginMainRendering\\(cmd, stack, main\\)", -1).length - 1;
+        assertEquals(1, opens,
+                "the opener is called from the ensure alone - no entrance opens directly");
+        int resumes = source.split("resumeMain\\(cmd, stack, main\\)", -1).length - 1;
+        assertEquals(1, resumes,
+                "the resume construction runs from the opener alone - no eager resume remains"
+                        + " at the side bracket's end or after a blit");
+        int joins = source.split("ensureMainRendering\\(cmd, stack, main\\)", -1).length - 1;
+        // The three seats are the Lane 2 capture's held-draw emit (Sol ruling,
+        // SOL-LANE2WINDOWS-RULING-2026-11-29), the draw and the clear: a main-target
+        // recording held during the capture is emitted at the settle through the same
+        // bracket, so the count names the draw, the clear and the held emit - nothing else.
+        assertEquals(3, joins,
+                "exactly the draw, the clear and the capture's held emit join the main bracket");
+    }
+
+    @Test
+    void otherKindEntrancesCloseTheHeldInstanceBeforeRecording() throws IOException {
+        String source = sinkSource();
+        String dispatch = methodBody(source, "public void dispatchCompute(", "private void ensureMainRendering(");
+        int dispatchClose = dispatch.indexOf("closeOpenMainRendering(cmd)");
+        int dispatchRecord = dispatch.indexOf("VK10.vkCmdDispatch");
+        assertTrue(dispatchClose >= 0 && dispatchClose < dispatchRecord,
+                "a compute dispatch closes the held instance before it records");
+        String blit = methodBody(source, "private void recordFramebufferBlit(", "private static FboRec mainFramebuffer");
+        int blitClose = blit.indexOf("closeOpenMainRendering(cmd)");
+        int blitRecord = blit.indexOf("recordBlitTransfer(cmd, stack,");
+        assertTrue(blitClose >= 0 && blitClose < blitRecord,
+                "a blit closes the held instance before its transfers record");
+        assertTrue(!blit.contains("resumeMain("),
+                "a blit does not resume the main instance afterwards");
+        String finish = methodBody(source, "private void finishSideRendering(", "private static void transition(");
+        assertTrue(!finish.contains("resumeMain("),
+                "finishing a side recording does not resume the main instance");
+        assertTrue(!source.contains("suspendMain"),
+                "the unconditional suspend of the per-entrance shape is gone");
+    }
+
+    @Test
+    void theHeldBracketIsForgottenOrClosedOnAKeyMismatchNeverJoined() throws IOException {
+        String source = sinkSource();
+        String close = methodBody(source, "private void closeOpenMainRendering(", "\n    }");
+        assertTrue(close.contains("if (this.openMainCmd == cmd && this.openMainTarget != null)"),
+                "an end is recorded only into the buffer the instance was opened on");
+        assertTrue(close.contains("VulkanDynamicRendering.endRendering(cmd)"),
+                "the matching close records the end");
+        assertTrue(close.contains("this.openMainCmd = null") && close.contains("this.openMainTarget = null"),
+                "the held state is forgotten either way, so a later frame never joins it");
+        String ensure = methodBody(source, "private void ensureMainRendering(", "\n    }");
+        assertTrue(ensure.indexOf("closeOpenMainRendering(cmd)") < ensure.indexOf("beginMainRendering(cmd, stack, main)"),
+                "a key mismatch is settled before the new instance opens");
     }
 
     @Test
@@ -157,11 +230,25 @@ class DirectGlMainTargetBracketContractTest {
         long incompatibleBefore = DirectGlRefusalCensus.count(DirectGlRefusalCensus.Reason.TARGET_INCOMPATIBLE);
         sink.submitDraw(mainTargetDraw(), new VertexBindingSpan(3, 0, 16, 3), null, DrawCommand.draw(3, 0));
 
-        // The refusal returned before the bracket: had the begin been recorded first, its
+        // The refusal returned before the bracket: had the join been recorded first, its
         // barrier would have been a native call on the address-only buffer and this test
         // would have faulted instead of reaching the assertion.
         assertEquals(incompatibleBefore + 1,
                 DirectGlRefusalCensus.count(DirectGlRefusalCensus.Reason.TARGET_INCOMPATIBLE));
+    }
+
+    @Test
+    void aDeadHeldBufferDropsBeforeTheBracket() throws Exception {
+        VulkanContext context = newContext();
+        var sink = new VulkanDirectGlSink(context, null, null);
+        context.setDirectGlFrameSlot(0);
+        DirectGlFrameBridge.bindFrame(dummyCommandBuffer(), mainTargets());
+
+        long dropsBefore = DirectGlRefusalCensus.heldDeadBufferDrops();
+        emitHeldMainDraw(sink, deadBufferRec());
+        // The drop returned before the bracket: a live emit would have joined it, and the
+        // join's barrier is a native call on the address-only buffer.
+        assertEquals(dropsBefore + 1, DirectGlRefusalCensus.heldDeadBufferDrops());
     }
 
     @Test
@@ -171,7 +258,7 @@ class DirectGlMainTargetBracketContractTest {
         var spec = new DirectGlVulkanSink.ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, false, 0, 0, 0, 0);
 
-        // Unpublished: the clear drops at the head, before any target resolution or begin.
+        // Unpublished: the clear drops at the head, before any target resolution or join.
         sink.framebufferOps().clearFramebuffer(0L, spec);
         // Published, but the named framebuffer does not exist: its targets resolve to null
         // and the clear returns the same way.
@@ -222,6 +309,39 @@ class DirectGlMainTargetBracketContractTest {
         var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
         VkDevice device = (VkDevice) unsafe.allocateInstance(VkDevice.class);
         return new VkCommandBuffer(1L, device);
+    }
+
+    /** A held draw's vertex buffer whose host buffer was never created: handle zero, dead. */
+    private static Object deadBufferRec() throws Exception {
+        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
+        Object hostBuffer = unsafe.allocateInstance(
+                Class.forName("org.soutalab.facet.vulkan.VulkanHostBuffer"));
+        Object rec = unsafe.allocateInstance(
+                Class.forName("org.soutalab.facet.vulkan.VulkanDirectGlSink$BufferRec"));
+        Field buffer = rec.getClass().getDeclaredField("buffer");
+        buffer.setAccessible(true);
+        buffer.set(rec, hostBuffer);
+        return rec;
+    }
+
+    /** Invokes the sink's held-emit seat with a dead vertex buffer and a non-indexed draw. */
+    private static void emitHeldMainDraw(VulkanDirectGlSink sink, Object vertexBuffer) throws Exception {
+        Field state = VulkanDirectGlSink.class.getDeclaredField("extendedState");
+        state.setAccessible(true);
+        Object drawState = state.get(sink);
+        Method emit = null;
+        for (Method candidate : VulkanDirectGlSink.class.getDeclaredMethods()) {
+            if (candidate.getName().equals("emitHeldMainDraw")) {
+                emit = candidate;
+                break;
+            }
+        }
+        assertTrue(emit != null, "the held-emit seat is present");
+        emit.setAccessible(true);
+        emit.invoke(sink, 0L, null, null, 0L, 0L, vertexBuffer, null,
+                new VertexBindingSpan(3, 0, 16, 3), null, DrawCommand.draw(3, 0), drawState);
     }
 
     private static ActiveRenderTargets mainTargets() {

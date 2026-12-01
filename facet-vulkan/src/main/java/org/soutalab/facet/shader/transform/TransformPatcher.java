@@ -181,8 +181,22 @@ public class TransformPatcher {
             String vertex, String geometry, String fragment,
             Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
             FacetTerrainParameters.Stream stream) {
+        return patchFacetTerrain(vertex, geometry, fragment, textureMap, stream, false);
+    }
+
+    /**
+     * As {@link #patchFacetTerrain(String, String, String, Object2ObjectMap,
+     * FacetTerrainParameters.Stream)}, with the pack directives' separate-AO form: the
+     * fetch header then carries the AO factor in {@code facet_Color}'s alpha instead of
+     * baking it into the rgb product.
+     */
+    public static Map<PatchShaderType, String> patchFacetTerrain(
+            String vertex, String geometry, String fragment,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+            FacetTerrainParameters.Stream stream,
+            boolean separateAo) {
         return transform(vertex, geometry, null, null, fragment,
-                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream));
+                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream, separateAo));
     }
 
     public static Map<PatchShaderType, String> patchComposite(String vertex, String geometry, String fragment) {

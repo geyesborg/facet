@@ -90,6 +90,10 @@ final class DirectGlExecutorTest {
         final List<Clear> clears = new ArrayList<>();
         final List<Blit> blits = new ArrayList<>();
         int computeDispatches;
+        int graphicsProgramsCreated;
+        int computeProgramsCreated;
+        final List<SpirvModuleBundle> computeBundles = new ArrayList<>();
+        final List<Integer> barrierCalls = new ArrayList<>();
 
         record Clear(long target, ClearSpec spec) {
         }
@@ -110,6 +114,11 @@ final class DirectGlExecutorTest {
         @Override
         public void dispatchCompute(ComputeProgramHandle program, int x, int y, int z) {
             this.computeDispatches++;
+        }
+
+        @Override
+        public void memoryBarrier(int barrierBits) {
+            this.barrierCalls.add(barrierBits);
         }
 
         @Override
@@ -193,11 +202,14 @@ final class DirectGlExecutorTest {
             return new ShaderOps() {
                 @Override
                 public long createProgram(SpirvModuleBundle bundle) {
+                    graphicsProgramsCreated++;
                     return nextProgram++;
                 }
 
                 @Override
                 public ComputeProgramHandle createComputeProgram(SpirvModuleBundle bundle) {
+                    computeProgramsCreated++;
+                    computeBundles.add(bundle);
                     return new ComputeProgramHandle(nextProgram++);
                 }
 
