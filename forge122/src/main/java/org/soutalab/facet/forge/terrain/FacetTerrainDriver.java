@@ -1412,8 +1412,13 @@ public final class FacetTerrainDriver {
             } else {
                 awaitingLight.remove(k);
             }
-            CompletableFuture<MeshBuffers> future =
-                    scheduler.build(snapshot, faceData, buildOptions());
+            CompletableFuture<MeshBuffers> future;
+            org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
+            try {
+                future = scheduler.build(snapshot, faceData, buildOptions());
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
+            }
             future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());
@@ -1558,7 +1563,14 @@ public final class FacetTerrainDriver {
                     if (LittleTilesTerrainAdapter.present() && spriteIndex != null) {
                         littleTiles.appendTo(buffers, world, keyX(k), keyY(k), keyZ(k), spriteIndex);
                     }
-                    backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), toRaw(buffers));
+                    SectionGeometryRaw raw;
+                    org.soutalab.facet.vulkan.FramePassTimings.begin("stToRaw");
+                    try {
+                        raw = toRaw(buffers);
+                    } finally {
+                        org.soutalab.facet.vulkan.FramePassTimings.end("stToRaw");
+                    }
+                    backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
                     if (backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);

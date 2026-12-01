@@ -4,6 +4,7 @@ import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
+import org.soutalab.facet.vulkan.FramePassTimings;
 import org.soutalab.facet.vulkan.SectionQuadCensus;
 
 import java.lang.foreign.MemorySegment;
@@ -371,13 +372,24 @@ public final class TerrainSectionStore {
                 && quadTotal > 0;
         long midBlockBytes = wantsMidBlock ? (long) quadTotal * MID_BLOCK_BYTES_PER_QUAD : 0L;
 
-        long axisOffset = axisBytes == 0L ? 0L : axisRegion.allocate(axisBytes, AXIS_ALIGNMENT);
-        long generalOffset = generalBytes == 0L ? 0L : generalRegion.allocate(generalBytes, GENERAL_ALIGNMENT);
-        long auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
-        long lightOffset = lightBytes == 0L ? 0L : auxRegion.allocate(lightBytes, LIGHT_ALIGNMENT);
-        long midOffset = midBytes == 0L ? -1L : auxRegion.allocate(midBytes, MID_ALIGNMENT);
-        long midBlockOffset = midBlockBytes == 0L ? -1L
-                : auxRegion.allocate(midBlockBytes, MID_BLOCK_ALIGNMENT);
+        long axisOffset;
+        long generalOffset;
+        long auxOffset;
+        long lightOffset;
+        long midOffset;
+        long midBlockOffset;
+        FramePassTimings.begin("stSlabAlloc");
+        try {
+            axisOffset = axisBytes == 0L ? 0L : axisRegion.allocate(axisBytes, AXIS_ALIGNMENT);
+            generalOffset = generalBytes == 0L ? 0L : generalRegion.allocate(generalBytes, GENERAL_ALIGNMENT);
+            auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
+            lightOffset = lightBytes == 0L ? 0L : auxRegion.allocate(lightBytes, LIGHT_ALIGNMENT);
+            midOffset = midBytes == 0L ? -1L : auxRegion.allocate(midBytes, MID_ALIGNMENT);
+            midBlockOffset = midBlockBytes == 0L ? -1L
+                    : auxRegion.allocate(midBlockBytes, MID_BLOCK_ALIGNMENT);
+        } finally {
+            FramePassTimings.end("stSlabAlloc");
+        }
         if ((axisBytes > 0L && axisOffset < 0L) || (generalBytes > 0L && generalOffset < 0L)
                 || (auxBytes > 0L && auxOffset < 0L) || (lightBytes > 0L && lightOffset < 0L)
                 || (midBytes > 0L && midOffset < 0L)
@@ -440,13 +452,18 @@ public final class TerrainSectionStore {
                 : generalSpace.segment(generalOffset, generalBytes);
         int axisCursor = 0;
         int generalCursor = 0;
-        for (int layer = 0; layer < LAYER_COUNT; layer++) {
-            resident.layers[layer] = new LayerRange(axisCursor, axisCounts[layer],
-                    generalCursor, generalCounts[layer]);
-            writer.writeAxis(axisSegment, layer, axisCursor, axisCounts[layer]);
-            writer.writeGeneral(generalSegment, layer, generalCursor, generalCounts[layer]);
-            axisCursor += axisCounts[layer];
-            generalCursor += generalCounts[layer];
+        FramePassTimings.begin("stSlabWrite");
+        try {
+            for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                resident.layers[layer] = new LayerRange(axisCursor, axisCounts[layer],
+                        generalCursor, generalCounts[layer]);
+                writer.writeAxis(axisSegment, layer, axisCursor, axisCounts[layer]);
+                writer.writeGeneral(generalSegment, layer, generalCursor, generalCounts[layer]);
+                axisCursor += axisCounts[layer];
+                generalCursor += generalCounts[layer];
+            }
+        } finally {
+            FramePassTimings.end("stSlabWrite");
         }
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 instrument 2: read the just-written axis slab back and aggregate it by
@@ -515,7 +532,12 @@ public final class TerrainSectionStore {
         }
         cachedDescriptors = null;
         Resident previous = sections.put(key, resident);
-        sortedPut(key, resident.desc);
+        FramePassTimings.begin("stSortedPut");
+        try {
+            sortedPut(key, resident.desc);
+        } finally {
+            FramePassTimings.end("stSortedPut");
+        }
         if (previous != null) {
             releaseRanges(previous, timelineValue);
         }
