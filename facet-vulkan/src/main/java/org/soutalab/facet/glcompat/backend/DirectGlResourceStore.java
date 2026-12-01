@@ -244,13 +244,40 @@ final class DirectGlResourceStore {
         }
     }
 
+    /**
+     * The byte form of a typed client buffer, in native order, covering exactly the
+     * buffer's remaining elements. Every caller consumes the result synchronously
+     * (a copy into a buffer shadow, or the texture conversion's read), so the
+     * result is never retained - which is what makes the two no-allocation shapes
+     * below sound:
+     *
+     * <ul>
+     *   <li>A direct buffer in native order is handed back as a zero-copy view
+     *   of the caller's own memory. The old shape copied it into a fresh
+     *   allocateDirect on every call, and the receiving side (bufferDataImpl's
+     *   shadow, the texture conversion) copied again - two native allocations
+     *   and two copies per typed upload (R4-18).</li>
+     *   <li>Everything else takes a value copy into one reusable scratch
+     *   instead of a fresh allocation: a foreign-order buffer (whose values
+     *   the old copy silently re-encoded to native order), and every heap
+     *   buffer - a heap typed buffer reports the native order, but its memory
+     *   segment is not byte-array backed, so no byte view of it exists
+     *   (MemorySegment.asByteBuffer refuses it).</li>
+     * </ul>
+     */
     static ByteBuffer bufferOf(IntBuffer buffer) {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         IntBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 4;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asIntBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -258,9 +285,15 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         FloatBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 4).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 4;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asFloatBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -268,9 +301,15 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         DoubleBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 8).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 8;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asDoubleBuffer().put(view);
+        out.limit(bytes);
         return out;
     }
 
@@ -278,10 +317,37 @@ final class DirectGlResourceStore {
         if (buffer == null) {
             return null;
         }
+        if (buffer.isDirect() && buffer.order() == ByteOrder.nativeOrder()) {
+            return MemorySegment.ofBuffer(buffer.duplicate()).asByteBuffer()
+                    .order(ByteOrder.nativeOrder());
+        }
         ShortBuffer view = buffer.duplicate();
-        ByteBuffer out = ByteBuffer.allocateDirect(view.remaining() * 2).order(ByteOrder.nativeOrder());
+        int bytes = view.remaining() * 2;
+        ByteBuffer out = bufferOfScratch(bytes);
         out.asShortBuffer().put(view);
+        out.limit(bytes);
         return out;
+    }
+
+    private static final ThreadLocal<ByteBuffer> BUFFER_OF_SCRATCH = new ThreadLocal<>();
+
+    /**
+     * The one reusable scratch the foreign-order copy lands in, grown
+     * geometrically and handed out cleared (position 0, limit = capacity; the
+     * caller narrows the limit to the written length). Thread-local because
+     * bufferOf is static while its callers sit on whichever thread drives the
+     * runtime; the synchronous-consumption contract above is what makes sharing
+     * one scratch per thread sound.
+     */
+    private static ByteBuffer bufferOfScratch(int bytes) {
+        ByteBuffer scratch = BUFFER_OF_SCRATCH.get();
+        if (scratch == null || scratch.capacity() < bytes) {
+            int capacity = Math.max(bytes, scratch == null ? 256 : scratch.capacity() * 2);
+            scratch = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder());
+            BUFFER_OF_SCRATCH.set(scratch);
+        }
+        scratch.clear();
+        return scratch;
     }
 
     public void texImage2D(int target, int level, int internalFormat, int width, int height,
@@ -857,6 +923,9 @@ final class DirectGlResourceStore {
         shadow.position(0);
         shadow.limit(shadow.capacity());
         rec.shadow = shadow;
+        // The store owns the bytes from here: a mirror generation must never trigger
+        // a re-adoption that would clobber them with the mirror's copy.
+        rec.mirrorGeneration = -1;
         if (rec.sinkCreated && this.shell.sink() != null) {
             // A bufferData replaces the buffer's content wholesale (GL orphaning). Draws
             // already recorded against the current sink buffer read it at frame execution
@@ -925,8 +994,45 @@ final class DirectGlResourceStore {
             rec = materializeNativeShadow(buffer, rec);
         } else if (rec.nativeSource != null && rec.nativeStale) {
             rec = materializeNativeShadow(buffer, rec);
+        } else if (rec.mirrorGeneration >= 0) {
+            rec = refreshMirrorShadow(buffer, rec);
         }
         return rec;
+    }
+
+    /**
+     * Re-adopts a mirror shadow the mirror has moved past. The adoption in
+     * {@link #materializeMirrorShadow} is a point-in-time copy, and the mirror route
+     * keeps receiving the buffer's writes afterwards - a streaming buffer that is
+     * respec'd larger and rewritten in place (fp2's bake storage is the measured
+     * shape: first point of need at its first 16,384-byte allocation, real extent
+     * ~808 KB within seconds) left the copy frozen at the adoption moment, so every
+     * draw past that extent failed the repack bounds check against a capacity the
+     * real buffer no longer had (fp2 rerun #12: 3,496,276 repack_failed drops, all
+     * cap=16384 against ranges starting at 44k+). The generation the adoption
+     * recorded is the freshness signal, the mirror-side counterpart of the native
+     * path's invalidation hook. A mirror that no longer holds the name keeps the
+     * adopted shadow: those bytes are the last the mirror had for it. A mirror that
+     * now records the buffer as empty drops the shadow instead, so the gate answers
+     * unready rather than serving bytes GL no longer holds.
+     */
+    private DirectGlRecords.Buffer refreshMirrorShadow(int buffer, DirectGlRecords.Buffer rec) {
+        org.soutalab.facet.vulkan.GlsmBufferState mirror =
+                org.soutalab.facet.vulkan.GlsmBufferState.current();
+        ByteBuffer mirrorBytes = mirror.storage(buffer);
+        if (mirrorBytes == null || rec.mirrorGeneration == mirror.generation(buffer)) {
+            return rec;
+        }
+        int size = org.soutalab.facet.vulkan.BufferStorageRecord.current()
+                .logicalSizeOf(buffer, mirrorBytes.capacity());
+        if (size <= 0) {
+            retireSinkCopy(rec);
+            rec.shadow = null;
+            rec.mirrorGeneration = mirror.generation(buffer);
+            return rec;
+        }
+        DirectGlRecords.Buffer refreshed = materializeMirrorShadow(buffer, rec);
+        return refreshed != null ? refreshed : rec;
     }
 
     /**
@@ -963,7 +1069,14 @@ final class DirectGlResourceStore {
             rec = new DirectGlRecords.Buffer();
             this.buffers.put(buffer, rec);
         }
+        if (rec.shadow != null) {
+            // A re-adoption replaces the shadow under a live sink copy: retire the
+            // copy the way the native re-adoption does, so the next sync re-creates
+            // it from the new bytes instead of serving the adoption-moment extent.
+            retireSinkCopy(rec);
+        }
         rec.shadow = shadow;
+        rec.mirrorGeneration = org.soutalab.facet.vulkan.GlsmBufferState.current().generation(buffer);
         return rec;
     }
 
@@ -1015,6 +1128,7 @@ final class DirectGlResourceStore {
         nativeBuffer.onInvalidate(this, () -> markNativeAdoptionStale(buffer, nativeBuffer));
         rec.shadow = shadow;
         rec.nativeStale = false;
+        rec.mirrorGeneration = -1;
         // The sink copy, if one exists, holds the previous generation's bytes; retiring
         // it re-creates it on the next sync, the grow path's idiom.
         retireSinkCopy(rec);
@@ -1065,6 +1179,8 @@ final class DirectGlResourceStore {
         if (rec == null || data == null) {
             return;
         }
+        // A store-side write makes the bytes store-owned, as in bufferDataImpl.
+        rec.mirrorGeneration = -1;
         if (rec.shadow == null) {
             bufferDataImpl(rec, null, offset + data.remaining(), 0x88E4);
         }
@@ -1347,6 +1463,7 @@ final class DirectGlResourceStore {
     public void clearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) {
         DirectGlRecords.Buffer rec = boundBuffer(target);
         if (rec != null && rec.shadow != null) {
+            rec.mirrorGeneration = -1;
             ByteBuffer view = rec.shadow.duplicate();
             while (view.hasRemaining()) {
                 view.put((byte) 0);
@@ -1359,6 +1476,7 @@ final class DirectGlResourceStore {
                                    int type, ByteBuffer data) {
         DirectGlRecords.Buffer rec = boundBuffer(target);
         if (rec != null && rec.shadow != null) {
+            rec.mirrorGeneration = -1;
             ByteBuffer view = rec.shadow.duplicate();
             view.position((int) Math.min(offset, view.capacity()));
             view.limit((int) Math.min(view.capacity(), offset + size));

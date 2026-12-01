@@ -573,7 +573,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                             kind,
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
-                            this.atlasTexture.width() / 16.0f, this.atlasTexture.samplerMaxLod(),
+                            this.atlasTexture.width(), this.atlasTexture.height(), this.atlasTexture.samplerMaxLod(),
                             this.atlasTexture.key());
                     if (this.funnel.selectionMatrixDump != null
                             && kind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID) {
@@ -1459,6 +1459,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     @Override
     public void setLightmapCoords(float x, float y) {
         this.copyReadSide.setLightmapCoords(x, y);
+    }
+
+    @Override
+    public void pushCurrentEntityId(int entityId) {
+        this.funnel.pushCurrentEntityId(entityId);
+    }
+
+    @Override
+    public void popCurrentEntityId() {
+        this.funnel.popCurrentEntityId();
     }
 
     float[] lightmapCoords() {

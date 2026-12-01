@@ -816,7 +816,10 @@ final class CopyReadSide {
      * registering, and that batch's own group seat notes the decision when the
      * group opens later in the same submission. Noting here too would count one
      * batch's full-bright decision twice in every pack frame, and the census
-     * counter's unit is the group.
+     * counter's unit is the group (BH10-1; the same seat hunt L-E D-5 fixed for
+     * the group path's supply). Null still means "no coordinate captured yet";
+     * the caller falls back to the full-bright pair, the pre-fix capture
+     * constant.
      */
     float[] facet$lightmapForCapture() {
         if (!funnel.lightmapUnitEnabled && LIGHTMAP_FULL_BRIGHT_GUI) {
@@ -1007,6 +1010,9 @@ final class CopyReadSide {
                         funnel.textureRegistry, funnel.directGlAttachmentSlab);
                 org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR
                         .setSink(funnel.directGlSink);
+                // The frame bridge's converter seat: the machinery's pass
+                // begins close this sink's held main instance through it.
+                DirectGlFrameBridge.registerConverterSink(funnel.directGlSink);
             }
         }
         return funnel.textureRegistry;

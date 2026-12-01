@@ -17,10 +17,10 @@ class Lane2CaptureLedgerTest {
     @Test
     void idsAreSequentialAndProgramsResolveByKind() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
-        long sky = ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false);
-        long sun = ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 24, 7, 0, false);
-        long entity = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false);
-        long particle = ledger.capture(Lane2CaptureLedger.InputKind.PARTICLE, true, true, 5, 4, 7, 0, false);
+        long sky = ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        long sun = ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.SUN);
+        long entity = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        long particle = ledger.capture(Lane2CaptureLedger.InputKind.PARTICLE, true, true, 5, 4, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         assertEquals(1L, sky);
         assertEquals(2L, sun);
         assertEquals(3L, entity);
@@ -35,6 +35,33 @@ class Lane2CaptureLedgerTest {
         assertEquals(Lane2CaptureLedger.Window.TRANSLUCENT_TAIL, inputs.get(3).window());
         assertTrue(inputs.get(2).castsShadow());
         assertFalse(inputs.get(3).castsShadow());
+        // The sub-stage rides beside the kind (render-stage subdivision,
+        // EXE-08): the dome keeps NONE, the sun quad keeps SUN, and a non-sky
+        // input's value stays NONE - the fact classifies sky draws only.
+        assertEquals(Lane2CaptureLedger.SkySubStage.NONE, inputs.get(0).skySubStage());
+        assertEquals(Lane2CaptureLedger.SkySubStage.SUN, inputs.get(1).skySubStage());
+        assertEquals(Lane2CaptureLedger.SkySubStage.NONE, inputs.get(2).skySubStage());
+    }
+
+    @Test
+    void everySkySubStageIsCarriedAndANullReadsAsNone() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        for (Lane2CaptureLedger.SkySubStage stage : Lane2CaptureLedger.SkySubStage.values()) {
+            ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 24, 7, 0, false, stage);
+        }
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 24, 7, 0, false, null);
+        var inputs = ledger.inputs();
+        Lane2CaptureLedger.SkySubStage[] stages = Lane2CaptureLedger.SkySubStage.values();
+        for (int i = 0; i < stages.length; i++) {
+            assertEquals(stages[i], inputs.get(i).skySubStage());
+            // The sub-stage never moves the program or the window: the sky
+            // split stays the texture split, the stage split is the uniform's.
+            assertEquals("gbuffers_skytextured", inputs.get(i).programName());
+            assertEquals(Lane2CaptureLedger.Window.SKY, inputs.get(i).window());
+            assertFalse(inputs.get(i).castsShadow());
+        }
+        assertEquals(Lane2CaptureLedger.SkySubStage.NONE,
+                inputs.get(stages.length).skySubStage());
     }
 
     @Test
@@ -59,10 +86,10 @@ class Lane2CaptureLedgerTest {
     @Test
     void waterAndTesrResolveTheirProgramsAndWindows() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
-        ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false);
-        ledger.capture(Lane2CaptureLedger.InputKind.TESR, false, true, 3, 24, 7, 0, false);
-        ledger.capture(Lane2CaptureLedger.InputKind.TESR, true, true, 3, 24, 7, 0, false);
-        ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false);
+        ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        ledger.capture(Lane2CaptureLedger.InputKind.TESR, false, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        ledger.capture(Lane2CaptureLedger.InputKind.TESR, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         var inputs = ledger.inputs();
         // Water (diagnosis T1-1 (1e)): the tail window, the water program in the
         // main view, and the translucent-caster shadow program in the shadow view.
@@ -83,7 +110,7 @@ class Lane2CaptureLedgerTest {
     @Test
     void consumeBeforeSealIsRefusedAndCounted() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
-        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false);
+        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         assertFalse(ledger.consumeDrawnMain(id));
         assertEquals(1L, ledger.counters().consumeBeforeSeal());
         assertEquals(0L, ledger.counters().drawnMain());
@@ -95,7 +122,7 @@ class Lane2CaptureLedgerTest {
     @Test
     void duplicateAndUnmatchedConsumeAreRefusedAndCounted() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
-        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false);
+        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         ledger.seal();
         assertTrue(ledger.consumeDrawnMain(id));
         assertFalse(ledger.consumeDrawnMain(id));
@@ -111,9 +138,9 @@ class Lane2CaptureLedgerTest {
     @Test
     void captureAfterSealIsRefusedAndCounted() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
-        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false);
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         ledger.seal();
-        assertEquals(-1L, ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false));
+        assertEquals(-1L, ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE));
         var counters = ledger.counters();
         assertEquals(1L, counters.captured());
         assertEquals(1L, counters.captureAfterSeal());
@@ -122,7 +149,7 @@ class Lane2CaptureLedgerTest {
     @Test
     void shadowAndMainConsumptionsAreSeparateUnits() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
-        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false);
+        long id = ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         ledger.seal();
         assertTrue(ledger.consumeDrawnShadow(id));
         assertTrue(ledger.consumeDrawnMain(id));
@@ -135,9 +162,9 @@ class Lane2CaptureLedgerTest {
     @Test
     void skipsAreCountedByReasonAndCompleteTheAccounting() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(2);
-        long a = ledger.capture(Lane2CaptureLedger.InputKind.OTHER, false, false, 2, 4, 7, 0, false);
-        long b = ledger.capture(Lane2CaptureLedger.InputKind.HAND, false, true, 4, 24, 7, 0, false);
-        long c = ledger.capture(Lane2CaptureLedger.InputKind.CLOUD, true, true, 6, 100, 7, 0, false);
+        long a = ledger.capture(Lane2CaptureLedger.InputKind.OTHER, false, false, 2, 4, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        long b = ledger.capture(Lane2CaptureLedger.InputKind.HAND, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        long c = ledger.capture(Lane2CaptureLedger.InputKind.CLOUD, true, true, 6, 100, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         ledger.seal();
         assertTrue(ledger.consumeSkippedMain(a, Lane2CaptureLedger.SkipReason.UNCLASSIFIED));
         assertTrue(ledger.consumeSkippedMain(b, Lane2CaptureLedger.SkipReason.NO_PROGRAM));
@@ -157,9 +184,9 @@ class Lane2CaptureLedgerTest {
         // left bound. The capture seat derives samplesTexture=false from the
         // enable state, and the ledger keeps the raw state so a leg can read
         // the classification's inputs beside its result.
-        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 13, false);
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 13, false, Lane2CaptureLedger.SkySubStage.NONE);
         // The sun form: texturing enabled with its texture bound.
-        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 24, 7, 13, true);
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 24, 7, 13, true, Lane2CaptureLedger.SkySubStage.NONE);
         var inputs = ledger.inputs();
         assertEquals("gbuffers_skybasic", inputs.get(0).programName());
         assertEquals(13, inputs.get(0).boundTextureName());
@@ -176,7 +203,7 @@ class Lane2CaptureLedgerTest {
     void growthPastTheHintStillAccountsExactly() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(2);
         for (int i = 0; i < 300; i++) {
-            ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false);
+            ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         }
         ledger.seal();
         for (long id = 1L; id <= 300L; id++) {

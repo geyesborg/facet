@@ -46,6 +46,16 @@ public interface PackFrameEnvironment {
         return "lightmap".equals(name);
     }
 
+    /** The block atlas's PBR normal-map companion (the pack grammar's only spelling). */
+    static boolean isNormalsTextureName(String name) {
+        return "normals".equals(name);
+    }
+
+    /** The block atlas's PBR specular-map companion (the pack grammar's only spelling). */
+    static boolean isSpecularTextureName(String name) {
+        return "specular".equals(name);
+    }
+
     /**
      * Resolves one outside-plan texture name against the frame's atlas and lightmap
      * (either may be {@code null} when the backend has no mirror yet): the seat the
@@ -96,8 +106,20 @@ public interface PackFrameEnvironment {
         /** Entities and block entities inside the gbuffer stage, between CUTOUT and TRANSLUCENT. */
         void drawMainEntities(VkCommandBuffer cmd, NonTerrainPackTarget target);
 
-        /** Hand, particles and weather inside the gbuffer stage, after TRANSLUCENT. */
+        /**
+         * Particles, weather, clouds and translucent entities inside the gbuffer stage,
+         * after TRANSLUCENT - the tail the {@code depthtex2} snapshot includes. The hand
+         * is not part of this window: it draws in {@link #drawMainHand} after the
+         * snapshot (EXE-04).
+         */
         void drawMainTranslucentTail(VkCommandBuffer cmd, NonTerrainPackTarget target);
+
+        /**
+         * The hand, in its own stage after the {@code depthtex0 -> depthtex2} snapshot
+         * and ahead of the composite passes: Iris defines {@code depthtex2} as the
+         * scene depth before the hand is drawn (EXE-04).
+         */
+        void drawMainHand(VkCommandBuffer cmd, NonTerrainPackTarget target);
 
         Lane2Windows NONE = new Lane2Windows() {
             @Override
@@ -115,6 +137,10 @@ public interface PackFrameEnvironment {
 
             @Override
             public void drawMainTranslucentTail(VkCommandBuffer cmd, NonTerrainPackTarget target) {
+            }
+
+            @Override
+            public void drawMainHand(VkCommandBuffer cmd, NonTerrainPackTarget target) {
             }
         };
     }

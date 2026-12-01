@@ -170,7 +170,7 @@ class PackShadowGenerationContractTest {
         // translucent casters cannot pollute shadowtex1.
         int opaque = executor.indexOf("runShadowWindow(cmd, first ? clear : load", around);
         int snapshot = executor.indexOf("snapshotShadowDepth(cmd);", opaque);
-        int translucentPhase = executor.indexOf("runShadowWindow(cmd, load, slot, env, null, true);", snapshot);
+        int translucentPhase = executor.indexOf("runShadowWindow(cmd, load, slot, env, null, pass, true);", snapshot);
         assertTrue(opaque > around && opaque < snapshot && snapshot < translucentPhase);
         assertTrue(executor.contains("attachments.copyReadToWrite(cmd, \"shadowtex0\", \"shadowtex1\");"));
         assertTrue(executor.contains("attachments.transitionWriteToAttachment(cmd, \"shadowtex0\");"));

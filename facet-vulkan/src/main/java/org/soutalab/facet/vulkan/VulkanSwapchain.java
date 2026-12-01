@@ -2694,8 +2694,9 @@ public final class VulkanSwapchain {
             if (vkAllocateCommandBuffers(this.context.device(), alloc, handles) != VK_SUCCESS) {
                 return VK_NULL_HANDLE;
             }
-            // The source is read bottom-to-top so the presented image lands upright, and it is blitted over the whole
-            // swapchain image rather than 1:1. A 1:1 lower-left-anchored blit was what the GL composite did, but the
+            // The frame image is blitted over the whole swapchain image rather than 1:1, in image order - see
+            // {@link #presentBlitSourceOffsets} for the orientation decision and the measurement that reversed
+            // the earlier bottom-to-top reading. A 1:1 lower-left-anchored blit was what the GL composite did, but the
             // swapchain extent follows the *surface*, and the surface is resized before the game resizes its own
             // framebuffer: the transitional frames then blitted an 854x480 frame into a 1920x1080 image and showed it
             // in the lower left with its right side and bottom cut off - the shifted-and-clipped menu the launcher
@@ -2732,6 +2733,27 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * {@return the present blit's source offsets as {x0, y0, x1, y1}}: the frame image is copied in image
+     * order, with NO vertical inversion.
+     * <p>
+     * The recording used to invert the source Y (srcOffsets (0, blitHeight) -&gt; (blitWidth, 0)) on the premise
+     * that the frame image is stored in GL texture order - row 0 = the picture's bottom - so one flip at
+     * present would land it upright. That premise does not hold for the frame image the current stack hands
+     * to present. The fp2 acceptance legs (#10/#11/#12, 2026-12-01) measured the presented image as the EXACT
+     * vertical mirror of the game's own screenshot of the same frame (mean abs pixel diff 0.0 after mirroring
+     * one onto the other, 1280x720), and the game's readback path
+     * ({@code TextureCopyService.readImageRectangle}) returns the frame image in image order with no row
+     * reversal - so at this boundary the frame image's row 0 is already the picture's top, and the inversion
+     * was exactly one flip too many: the swapchain received the mirror image, and a display shows a swapchain
+     * image's row 0 at the top. The dump path is not the seat: {@link #writePresentedImage} copies the
+     * swapchain image to the PNG in image order, so the dump faithfully showed what a display would show.
+     * Pinned by {@code PresentBlitOrientationContractTest}.
+     */
+    static int[] presentBlitSourceOffsets(int blitWidth, int blitHeight) {
+        return new int[] {0, 0, blitWidth, blitHeight};
+    }
+
+    /**
      * Records one pre-recorded present blit buffer for swapchain image {@code imageIndex}.
      * <p>
      * With {@code initVariant} set, an opaque-black clear of the destination is inserted right after the
@@ -2761,8 +2783,9 @@ public final class VulkanSwapchain {
         org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
         region.get(0).srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
-        region.get(0).srcOffsets().get(0).set(0, blitHeight, 0);
-        region.get(0).srcOffsets().get(1).set(blitWidth, 0, 1);
+        int[] srcOffsets = presentBlitSourceOffsets(blitWidth, blitHeight);
+        region.get(0).srcOffsets().get(0).set(srcOffsets[0], srcOffsets[1], 0);
+        region.get(0).srcOffsets().get(1).set(srcOffsets[2], srcOffsets[3], 1);
         region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
         region.get(0).dstOffsets().get(0).set(0, 0, 0);

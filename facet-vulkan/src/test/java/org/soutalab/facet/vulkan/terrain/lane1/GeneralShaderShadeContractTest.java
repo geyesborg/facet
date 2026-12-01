@@ -46,7 +46,7 @@ class GeneralShaderShadeContractTest {
                 "the shade is read from record word 20, the baked shade word");
         assertTrue(shader.contains("float shade = float(shadeWord & 255) / 255.0;"),
                 "the shade word's low byte decodes over 255");
-        assertTrue(shader.contains("fragColor = vec4(tint * aoFactor * shade, 1.0);"),
+        assertTrue(shader.contains("fragColor = vec4(tint * aoFactor * shade, alpha);"),
                 "the shade multiplies the tint into fragColor, beside the corner AO factor");
     }
 
@@ -68,7 +68,10 @@ class GeneralShaderShadeContractTest {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment segment = arena.allocate(GeneralQuad.BYTE_SIZE);
             quad.writeTo(segment, 0L);
-            assertEquals(153, segment.get(ValueLayout.JAVA_INT, 20L * Integer.BYTES),
+            // Since WATER-02 the word packs the baked alpha in its second byte; this
+            // quad predates the alpha field, so its alpha is the opaque default.
+            assertEquals(153 | (GeneralQuad.NO_ALPHA << 8),
+                    segment.get(ValueLayout.JAVA_INT, 20L * Integer.BYTES),
                     "the shade byte sits at word 20 of the record");
             assertEquals(21L, GeneralQuad.BYTE_SIZE / Integer.BYTES,
                     "the record is 21 words, so wordBase + 20 stays inside it");

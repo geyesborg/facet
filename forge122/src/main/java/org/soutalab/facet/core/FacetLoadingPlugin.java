@@ -53,6 +53,10 @@ public class FacetLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader 
             // so the stub never sees it and every lightmapped batch was refused with id=-1. The object that owns
             // the name answers instead.
             org.soutalab.facet.core.FacetLightmapIdInstaller.install();
+            // Pack custom textures addressed by resource location read through the same
+            // bridge direction: the pack model cannot see the resource manager, so the
+            // game side provides it (hunt H3-05 evidence 4).
+            org.soutalab.facet.core.FacetResourceTextureInstaller.install();
             org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.installFirstCapabilities();
         } catch (Throwable error) {
             org.soutalab.facet.forge.mixin.FacetMixinPlugin.LOGGER.warn(

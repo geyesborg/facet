@@ -22,8 +22,11 @@ import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
  * A refusal is data, not an exception: translation and compilation failures land in the
  * {@link CompiledProgram#failure()} field and the executor marks the program failed (its draws
  * are dropped and counted by the sink), which is the old path's honest-degradation shape.
- * Compute programs are refused here: the inherited compiler's stage kinds are vertex and
- * fragment only, and no 1.12.2 content mod in the gate set ships GL compute through this lane.
+ * Compute programs compile through the translator's single-stage compute lowering
+ * ({@link ModGlslTranslator#translateComputeDirect}) and {@code ModShaderCompiler}'s compute
+ * kind, under the same layout conventions as a graphics pair - so a compute program's blocks
+ * and loose uniforms reach the sink in the same table shapes and the executor's supply
+ * machinery serves both.
  */
 public final class DirectGlShaderCompiler {
 
@@ -39,7 +42,21 @@ public final class DirectGlShaderCompiler {
             List<ModGlslTranslator.SamplerBinding> samplers,
             int fragmentOutputs,
             List<ModGlslTranslator.BlockBinding> blocks,
-            String failure) {
+            String failure,
+            boolean compute) {
+
+        /** The graphics form: every field of the pair shape, not a compute program. */
+        public CompiledProgram(SpirvModuleBundle bundle,
+                               List<ModGlslTranslator.Attribute> attributes,
+                               List<ModGlslTranslator.UniformMember> uniforms,
+                               int uniformBlockSize,
+                               List<ModGlslTranslator.SamplerBinding> samplers,
+                               int fragmentOutputs,
+                               List<ModGlslTranslator.BlockBinding> blocks,
+                               String failure) {
+            this(bundle, attributes, uniforms, uniformBlockSize, samplers, fragmentOutputs,
+                    blocks, failure, false);
+        }
 
         public boolean ok() {
             return failure == null && bundle != null;
@@ -79,9 +96,32 @@ public final class DirectGlShaderCompiler {
         }
     }
 
-    /** Compute is refused by the inherited compiler's stage set (see the class doc). */
+    /** Translates and compiles one compute program. */
     public static CompiledProgram compileCompute(String computeSource) {
-        return refuse(UNSUPPORTED_STAGE, "compute stages are not supported by the converter compiler");
+        if (computeSource == null) {
+            return refuse(COMPILE_FAILED, "missing compute shader source");
+        }
+        ModGlslTranslator.Result translated;
+        try {
+            translated = ModGlslTranslator.translateComputeDirect(computeSource);
+        } catch (RuntimeException | LinkageError failure) {
+            return refuse(COMPILE_FAILED, "translation threw: " + failure.getMessage());
+        }
+        if (!translated.ok()) {
+            return refuse(COMPILE_FAILED, translated.failure());
+        }
+        if (!translated.images().isEmpty()) {
+            return refuse(COMPILE_FAILED, "storage images are unsupported by the Lane 3 pipeline layout");
+        }
+        try {
+            int[] computeWords = toWords(ModShaderCompiler.compileCompute(translated.vertex()));
+            return new CompiledProgram(
+                    SpirvModuleBundle.compute(computeWords),
+                    List.of(), translated.uniforms(), translated.uniformBlockSize(),
+                    translated.samplers(), 0, translated.blocks(), null, true);
+        } catch (RuntimeException | LinkageError failure) {
+            return refuse(COMPILE_FAILED, "compilation failed: " + failure.getMessage());
+        }
     }
 
     static CompiledProgram refuse(DirectGlRefusalCensus.Reason reason, String detail) {
