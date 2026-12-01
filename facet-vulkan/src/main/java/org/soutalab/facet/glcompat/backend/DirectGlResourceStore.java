@@ -1365,15 +1365,20 @@ final class DirectGlResourceStore {
     }
 
     /**
-     * The size a fresh sink allocation for a record asks for: the shadow's size,
-     * grown geometrically from the record's previous sink capacity - twice the
-     * previous capacity when that reaches past the size, never more than twice the
-     * size itself (shadow-diff-sync amendment, 2026-12-01). Repeated growth steps
-     * then land in doubling capacity classes instead of a fresh exact-size
-     * allocation class per step. The shadow side does not follow the rule: its
-     * capacity IS the buffer's extent for every bounds check that reads it (the
-     * repack's range check above all), so spare shadow capacity would read as
-     * readable extent - the sink copy's capacity is named by no extent check,
+     * The size a fresh sink allocation for a mirror-adopted record asks for: the
+     * shadow's size, grown geometrically from the record's previous sink
+     * capacity - twice the previous capacity when that reaches past the size,
+     * never more than twice the size itself (shadow-diff-sync amendment,
+     * 2026-12-01). Repeated growth steps then land in doubling capacity classes
+     * instead of a fresh exact-size allocation class per step. The growth is
+     * scoped to mirror adoptions: a store-owned record's sink buffer is
+     * contractually the upload's exact size (the glprobe seat-3 replacement
+     * contract reads the whole sink buffer as the upload's bytes), while a
+     * mirror adoption's growth sequence is the churn the amendment addresses.
+     * The shadow side does not follow the rule either: its capacity IS the
+     * buffer's extent for every bounds check that reads it (the repack's range
+     * check above all), so spare shadow capacity would read as readable
+     * extent - the mirror sink copy's capacity is named by no extent check,
      * which is what makes the growth safe on this side only. Content is always
      * written and read at the logical (shadow) size; the pad is never served.
      */
@@ -1387,7 +1392,9 @@ final class DirectGlResourceStore {
             return;
         }
         if (!rec.sinkCreated) {
-            long allocationSize = sinkAllocationSize(rec, rec.shadow.capacity());
+            long allocationSize = rec.mirrorGeneration >= 0
+                    ? sinkAllocationSize(rec, rec.shadow.capacity())
+                    : rec.shadow.capacity();
             rec.sinkId = this.shell.sink().bufferOps().createBuffer(allocationSize, 0);
             rec.sinkCapacity = allocationSize;
             rec.sinkCreated = true;

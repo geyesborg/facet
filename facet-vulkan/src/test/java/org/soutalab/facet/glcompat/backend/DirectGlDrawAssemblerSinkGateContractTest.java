@@ -101,8 +101,10 @@ final class DirectGlDrawAssemblerSinkGateContractTest {
     @Test
     void repackDrawCreatesNoSinkCopyOfItsSourceBuffers() {
         FakeSink sink = new FakeSink();
-        DirectGlExecutor executor = executorWith(sink);
-        executor.useProgram(linkProgram(executor));
+        // The store-owned uploads happen before the sink connects, so they hold
+        // shadows only: any sink copy of them at the draw can only be the gate's
+        // doing (an upload with a sink connected syncs eagerly, by design).
+        DirectGlExecutor executor = new DirectGlExecutor();
         // The refresh test's split geometry: two buffers force the repack path.
         int vao = executor.genVertexArrays();
         executor.bindVertexArray(vao);
@@ -127,6 +129,8 @@ final class DirectGlDrawAssemblerSinkGateContractTest {
         indexData.putInt(8, 2);
         executor.bufferData(GL_ELEMENT_ARRAY_BUFFER, indexData, GL_STATIC_DRAW);
 
+        executor.setSink(sink);
+        executor.useProgram(linkProgram(executor));
         mirrorUpload(REPACK_VBO, positionBytes(8));
         executor.drawElementsBaseVertex(GL_TRIANGLES, 3, GL_UNSIGNED_INT, 0L, 5);
         assertEquals(0, executor.droppedDraws(), "the repack draw submits from the shadows");
