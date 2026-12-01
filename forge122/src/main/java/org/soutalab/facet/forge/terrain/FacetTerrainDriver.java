@@ -2117,13 +2117,13 @@ public final class FacetTerrainDriver {
      * the sweep.
      */
     @FunctionalInterface
-    interface EntityShadowGate {
+    public interface EntityShadowGate {
         boolean shouldRender(net.minecraft.entity.Entity entity);
     }
 
     /** The entity sweep's drive seam: renders one entity through the vanilla render manager. */
     @FunctionalInterface
-    interface EntityDrive {
+    public interface EntityDrive {
         void render(net.minecraft.entity.Entity entity);
     }
 
