@@ -2,10 +2,12 @@ package org.soutalab.facet.shader;
 
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
+import org.soutalab.facet.shader.compiler.PackSpirvCompiler;
 import org.soutalab.facet.shader.model.InputAvailability;
 import org.soutalab.facet.shader.transform.FacetTerrainTransformer;
 import org.soutalab.facet.shader.transform.PatchShaderType;
 import org.soutalab.facet.shader.transform.TransformPatcher;
+import org.soutalab.facet.vulkan.pack.SpirvReflection;
 
 import java.util.Map;
 
@@ -507,5 +509,62 @@ class FacetTerrainTransformerTest {
                 "the fragment stage has no fetch header to declare facet_fetchMidRaw");
         assertTrue(patchedFsh.contains("mc_midTexCoord"),
                 "the fragment stage keeps its own mc_midTexCoord varying");
+    }
+
+    /**
+     * The terrain vaUV0 seat (R-96, NEON-RULING-BUNDLE-2 sec. 4.1): a terrain
+     * vertex shader declaring the modern Iris name vaUV0 must come out of the
+     * terrain patch with the declaration gone and every use pointed at the
+     * fetched facet_TexCoord global - in both declaration spellings and on
+     * both quad streams - so the compiled program carries no vertex input
+     * for it (Lane 1 binds no vertex inputs at all). The Lane 2 alias of the
+     * same name is pinned separately by VaAttributeAliasTest.
+     */
+    @Test
+    void vaUV0DeclarationsLowerToTheFetchedTexCoord() {
+        String[] declarations = {
+                "attribute vec2 vaUV0;",
+                "in vec2 vaUV0;",
+        };
+        String fsh = """
+                #version 120
+                uniform sampler2D texture;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(texture, texcoord);
+                }
+                """;
+        for (String declaration : declarations) {
+            String vsh = "#version 120\n" + declaration + "\n"
+                    + "varying vec2 texcoord;\n"
+                    + "void main() {\n"
+                    + "    texcoord = vaUV0;\n"
+                    + "    gl_Position = ftransform();\n"
+                    + "}\n";
+            for (var stream : new org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream[]{
+                    org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.AXIS,
+                    org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.GENERAL}) {
+                Map<PatchShaderType, String> result =
+                        TransformPatcher.patchFacetTerrain(vsh, null, fsh, null, stream);
+                String patched = result.get(PatchShaderType.VERTEX);
+                assertFalse(patched.contains("vaUV0"),
+                        "no vaUV0 declaration or use may survive (" + declaration
+                                + ", " + stream + "): " + patched);
+                assertTrue(patched.contains("texcoord = facet_TexCoord;"),
+                        "uses lower to the fetched texcoord global (" + declaration
+                                + ", " + stream + ")");
+
+                PackSpirvCompiler.CompiledProgram compiled =
+                        PackSpirvCompiler.SHADERC.compileGraphics(
+                                "gbuffers_terrain", patched,
+                                result.get(PatchShaderType.FRAGMENT), null);
+                assertNotNull(compiled);
+                SpirvReflection.ModuleInfo vertex =
+                        SpirvReflection.reflect(compiled.spirv().vertexWords());
+                assertTrue(vertex.inputs().isEmpty(),
+                        "the compiled terrain program carries no vertex inputs ("
+                                + declaration + ", " + stream + "): " + vertex.inputs());
+            }
+        }
     }
 }

@@ -1238,7 +1238,7 @@ public class IrisFunctions {
 		boolean inverted,
 		ObjectObject2BooleanFunction<T, T> function) {
 		builder.add(name, new AbstractTypedFunction(
-			type,
+			Type.Boolean,
 			new Type[]{type, type}
 		) {
 			@SuppressWarnings("unchecked")
@@ -1250,7 +1250,7 @@ public class IrisFunctions {
 				params[1].evaluateTo(context, functionReturn);
 				T b = (T) functionReturn.objectReturn;
 
-				functionReturn.objectReturn = function.apply(a, b) != inverted;
+				functionReturn.booleanReturn = function.apply(a, b) != inverted;
 			}
 		});
 	}

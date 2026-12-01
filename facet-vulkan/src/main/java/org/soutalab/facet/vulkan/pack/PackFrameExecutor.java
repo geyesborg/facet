@@ -131,6 +131,12 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final PackCustomImages customImages;
     private PackGpuBuffer dummyStorageBuffer;
     private final PackCenterDepthSampler centerDepthSampler;
+    /**
+     * The attachment readback probe (debug instrument, the hunt-lg
+     * escalation): null unless armed by its debug gate, so a disarmed
+     * executor pays only the null checks at the probe's seats.
+     */
+    private final PackAttachmentReadbackProbe attachmentReadback;
 
     private final Map<String, ProgramInfo> programs = new LinkedHashMap<>();
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
@@ -217,6 +223,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackTextures builtTextures = null;
         PackCustomImages builtCustomImages = null;
         PackCenterDepthSampler builtCenterDepthSampler = null;
+        PackAttachmentReadbackProbe builtAttachmentReadback = null;
         try {
             builtUniforms = new PackUniformBuffer(context.physicalDevice(), context.device(),
                     plan, this.framesInFlight);
@@ -235,6 +242,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtSsboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
             builtTextures = new PackTextures(context, submitter, this.framesInFlight);
             builtCustomImages = new PackCustomImages(context, plan.customImages());
+            builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);
             builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
             // Stage-scoped custom textures load into their stage's own table (hunt
             // H3-05 evidence 3): flattening them into one map made same-named
@@ -248,7 +256,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtTextures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
                     pack.noiseTextureResolution());
         } catch (RuntimeException | Error failure) {
-            closePartlyBuilt(failure, builtCenterDepthSampler, builtCustomImages, builtTextures,
+            closePartlyBuilt(failure, builtCenterDepthSampler, builtAttachmentReadback,
+                    builtCustomImages, builtTextures,
                     builtSsboArena, builtPipelines, builtDescriptors, builtAttachments,
                     builtUniforms);
             throw failure;
@@ -261,6 +270,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.textures = builtTextures;
         this.customImages = builtCustomImages;
         this.centerDepthSampler = builtCenterDepthSampler;
+        this.attachmentReadback = builtAttachmentReadback;
         try {
             registerPrograms();
             for (ProgramInfo info : programs.values()) {
@@ -581,6 +591,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         // below reads the state, so the freshest smoothed value reaches both
         // supply paths in this same frame.
         centerDepthSampler.pollSample(slot, pack.frameState());
+        if (attachmentReadback != null) {
+            // The readback probe's poll (debug instrument): prints the
+            // regions this slot captured on its previous use and advances
+            // the probe's frame window, under the same slot discipline.
+            attachmentReadback.poll(slot);
+        }
         // The centre-depth supply (diagnosis T0-5d): the frame state's smoothed
         // value into the executor's 1x1 float texture before any pass binds it.
         // A no-op while the value is unchanged. The transfer is recorded into
@@ -707,6 +723,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         int skippedFinalBefore = skippedFinalPasses;
         boolean finalDrawn = false;
         boolean centerDepthSampleRecorded = false;
+        boolean attachmentReadbackRecorded = false;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
                     && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
@@ -746,8 +763,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
                 applyBarrier(cmd, copy.barrier());
                 attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
+                if (attachmentReadback != null) {
+                    // The probe's copy seat: source and destination as the
+                    // copy left them, before any later pass touches either.
+                    attachmentReadback.captureAfterCopy(cmd, attachments,
+                            copy.sourceTarget(), copy.destinationTarget(), slot, ctx.frameId());
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.HandPass hand) {
+                if (attachmentReadback != null) {
+                    attachmentReadback.capturePoint(cmd, attachments,
+                            PackAttachmentReadbackProbe.Point.BEFORE_HAND, slot, ctx.frameId());
+                }
                 runHandStage(cmd, hand, slot, env);
+                if (attachmentReadback != null) {
+                    attachmentReadback.capturePoint(cmd, attachments,
+                            PackAttachmentReadbackProbe.Point.AFTER_HAND, slot, ctx.frameId());
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
@@ -762,6 +793,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                     centerDepthSampler.recordSample(cmd, attachments, slot);
                     centerDepthSampleRecorded = true;
                 }
+                if (!attachmentReadbackRecorded && attachmentReadback != null) {
+                    // The probe's composite-head seat: the configured
+                    // targets as the composite programs are about to read
+                    // them, at the same point the centre-depth sample pins.
+                    attachmentReadback.capturePoint(cmd, attachments,
+                            PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
+                    attachmentReadbackRecorded = true;
+                }
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                         slot, env, null, composite.flipTargets(), composite.blendSpec(),
@@ -772,6 +811,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // composite stage): depthtex0 is equally final here.
                     centerDepthSampler.recordSample(cmd, attachments, slot);
                     centerDepthSampleRecorded = true;
+                }
+                if (!attachmentReadbackRecorded && attachmentReadback != null) {
+                    attachmentReadback.capturePoint(cmd, attachments,
+                            PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
+                    attachmentReadbackRecorded = true;
                 }
                 if (swapchain == null) {
                     skippedFinalPasses++;
@@ -804,6 +848,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             // A plan with no composite or final stage still owes the series
             // its sample: depthtex0's content is final by now.
             centerDepthSampler.recordSample(cmd, attachments, slot);
+        }
+        if (!attachmentReadbackRecorded && attachmentReadback != null) {
+            // The probe's fallback seat, mirroring the centre-depth one: a
+            // plan with no composite or final stage still owes the readout
+            // its composite-head capture.
+            attachmentReadback.capturePoint(cmd, attachments,
+                    PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
         }
         if (env.lane2() instanceof PackLane2Windows windows) {
             windows.unbind();
@@ -1123,10 +1174,11 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     /**
      * The hand stage (EXE-04): the hand window alone, over the G-buffer stage's
-     * attachment scope, seated by the plan between the depthtex2 snapshot and the
-     * composite passes - Iris defines depthtex2 as the depth before the hand is
-     * drawn, so the hand must not ride inside the translucent half the snapshot
-     * follows. The stage never clears: the hand accumulates over the translucent
+     * attachment scope, seated by the plan after the depthtex2 snapshot (taken at
+     * the opaque boundary) and ahead of the composite passes - Iris defines
+     * depthtex2 as the depth before the hand is drawn, and the snapshot precedes
+     * the translucent half as well, so neither the tail nor the hand may ride
+     * ahead of it. The stage never clears: the hand accumulates over the translucent
      * half's result. Feedback isolation mirrors the G-buffer stage's rule but is
      * computed from the hand pass's own input list (the hand program's sampled
      * targets): a target the hand both samples and writes goes to its alternate
@@ -2445,6 +2497,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         descriptors.close();
         pipelines.close();
         centerDepthSampler.close();
+        if (attachmentReadback != null) {
+            attachmentReadback.close();
+        }
         attachments.close();
         customImages.close();
         uniforms.close();
