@@ -693,25 +693,79 @@ final class PackAttachments implements AutoCloseable {
         if (target == null || target.read().image == 0L) {
             return false;
         }
+        return copyReadRegionToBuffer(cmd, target,
+                Math.max(0, target.width / 2), Math.max(0, target.height / 2), 1, 1,
+                buffer, offset);
+    }
+
+    /**
+     * Copies one axis-aligned region of the named target's read image into
+     * {@code buffer} at {@code offset}: the general form of
+     * {@link #copyReadCenterTexelToBuffer}, exposed for the attachment
+     * readback probe (the hunt-lg escalation, LEG-HUNTLG-ACCEPT-2026-12-02).
+     * The region is clamped to the target extent by {@link #clampRegion}
+     * and the copied texels land tightly packed (row length = the clamped
+     * width), so a reader recomputes exactly the landed region from the
+     * same clamp. The image is left in TRANSFER_SRC_OPTIMAL in the layout
+     * tracker, under the same discipline as the centre-texel copy. Returns
+     * false when the target does not exist, has no live image yet, or the
+     * clamped region is empty.
+     */
+    boolean copyReadRegionToBuffer(VkCommandBuffer cmd, String name,
+                                   int x, int y, int width, int height,
+                                   long buffer, long offset) {
+        Target target = targets.get(name);
+        if (target == null || target.read().image == 0L) {
+            return false;
+        }
+        return copyReadRegionToBuffer(cmd, target, x, y, width, height, buffer, offset);
+    }
+
+    private boolean copyReadRegionToBuffer(VkCommandBuffer cmd, Target target,
+                                           int x, int y, int width, int height,
+                                           long buffer, long offset) {
+        int[] region = clampRegion(target.width, target.height, x, y, width, height);
+        if (region == null) {
+            return false;
+        }
         transition(cmd, target, target.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkBufferImageCopy.Buffer regions = VkBufferImageCopy.calloc(1, stack);
             regions.get(0)
                     .bufferOffset(offset)
-                    .bufferRowLength(0)
-                    .bufferImageHeight(0);
+                    .bufferRowLength(region[2])
+                    .bufferImageHeight(region[3]);
             regions.get(0).imageSubresource()
                     .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
                     .mipLevel(0).baseArrayLayer(0).layerCount(1);
             regions.get(0).imageOffset()
-                    .x(Math.max(0, target.width / 2))
-                    .y(Math.max(0, target.height / 2))
+                    .x(region[0])
+                    .y(region[1])
                     .z(0);
-            regions.get(0).imageExtent().width(1).height(1).depth(1);
+            regions.get(0).imageExtent().width(region[2]).height(region[3]).depth(1);
             vkCmdCopyImageToBuffer(cmd, target.read().image,
                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, regions);
         }
         return true;
+    }
+
+    /**
+     * Clamps a requested copy region to an image extent: the returned
+     * {x, y, width, height} is the request's intersection with the image,
+     * or null when the intersection is empty (a non-positive request size,
+     * or a request lying wholly outside the image). Pure, so the readback
+     * probe recomputes exactly the region a copy landed.
+     */
+    static int[] clampRegion(int imageWidth, int imageHeight,
+                             int x, int y, int width, int height) {
+        int x0 = Math.max(0, Math.min(x, imageWidth));
+        int y0 = Math.max(0, Math.min(y, imageHeight));
+        int x1 = Math.max(0, Math.min(x + width, imageWidth));
+        int y1 = Math.max(0, Math.min(y + height, imageHeight));
+        if (x1 <= x0 || y1 <= y0) {
+            return null;
+        }
+        return new int[]{x0, y0, x1 - x0, y1 - y0};
     }
 
     private void destroyImages() {
