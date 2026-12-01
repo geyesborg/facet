@@ -1431,6 +1431,16 @@ public final class Lane2ImmediateRecorder {
     /** Why a preflight returned no descriptor, split by cause so the refusal can be acted on. */
     int prepareDescriptorFailures;
 
+    /**
+     * Groups opened onto a name's own mirror although the name is a framebuffer's colour
+     * attachment with no identity record ({@link #facet$unknownIdentityMirror}); counted at the
+     * group-open gate by {@link #facet$noteUnknownIdentityMirrorFallback}.
+     */
+    int unknownIdentityMirrorFallbacks;
+
+    /** Bounded FACET_UNKNOWN_IDENTITY_MIRROR window lines. */
+    int unknownIdentityMirrorLogs;
+
     /** Preflights refused because no pass had run yet, and the frame range they happened in. */
     int prepareNoPassRefusals;
 
@@ -5905,6 +5915,7 @@ public final class Lane2ImmediateRecorder {
                     + " lazyMirrorDeferrals=" + this.lazyMirrorDeferrals
                     + " lazyMirrorRetrySkips=" + this.lazyMirrorRetrySkips
                     + " prepareDescriptorFailures=" + this.prepareDescriptorFailures
+                    + " unknownIdentityMirrorFallbacks=" + this.unknownIdentityMirrorFallbacks
                     + " noPassRefusals=" + this.prepareNoPassRefusals
                     + " noPassFrames=" + this.prepareNoPassFirstFrame + ".." + this.prepareNoPassLastFrame
                     + " lastPrepareFailure=[" + this.lastPrepareFailure + "]");
@@ -11014,10 +11025,24 @@ public final class Lane2ImmediateRecorder {
                 // branch, so the answer is the same object. It was one lookup per opened group (~112 a frame) out of
                 // the 462-569 the registry serves a frame (leg r35b-memo).
                 boolean publishedHere = false;
-                if (boundTexture != 0 && this.presentSwapchain.publishedFrameImages.get(boundTexture) == 0L
-                        && facet$framebufferIdentityForColorTexture(boundTexture) != Long.MIN_VALUE) {
-                    facet$publishFramebufferColorTexture(boundTexture);
-                    publishedHere = true;
+                boolean unknownIdentityHere = false;
+                if (boundTexture != 0
+                        && this.presentSwapchain.publishedFrameImages.get(boundTexture) == 0L) {
+                    long boundIdentity = facet$framebufferIdentityForColorTexture(boundTexture);
+                    if (boundIdentity != Long.MIN_VALUE) {
+                        facet$publishFramebufferColorTexture(boundTexture);
+                        publishedHere = true;
+                    } else if (facet$unknownIdentityMirror(0L, boundIdentity,
+                            FramebufferAttachmentTable.current()
+                                    .framebufferForColorTexture(boundTexture))) {
+                        // The prepare gate in this same offer already gave the adoption its chance to
+                        // record this name's framebuffer, and it found nothing: the group will sample
+                        // the name's own mirror although the name is a framebuffer's colour attachment.
+                        // The fallback stands (see facet$noteUnknownIdentityMirrorFallback), but from
+                        // here it is counted and named instead of silent. The published image is the
+                        // 0L the enclosing condition just read.
+                        unknownIdentityHere = true;
+                    }
                 }
                 // The wrapper this offer already resolved is the answer unless something between that lookup and here
                 // could have replaced it: the supply (only when the mirror was incomplete) and the publish above (a
@@ -11025,6 +11050,9 @@ public final class Lane2ImmediateRecorder {
                 this.currentGroupTextureImage = (wrapperMayHaveMoved || publishedHere)
                         ? this.owner.facet$registry().get(boundTexture)
                         : liveTextureImage;
+                if (unknownIdentityHere && this.currentGroupTextureImage != null) {
+                    facet$noteUnknownIdentityMirrorFallback(boundTexture, "group-open");
+                }
                 // The group's own freshness stamp, taken at the same point as its mirror: the fast merge compares this
                 // against the live serial instead of refusing on any write anywhere (see the field's javadoc).
                 this.currentGroupTextureSerial = boundTexture == 0 ? Long.MIN_VALUE
@@ -15226,6 +15254,48 @@ this.frame.frameBufferOpen = false;
 
 
     /**
+     * Whether a sampled name stands for a framebuffer's image while nothing can publish that
+     * image for it: the stub's attachment table records the name as some framebuffer's colour
+     * attachment (so the name's own mirror is not its content - the content is whatever the
+     * framebuffer's draws produced), yet no identity record answers for the name and nothing is
+     * published under it. The three inputs are the facts the two sampling gates already read:
+     * the published image under the name, the identity the reverse map answers, and the
+     * framebuffer the attachment table names (0 when the name is no attachment at all - an
+     * ordinary texture, whose mirror IS its content and which is therefore not a fallback).
+     * Static and pure so the rule is pinned without a device.
+     */
+    static boolean facet$unknownIdentityMirror(long publishedImage, long identity,
+            int attachmentFramebuffer) {
+        return publishedImage == 0L && identity == Long.MIN_VALUE && attachmentFramebuffer != 0;
+    }
+
+
+    /**
+     * Counts one group that will sample a name's own mirror under the
+     * {@link #facet$unknownIdentityMirror} condition, and names the first few in the log.
+     * <p>
+     * The fallback itself is kept, deliberately: a name sampled before its framebuffer was ever
+     * bound has the mirror as its true content (nothing was drawn into the framebuffer yet), so
+     * refusing the batch would punch a hole where GL draws the allocation. What changes is that
+     * the substitution is no longer silent - the tally rides the verification line beside
+     * {@code prepareDescriptorFailures}, so a run where a real target's draws are being missed
+     * can be told from a run where mods merely sample fresh attachments.
+     */
+    void facet$noteUnknownIdentityMirrorFallback(int glTextureName, String gate) {
+        this.unknownIdentityMirrorFallbacks++;
+        if (this.unknownIdentityMirrorLogs < 8) {
+            this.unknownIdentityMirrorLogs++;
+            System.out.println("[Facet] FACET_UNKNOWN_IDENTITY_MIRROR name=" + glTextureName
+                    + " gate=" + gate
+                    + " framebuffer=" + FramebufferAttachmentTable.current()
+                            .framebufferForColorTexture(glTextureName)
+                    + " (a framebuffer's colour attachment with no identity record;"
+                    + " the group samples the name's own mirror)");
+        }
+    }
+
+
+    /**
      * {@link #prepareImmediate(int, int, long, int[])} with the texture's wrapper already resolved by the caller.
      * <p>
      * The accept path resolves the bound name before its merge decision (the predicate's identity term needs the
@@ -15440,6 +15510,22 @@ this.frame.frameBufferOpen = false;
         boolean unpublishedAttachment = textureId != 0 && texture != null
                 && publishedImage == 0L
                 && facet$framebufferIdentityForColorTexture(textureId) != Long.MIN_VALUE;
+        // The unknown-identity twin of the check above: the attachment table records this name as a
+        // framebuffer's colour attachment, but no identity record answers for it (the raw framebuffer
+        // was never registered), so the check above cannot fire - and until this term existed the
+        // publication block below was never entered for such a name while its mirror happened to be
+        // complete, so the adoption inside the block never got its chance to record the framebuffer
+        // and the group sampled the mirror (the allocation's content) while the framebuffer's draws
+        // went into its pair. Entering the block is the whole fix at this gate; the residue the
+        // adoption still cannot record is counted at the group-open gate. Asked only in the one
+        // case the checks above leave open (mirror present, nothing published, no identity), so the
+        // extra lookups never ride the published or ordinary-texture paths.
+        boolean unknownIdentityAttachment = false;
+        if (textureId != 0 && texture != null && publishedImage == 0L && !unpublishedAttachment) {
+            unknownIdentityAttachment = facet$unknownIdentityMirror(publishedImage,
+                    facet$framebufferIdentityForColorTexture(textureId),
+                    FramebufferAttachmentTable.current().framebufferForColorTexture(textureId));
+        }
         // The published twin of the check above: a name published over the frame target's own colour
         // image keeps naming that image after the image moves - the borrowed swapchain image rotates
         // every frame, and a borrow bypass swaps in the owned image - so the publication is stale and
@@ -15456,7 +15542,7 @@ this.frame.frameBufferOpen = false;
                     this.presentSwapchain.publishedFrameDepthKeys.get(textureId));
         }
         if (textureId != 0 && (texture == null || !texture.hasFullContent() || unpublishedAttachment
-                || staleFramePublication)) {
+                || unknownIdentityAttachment || staleFramePublication)) {
             // No mirror under this name: if it is a framebuffer's colour attachment, the image that framebuffer draws
             // into is what it stands for (see facet$publishFramebufferColorTexture). Resolved here, where a bound
             // name becomes a descriptor, so every sampling path gets the same rule.

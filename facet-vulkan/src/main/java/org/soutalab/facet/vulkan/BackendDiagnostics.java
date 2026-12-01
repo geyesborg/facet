@@ -1882,6 +1882,7 @@ final class BackendDiagnostics {
                 + " displayListReplaysPassOpen=" + org.soutalab.facet.vulkan.VulkanDisplayListCensus.replaysWithPassOpen()
                 + " displayListReplaysPassClosed=" + org.soutalab.facet.vulkan.VulkanDisplayListCensus.replaysWithPassClosed()
                 + " prepareDescriptorFailures=" + funnel.prepareDescriptorFailures
+                + " unknownIdentityMirrorFallbacks=" + funnel.unknownIdentityMirrorFallbacks
                 + " lastPrepareFailure=" + funnel.lastPrepareFailure
                 + " groupsQueued=" + funnel.immediateGroups.size()
                 + " groupsRecorded=" + frame.recordedImmediateGroups.size()
