@@ -9,7 +9,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import org.joml.Matrix4f;
+import org.joml.Vector3d;
+import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.forge.VanillaOrientCameraFixture;
 
 /**
  * The terrain draw's camera contract. The backend
@@ -32,13 +36,20 @@ import org.junit.jupiter.api.Test;
  * composes the eye height, the first-person nudge, the hurt/bobbing rotations
  * and the pullback, so the derivation returns all of them and the manual
  * eye-height addition and nudge advance are gone - keeping either would count
- * its term twice. These pins hold the arithmetic (a composed matrix yields
- * back exactly the viewpoint it encodes, in first and third person), the
- * degenerate cases (an unwritten or non-finite matrix yields no viewpoint, so
- * the caller keeps its fallback pose), and the wiring (the mixin hands the
- * driver the plain interpolated feet as that fallback, the driver derives the
- * pose from the matrix it already reads, and the backend still pairs the pose
- * with the translation-free matrix).
+ * its term twice. These pins hold the arithmetic over the real
+ * {@code orientCamera} stack ({@link VanillaOrientCameraFixture}: feet plus
+ * the derived viewpoint is the exact eye, in first and third person, at the
+ * world border), the degenerate cases (an unwritten or non-finite matrix
+ * yields no viewpoint, so the caller keeps its fallback pose), and the wiring
+ * (the mixin hands the driver the plain interpolated feet as that fallback,
+ * the driver derives the pose from the matrix it already reads, and the
+ * backend still pairs the pose with the translation-free matrix).
+ * <p>
+ * The synthetic {@code [R | -R * worldPos]} encodings this suite used before
+ * T-1 are abolished: vanilla never builds a model view with a world
+ * translation, and a derivation certified against that form was certified
+ * for an input that never occurs - the exact blind spot the CS-1 family
+ * lived in.
  */
 class TerrainDrawCameraEyeContractTest {
 
@@ -53,63 +64,45 @@ class TerrainDrawCameraEyeContractTest {
     private static final double TOLERANCE = 1e-3;
 
     @Test
-    void theDiscriminatorSceneYieldsTheEyePosition() {
-        // The XA discriminator scene: feet at y=12, standing eye height 1.62, so
-        // the matrix encodes the viewpoint (0, 13.62, 0) and the derivation must
-        // hand back that same 13.62 - not the feet 12.0 the draw arguments carry.
-        float[] mv = modelViewEncoding(0.0, 0.0, new double[] {0.0, 13.62, 0.0});
-        double[] viewpoint = FacetTerrainDriver.viewpointFromModelView(mv);
-        assertEquals(0.0, viewpoint[0], TOLERANCE);
-        assertEquals(13.62, viewpoint[1], TOLERANCE);
-        assertEquals(0.0, viewpoint[2], TOLERANCE);
+    void fixtureCasesComposeFeetPlusViewpointToTheExactEye() {
+        // Every standard orientCamera case: the derived viewpoint, composed
+        // with the feet the draw call carries, is the exact eye the stack
+        // encodes - nudge, eye height, boom and all, at any world coordinate.
+        for (VanillaOrientCameraFixture.Case camera : VanillaOrientCameraFixture.standardCases()) {
+            float[] mv = VanillaOrientCameraFixture.modelView(camera).get(new float[16]);
+            double[] viewpoint = FacetTerrainDriver.viewpointFromModelView(mv);
+            Vector3d eye = VanillaOrientCameraFixture.expectedEye(camera);
+            assertEquals(eye.x, camera.feetX() + viewpoint[0], TOLERANCE, camera.name() + " x");
+            assertEquals(eye.y, camera.feetY() + viewpoint[1], TOLERANCE, camera.name() + " y");
+            assertEquals(eye.z, camera.feetZ() + viewpoint[2], TOLERANCE, camera.name() + " z");
+        }
     }
 
     @Test
-    void aHalfTurnYawKeepsTheWorldViewpoint() {
-        // Rotation must be undone, not ignored: with a 180-degree yaw the same
-        // world viewpoint is encoded by a sign-flipped translation.
-        double[] eye = {10.0, 13.62, 20.0};
-        double[] viewpoint = FacetTerrainDriver.viewpointFromModelView(
-                modelViewEncoding(180.0, 0.0, eye));
-        assertEquals(eye[0], viewpoint[0], TOLERANCE);
-        assertEquals(eye[1], viewpoint[1], TOLERANCE);
-        assertEquals(eye[2], viewpoint[2], TOLERANCE);
-    }
-
-    @Test
-    void theFirstPersonTermsComeFromTheMatrixNotAManualAdvance() {
-        // First person, yaw 30 / pitch -20: the encoded viewpoint is the eye
-        // position (feet + eye height) advanced 0.05 along the look vector.
-        // The derivation must return it whole; the removed helpers added the
-        // same terms by hand, which is exactly the double count this form avoids.
-        double yaw = 30.0;
-        double pitch = -20.0;
-        double[] look = lookVector(yaw, pitch);
-        double[] viewpoint = {100.5 + 0.05 * look[0], 65.0 + 1.62 + 0.05 * look[1],
-                -40.25 + 0.05 * look[2]};
-        double[] derived = FacetTerrainDriver.viewpointFromModelView(
-                modelViewEncoding(yaw, pitch, viewpoint));
-        assertEquals(viewpoint[0], derived[0], TOLERANCE);
-        assertEquals(viewpoint[1], derived[1], TOLERANCE);
-        assertEquals(viewpoint[2], derived[2], TOLERANCE);
-    }
-
-    @Test
-    void theThirdPersonPullbackIsRecovered() {
-        // Third person: the viewpoint sits 3.7 blocks behind the eye along the
-        // look vector (orientCamera's raycast-shortened pullback). The old
-        // reconstruction passed the bare eye position through, so this is the
-        // term whose absence displaced the terrain by up to four blocks.
-        double yaw = -75.0;
-        double pitch = 10.0;
-        double[] look = lookVector(yaw, pitch);
-        double[] viewpoint = {-20.0 - 3.7 * look[0], 80.0 + 1.62 - 3.7 * look[1],
-                55.5 - 3.7 * look[2]};
-        double[] derived = FacetTerrainDriver.viewpointFromModelView(
-                modelViewEncoding(yaw, pitch, viewpoint));
-        assertEquals(viewpoint[0], derived[0], TOLERANCE);
-        assertEquals(viewpoint[1], derived[1], TOLERANCE);
-        assertEquals(viewpoint[2], derived[2], TOLERANCE);
+    void zeroedModelViewMapsEyeRelativePointsLikeTheRawStackMapsFeetRelativePoints() {
+        // The backend's pairing premise, numerically: with the translation
+        // stripped (mvZero) and positions taken relative to the derived eye,
+        // the matrix produces exactly what the raw stack produces from
+        // feet-relative positions - so pairing the stripped matrix with the
+        // eye pose displaces nothing.
+        for (VanillaOrientCameraFixture.Case camera : VanillaOrientCameraFixture.standardCases()) {
+            Matrix4f raw = VanillaOrientCameraFixture.modelView(camera);
+            Matrix4f zeroed = new Matrix4f(raw).m30(0.0f).m31(0.0f).m32(0.0f);
+            Vector3d feet = new Vector3d(camera.feetX(), camera.feetY(), camera.feetZ());
+            Vector3d eye = VanillaOrientCameraFixture.expectedEye(camera);
+            Vector3f forward = new Matrix4f(raw).invert()
+                    .transformDirection(new Vector3f(0.0f, 0.0f, -1.0f));
+            Vector3d world = new Vector3d(eye)
+                    .add(new Vector3d(forward).mul(20.0))
+                    .add(3.0, -2.0, 5.0);
+            Vector3f viaZeroed = zeroed.transformPosition(new Vector3f(
+                    (float) (world.x - eye.x), (float) (world.y - eye.y), (float) (world.z - eye.z)));
+            Vector3f viaRaw = raw.transformPosition(new Vector3f(
+                    (float) (world.x - feet.x), (float) (world.y - feet.y), (float) (world.z - feet.z)));
+            assertEquals(viaRaw.x, viaZeroed.x, TOLERANCE, camera.name() + " x");
+            assertEquals(viaRaw.y, viaZeroed.y, TOLERANCE, camera.name() + " y");
+            assertEquals(viaRaw.z, viaZeroed.z, TOLERANCE, camera.name() + " z");
+        }
     }
 
     @Test
@@ -120,7 +113,9 @@ class TerrainDrawCameraEyeContractTest {
 
     @Test
     void aNonFiniteMatrixYieldsNoViewpoint() {
-        float[] mv = modelViewEncoding(0.0, 0.0, new double[] {1.0, 2.0, 3.0});
+        float[] mv = VanillaOrientCameraFixture
+                .modelView(VanillaOrientCameraFixture.standardCases().get(0))
+                .get(new float[16]);
         mv[12] = Float.NaN;
         assertNull(FacetTerrainDriver.viewpointFromModelView(mv));
     }
@@ -154,25 +149,6 @@ class TerrainDrawCameraEyeContractTest {
     }
 
     @Test
-    void vanillaLocalModelViewOffsetComposesWithNonzeroWorldFeet() {
-        // Real vanilla EntityRenderer.orientCamera stacks only local terms (no -posX/-posY/-posZ).
-        // For feet at (-36.5, 60.0, 152.5), yaw 30 / pitch -20, eye height 1.62, and 0.05 nudge,
-        // viewpointFromModelView returns the local offset and feet + offset is the world camera pose.
-        double feetX = -36.5;
-        double feetY = 60.0;
-        double feetZ = 152.5;
-        double yaw = 30.0;
-        double pitch = -20.0;
-        double[] look = lookVector(yaw, pitch);
-        double[] localOffset = {0.05 * look[0], 1.62 + 0.05 * look[1], 0.05 * look[2]};
-        double[] derived = FacetTerrainDriver.viewpointFromModelView(
-                modelViewEncoding(yaw, pitch, localOffset));
-        assertEquals(feetX + localOffset[0], feetX + derived[0], TOLERANCE);
-        assertEquals(feetY + localOffset[1], feetY + derived[1], TOLERANCE);
-        assertEquals(feetZ + localOffset[2], feetZ + derived[2], TOLERANCE);
-    }
-
-    @Test
     void theBackendStillPairsThePoseWithTheTranslationFreeMatrix() throws Exception {
         String adapter = Files.readString(findRepoFile(ADAPTER, "../" + ADAPTER));
         assertTrue(adapter.contains("mvZero.m31(0.0f)"),
@@ -181,46 +157,6 @@ class TerrainDrawCameraEyeContractTest {
                 "the premise of the camera contract: the frame pose is built from the draw "
                         + "call's camera arguments, so those arguments must carry the "
                         + "effective viewpoint");
-    }
-
-    /**
-     * A rigid model-view {@code [R | -R*V]} (R = Ry(yaw) * Rx(pitch), the
-     * composition orientCamera builds) whose encoded viewpoint is V, stored
-     * column-major in the order ActiveRenderInfo keeps.
-     */
-    private static float[] modelViewEncoding(double yawDeg, double pitchDeg, double[] viewpoint) {
-        double[][] r = rotation(yawDeg, pitchDeg);
-        float[] mv = new float[16];
-        for (int col = 0; col < 3; col++) {
-            for (int row = 0; row < 3; row++) {
-                mv[col * 4 + row] = (float) r[row][col];
-            }
-        }
-        for (int row = 0; row < 3; row++) {
-            mv[12 + row] = (float) -(r[row][0] * viewpoint[0]
-                    + r[row][1] * viewpoint[1] + r[row][2] * viewpoint[2]);
-        }
-        mv[15] = 1.0f;
-        return mv;
-    }
-
-    /** The look vector of the same yaw/pitch pair: R applied to (0, 0, -1). */
-    private static double[] lookVector(double yawDeg, double pitchDeg) {
-        double[][] r = rotation(yawDeg, pitchDeg);
-        return new double[] {-r[0][2], -r[1][2], -r[2][2]};
-    }
-
-    private static double[][] rotation(double yawDeg, double pitchDeg) {
-        double yaw = Math.toRadians(yawDeg);
-        double pitch = Math.toRadians(pitchDeg);
-        double cy = Math.cos(yaw);
-        double sy = Math.sin(yaw);
-        double cp = Math.cos(pitch);
-        double sp = Math.sin(pitch);
-        return new double[][] {
-                {cy, sy * sp, sy * cp},
-                {0.0, cp, -sp},
-                {-sy, cy * sp, cy * cp}};
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */

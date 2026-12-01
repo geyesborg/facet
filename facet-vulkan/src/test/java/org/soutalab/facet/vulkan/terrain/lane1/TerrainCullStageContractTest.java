@@ -3,10 +3,20 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.core.frame.VulkanCommandStream;
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
+import org.soutalab.facet.core.shader.AttachmentFormatKey;
+import org.soutalab.facet.core.shader.BlendStateSpec;
+import org.soutalab.facet.core.shader.DescriptorBindingPlan;
+import org.soutalab.facet.core.shader.SpirvModuleBundle;
+import org.soutalab.facet.core.shader.TerrainPassKind;
+import org.soutalab.facet.core.shader.TerrainStageProgram;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -112,6 +122,156 @@ class TerrainCullStageContractTest {
                 }
             }
             assertTrue(visible > 100 && rejected > 100, fixture.name() + " counts " + visible + "/" + rejected);
+        }
+    }
+
+    @Test
+    void productionFormZeroedModelViewAgreesWithTheClipReference() {
+        // T-4: the production pairing, as the backend performs it - the
+        // model-view translation is zeroed (mvZero) and the view is posed at
+        // the derived eye (feet + the matrix's own offset). Extracted that
+        // way, the cull classifies every section exactly like the clip
+        // reference over the raw stack, for all five fixtures including the
+        // world border. The pre-existing agreement test above poses the view
+        // at the feet with the raw matrix; this one pins the form production
+        // actually ships, whose failure mode (pose and matrix in different
+        // frames) is the CS-1/CS-2 defect shape.
+        List<Fixture> fixtures = List.of(
+                new Fixture("level", new CameraPose(0.5, 12.125, 0.5, 0, 0), 0, 0, false),
+                new Fixture("pitch yaw roll", new CameraPose(127.125, 63.75, -255.5, -43, 74), 7, 0, false),
+                new Fixture("third person back", new CameraPose(0.5, 15.125, 0.5, 37, 23), 0, 4, false),
+                new Fixture("third person front", new CameraPose(-128.25, 64.5, 127.875, -117, -21), 0, 4, true),
+                new Fixture("world border", new CameraPose(29_999_900.125, 253.75, -29_999_900.375,
+                        141, 31), -3, 4, false));
+        for (Fixture fixture : fixtures) {
+            Matrix4f raw = fixture.modelView();
+            Vector3f offset = new Matrix4f(raw).invert().transformPosition(new Vector3f());
+            CameraPose eye = pose(fixture.feet().x() + offset.x,
+                    fixture.feet().y() + offset.y, fixture.feet().z() + offset.z);
+            Matrix4f mvZero = new Matrix4f(raw).m30(0.0f).m31(0.0f).m32(0.0f);
+            FrustumExtractor.View view = extract(eye, projection(0.05f), mvZero);
+            CameraSection camera = CameraSection.of(view.origin());
+            float[] clip = flat(projection(0.05f).mul(raw));
+            int visible = 0;
+            int rejected = 0;
+            for (int x = camera.x() - 10; x <= camera.x() + 10; x++) {
+                for (int y = camera.y() - 4; y <= camera.y() + 4; y++) {
+                    for (int z = camera.z() - 10; z <= camera.z() + 10; z++) {
+                        SectionDesc section = section(x, y, z);
+                        boolean reference = clipVisible(clip, fixture.feet(),
+                                x * 16.0, y * 16.0, z * 16.0,
+                                x * 16.0 + 16, y * 16.0 + 16, z * 16.0 + 16);
+                        assertEquals(reference, TerrainCullStage.sectionVisible(view.planes(), view.origin(), section),
+                                () -> fixture.name() + " CPU " + section);
+                        assertEquals(reference, gpuVisible(view.planes(), camera, section),
+                                () -> fixture.name() + " GPU equation " + section);
+                        if (reference) {
+                            visible++;
+                        } else {
+                            rejected++;
+                        }
+                    }
+                }
+            }
+            assertTrue(visible > 100 && rejected > 100, fixture.name() + " counts " + visible + "/" + rejected);
+        }
+    }
+
+    @Test
+    void translucentSortOrdersByDistanceFromANonOriginEye() {
+        // T-4 (the CS-2 sixth seat's pin): the translucent sort origin is
+        // the pose the draw is handed - here an eye derived as feet + the
+        // model view's own offset at a non-origin world position - and the
+        // sections emit far-to-near measured from that origin, not from the
+        // world origin or the feet.
+        Fixture fixture = new Fixture("sort", new CameraPose(100.5, 64.0, -200.5, 30, -20), 0, 0, false);
+        Vector3f offset = new Matrix4f(fixture.modelView()).invert().transformPosition(new Vector3f());
+        CameraPose eye = pose(fixture.feet().x() + offset.x,
+                fixture.feet().y() + offset.y, fixture.feet().z() + offset.z);
+
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        // Slots follow descriptor key order: (6,4,-13)=0, (8,4,-13)=1, (10,4,-13)=2.
+        for (int sx : new int[]{6, 8, 10}) {
+            store.upload(sx, 4, -13, new SectionGeometry(
+                    List.of(), List.of(),
+                    List.of(PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 0, 0, 0,
+                            15, 15, 255, 0, 0, 0, 0)),
+                    List.of(), List.of(), List.of(), new short[0]), 1L);
+        }
+        TerrainWorld world = new TerrainWorld(store);
+        RecordingDraws drawn = new RecordingDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.prepareMainView(eye, allInsideFrustum(), 1L);
+        stage.recordTerrainPass(new FakeCommandStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                sortProgram(), new ActiveRenderTargets(List.of(), null, 64, 64));
+        assertEquals(List.of(2, 1, 0), drawn.slots(),
+                "farthest section from the eye first, nearest last");
+    }
+
+    /** A frustum that contains everything: every plane is (0,0,0,1). */
+    private static FrustumPlanes allInsideFrustum() {
+        float[] coefficients = new float[FrustumPlanes.FLOAT_COUNT];
+        for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+            coefficients[plane * 4 + 3] = 1f;
+        }
+        return FrustumPlanes.of(coefficients);
+    }
+
+    private static TerrainStageProgram sortProgram() {
+        return new TerrainStageProgram(TerrainPassKind.MAIN_SOLID,
+                SpirvModuleBundle.of(new int[]{0x07230203}, new int[]{0x07230203}),
+                AttachmentFormatKey.of(new int[]{44}, 0, 0),
+                BlendStateSpec.opaque(1), 0.0f, true, true, DescriptorBindingPlan.empty());
+    }
+
+    private static final class FakeCommandStream implements VulkanCommandStream {
+        @Override
+        public long nativeCommandBuffer() {
+            return 42L;
+        }
+
+        @Override
+        public void beginRendering(ActiveRenderTargets targets) {
+        }
+
+        @Override
+        public void endRendering() {
+        }
+
+        @Override
+        public void bindTerrainProgram(TerrainStageProgram program) {
+        }
+
+        @Override
+        public int frameSlot() {
+            return 0;
+        }
+
+        @Override
+        public long frameId() {
+            return 0L;
+        }
+    }
+
+    private static final class RecordingDraws implements TerrainDrawStage.DrawSink {
+        int[] copy = new int[0];
+        int count;
+
+        @Override
+        public void draw(VulkanCommandStream stream, TerrainPassKind kind, int[] packed,
+                         int offset, int commandCount) {
+            this.copy = Arrays.copyOfRange(packed, offset * 4, (offset + commandCount) * 4);
+            this.count = commandCount;
+        }
+
+        /** The section slots of the emitted commands, in emission order. */
+        List<Integer> slots() {
+            List<Integer> slots = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                slots.add(copy[i * 4 + 2]);
+            }
+            return slots;
         }
     }
 

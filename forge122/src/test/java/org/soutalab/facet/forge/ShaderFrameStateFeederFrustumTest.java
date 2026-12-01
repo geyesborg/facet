@@ -155,6 +155,66 @@ class ShaderFrameStateFeederFrustumTest {
     }
 
     @Test
+    void productionFrustumFromTheNormalizedModelViewIsCentredOnTheEye() {
+        // The production binding (T-6): a real orientCamera stack goes
+        // through the feeder's derivation, and the frustum of
+        // proj * gbufferModelView - the executor's main frustum - must be
+        // the eye's frustum: a point ahead of the eye is inside every plane,
+        // a point behind it is rejected, for every fixture case. Before the
+        // CS-1 normalization the same extraction over the feet-relative
+        // matrix returned a frustum centred on the feet-relative frame,
+        // displaced from the eye by the local offset.
+        for (VanillaOrientCameraFixture.Case camera : VanillaOrientCameraFixture.standardCases()) {
+            Matrix4f rawModelView = VanillaOrientCameraFixture.modelView(camera);
+            Matrix4f projection = VanillaOrientCameraFixture.projection();
+            org.soutalab.facet.shader.uniforms.ShaderFrameState state =
+                    new org.soutalab.facet.shader.uniforms.ShaderFrameState();
+            ShaderFrameStateFeeder.applyCameraAndGbufferMatrices(state, rawModelView, projection,
+                    camera.feetX(), camera.feetY(), camera.feetZ(), camera.eyeHeight(), true,
+                    new Matrix4f(), new Matrix4f());
+            Matrix4f combined = new Matrix4f(state.gbufferProjection).mul(state.gbufferModelView);
+            FrustumPlanes frustum = ShaderFrameStateFeeder.frustumFromMatrix(combined);
+
+            Vector3f forward = new Matrix4f(rawModelView).invert()
+                    .transformDirection(new Vector3f(0f, 0f, -1f));
+            // The normalized gbufferModelView consumes eye-relative
+            // positions, so the frustum's frame is centred on the eye: the
+            // point ten blocks ahead of the eye is (forward * 10) here.
+            for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+                float ahead = frustum.signedDistance(plane,
+                        forward.x * 10.0, forward.y * 10.0, forward.z * 10.0);
+                assertTrue(ahead > 0.0f,
+                        camera.name() + ": plane " + plane + " rejects a point ahead of the eye by "
+                                + ahead);
+            }
+            float worstBehind = Float.POSITIVE_INFINITY;
+            for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+                worstBehind = Math.min(worstBehind, frustum.signedDistance(plane,
+                        -forward.x * 10.0, -forward.y * 10.0, -forward.z * 10.0));
+            }
+            assertTrue(worstBehind < 0.0f,
+                    camera.name() + ": a point behind the eye is inside every plane");
+
+            // The shadow frustum from the celestial fill's real output
+            // (shadowProjection * shadowModelView) is centred on the same
+            // eye: the eye sits at the shadow camera's axis, half the ortho
+            // box deep, so every plane clears it.
+            ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.25f);
+            Matrix4f shadowCombined = new Matrix4f(state.shadowProjection).mul(state.shadowModelView);
+            FrustumPlanes shadowFrustum = ShaderFrameStateFeeder.frustumFromMatrix(shadowCombined);
+            // The shadow planes operate on eye-relative positions (the
+            // shadow view is built around the camera), so the eye itself is
+            // the origin of that frame.
+            for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+                float distance = shadowFrustum.signedDistance(plane, 0.0, 0.0, 0.0);
+                assertTrue(distance > 1.0f,
+                        camera.name() + ": shadow plane " + plane + " clears the eye by only "
+                                + distance);
+            }
+        }
+    }
+
+    @Test
     void shadowFrustumAtLargeCoordinatesIsCentredOnTheCamera() {
         // The feeder's shadow construction (ortho * lookAt from sun-offset eye to the
         // camera position) with the camera at large world coordinates - the shape the

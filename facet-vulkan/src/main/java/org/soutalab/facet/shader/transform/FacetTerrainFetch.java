@@ -169,7 +169,8 @@ public final class FacetTerrainFetch {
     }
 
     private static final String COMMON_HEADER = """
-            uniform vec3 cameraPosition;
+            uniform ivec3 cameraPositionInt;
+            uniform vec3 cameraPositionFract;
             uniform ivec2 atlasSize;
             struct FacetSectionDesc {
                 ivec3 section;
@@ -236,7 +237,7 @@ public final class FacetTerrainFetch {
                     local.y += corner.y * float(extentV);
                 }
                 facet_Position = local;
-                facet_RegionOffset = vec3(d.section) * 16.0 - cameraPosition;
+                facet_RegionOffset = vec3(d.section * 16 - cameraPositionInt) - cameraPositionFract;
                 float shade = float((q.z >> 24) & 255u) / 255.0;
                 vec3 tint = ((q.w & (1u << 24)) != 0u)
                         ? vec3(float(q.w & 255u), float((q.w >> 8) & 255u),
@@ -348,7 +349,7 @@ public final class FacetTerrainFetch {
                         facet_generalWords[wordBase + uint(corner * 3) + 1u],
                         facet_generalWords[wordBase + uint(corner * 3) + 2u]);
                 facet_Position = local;
-                facet_RegionOffset = vec3(d.section) * 16.0 - cameraPosition;
+                facet_RegionOffset = vec3(d.section * 16 - cameraPositionInt) - cameraPositionFract;
                 int textureIndex = floatBitsToInt(facet_generalWords[wordBase + 12u]);
                 vec4 rect = facet_textureRects[0];
                 int cellCount = max(atlasSize.x / 16, 1) * max(atlasSize.y / 16, 1);

@@ -91,7 +91,9 @@ class Lane1DrawLayerRecordingGuardTest {
     }
 
     private static void drawLayer(VulkanBackendAdapter backend) {
-        backend.facet$lane1DrawLayer(0, new float[16], new float[16], 0.0, 0.0, 0.0);
+        // A non-zero camera (T-7): an origin input would let a regression
+        // that collapses the pose to the origin pass this guard unseen.
+        backend.facet$lane1DrawLayer(0, new float[16], new float[16], 100.5, 65.62, -200.25);
     }
 
     private static Lane2ImmediateRecorder funnelOf(VulkanBackendAdapter backend) throws Exception {

@@ -17,8 +17,9 @@ import java.util.List;
  * for it could never be set; the builder keeps the strongest 64 lights by intensity-over-distance
  * to the grid centre when over-subscribed.
  * <p>
- * UBO light record (32 B): position xyz + radius, colour rgb + intensity. Pure CPU code over
- * caller-owned segments; unit-testable without a device. The ranking workspace is a
+ * UBO light record (32 B): camera-relative position xyz + radius, colour rgb + intensity
+ * (the position is stored relative to the build centre; see {@link #build}). Pure CPU code
+ * over caller-owned segments; unit-testable without a device. The ranking workspace is a
  * per-thread scratch, so concurrent builds on different threads never share it.
  */
 public final class LightGridBuilder {
@@ -124,9 +125,17 @@ public final class LightGridBuilder {
                 continue;
             }
             long base = (long) slot * LIGHT_RECORD_BYTES;
-            ubo.set(ValueLayout.JAVA_FLOAT, base, (float) light.x());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 4L, (float) light.y());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 8L, (float) light.z());
+            // The UBO position is camera-relative (CS-4): the subtraction
+            // runs in double over the build centre, so the stored float32
+            // keeps sub-block precision at any world coordinate - an
+            // absolute float32 position quantizes to whole blocks beyond
+            // |x| = 2^24 and the light would jump against the geometry the
+            // vertex stage positions camera-relatively. The shader's
+            // relative position is relative to the same centre (the frame
+            // origin the caller's pose carries), so distances stay exact.
+            ubo.set(ValueLayout.JAVA_FLOAT, base, (float) (light.x() - centerX));
+            ubo.set(ValueLayout.JAVA_FLOAT, base + 4L, (float) (light.y() - centerY));
+            ubo.set(ValueLayout.JAVA_FLOAT, base + 8L, (float) (light.z() - centerZ));
             ubo.set(ValueLayout.JAVA_FLOAT, base + 12L, light.radius());
             ubo.set(ValueLayout.JAVA_FLOAT, base + 16L, light.red());
             ubo.set(ValueLayout.JAVA_FLOAT, base + 20L, light.green());

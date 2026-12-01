@@ -81,22 +81,6 @@ class ShaderFrameStateFeederCameraTest {
     }
 
     @Test
-    void cameraPositionRecoversTheLookAtEye() {
-        // Degenerate anchor: a lookAt matrix carries its world translation in
-        // the matrix itself, so with the feet at the origin the composition
-        // still recovers the eye the matrix was built from.
-        Matrix4f view = new Matrix4f().lookAt(
-                10.0f, 64.0f, -20.0f,
-                0.0f, 60.0f, 0.0f,
-                0.0f, 1.0f, 0.0f);
-        Vector3d position = ShaderFrameStateFeeder.cameraPositionFromModelView(view, 0.0, 0.0, 0.0);
-        assertNotNull(position);
-        assertEquals(10.0, position.x, 1e-3);
-        assertEquals(64.0, position.y, 1e-3);
-        assertEquals(-20.0, position.z, 1e-3);
-    }
-
-    @Test
     void identityModelViewViewsFromTheFeet() {
         Vector3d position = ShaderFrameStateFeeder.cameraPositionFromModelView(
                 new Matrix4f(), 3.0, 64.0, -7.0);
@@ -106,15 +90,37 @@ class ShaderFrameStateFeederCameraTest {
         assertEquals(-7.0, position.z, 1e-6);
     }
 
+    // The lookAt / world-translation forms this suite used to pin were
+    // removed (T-6): a lookAt(worldEye, worldTarget) or a bare world
+    // translation is not a matrix orientCamera ever produces, and pinning
+    // the derivation against them certified it for inputs that never occur
+    // while the real stack went untested at scale. The fixture's real-stack
+    // cases below replace them, the world-border case included.
+
     @Test
-    void translatedModelViewInvertsToTheCamera() {
-        // A view matrix translating the world by -camera is a camera at +camera.
-        Matrix4f view = new Matrix4f().translation(-5.0f, -64.0f, 30.0f);
-        Vector3d position = ShaderFrameStateFeeder.cameraPositionFromModelView(view, 0.0, 0.0, 0.0);
+    void worldBorderFixtureComposesFeetPlusOffset() {
+        VanillaOrientCameraFixture.Case camera = VanillaOrientCameraFixture.standardCases().get(4);
+        Vector3d position = ShaderFrameStateFeeder.cameraPositionFromModelView(
+                VanillaOrientCameraFixture.modelView(camera),
+                camera.feetX(), camera.feetY(), camera.feetZ());
+        Vector3d eye = VanillaOrientCameraFixture.expectedEye(camera);
         assertNotNull(position);
-        assertEquals(5.0, position.x, 1e-4);
-        assertEquals(64.0, position.y, 1e-4);
-        assertEquals(-30.0, position.z, 1e-4);
+        assertEquals(eye.x, position.x, 1e-3);
+        assertEquals(eye.y, position.y, 1e-3);
+        assertEquals(eye.z, position.z, 1e-3);
+    }
+
+    @Test
+    void thirdPersonFrontFixtureComposesFeetPlusOffset() {
+        VanillaOrientCameraFixture.Case camera = VanillaOrientCameraFixture.standardCases().get(3);
+        Vector3d position = ShaderFrameStateFeeder.cameraPositionFromModelView(
+                VanillaOrientCameraFixture.modelView(camera),
+                camera.feetX(), camera.feetY(), camera.feetZ());
+        Vector3d eye = VanillaOrientCameraFixture.expectedEye(camera);
+        assertNotNull(position);
+        assertEquals(eye.x, position.x, 1e-3);
+        assertEquals(eye.y, position.y, 1e-3);
+        assertEquals(eye.z, position.z, 1e-3);
     }
 
     @Test
