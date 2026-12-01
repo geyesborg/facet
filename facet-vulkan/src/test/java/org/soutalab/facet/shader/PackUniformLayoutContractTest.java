@@ -771,7 +771,9 @@ class PackUniformLayoutContractTest {
     // (deterministic scan of the extracted pack, PACK-UBO-FOLLOWUP-2026-11-30).
     private static final Map<String, InitializerDecl> BSL_INITIALIZER_DEFINED = Map.of();
 
-    // comp: census=95 writer=54 custom=22 refusal=17 initializer=2
+    // comp: census=95 writer=55 custom=22 refusal=16 initializer=2
+    // (lightningBoltPosition moved refusal -> writer-backed with bundle L-H:
+    // the feeder now tracks the live bolt, so the host does supply it.)
     private static final Set<String> COMP_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -903,6 +905,7 @@ class PackUniformLayoutContractTest {
             Map.entry("heldItemId2", 4),
             Map.entry("isEyeInWater", 4),
             Map.entry("is_invisible", 4),
+            Map.entry("lightningBoltPosition", 16),
             Map.entry("moonPhase", 4),
             Map.entry("near", 4),
             Map.entry("nightVision", 4),
@@ -962,8 +965,6 @@ class PackUniformLayoutContractTest {
                     "the host tracks no End-flash state to supply"),
             Map.entry("eyePosition",
                     "declared in the pack's central uniform file but never read by any program; the frame state carries no separate eye position"),
-            Map.entry("lightningBoltPosition",
-                    "declared but never read by any program; the host tracks no lightning bolt"),
             Map.entry("playerLookVector",
                     "its true source is the player entity's look vector, which the frame state does not carry; the camera forward coincides only in first person and is not substituted"),
             Map.entry("relativeEyePosition",
