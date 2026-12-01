@@ -7391,16 +7391,8 @@ public final class Lane2ImmediateRecorder {
     final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.util.Set<Long>> rawOrphanedTargets =
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.util.Set<Long>>();
 
-    final java.util.Set<Long> rawDeletedAttachmentTargets = new java.util.HashSet<>();
-
     public void facet$rawAttachmentTextureDeleted(int framebuffer) {
         // Under the texture identity the image belongs to the texture, and its deletion is handled by rawTextureDeleted.
-        if (RenderTargetRegistry.RAW_TEXTURE_IDENTITY) return;
-        long identity = RenderTargetRegistry.rawFramebufferIdentity(framebuffer);
-        GllessFrameTarget target = offTargetTarget();
-        if (target != null && target.chainPairExists(identity)) {
-            this.rawDeletedAttachmentTargets.add(Long.valueOf(identity));
-        }
     }
 
     public void facet$rawAttachmentChanged(int framebuffer) {
@@ -7779,29 +7771,11 @@ public final class Lane2ImmediateRecorder {
     int rawAttachRelatchLogs;
 
     public void facet$rawFramebufferDeleted(int framebuffer, int colorTexture) {
-        if (framebuffer == 0 || this.frame.gpuStalled || this.context.facet$isDeviceLost()) return;
         // Deleting a framebuffer leaves its texture alive in GL; under the texture identity the image stays with it.
-        if (RenderTargetRegistry.RAW_TEXTURE_IDENTITY) return;
-        long identity = RenderTargetRegistry.rawFramebufferIdentity(framebuffer);
-        GllessFrameTarget target = offTargetTarget();
-        if (target == null || !target.chainPairExists(identity)) return;
-        if (this.rawDeletedAttachmentTargets.remove(Long.valueOf(identity))) {
-            facet$forgetDeletedFramebuffer(identity);
-            return;
-        }
-        if (colorTexture == 0) colorTexture = this.publishedTextures.colorTextureName(identity);
-        // No recorded name is not proof that the old texture was deleted; keep the image until teardown.
-        if (colorTexture == 0) return;
-        java.util.Set<Long> orphans = this.rawOrphanedTargets.get(colorTexture);
-        if (orphans == null) {
-            orphans = new java.util.HashSet<Long>();
-            this.rawOrphanedTargets.put(colorTexture, orphans);
-        }
-        orphans.add(Long.valueOf(identity));
     }
 
     public void facet$rawTextureDeleted(int texture) {
-        if (RenderTargetRegistry.RAW_TEXTURE_IDENTITY && texture != 0 && !this.frame.gpuStalled
+        if (texture != 0 && !this.frame.gpuStalled
                 && !this.context.facet$isDeviceLost()) {
             long identity = RenderTargetRegistry.rawColorTextureIdentity(texture);
             GllessFrameTarget target = offTargetTarget();

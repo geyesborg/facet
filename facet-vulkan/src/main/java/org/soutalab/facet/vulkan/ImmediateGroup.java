@@ -273,7 +273,7 @@ public final class ImmediateGroup {
         this.formatId = formatId;
         this.texture = texture;
         this.stateKey = stateKey;
-        this.state = POOL ? copyState(state) : sharedState(state);
+        this.state = sharedState(state);
         this.target = target;
     }
 
@@ -298,49 +298,17 @@ public final class ImmediateGroup {
         return last;
     }
 
-    /**
-     * Whether a retired group is recycled for the next accept instead of garbage-collected.
-     * <p>
-     * Off by default: the group's lifetime spans three lists (recorded, immediate, retired) and a recycled instance
-     * whose mutable fields were not fully cleared draws the stale batch it last carried. Opt-in with
-     * {@code -Dfacet.vulkan.groupPool=true}; the constructor path is untouched, so off is byte-for-byte the old
-     * behaviour.
-     */
-    static final boolean POOL = DebugProps.bool("facet.vulkan.groupPool");
-    private static final java.util.ArrayDeque<ImmediateGroup> FREELIST =
-            new java.util.ArrayDeque<ImmediateGroup>();
-    /** Pool cap: beyond it the garbage collector takes the extra instances, so a frame spike cannot grow it forever. */
-    private static final int FREELIST_CAP = 8192;
     static long poolRecycled;
     static long poolCreated;
     static long poolReused;
 
-    /**
-     * {@return a group initialised as if freshly constructed}
-     * <p>
-     * With the pool on, a retired instance is reinitialised through {@link #reset} rather than allocated. Every field
-     * the constructor or the accept path writes is written again - the whole point of the explicit list - so a reused
-     * group carries no trace of the batch it last held.
-     */
+    /** {@return a group initialised as if freshly constructed} */
     public static ImmediateGroup obtain(VulkanDynamicMesh mesh, float[] projection, float[] modelView, int formatId,
             int texture, long stateKey, int[] state, long target) {
-        if (!POOL) {
-            return new ImmediateGroup(mesh, projection, modelView, formatId, texture, stateKey, state, target);
-        }
-        ImmediateGroup group = FREELIST.poll();
-        if (group == null) {
-            poolCreated++;
-            return new ImmediateGroup(mesh, projection, modelView, formatId, texture, stateKey, state, target);
-        }
-        poolReused++;
-        group.reset(mesh, projection, modelView, formatId, texture, stateKey, state, target);
-        return group;
+        return new ImmediateGroup(mesh, projection, modelView, formatId, texture, stateKey, state, target);
     }
 
-    /**
-     * Releases a retired group's geometry lease, then optionally returns the group to the freelist.
-     * Resource lifetime is independent of whether object pooling is enabled or the freelist is full.
-     */
+    /** Releases a retired group's geometry lease. */
     public static void recycle(ImmediateGroup group) {
         if (group == null) {
             return;
@@ -349,99 +317,8 @@ public final class ImmediateGroup {
             group.geometryLease.close();
             group.geometryLease = null;
         }
-        if (!POOL || FREELIST.size() >= FREELIST_CAP) {
-            return;
-        }
-        group.clearForReuse();
-        // A group on the freelist can survive for the entire game session. These are not
-        // constructor-time-only references: keeping them pins old-world mesh buffers, matrix
-        // snapshots and GL state after their owners are gone, even though reset() will replace
-        // every field at the next obtain(). Do not retain an old world via a pooled group.
-        group.mesh = null;
-        group.projection = null;
-        group.modelView = null;
-        // The state array stays: it is primitive data with no world reference in it, and reset() reuses it in place
-        // through copyState() instead of allocating one per obtain.
-        group.formatId = 0;
-        group.texture = 0;
-        group.textureImage = null;
-        group.textureMutations = 0L;
-        group.stateKey = 0L;
-        group.target = 0L;
-        poolRecycled++;
-        FREELIST.add(group);
     }
 
-    /**
-     * Reinitialises the eight constructor fields and clears every field the accept path writes, so a recycled group
-     * is indistinguishable from a fresh one. If a field is added to the class it must be reset here - the list is the
-     * whole safety argument, and it is reviewed beside the field it protects.
-     */
-    private void reset(VulkanDynamicMesh mesh, float[] projection, float[] modelView, int formatId, int texture,
-            long stateKey, int[] state, long target) {
-        this.mesh = mesh;
-        this.projection = projection;
-        this.modelView = modelView;
-        this.formatId = formatId;
-        this.texture = texture;
-        this.stateKey = stateKey;
-        this.state = copyState(state);
-        this.target = target;
-        clearForReuse();
-    }
-
-    /** {@return this group's array holding {@code source}'s values}, reusing the existing one when it is long enough. */
-    private int[] copyState(int[] source) {
-        if (source == null) {
-            return null;
-        }
-        int[] owned = this.state;
-        if (owned == null || owned.length != source.length) {
-            owned = new int[source.length];
-            this.state = owned;
-        }
-        System.arraycopy(source, 0, owned, 0, source.length);
-        return owned;
-    }
-
-    /** Clears the fields the accept path may set after construction; {@link #reset} and {@link #recycle} share it. */
-    private void clearForReuse() {
-        this.drawMode = org.lwjgl.opengl.GL11.GL_QUADS;
-        this.pointSize = 1.0f;
-        this.lineWidth = 1.0f;
-
-        this.modelRun = null;
-        this.indexFlushExempt = false;
-        this.color = null;
-        this.combineColor = null;
-        this.texMatrix = null;
-        this.lightParams = null;
-        this.lightmapCoords = null;
-        this.fog = null;
-        this.blendSrc = 0;
-        this.blendDst = 0;
-        this.prepared = null;
-        this.batches = 0;
-        this.viewportValues = null;
-        this.scissorBox = null;
-        this.scissorEnabled = false;
-        this.probePoisoned = false;
-        this.closedInGuiSection = false;
-        this.closedInUiSection = false;
-        this.closedInUiBracket = false;
-        this.fromFontRun = false;
-        this.polygonOffsetFactor = 0.0f;
-        this.polygonOffsetUnits = 0.0f;
-        this.polygonOffsetEnabled = false;
-        GroupStamp.recycle(this.stamp);
-        this.stamp = null;
-        this.postClears = null;
-        this.retireSequence = 0L;
-        this.textureImage = null;
-        this.textureMutations = 0L;
-        this.textureArrayIndex = -1;
-    }
-}
 
 /**
  * A {@code glClear} a group carries, to be replayed inside the pass right after the group's draws.
@@ -500,36 +377,11 @@ final class GroupStamp {
         this.worldEpoch = worldEpoch;
     }
 
-    /** One stamp per group, like the group itself; pooled under the same opt-in flag. */
-    private static final java.util.ArrayDeque<GroupStamp> FREELIST = new java.util.ArrayDeque<GroupStamp>();
-    private static final int FREELIST_CAP = 8192;
-    static long poolCreated;
-    static long poolReused;
-    static long poolRecycled;
-
     static GroupStamp obtain(long frameId, int targetGeneration, boolean meshBorrowed, int worldEpoch) {
-        if (!ImmediateGroup.POOL) {
-            return new GroupStamp(frameId, targetGeneration, meshBorrowed, worldEpoch);
-        }
-        GroupStamp stamp = FREELIST.poll();
-        if (stamp == null) {
-            poolCreated++;
-            return new GroupStamp(frameId, targetGeneration, meshBorrowed, worldEpoch);
-        }
-        poolReused++;
-        stamp.frameId = frameId;
-        stamp.targetGeneration = targetGeneration;
-        stamp.meshBorrowed = meshBorrowed;
-        stamp.worldEpoch = worldEpoch;
-        return stamp;
+        return new GroupStamp(frameId, targetGeneration, meshBorrowed, worldEpoch);
     }
 
     static void recycle(GroupStamp stamp) {
-        if (!ImmediateGroup.POOL || stamp == null || FREELIST.size() >= FREELIST_CAP) {
-            return;
-        }
-        poolRecycled++;
-        FREELIST.add(stamp);
     }
 }
 

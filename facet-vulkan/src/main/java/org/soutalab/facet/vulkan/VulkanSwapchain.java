@@ -606,9 +606,6 @@ public final class VulkanSwapchain {
     private static final boolean PRESENT_NO_RECORD = DebugProps.bool("facet.vulkan.presentNoRecord");
     /** Experiment: a fresh semaphore pair per present, to test whether reuse is what validation objects to. */
     private static final boolean FRESH_SEMAPHORES = DebugProps.bool("facet.vulkan.freshPresentSemaphores");
-    /** Puts the clear-and-present probe back on its earlier, previously clean submit shape. */
-    private static final boolean PROBE_OLD_SHAPE = DebugProps.bool("facet.vulkan.probeOldShape");
-
     /** {@return the mean of a centre patch of a swapchain image}, or -1 when it cannot be read. */
     public boolean lastPresentSubmitDone() {
         return this.lastPresentSubmitDone;
@@ -1506,24 +1503,17 @@ public final class VulkanSwapchain {
                     vkCmdClearColorImage(commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, color, range);
                     transitionToPresent(stack, commands, image);
                 } finally {
-                    // Two shapes, one switch. The wait/signal pair is the shape the frame present uses, because a
-                    // submission that writes the acquired image has to wait for the acquire. The earlier shape -
-                    // submit with no semaphores, present waiting the acquire itself - measured zero validation
-                    // messages in this very probe, so putting it back isolates whether the pair is what the layer
-                    // objects to.
-                    if (PROBE_OLD_SHAPE) {
-                        this.context.endCommands(commands);
-                    } else {
-                        // The probe has no bridge: it presents a cleared image, so only the window-system
-                        // acquire is waited and only its own render-finished semaphore is signalled.
-                        this.context.submitWithSemaphores(commands, new long[] {acquire},
-                                new long[] {renderFinishedFor(stack, index.get(0))});
-                    }
+                    // The wait/signal pair is the shape the frame present uses, because a submission that
+                    // writes the acquired image has to wait for the acquire. The probe has no bridge: it
+                    // presents a cleared image, so only the window-system acquire is waited and only its
+                    // own render-finished semaphore is signalled.
+                    this.context.submitWithSemaphores(commands, new long[] {acquire},
+                            new long[] {renderFinishedFor(stack, index.get(0))});
                 }
                 VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default()
                         // No explicit waitSemaphoreCount here: unlike VkSubmitInfo, LWJGL's
                         // VkPresentInfoKHR.pWaitSemaphores does set the count (verified in the 3.4.1 bytecode).
-                        .pWaitSemaphores(stack.longs(PROBE_OLD_SHAPE ? acquire : renderFinishedFor(stack, index.get(0))))
+                        .pWaitSemaphores(stack.longs(renderFinishedFor(stack, index.get(0))))
                         .swapchainCount(1)
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
@@ -1547,13 +1537,8 @@ public final class VulkanSwapchain {
                 if (presentWaitSemaphoreStranded(presented)) {
                     // BH16-2: no verdict above owns this error, so no rebuild is coming to
                     // destroy the pool - replace the semaphore this present waited on and never
-                    // consumed. The old-shape probe waits the acquire semaphore, which the
-                    // acquire side's replacement already covers.
-                    if (PROBE_OLD_SHAPE) {
-                        replaceAcquireSemaphore(stack, acquire);
-                    } else {
-                        replaceRenderFinishedSemaphore(stack, renderFinishedFor(stack, index.get(0)));
-                    }
+                    // consumed.
+                    replaceRenderFinishedSemaphore(stack, renderFinishedFor(stack, index.get(0)));
                 }
                 if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
                     return "present probe: vkQueuePresentKHR returned " + presented;

@@ -48,22 +48,7 @@ public final class RenderTargetRegistry {
         return framebuffer == 0 ? 0L : (1L << 40) | (framebuffer & 0xFFFFFFFFL);
     }
 
-    /**
-     * {@code -Dfacet.vulkan.rawFboTextureIdentity=false} restores the framebuffer keying (on by default since
-     * the #440 fix): a raw framebuffer with a colour texture draws into an image keyed by that texture rather
-     * than by the framebuffer. GL keeps one storage per texture, so a framebuffer whose attachment is swapped
-     * (Xaero's radar icons: {@code setFramebufferTexture} moves one framebuffer between the icon atlas and its
-     * own texture) must not land both in one image; see docs/evidence/xaero-radar-icons-2026-11-05.md.
-     * <p>
-     * The keying alone was not sufficient while the attach notification left the current target latched to
-     * the previous attachment's identity (bind first, swap second, draw third - Xaero's order); the re-latch
-     * in {@code Lane2ImmediateRecorder.facet$registerRawFramebuffer} is the other half of the fix, and with
-     * both halves the texture keying is the default. The framebuffer keying stays reachable as the opt-out
-     * because it is the form every leg before the fix measured.
-     */
-    public static final boolean RAW_TEXTURE_IDENTITY = DebugProps.bool("facet.vulkan.rawFboTextureIdentity", true);
-
-    /** The identity of the image a raw framebuffer's colour texture owns under {@link #RAW_TEXTURE_IDENTITY}. */
+    /** The identity of the image a raw framebuffer's colour texture owns. */
     public static long rawColorTextureIdentity(int colorTexture) {
         return (1L << 41) | (colorTexture & 0xFFFFFFFFL);
     }
@@ -85,7 +70,7 @@ public final class RenderTargetRegistry {
         return (identity & (1L << 42)) != 0L;
     }
 
-    /** {@return the identity a raw framebuffer's draws go to}: its colour texture's under the switch, else its own. */
+    /** {@return the identity a raw framebuffer's draws go to}: its colour texture's, else its own. */
     public static long rawTargetIdentity(int framebuffer, int colorTexture) {
         return rawTargetIdentity(framebuffer, colorTexture, 0);
     }
@@ -93,7 +78,7 @@ public final class RenderTargetRegistry {
     /**
      * {@return the identity a raw framebuffer's draws go to}, unifying depth-attached raw FBOs that share the same
      * {@code (colorTexture, depthTexture)} pair into one canonical chain pair, and keying depth-free FBOs by
-     * their colour texture under {@link #RAW_TEXTURE_IDENTITY}.
+     * their colour texture.
      * <p>
      * The colour+depth arm keeps priority over the texture keying: a chain pair bundles a depth configuration
      * with its colour image, so two FBOs attaching the same colour texture with different depth (the Iris
@@ -110,7 +95,7 @@ public final class RenderTargetRegistry {
         if (colorTexture != 0 && depthTexture != 0) {
             return rawColorDepthIdentity(colorTexture, depthTexture);
         }
-        if (RAW_TEXTURE_IDENTITY && colorTexture != 0) {
+        if (colorTexture != 0) {
             return rawColorTextureIdentity(colorTexture);
         }
         return rawFramebufferIdentity(framebuffer);

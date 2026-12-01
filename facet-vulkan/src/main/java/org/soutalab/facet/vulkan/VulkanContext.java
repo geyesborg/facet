@@ -480,8 +480,6 @@ public final class VulkanContext {
     /** Serial of the most recent batch this context created; the next takes the next value (item 529, I3). */
     private long batchSerialSequence;
     /** Batched deferred submits are unconditional: every deferred submit joins the batch. */
-    /** Lab switch: {@code -Dfacet.vulkan.pollUploadsAlways=true} polls in flushUploads even with nothing to copy. */
-    static final boolean POLL_UPLOADS_ALWAYS = DebugProps.bool("facet.vulkan.pollUploadsAlways");
     private static final boolean BATCHED_SUBMITS = true;
     private int batchedFlushes;
     private int batchedSubmissions;
@@ -5789,7 +5787,7 @@ public final class VulkanContext {
      * first: the frame's own submission does, at its start.
      */
     public void flushUploads() {
-        if (this.pendingUploads.isEmpty() && !POLL_UPLOADS_ALWAYS) {
+        if (this.pendingUploads.isEmpty()) {
             // Nothing to copy, so no ring slot is needed here. The poll below used to run anyway, on every frame
             // command submission: vkGetFenceStatus is a kernel ioctl on RADV, and in the warm window of the
             // Supersymmetry KPI scene this poll was the client thread's largest fence cost (19 of 1111 samples,

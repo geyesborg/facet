@@ -1007,8 +1007,8 @@ public final class ModGlslTranslator {
             }
         }
 
-        // GLSM stage 1 (glsm-stage1-design.md §2.2/§2.3), behind -Dfacet.vulkan.glsmPackState and
-        // only on the buffer route. Callers opt in via extractShared: the shader-pack compiler
+        // GLSM stage 1 (glsm-stage1-design.md §2.2/§2.3), only on the buffer route.
+        // Callers opt in via extractShared: the shader-pack compiler
         // does NOT (see translatePack - its plan declares no stage-1 bindings and its executor
         // writes none, so extraction there produced descriptors that exist nowhere).
         // the REGION member leaves the block for the indexed SSBO table the built-in route already
@@ -1024,7 +1024,7 @@ public final class ModGlslTranslator {
         List<String> glsmSharedPerFrame = new ArrayList<>();
         List<UniformMember> glsmExtracted = new ArrayList<>();
         boolean glsmFragmentRegion = false;
-        if (!direct && extractShared && GlsmPackState.ENABLED && uniformsViaBuffer) {
+        if (!direct && extractShared && uniformsViaBuffer) {
             for (UniformMember m : members) {
                 GlsmPackState.Bucket bucket = GlsmPackState.classify(m.name(), m.type(), m.arrayLength());
                 if (bucket == GlsmPackState.Bucket.REGION && glsmRegionMember == null
@@ -3719,76 +3719,6 @@ public final class ModGlslTranslator {
             """;
 
     /**
-     * Opt-in ({@code -Dfacet.vulkan.fractionalPowGuard.fastSqrt=true}, default off) fast-path
-     * overloads for uniform {@code 0.5} and {@code 0.25} constant exponents. They preserve the
-     * exact non-positive and NaN semantics of {@link #POW_GUARD_HELPERS} (zero, negative, or NaN
-     * base yields {@code 0.0} before {@code sqrt} runs), while replacing the general
-     * {@code exp2(e * log2(x))} lowering with one or two hardware {@code sqrt} instructions.
-     */
-    private static final String POW_GUARD_FAST_SQRT_HELPERS = """
-            float facet_pow_guard_half(float facet_base, float facet_exp) {
-                return facet_base > 0.0 ? sqrt(facet_base) : 0.0;
-            }
-            vec2 facet_pow_guard_half(vec2 facet_base, vec2 facet_exp) {
-                return sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0))));
-            }
-            vec3 facet_pow_guard_half(vec3 facet_base, vec3 facet_exp) {
-                return sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0))));
-            }
-            vec4 facet_pow_guard_half(vec4 facet_base, vec4 facet_exp) {
-                return sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0))));
-            }
-            vec2 facet_pow_guard_half(vec2 facet_base, float facet_exp) {
-                return facet_pow_guard_half(facet_base, vec2(facet_exp));
-            }
-            vec3 facet_pow_guard_half(vec3 facet_base, float facet_exp) {
-                return facet_pow_guard_half(facet_base, vec3(facet_exp));
-            }
-            vec4 facet_pow_guard_half(vec4 facet_base, float facet_exp) {
-                return facet_pow_guard_half(facet_base, vec4(facet_exp));
-            }
-            vec2 facet_pow_guard_half(float facet_base, vec2 facet_exp) {
-                return facet_pow_guard_half(vec2(facet_base), facet_exp);
-            }
-            vec3 facet_pow_guard_half(float facet_base, vec3 facet_exp) {
-                return facet_pow_guard_half(vec3(facet_base), facet_exp);
-            }
-            vec4 facet_pow_guard_half(float facet_base, vec4 facet_exp) {
-                return facet_pow_guard_half(vec4(facet_base), facet_exp);
-            }
-            float facet_pow_guard_quarter(float facet_base, float facet_exp) {
-                return facet_base > 0.0 ? sqrt(sqrt(facet_base)) : 0.0;
-            }
-            vec2 facet_pow_guard_quarter(vec2 facet_base, vec2 facet_exp) {
-                return sqrt(sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0)))));
-            }
-            vec3 facet_pow_guard_quarter(vec3 facet_base, vec3 facet_exp) {
-                return sqrt(sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0)))));
-            }
-            vec4 facet_pow_guard_quarter(vec4 facet_base, vec4 facet_exp) {
-                return sqrt(sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0)))));
-            }
-            vec2 facet_pow_guard_quarter(vec2 facet_base, float facet_exp) {
-                return facet_pow_guard_quarter(facet_base, vec2(facet_exp));
-            }
-            vec3 facet_pow_guard_quarter(vec3 facet_base, float facet_exp) {
-                return facet_pow_guard_quarter(facet_base, vec3(facet_exp));
-            }
-            vec4 facet_pow_guard_quarter(vec4 facet_base, float facet_exp) {
-                return facet_pow_guard_quarter(facet_base, vec4(facet_exp));
-            }
-            vec2 facet_pow_guard_quarter(float facet_base, vec2 facet_exp) {
-                return facet_pow_guard_quarter(vec2(facet_base), facet_exp);
-            }
-            vec3 facet_pow_guard_quarter(float facet_base, vec3 facet_exp) {
-                return facet_pow_guard_quarter(vec3(facet_base), facet_exp);
-            }
-            vec4 facet_pow_guard_quarter(float facet_base, vec4 facet_exp) {
-                return facet_pow_guard_quarter(vec4(facet_base), facet_exp);
-            }
-            """;
-
-    /**
      * {@return whether the fractional-pow guard is switched on for this translation}. Read at every
      * translation rather than latched into a static: a program is translated when a mod links it, long
      * after the launch properties are set, and a per-call read leaves no initialization-order trap of
@@ -3797,11 +3727,6 @@ public final class ModGlslTranslator {
     private static boolean fractionalPowGuardEnabled() {
         return !"false".equalsIgnoreCase(
                 System.getProperty("facet.vulkan.fractionalPowGuard", "true"));
-    }
-
-    /** {@return whether uniform {@code 0.5}/{@code 0.25} guarded pow calls use the {@code sqrt} fast path (default off)}. */
-    private static boolean fractionalPowGuardFastSqrtEnabled() {
-        return DebugProps.bool("facet.vulkan.fractionalPowGuard.fastSqrt");
     }
 
     /** {@return whether each stage with guarded pow rewrites logs its rewrite counts (default off)}. */
@@ -3846,10 +3771,9 @@ public final class ModGlslTranslator {
         if (!fractionalPowGuardEnabled()) {
             return s;
         }
-        boolean fastSqrt = fractionalPowGuardFastSqrtEnabled();
         boolean census = fractionalPowGuardCensusEnabled();
         PowRewriteStats stats = new PowRewriteStats();
-        String rewritten = rewritePowCalls(s, fastSqrt, census, stats);
+        String rewritten = rewritePowCalls(s, false, census, stats);
         if (stats.total == 0) {
             return s;
         }
@@ -3859,17 +3783,9 @@ public final class ModGlslTranslator {
                     + " quarterEligible=" + stats.quarterEligible
                     + " generalEmitted=" + stats.generalEmitted
                     + " fastSqrtEmitted=" + stats.fastSqrtEmitted
-                    + " fastSqrt=" + fastSqrt);
+                    + " fastSqrt=false");
         }
-        if (stats.fastSqrtEmitted == 0) {
-            return POW_GUARD_HELPERS + rewritten;
-        }
-        StringBuilder prefix = new StringBuilder();
-        if (stats.generalEmitted > 0) {
-            prefix.append(POW_GUARD_HELPERS);
-        }
-        prefix.append(POW_GUARD_FAST_SQRT_HELPERS);
-        return prefix.append(rewritten).toString();
+        return POW_GUARD_HELPERS + rewritten;
     }
 
     /**

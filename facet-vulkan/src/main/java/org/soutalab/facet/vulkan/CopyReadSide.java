@@ -774,14 +774,6 @@ final class CopyReadSide {
     private static final float[] FULL_BRIGHT_LIGHTMAP = {240.0F, 240.0F};
 
     /**
-     * {@code -Dfacet.vulkan.lightmapFullBrightGui=false} turns the rule off, for measurements: the same jar, the same
-     * scene and the same tick then draw a GUI item with the world's light, which is the "before" half of the pair
-     * without rebuilding a jar that differs in anything else.
-     */
-    private static final boolean LIGHTMAP_FULL_BRIGHT_GUI = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.lightmapFullBrightGui", "true"));
-
-    /**
      * The light-map coordinate a group offered now must be drawn with: the captured world light where the light-map
      * texture unit was **enabled**, the full-bright pair where it was disabled.
      * <p>
@@ -810,7 +802,7 @@ final class CopyReadSide {
      * draw, it never enables it, so nothing lights that model by the world either.
      */
     float[] facet$lightmapForGroup() {
-        if (!funnel.lightmapUnitEnabled && LIGHTMAP_FULL_BRIGHT_GUI) {
+        if (!funnel.lightmapUnitEnabled) {
             funnel.immediateStatistics.noteLightmapFullBrightGroups();
             return FULL_BRIGHT_LIGHTMAP;
         }
@@ -829,22 +821,18 @@ final class CopyReadSide {
      * constant.
      */
     float[] facet$lightmapForCapture() {
-        if (!funnel.lightmapUnitEnabled && LIGHTMAP_FULL_BRIGHT_GUI) {
+        if (!funnel.lightmapUnitEnabled) {
             return FULL_BRIGHT_LIGHTMAP;
         }
         return lightmapCoordKnown() ? lightmapCoords() : null;
     }
 
-    /**
-     * Points the game's main framebuffer at the shared images so the frame is produced in Vulkan-owned memory.
-     * <p>
-     * On by default since both GPUs accepted it with the same picture: AMD 0.001 mean absolute difference and 0.00 % of
+    /*
+     * The game's main framebuffer is pointed at the shared images so the frame is produced in Vulkan-owned memory.
+     * Both GPUs accepted it with the same picture: AMD 0.001 mean absolute difference and 0.00 % of
      * pixels over 8 against the GL path in the same scene, Intel 0.026 and 0.02 %, both PASSED with no GL error and
-     * nothing left refused for a reason of its own. Set {@code -Dfacet.vulkan.adoptGameFramebuffer=false} to go back to
-     * the per-frame copy into OpenGL's framebuffer, which is what the migration still supports but no longer uses.
+     * nothing left refused for a reason of its own.
      */
-    private static final boolean ADOPT_GAME_FRAMEBUFFER =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.adoptGameFramebuffer", "true"));
 
     /**
      * Prepares the frame target for whatever framebuffer is bound right now and answers whether it is ready.
@@ -887,7 +875,7 @@ final class CopyReadSide {
     }
 
     public int facet$adoptableFramebuffer(int width, int height) {
-        if (!ADOPT_GAME_FRAMEBUFFER || funnel.frameTarget == null) {
+        if (funnel.frameTarget == null) {
             return 0;
         }
         return funnel.frameTarget.adoptableFramebuffer(width, height);
@@ -910,7 +898,7 @@ final class CopyReadSide {
     }
 
     public boolean facet$isSharedFramebuffer(int framebufferObject) {
-        return ADOPT_GAME_FRAMEBUFFER && funnel.frameTarget != null
+        return funnel.frameTarget != null
                 && funnel.frameTarget.isSharedFramebuffer(framebufferObject);
     }
 
