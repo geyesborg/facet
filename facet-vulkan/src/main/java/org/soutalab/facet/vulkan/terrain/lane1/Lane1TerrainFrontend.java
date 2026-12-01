@@ -187,8 +187,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private org.soutalab.facet.core.shader.TerrainVertexRequirements appliedRequirements =
             org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
 
-    private final VulkanHostBuffer descBuffer;
-    private final VulkanHostBuffer rangesBuffer;
+    // W2: the descriptor/ranges staging is pure CPU-side scratch - the GPU only ever
+    // reads the per-slot snapshots below - so it lives in ordinary cached off-heap
+    // memory instead of write-combining host buffers. The per-change upload copy then
+    // reads cached memory and writes the WC snapshot sequentially, the direction WC
+    // is fast in; staging into WC and copying back out of it charged an uncached read
+    // per byte on every residency change (warmrise seat 2). The two staging buffers'
+    // ~3.5 MB of host-visible allocation goes away with them.
+    private final MemorySegment descStaging;
+    private final MemorySegment rangesStaging;
     private final VulkanHostBuffer[] frameDescs = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] frameRanges = new VulkanHostBuffer[FRAME_SLOTS];
     private final long[] uploadedDescVersions = new long[FRAME_SLOTS];
@@ -326,16 +333,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.auxSpace = new VulkanSlabSpace(context, AUX_SLAB_BYTES);
         this.store = new TerrainSectionStore(axisSpace, generalSpace, auxSpace);
         this.world = new TerrainWorld(store);
-        this.descBuffer = new VulkanHostBuffer(context, DESC_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        this.rangesBuffer = canCull() ? new VulkanHostBuffer(context, RANGES_BYTES,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) : null;
+        this.descStaging = MemorySegment.ofBuffer(
+                java.nio.ByteBuffer.allocateDirect((int) DESC_BYTES));
+        this.rangesStaging = canCull() ? MemorySegment.ofBuffer(
+                java.nio.ByteBuffer.allocateDirect((int) RANGES_BYTES)) : null;
         this.textureCellBuffer = new VulkanHostBuffer(context, TEXTURE_CELL_BYTES,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         this.textureRectBuffer = new VulkanHostBuffer(context, TEXTURE_RECT_BYTES,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             frameDescs[slot] = new VulkanHostBuffer(context, DESC_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-            if (rangesBuffer != null) {
+            if (rangesStaging != null) {
                 frameRanges[slot] = new VulkanHostBuffer(context, RANGES_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             }
             this.indirectBuffers[slot] = new VulkanHostBuffer(context, INDIRECT_BYTES,
@@ -984,18 +992,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /**
-     * Stages the resident store's descriptor block into {@code descBuffer} when residency
-     * has moved since the last staging. The block only changes when residency does;
-     * rewriting its ~140 KB every frame was pure overhead in a steady view (Gate G1
-     * profile), so the generation gate makes repeat calls free.
+     * Stages the resident store's descriptor block into the CPU staging segment when
+     * residency has moved since the last staging. The block only changes when
+     * residency does; rewriting its ~140 KB every frame was pure overhead in a steady
+     * view (Gate G1 profile), so the generation gate makes repeat calls free.
      */
     private void stageDescriptors() {
         if (descStore != store || descGeneration != store.generation()) {
-            MemorySegment descSegment = MemorySegment.ofAddress(descBuffer.mappedAddress())
-                    .reinterpret(DESC_BYTES);
-            descCount = store.writeDescriptors(descSegment, 0L);
-            if (rangesBuffer != null) {
-                store.writeLayerRanges(mapped(rangesBuffer, RANGES_BYTES));
+            descCount = store.writeDescriptors(descStaging, 0L);
+            if (rangesStaging != null) {
+                store.writeLayerRanges(rangesStaging);
             }
             descVersion++;
             descStore = store;
@@ -1030,10 +1036,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // the scheduler has waited for that slot, including when another frame changes the store.
         long descBytes = descCount
                 * org.soutalab.facet.core.geometry.SectionDesc.BYTE_SIZE;
-        mapped(frameDescs[slot], descBytes).copyFrom(mapped(descBuffer, descBytes));
-        if (rangesBuffer != null) {
+        mapped(frameDescs[slot], descBytes).copyFrom(descStaging.asSlice(0L, descBytes));
+        if (rangesStaging != null) {
             long rangeBytes = descCount * 48L;
-            mapped(frameRanges[slot], rangeBytes).copyFrom(mapped(rangesBuffer, rangeBytes));
+            mapped(frameRanges[slot], rangeBytes).copyFrom(rangesStaging.asSlice(0L, rangeBytes));
         }
         uploadedDescVersions[slot] = descVersion;
     }
@@ -2271,9 +2277,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (dummyDepth != null) {
             dummyDepth.release();
         }
-        if (rangesBuffer != null) {
-            rangesBuffer.delete();
-        }
         for (long pipeline : pipelines.values()) {
             VK10.vkDestroyPipeline(context.device(), pipeline, null);
         }
@@ -2298,7 +2301,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         for (VulkanHostBuffer fog : fogBuffers) {
             fog.delete();
         }
-        descBuffer.delete();
         textureCellBuffer.delete();
         textureRectBuffer.delete();
         for (VulkanHostBuffer indirect : indirectBuffers) {

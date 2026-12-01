@@ -166,6 +166,78 @@ class TranslucentSortContractTest {
                 "past one block from the sort origin the order is re-evaluated");
     }
 
+    /** An X-facing quad in the plane at {@code minX}, spanning the section's y/z face. */
+    private static PackedAxisQuad xQuad(int minX) {
+        return PackedAxisQuad.of(minX, 0, 0, 0, false, 16, 16, 0, 0, 0,
+                15, 15, 255, 0, 0, 0, 0);
+    }
+
+    @Test
+    void coplanarSectionEmitsOneRangeCommandInsteadOfAPlan() {
+        // Four up-facing quads in one y plane, slab-ordered so their distances from
+        // the camera interleave (centroids x = 2, 14, 4, 12 from x=0): a per-quad
+        // plan would sort them into four runs of one command each. Coplanar sections
+        // skip the plan (W2) - within one plane the order cannot change the blend.
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        List<PackedAxisQuad> quads = List.of(
+                PackedAxisQuad.of(1, 14, 7, 1, false, 2, 2, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0),
+                PackedAxisQuad.of(13, 14, 7, 1, false, 2, 2, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0),
+                PackedAxisQuad.of(3, 14, 7, 1, false, 2, 2, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0),
+                PackedAxisQuad.of(11, 14, 7, 1, false, 2, 2, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0));
+        store.upload(0, 0, 0, new SectionGeometry(List.of(), List.of(), quads,
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.prepareMainView(new CameraPose(0, 8, 8, 0, 0), allInside(), 1L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(1, drawn.count,
+                "a coplanar section emits its axis range as one command, plan or not");
+        assertEquals(24, drawn.copy[0], "four quads, six vertices each");
+        assertEquals(0, drawn.copy[1], "the range starts at the layer's first quad");
+    }
+
+    @Test
+    void subBlockDriftAndOpaqueChurnDoNotRebuildThePlan() {
+        // One section, two X-facing quads on different planes (centroids x=2 and
+        // x=14): not coplanar, so the section carries a real per-quad plan (W2 pin 1).
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        store.upload(0, 0, 0, new SectionGeometry(List.of(), List.of(),
+                List.of(xQuad(2), xQuad(14)), List.of(), List.of(), List.of(),
+                new short[0]), 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+
+        stage.prepareMainView(new CameraPose(7.9, 8, 8, 0, 0), allInside(), 1L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(2, drawn.count, "the x=14 quad is farther: two runs");
+        assertEquals(1, drawn.copy[1], "the far quad emits first");
+        assertEquals(0, drawn.copy[5], "then the near quad");
+
+        // An opaque-only section lands after it in key order, and the camera drifts
+        // 0.2 blocks across the quads' bisector (x=8): neither may rebuild the plan.
+        store.upload(5, 0, 0, new SectionGeometry(List.of(quad()), List.of(), List.of(),
+                List.of(), List.of(), List.of(), new short[0]), 2L);
+        stage.prepareMainView(new CameraPose(8.1, 8, 8, 0, 0), allInside(), 2L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(2, drawn.count, "the plan survives sub-block drift and opaque churn");
+        assertEquals(1, drawn.copy[1], "the far quad still emits first");
+
+        stage.prepareMainView(new CameraPose(9.0, 8, 8, 0, 0), allInside(), 3L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        assertEquals(1, drawn.count,
+                "past one block from the sort origin the plan is rebuilt, runs merged");
+        assertEquals(12, drawn.copy[0], "both quads in one slab-ordered run");
+        assertEquals(0, drawn.copy[1]);
+    }
+
     @Test
     void translucentKindsNeverTakeTheIndirectPath() {
         TerrainWorld world = worldWithTranslucent(new int[][]{{0, 0, 0, 1}});
