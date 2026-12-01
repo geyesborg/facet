@@ -1452,12 +1452,32 @@ public final class VulkanSwapchain {
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
                 int presented = vkQueuePresentKHR(this.context.queue(), present);
+                if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR) {
+                    // Classified as in the frame paths (BH16-2): the probe used to name only the
+                    // two losses, so an out-of-date verdict left no rebuild request behind and
+                    // the swapchain entered normal service stale.
+                    this.outOfDate = true;
+                    if (presented == VK_ERROR_OUT_OF_DATE_KHR) {
+                        facet$noteRebuildNeeded("the present probe reported the swapchain out of date");
+                    }
+                }
                 if (presented == VK_ERROR_SURFACE_LOST_KHR) {
                     this.surfaceLost = true;
                 }
                 if (presented == VK_ERROR_DEVICE_LOST) {
                     // Classified like the frame paths' losses (DP-17): through the context's funnel.
                     facet$notePresentDeviceLost("the present probe");
+                }
+                if (presentWaitSemaphoreStranded(presented)) {
+                    // BH16-2: no verdict above owns this error, so no rebuild is coming to
+                    // destroy the pool - replace the semaphore this present waited on and never
+                    // consumed. The old-shape probe waits the acquire semaphore, which the
+                    // acquire side's replacement already covers.
+                    if (PROBE_OLD_SHAPE) {
+                        replaceAcquireSemaphore(stack, acquire);
+                    } else {
+                        replaceRenderFinishedSemaphore(stack, renderFinishedFor(stack, index.get(0)));
+                    }
                 }
                 if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
                     return "present probe: vkQueuePresentKHR returned " + presented;
@@ -1566,7 +1586,8 @@ public final class VulkanSwapchain {
                 + " transitionBatchedJoins=" + this.transitionBatchedJoins
                 + " transitionSoloFlushes=" + this.transitionSoloFlushes
                 + " preRecordedTransitionPresents=" + this.preRecordedTransitionPresents
-                + " abandonedAcquisitions=" + this.abandonedAcquisitions;
+                + " abandonedAcquisitions=" + this.abandonedAcquisitions
+                + " renderFinishedReplacements=" + this.renderFinishedReplacements;
     }
 
     private void facet$notePresentTime(long nanos) {
@@ -1836,6 +1857,12 @@ public final class VulkanSwapchain {
                 // The device itself is gone (DP-17): routed through the context's loss funnel, where
                 // the generic failure return below left it unrecorded.
                 facet$notePresentDeviceLost("the composed present");
+            }
+            if (presentWaitSemaphoreStranded(presented)) {
+                // BH16-2: no verdict above owns this error, so no rebuild is coming to destroy
+                // the pool - replace the semaphore this present waited on and never consumed,
+                // before the next frame's submission signals it again.
+                replaceRenderFinishedSemaphore(stack, renderFinished);
             }
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
                 return "present image: vkQueuePresentKHR returned " + presented;
@@ -2204,6 +2231,12 @@ public final class VulkanSwapchain {
                 // dead device.
                 facet$notePresentDeviceLost("the direct present");
             }
+            if (presentWaitSemaphoreStranded(presented)) {
+                // BH16-2: as on the composed path - the transition submission already signalled
+                // render-finished and this present never waited it, and no verdict above owns
+                // the error, so replace the semaphore before the next frame signals it again.
+                replaceRenderFinishedSemaphore(stack, renderFinished);
+            }
             if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
                 return "present image: the direct present returned " + presented;
             }
@@ -2418,6 +2451,44 @@ public final class VulkanSwapchain {
             this.acquireSemaphores[i] = fresh.get(0);
             org.soutalab.facet.vulkan.VulkanRetireQueue.retire(this.context.device().address(),
                     () -> vkDestroySemaphore(this.context.device(), retired, null));
+            return;
+        }
+    }
+
+    /** Times a failed present's render-finished semaphore was replaced (BH16-2). */
+    private long renderFinishedReplacements;
+
+    /**
+     * Replaces the render-finished semaphore a failed present waited on with a fresh one (BH16-2).
+     * <p>
+     * The frame's submission already signalled the semaphore and the failed present never waited
+     * it, so it stays signalled - and unlike a failed acquire, no rebuild is coming to destroy
+     * the pool, because an unclassified present error keeps the swapchain in service. The old
+     * semaphore is retired rather than destroyed, because a pending submission may still name
+     * it: the acquire side's discipline in {@link #replaceAcquireSemaphore}, applied to the
+     * present side. A handle that is not a pool entry (the fresh-semaphore experiment's
+     * per-present handles) is left alone: nothing ever waits or signals it again, so there is
+     * no signal to strand.
+     */
+    private void replaceRenderFinishedSemaphore(MemoryStack stack, long used) {
+        if (this.renderFinishedSemaphores == null || used == VK_NULL_HANDLE) {
+            return;
+        }
+        for (int i = 0; i < this.renderFinishedSemaphores.length; i++) {
+            if (this.renderFinishedSemaphores[i] != used) {
+                continue;
+            }
+            LongBuffer fresh = stack.mallocLong(1);
+            if (vkCreateSemaphore(this.context.device(),
+                    org.lwjgl.vulkan.VkSemaphoreCreateInfo.calloc(stack).sType$Default(), null,
+                    fresh) != VK_SUCCESS) {
+                return;
+            }
+            final long retired = this.renderFinishedSemaphores[i];
+            this.renderFinishedSemaphores[i] = fresh.get(0);
+            org.soutalab.facet.vulkan.VulkanRetireQueue.retire(this.context.device().address(),
+                    () -> vkDestroySemaphore(this.context.device(), retired, null));
+            this.renderFinishedReplacements++;
             return;
         }
     }
@@ -2694,8 +2765,9 @@ public final class VulkanSwapchain {
             if (vkAllocateCommandBuffers(this.context.device(), alloc, handles) != VK_SUCCESS) {
                 return VK_NULL_HANDLE;
             }
-            // The source is read bottom-to-top so the presented image lands upright, and it is blitted over the whole
-            // swapchain image rather than 1:1. A 1:1 lower-left-anchored blit was what the GL composite did, but the
+            // The frame image is blitted over the whole swapchain image rather than 1:1 - see
+            // {@link #presentBlitSourceOffsets} for the orientation contract (the present flips once, there).
+            // A 1:1 lower-left-anchored blit was what the GL composite did, but the
             // swapchain extent follows the *surface*, and the surface is resized before the game resizes its own
             // framebuffer: the transitional frames then blitted an 854x480 frame into a 1920x1080 image and showed it
             // in the lower left with its right side and bottom cut off - the shifted-and-clipped menu the launcher
@@ -2732,6 +2804,34 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * {@return the present blit's source offsets as {x0, y0, x1, y1}}: the source Y is INVERTED -
+     * srcOffsets (0, blitHeight) -&gt; (blitWidth, 0) - so the blit reads the frame image back to front.
+     * <p>
+     * This is the design contract for orientation, stated the same way everywhere else in the renderer
+     * ({@code PresentSwapchain}: "the present flips once"; {@code TextureCopyService}: "VulkanSwapchain
+     * flips once at present"; {@code Lane2ImmediateRecorder}: "the present blit reads it back to front to
+     * leave the swapchain image upright"): every image this renderer owns is stored in GL texture order -
+     * row 0 is the picture's BOTTOM - and the present flips exactly once, here, so the swapchain image
+     * leaves upright (a display shows a swapchain image's row 0 at the top). Per the Vulkan blit scaling
+     * equations the inverted source Y gives scalev = -1: destination row j samples source row
+     * height-1-j.
+     * <p>
+     * History: the fp2 present-flip fix (main {@code 9f5c050b9}) removed this flip on the derivation that
+     * the presented dump traverses this blit and proved it one flip too many. The re-derivation
+     * (FP2-FLIP-REDERIVATION-2026-12-01) showed from the rerun #13 log originals that the dumps never
+     * traverse the composed present at all - every presented frame went through the direct (borrow)
+     * present, which has no transform - so the removal could not change the dump and instead regressed
+     * this path's contract: composed-present frames (shader-pack frames among them) left bottom-up. This
+     * form restores the design. The dump-vs-display orientation question (why the direct present's dump
+     * reads mirrored against the game's screenshot) is deliberately NOT settled here and stays open
+     * pending a grim capture of the real display; the dump/readback path is untouched by this decision.
+     * Pinned by {@code PresentBlitOrientationContractTest}.
+     */
+    static int[] presentBlitSourceOffsets(int blitWidth, int blitHeight) {
+        return new int[] {0, blitHeight, blitWidth, 0};
+    }
+
+    /**
      * Records one pre-recorded present blit buffer for swapchain image {@code imageIndex}.
      * <p>
      * With {@code initVariant} set, an opaque-black clear of the destination is inserted right after the
@@ -2761,8 +2861,9 @@ public final class VulkanSwapchain {
         org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
         region.get(0).srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
-        region.get(0).srcOffsets().get(0).set(0, blitHeight, 0);
-        region.get(0).srcOffsets().get(1).set(blitWidth, 0, 1);
+        int[] srcOffsets = presentBlitSourceOffsets(blitWidth, blitHeight);
+        region.get(0).srcOffsets().get(0).set(srcOffsets[0], srcOffsets[1], 0);
+        region.get(0).srcOffsets().get(1).set(srcOffsets[2], srcOffsets[3], 1);
         region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
         region.get(0).dstOffsets().get(0).set(0, 0, 0);
@@ -2854,6 +2955,23 @@ public final class VulkanSwapchain {
      * freeing the objects those commands might be referenced from. A lost device is not the same case as a failed wait and
      * is not folded into it.
      */
+    /**
+     * {@return whether a present result leaves the semaphore it waited on signalled with no
+     * disposal} (BH16-2). The successes consumed the wait, and each classified error hands the
+     * semaphore to a disposal that destroys it - out-of-date and surface-lost to the rebuild /
+     * surface recreation, device-lost to a dead device. Every other error keeps the swapchain
+     * in service with the wait never enqueued, so the binary semaphore the frame's submission
+     * signalled stays signalled; the branch that sees such a result must replace the semaphore
+     * (see {@link #replaceRenderFinishedSemaphore}) before the next frame signals it again
+     * (VUID-vkQueueSubmit-pSignalSemaphores-00067). Pure, so the boundary is the one the
+     * contract tests pin.
+     */
+    static boolean presentWaitSemaphoreStranded(int presented) {
+        return presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR
+                && presented != VK_ERROR_OUT_OF_DATE_KHR && presented != VK_ERROR_SURFACE_LOST_KHR
+                && presented != VK_ERROR_DEVICE_LOST;
+    }
+
     /**
      * {@return what a present attempt must do when a stage after the acquire fails}: "present" only when every stage
      * succeeded, "retire" when the image was acquired but could not be presented.

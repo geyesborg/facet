@@ -4,6 +4,7 @@ import net.minecraft.init.Blocks;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.renderer.ActiveRenderInfo;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import org.spongepowered.asm.mixin.Mixin;
@@ -75,11 +76,21 @@ public abstract class ActiveRenderInfoViewPointGuardMixin {
      * alone let Mixin pick the wrong one and fail with {@code InvalidInjectionException: Invalid descriptor} on legs
      * {@code gv-cohort-fix133} and {@code gv-cohort-fix135} - and that failure aborts the class definition, so the run
      * died with {@code NoClassDefFoundError} rather than a warning, with {@code require = 0} in place either way.
-     * {@code remap = false} is right because the runtime jar carries the source names for this class.
+     * <p>
+     * Both names are listed, the project's dual-form convention, and the descriptor names {@code EntityPlayer}:
+     * the production jar is SRG-named throughout - measured against {@code srg_merged_minecraft.jar}, whose
+     * {@code ActiveRenderInfo} carries only {@code func_74583_a(Lnet/minecraft/entity/player/EntityPlayer;Z)V} -
+     * so the MCP name reaches the method only through the environment remapping. This hook originally carried
+     * {@code remap = false} and an {@code Entity} descriptor, on the premise that the runtime jar carries the
+     * source names for this class; the premise is false, the remapping was disabled, the descriptor matched
+     * nothing either, and behind {@code require = 0} the hook was silently unbound in production - it never
+     * once applied there (BUG-HUNT-15, BH15-1). The pair is pinned by {@code DualFormHookNamesTest}.
      */
-    @Inject(method = "updateRenderInfo(Lnet/minecraft/entity/Entity;Z)V", at = @At("HEAD"), cancellable = true,
-            require = 0, remap = false)
-    private static void facet$keepCameraStateWithoutEntity(Entity entityIn, boolean thirdPerson, CallbackInfo info) {
+    @Inject(method = {"updateRenderInfo(Lnet/minecraft/entity/player/EntityPlayer;Z)V",
+            "func_74583_a(Lnet/minecraft/entity/player/EntityPlayer;Z)V"},
+            at = @At("HEAD"), cancellable = true, require = 0)
+    private static void facet$keepCameraStateWithoutEntity(EntityPlayer entityIn, boolean thirdPerson,
+                                                            CallbackInfo info) {
         if (entityIn == null) {
             info.cancel();
         }

@@ -107,6 +107,16 @@ class GlProbeShapeFixContractTest {
         return out;
     }
 
+    /** The bytes one span's slice of its sink buffer holds: offset + stride x count. */
+    private static byte[] sliceContent(ByteBuffer buffer, VertexBindingSpan span) {
+        ByteBuffer view = buffer.duplicate();
+        view.position((int) span.offsetBytes());
+        view.limit((int) span.offsetBytes() + span.strideBytes() * span.vertexCount());
+        byte[] out = new byte[view.remaining()];
+        view.get(out);
+        return out;
+    }
+
     /** POSITION_TEXTURE_COLOR in memory order (pos@0, uv@12, colour@20, stride 24), 4 vertices. */
     private static ByteBuffer posUvColorData(int colourBase) {
         ByteBuffer data = ByteBuffer.allocateDirect(4 * 24).order(ByteOrder.nativeOrder());
@@ -168,7 +178,7 @@ class GlProbeShapeFixContractTest {
         ByteBuffer streamed = sink.bufferBytes.get(span.bufferHandle()).duplicate()
                 .order(ByteOrder.nativeOrder());
         for (int v = 0; v < 4; v++) {
-            int base = v * 24;
+            int base = (int) span.offsetBytes() + v * 24;
             assertEquals(v + 0.5f, streamed.getFloat(base), 0.0f, "position x, vertex " + v);
             assertEquals(v + 10.25f, streamed.getFloat(base + 4), 0.0f, "position y, vertex " + v);
             assertEquals(-v, streamed.getFloat(base + 8), 0.0f, "position z, vertex " + v);
@@ -371,22 +381,27 @@ class GlProbeShapeFixContractTest {
         assertEquals(1, sink.draws.size());
         VertexBindingSpan first = sink.draws.get(0).vertices();
         ByteBuffer firstBuffer = sink.bufferBytes.get(first.bufferHandle());
-        byte[] firstContent = content(firstBuffer);
+        byte[] firstContent = sliceContent(firstBuffer, first);
 
         executor.bindBuffer(GL_ARRAY_BUFFER, buffer);
         executor.bufferData(GL_ARRAY_BUFFER, posUvColorData(100), GL_STATIC_DRAW);
         executor.drawArrays(GL_TRIANGLES, 0, 4);
         assertEquals(2, sink.draws.size());
 
+        // The seat-3 invariant in its stream-ring form (R4-17): both repacks land
+        // in the one ring buffer, and what keeps the second from rewriting the
+        // first draw's vertices is the offset separation, not a buffer each.
         VertexBindingSpan second = sink.draws.get(1).vertices();
-        assertNotEquals(first.bufferHandle(), second.bufferHandle(),
-                "each repack lands in its own sink buffer; a shared streaming buffer "
+        assertEquals(first.bufferHandle(), second.bufferHandle(),
+                "both repacks land in the one stream ring buffer");
+        assertNotEquals(first.offsetBytes(), second.offsetBytes(),
+                "the ring separates the two draws by offset; a shared slice "
                         + "would let the second draw rewrite the first draw's vertices");
-        assertArrayEquals(firstContent, content(firstBuffer),
+        assertArrayEquals(firstContent, sliceContent(firstBuffer, first),
                 "the first repack's bytes survive the second repack");
         ByteBuffer streamed = sink.bufferBytes.get(second.bufferHandle()).duplicate()
                 .order(ByteOrder.nativeOrder());
-        assertEquals(100, streamed.get(12) & 0xFF,
+        assertEquals(100, streamed.get((int) second.offsetBytes() + 12) & 0xFF,
                 "the second repack carries the second upload's colour");
     }
 }

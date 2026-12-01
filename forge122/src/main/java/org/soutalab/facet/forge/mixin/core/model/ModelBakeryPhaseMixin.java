@@ -15,6 +15,12 @@ import org.soutalab.facet.impl.model.ModelPhaseTrace;
  * Item 338a instrument: the itemVariants bracket (parent of the nested itemModels phase in
  * {@link ModelLoaderPhaseMixin}) and {@code bakeModel} calls on the vanilla ModelBlock path,
  * which feed the same bake accumulation as the Forge {@code IModel.bake} loop.
+ *
+ * <p>The {@code bakeModel} hooks name both mapping forms: it is a vanilla method and the production jar
+ * carries only {@code func_177578_a}, so the MCP name reaches it only through the environment remapping.
+ * They originally carried {@code remap = false}, which disabled that remapping and left them silently
+ * unbound in production - the phase lines never appeared there (BUG-HUNT-15, BH15-2). The pair is pinned
+ * by {@code DualFormHookNamesTest}.
  */
 @Mixin(ModelBakery.class)
 public class ModelBakeryPhaseMixin {
@@ -28,13 +34,13 @@ public class ModelBakeryPhaseMixin {
         ModelPhaseTrace.itemVariantsEnd();
     }
 
-    @Inject(method = "bakeModel", at = @At("HEAD"), remap = false, require = 0)
+    @Inject(method = {"bakeModel", "func_177578_a"}, at = @At("HEAD"), require = 0)
     private void facet$bakeModelBegin(ModelBlock model, ModelRotation transform, boolean uvLock,
             CallbackInfoReturnable<IBakedModel> cir) {
         ModelPhaseTrace.bakeCallBegin();
     }
 
-    @Inject(method = "bakeModel", at = @At("RETURN"), remap = false, require = 0)
+    @Inject(method = {"bakeModel", "func_177578_a"}, at = @At("RETURN"), require = 0)
     private void facet$bakeModelEnd(ModelBlock model, ModelRotation transform, boolean uvLock,
             CallbackInfoReturnable<IBakedModel> cir) {
         ModelPhaseTrace.bakeCallEnd();

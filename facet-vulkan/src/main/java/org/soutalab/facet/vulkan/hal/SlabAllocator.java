@@ -42,6 +42,16 @@ import static org.lwjgl.vulkan.VK10.vkUnmapMemory;
  * release rule; the only difference is that {@link #collectCompleted(long)} frees its memory once it is empty,
  * because a slab shaped for one request is unlikely to fit the next one, while ordinary slabs are kept for reuse.
  * <p>
+ * <b>Fragmentation refusals:</b> the dedicated shape also serves a request the ordinary ledger refuses out of
+ * fragmentation rather than size. A ledger at its slab cap can hold more free bytes than the request needs
+ * while no single free run can hold it - measured in the fp2 acceptance leg (rerun #13, 2026-12-01): a
+ * 41,435,136-byte sink-buffer sync refused with 270,401,536 bytes free and a largest free run of 39,170,048,
+ * crashing the client over memory the pool provably held. {@link #allocate(long, long)} therefore serves such
+ * a refusal from a dedicated slab once the collect-on-allocate retry has run. The gate is the ledger's own
+ * figures ({@link #servesViaDedicatedSlab(long, long, long)}): a refusal whose free bytes do not cover the
+ * request is genuine exhaustion and still throws, so the dedicated shape never converts a leak or a true
+ * capacity wall into silent device-memory growth.
+ * <p>
  * <b>Fixed-page path (r8 ruling #8945 (A)):</b> a request whose 4096-page-rounded size is exactly
  * {@link FixedPagePool#FIXED_PAGE_SIZE_BYTES} (the 64 KiB staging class) is served first by a
  * {@link FixedPagePool} whose pages are exactly that size, so a free page is always a contiguous run of the
@@ -177,10 +187,14 @@ public final class SlabAllocator {
      * When the ledger refuses a request, the refusal is not reported at once: deferred releases nobody has
      * collected yet are the refusal's common cause (a per-frame staging churn can hold a whole pool hostage
      * between two collection drive points), so one collection against the context's current slab completed
-     * value runs first and the ledger is retried. Only a refusal that survives that retry is real.
+     * value runs first and the ledger is retried. Only a refusal that survives that retry is real - and a real
+     * refusal out of fragmentation (the ledger's free bytes cover the request but no single free run does) is
+     * served from a dedicated slab instead of being reported (see the class documentation). Only a refusal
+     * out of genuine exhaustion - free bytes below the request - is reported.
      *
-     * @throws IllegalStateException when the ledger has no room and its slab cap has been reached, when the device
-     *                               memory for a fresh slab cannot be allocated, or after {@link #delete()}
+     * @throws IllegalStateException when the ledger has no room, its slab cap has been reached and its free
+     *                               bytes do not cover the request either, when the device memory for a fresh
+     *                               slab cannot be allocated, or after {@link #delete()}
      */
     public SlabAllocation allocate(long sizeBytes, long alignment) {
         requireLive();
@@ -205,6 +219,15 @@ public final class SlabAllocator {
         SlabPool.Allocation pooled = this.pool.allocate(sizeBytes, alignment);
         if (pooled == null) {
             pooled = collectAndRetry(sizeBytes, alignment);
+        }
+        if (pooled == null && servesViaDedicatedSlab(this.pool.freeBytes(), this.pool.largestFreeRun(),
+                pagedSize)) {
+            // Fragmentation, not exhaustion: the ledger holds more free bytes than the request needs, but
+            // no single free run can hold it, and at the slab cap no fresh slab can offer one either. A
+            // dedicated slab is a contiguous run of exactly the request's shape, inside the same census and
+            // deferred-release rule as an oversized request's - the caller is not crashed over memory the
+            // pool provably holds.
+            return allocateOversized(pagedSize);
         }
         if (pooled == null) {
             // The refusal names its pool and reports the ordinary and fixed-page ledgers separately: the
@@ -496,6 +519,19 @@ public final class SlabAllocator {
         }
         collectCompleted(this.context.facet$slabCompletedValue());
         return this.pool.allocate(sizeBytes, alignment);
+    }
+
+    /**
+     * Whether a request the ordinary ledger refused is refused out of fragmentation rather than exhaustion:
+     * the ledger's free bytes cover the page-rounded request while no single free run does. Only a
+     * fragmentation refusal is served from a dedicated slab (see the class documentation); an exhaustion
+     * refusal keeps the loud out-of-memory throw, and so does the alignment edge - a free run that could
+     * hold the request's bytes but not its alignment stays diagnosable instead of being guessed around.
+     * Package-private so the device-less tests can pin the gate's truth table against the ledger's figures.
+     */
+    static boolean servesViaDedicatedSlab(long ordinaryFreeBytes, long ordinaryLargestFreeRun,
+            long pagedSizeBytes) {
+        return ordinaryFreeBytes >= pagedSizeBytes && ordinaryLargestFreeRun < pagedSizeBytes;
     }
 
     private SlabAllocation allocateOversized(long pagedSize) {

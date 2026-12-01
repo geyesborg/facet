@@ -32,6 +32,8 @@ public final class DirectGlFrameBridge {
 
     private static volatile Frame frame;
 
+    private static volatile VulkanDirectGlSink converterSink;
+
     private DirectGlFrameBridge() {
     }
 
@@ -48,6 +50,28 @@ public final class DirectGlFrameBridge {
     /** Withdraws the frame at its boundary. */
     public static void unbindFrame() {
         frame = null;
+    }
+
+    /** Registers the converter sink whose held instance foreign recordings must close. */
+    public static void registerConverterSink(VulkanDirectGlSink sink) {
+        converterSink = sink;
+    }
+
+    /**
+     * Ends any main rendering instance the converter holds open in
+     * {@code buffer}, ahead of a frame-machinery recording (a pass begin and
+     * the barriers that precede it). A barrier or a render-pass begin
+     * recorded inside the converter's dynamic rendering instance is invalid
+     * - the fp2 rerun #11 VUID 09553 / 09556 / 09586 family - and the
+     * converter cannot see this boundary from its own entrances: its draws
+     * arrive in game phases, while the machinery's passes record between
+     * them into the same buffer.
+     */
+    public static void closeConverterRendering(VkCommandBuffer buffer) {
+        VulkanDirectGlSink sink = converterSink;
+        if (sink != null && buffer != null) {
+            sink.closeHeldMainRendering(buffer);
+        }
     }
 
     public static boolean bound() {

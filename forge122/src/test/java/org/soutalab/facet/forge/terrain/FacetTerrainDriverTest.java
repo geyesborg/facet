@@ -154,6 +154,75 @@ class FacetTerrainDriverTest {
         assertTrue(age >= 4_000L && age < 60_000L, "age was " + age);
     }
 
+    @Test
+    void aBuildFromAnOlderFaceDataGenerationIsDroppedNotUploaded() {
+        // BH3-2: reload() replaces the sprite index, and a build issued against the old
+        // generation that completes afterwards carries buffers baked from that index.
+        // The drain's gate (dropStaleBuild) must drop it - buffers back to the pool, the
+        // drop counted, a still-present section re-dirtied for a current-generation
+        // rebuild - instead of installing it as resident under the new atlas.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2);
+        try {
+            setFieldValue(driver, "scheduler", scheduler);
+            setFieldValue(driver, "faceDataGeneration", Integer.valueOf(2));
+            long k = key(1, 0, 1);
+            longSet(driver, "present").add(k);
+
+            assertTrue(driver.dropStaleBuild(k, new MeshBuffers(), 1),
+                    "a generation-1 build under generation 2 is stale");
+            assertTrue(longSet(driver, "dirty").contains(k),
+                    "the dropped section is re-dirtied for a current-generation rebuild");
+            assertTrue(driver.censusLine().contains("staleGenerationDrops=1"),
+                    driver.censusLine());
+
+            assertFalse(driver.dropStaleBuild(k, new MeshBuffers(), 2),
+                    "a current-generation build passes the gate");
+            assertTrue(driver.censusLine().contains("staleGenerationDrops=1"),
+                    "the passing build is not counted as a drop");
+        } finally {
+            scheduler.close();
+        }
+    }
+
+    @Test
+    void anUnstampedPendingBuildReadsAsStale() {
+        // BH3-2: the generation map's default is -1, a generation no issued build can
+        // carry, so a pending entry with no stamp reads as stale, never as current.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap generations =
+                (it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap)
+                        field(driver, "pendingBuildGenerations");
+        assertEquals(-1, generations.get(key(0, 0, 0)));
+    }
+
+    @Test
+    void theGenerationStampIsWiredThroughIssueDrainAndWorldReset() throws Exception {
+        // BH3-2's wiring pins, in the drainSurfacesTheExceptionItDrops form: the issue
+        // stamps, the drain consults the stamp before the upload, and the world reset
+        // clears the stamps with the pending builds it cancels.
+        String driver = readMainSource(
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        assertTrue(driver.contains("pendingBuildGenerations.put(k, faceDataGeneration)"),
+                "scheduleBuilds stamps each issued build with the current generation");
+        assertTrue(driver.contains("int buildGeneration = pendingBuildGenerations.remove(k);"),
+                "the drain takes the stamp out with the pending entry");
+        assertTrue(driver.contains("if (dropStaleBuild(k, buffers, buildGeneration))"),
+                "the drain gates the upload on the generation comparison");
+        assertTrue(driver.contains("pendingBuildGenerations.clear();"),
+                "setWorld clears the stamps with the pending builds");
+    }
+
+    private static void setFieldValue(Object target, String fieldName, Object value) {
+        try {
+            Field field = target.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            field.set(target, value);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     private static void setLongField(Object target, String fieldName, long value) {
         try {
             Field field = target.getClass().getDeclaredField(fieldName);
@@ -253,15 +322,41 @@ class FacetTerrainDriverTest {
         dirty.add(key(0, 0, 0));
         driver.scheduleRebuildForBlockArea(5, 5, 5, 5, 5, 5, false);
         assertEquals(1, dirty.size(), "already dirty: not re-queued");
+    }
 
-        FacetTerrainDriver pendingDriver = driverWithPresentShell();
+    @Test
+    void markAreaRequeuesASectionWhoseBuildIsInFlight() {
+        // R2-7: a block change landing while the section's build is in flight
+        // must re-queue the section in dirty. The in-flight build meshed a
+        // snapshot taken before the change; treating it as the rebuild (the
+        // old gate) dropped the change and the stale mesh stayed resident.
+        FacetTerrainDriver driver = driverWithPresentShell();
         @SuppressWarnings("unchecked")
         Map<Long, CompletableFuture<?>> pending =
-                (Map<Long, CompletableFuture<?>>) field(pendingDriver, "pending");
+                (Map<Long, CompletableFuture<?>>) field(driver, "pending");
         pending.put(key(0, 0, 0), CompletableFuture.completedFuture(null));
-        pendingDriver.scheduleRebuildForBlockArea(5, 5, 5, 5, 5, 5, false);
-        assertTrue(longSet(pendingDriver, "dirty").isEmpty(),
-                "a build in flight is the rebuild: not re-queued");
+        driver.scheduleRebuildForBlockArea(5, 5, 5, 5, 5, 5, false);
+        assertTrue(longSet(driver, "dirty").contains(key(0, 0, 0)),
+                "in flight is not up to date: the section is re-queued for a rebuild "
+                        + "once the in-flight build drains");
+    }
+
+    @Test
+    void scheduleBuildsNeverIssuesASecondBuildForAnInFlightSection() throws Exception {
+        // The other half of R2-7: the re-queue above is safe only because
+        // scheduleBuilds skips keys still in pending (issuing would overwrite
+        // the in-flight future and lose its buffers), leaving the key in dirty
+        // for the frame after the drain.
+        String source = readMainSource(
+                "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        int seat = source.indexOf("private void scheduleBuilds");
+        assertTrue(seat >= 0);
+        String body = source.substring(seat, seat + 6000);
+        assertTrue(body.contains("if (pending.containsKey(k))"),
+                "scheduleBuilds skips in-flight sections instead of double-issuing");
+        assertFalse(source.contains(
+                "present.contains(k) && !pending.containsKey(k) && markDirty(k)"),
+                "the block-area gate no longer drops re-dirtying during a build");
     }
 
     @Test
@@ -381,6 +476,98 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void stripHashIsDeterministicForEqualBytes() {
+        byte[] data = lightArray();
+        assertEquals(FacetTerrainDriver.stripHash(data, 15, 15, 0, 15),
+                FacetTerrainDriver.stripHash(lightArray(), 15, 15, 0, 15));
+        assertEquals(FacetTerrainDriver.stripHash(data, 0, 0, 0, 0),
+                FacetTerrainDriver.stripHash(lightArray(), 0, 0, 0, 0));
+    }
+
+    @Test
+    void stripHashChangesWithAnyNibbleInsideTheStrip() {
+        byte[] data = lightArray();
+        // The west plane of an east neighbour (x = 15), a cell in its middle.
+        int plane = FacetTerrainDriver.stripHash(data, 15, 15, 0, 15);
+        byte[] changed = data.clone();
+        setNibble(changed, 15, 3, 7, nibbleAt(changed, 15, 3, 7) ^ 9);
+        assertNotEquals(plane, FacetTerrainDriver.stripHash(changed, 15, 15, 0, 15),
+                "a changed nibble inside the plane must change the strip hash");
+        // The corner column of a diagonal neighbour (x = 0, z = 0), its top cell.
+        int column = FacetTerrainDriver.stripHash(data, 0, 0, 0, 0);
+        byte[] columnChanged = data.clone();
+        setNibble(columnChanged, 0, 15, 0, nibbleAt(columnChanged, 0, 15, 0) ^ 5);
+        assertNotEquals(column, FacetTerrainDriver.stripHash(columnChanged, 0, 0, 0, 0),
+                "a changed nibble inside the column must change the strip hash");
+    }
+
+    @Test
+    void stripHashIgnoresNibblesOutsideTheStrip() {
+        byte[] data = lightArray();
+        int plane = FacetTerrainDriver.stripHash(data, 15, 15, 0, 15);
+        byte[] changed = data.clone();
+        // x = 14 shares a byte with x = 15 but is not part of the x = 15 plane:
+        // the strip reads only its own nibbles, so the neighbour cell's light
+        // (which belongs to a different section's strip) cannot leak in.
+        setNibble(changed, 14, 5, 3, nibbleAt(changed, 14, 5, 3) ^ 6);
+        assertEquals(plane, FacetTerrainDriver.stripHash(changed, 15, 15, 0, 15),
+                "a nibble outside the strip must not change the strip hash");
+        int column = FacetTerrainDriver.stripHash(data, 0, 0, 0, 0);
+        byte[] columnChanged = data.clone();
+        setNibble(columnChanged, 1, 15, 0, nibbleAt(columnChanged, 1, 15, 0) ^ 6);
+        assertEquals(column, FacetTerrainDriver.stripHash(columnChanged, 0, 0, 0, 0),
+                "the column beside the corner column is a different strip");
+    }
+
+    @Test
+    void stripHashDistinguishesExtents() {
+        // Nibble value = x: the x = 0 plane is all zeros, the x = 15 plane all
+        // fifteens, the corner column all zeros at a shorter length.
+        byte[] data = new byte[2048];
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    setNibble(data, x, y, z, x);
+                }
+            }
+        }
+        assertNotEquals(FacetTerrainDriver.stripHash(data, 0, 0, 0, 15),
+                FacetTerrainDriver.stripHash(data, 15, 15, 0, 15),
+                "different planes hold different light and must hash differently");
+        assertNotEquals(FacetTerrainDriver.stripHash(data, 0, 0, 0, 15),
+                FacetTerrainDriver.stripHash(data, 0, 0, 0, 0),
+                "a plane and its corner column differ in extent and content");
+    }
+
+    /** A light array whose nibble at (x, y, z) is a varied function of the position. */
+    private static byte[] lightArray() {
+        byte[] data = new byte[2048];
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    setNibble(data, x, y, z, (x * 3 + z * 5 + y * 7) & 15);
+                }
+            }
+        }
+        return data;
+    }
+
+    private static int nibbleAt(byte[] data, int x, int y, int z) {
+        int index = (y << 8) | (z << 4) | x;
+        int b = data[index >> 1];
+        return (index & 1) == 0 ? b & 15 : (b >> 4) & 15;
+    }
+
+    private static void setNibble(byte[] data, int x, int y, int z, int value) {
+        int index = (y << 8) | (z << 4) | x;
+        if ((index & 1) == 0) {
+            data[index >> 1] = (byte) ((data[index >> 1] & 0xF0) | value);
+        } else {
+            data[index >> 1] = (byte) ((data[index >> 1] & 0x0F) | (value << 4));
+        }
+    }
+
+    @Test
     void toRawCarriesTheCornerLightColumnInStoreLayout() throws Exception {
         // R-107, ruling #15648 condition 1: the driver's toRaw handoff must carry the
         // per-corner light column into the raw carrier, in the store's layout - every
@@ -411,6 +598,164 @@ class FacetTerrainDriverTest {
                 raw.midTexCoords(), "axis layers first, then general layers, two floats per quad");
         assertArrayEquals(buffers.midTexCoordColumn(), raw.midTexCoords(),
                 "the carrier holds the buffers' concatenated mid column itself");
+    }
+
+    // ------------------------------------------------------------------
+    // Bundle M (R4-20 / R4-22): the scheduleBuilds top-K selection and the
+    // block-entity index's containment rule.
+    // ------------------------------------------------------------------
+
+    /** The driver's section-key packing, mirrored so tests can name sections. */
+    private static long sectionKey(int x, int y, int z) {
+        return ((long) (x & 0x3FFFFF) << 42) | ((long) (z & 0x3FFFFF) << 20) | (y & 0xFFFFF);
+    }
+
+    @Test
+    void pickNearestBuildsTakesTheNearestUpToTheLimit() {
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(4, 0, 0));
+        dirty.add(sectionKey(2, 0, 0));
+        dirty.add(sectionKey(0, 0, 0));
+        dirty.add(sectionKey(1, 0, 0));
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        // Camera at section (0,0,0)'s centre: distances grow with the section's x.
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, Map.of(),
+                java.util.Set.of(), 100L, 8, 8, 8, 2, keys, distances);
+        assertEquals(2, picks);
+        assertEquals(sectionKey(0, 0, 0), keys[0]);
+        assertEquals(sectionKey(1, 0, 0), keys[1]);
+        assertTrue(distances[0] < distances[1], "ascending by distance");
+    }
+
+    @Test
+    void pickNearestBuildsNeverGivesASlotToACooledDownSection() {
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0));
+        dirty.add(sectionKey(1, 0, 0));
+        dirty.add(sectionKey(2, 0, 0));
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        // The nearest section is on refusal cooldown past this frame; the second's
+        // cooldown has expired, so it is schedulable again.
+        Map<Long, Long> starved = Map.of(
+                sectionKey(0, 0, 0), 101L,
+                sectionKey(1, 0, 0), 100L);
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved,
+                java.util.Set.of(), 100L, 8, 8, 8, 12, keys, distances);
+        assertEquals(2, picks);
+        assertEquals(sectionKey(1, 0, 0), keys[0]);
+        assertEquals(sectionKey(2, 0, 0), keys[1]);
+    }
+
+    @Test
+    void pickNearestBuildsNeverGivesASlotToAnInFlightSection() {
+        // Merge composition pin (bundle M x R2-7): a section re-dirtied while its
+        // build is in flight stays in dirty but must not be re-issued, and it must
+        // not consume a window slot either - the selection reaches past it to the
+        // next nearest schedulable section, as the sorted walk's continue did.
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0));
+        dirty.add(sectionKey(1, 0, 0));
+        dirty.add(sectionKey(2, 0, 0));
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, Map.of(),
+                java.util.Set.of(sectionKey(0, 0, 0)), 100L,
+                8, 8, 8, 2, keys, distances);
+        assertEquals(2, picks);
+        assertEquals(sectionKey(1, 0, 0), keys[0]);
+        assertEquals(sectionKey(2, 0, 0), keys[1]);
+    }
+
+    @Test
+    void pickNearestBuildsMatchesTheSortedWalkOracle() {
+        // The oracle is the old form: every schedulable key, stable-sorted by distance
+        // over the set's own iteration order, first `limit` taken. Random sections on a
+        // coarse grid (ties included) with a random cooled-down subset.
+        java.util.Random random = new java.util.Random(20261201L);
+        for (int trial = 0; trial < 3; trial++) {
+            LongOpenHashSet dirty = new LongOpenHashSet();
+            Map<Long, int[]> coords = new java.util.HashMap<>();
+            Map<Long, Long> starved = new java.util.HashMap<>();
+            for (int i = 0; i < 200; i++) {
+                int x = random.nextInt(9) - 4;
+                int y = random.nextInt(4);
+                int z = random.nextInt(9) - 4;
+                long k = sectionKey(x, y, z);
+                dirty.add(k);
+                coords.put(k, new int[]{x, y, z});
+                if (random.nextInt(5) == 0) {
+                    starved.put(k, 500L + random.nextInt(50));
+                }
+            }
+            long frame = 520L;
+            double camX = 8, camY = 8, camZ = 8;
+            java.util.List<Long> oracle = new java.util.ArrayList<>();
+            for (long k : dirty) {
+                Long until = starved.get(k);
+                if (until != null && until > frame) {
+                    continue;
+                }
+                oracle.add(k);
+            }
+            oracle.sort((a, b) -> Double.compare(
+                    oracleDistance(coords.get(a), camX, camY, camZ),
+                    oracleDistance(coords.get(b), camX, camY, camZ)));
+            long[] keys = new long[12];
+            double[] distances = new double[12];
+            int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved,
+                    java.util.Set.of(), frame, camX, camY, camZ, 12, keys, distances);
+            int expected = Math.min(12, oracle.size());
+            assertEquals(expected, picks, "trial " + trial);
+            for (int i = 0; i < expected; i++) {
+                assertEquals((long) oracle.get(i), keys[i], "trial " + trial + " pick " + i);
+                assertEquals(oracleDistance(coords.get(keys[i]), camX, camY, camZ),
+                        distances[i], 0.0, "trial " + trial + " distance " + i);
+            }
+        }
+    }
+
+    private static double oracleDistance(int[] section, double camX, double camY, double camZ) {
+        double dx = section[0] * 16.0 + 8.0 - camX;
+        double dy = section[1] * 16.0 + 8.0 - camY;
+        double dz = section[2] * 16.0 + 8.0 - camZ;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    @Test
+    void pickNearestBuildsHandlesZeroLimitAndEmptySet() {
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        assertEquals(0, FacetTerrainDriver.pickNearestBuilds(
+                new LongOpenHashSet(), Map.of(), java.util.Set.of(), 0L,
+                0, 0, 0, 12, keys, distances));
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0));
+        assertEquals(0, FacetTerrainDriver.pickNearestBuilds(
+                dirty, Map.of(), java.util.Set.of(), 0L, 0, 0, 0, 0, keys, distances));
+    }
+
+    @Test
+    void renderBoxContainmentIsTheExactCellTest() {
+        // Section (2, 3, -1) spans x [32,48], y [48,64], z [-16,0].
+        assertTrue(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(32, 48, -16, 48, 64, 0), 2, 3, -1),
+                "a box equal to the cell is contained");
+        assertTrue(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(33, 49, -15, 47, 63, -1), 2, 3, -1),
+                "a box inside the cell is contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(32, 48, -16, 48.5, 64, 0), 2, 3, -1),
+                "spilling past the high face is not contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(
+                new net.minecraft.util.math.AxisAlignedBB(32, 47.5, -16, 48, 64, 0), 2, 3, -1),
+                "spilling below the low face is not contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(
+                net.minecraft.tileentity.TileEntity.INFINITE_EXTENT_AABB, 2, 3, -1),
+                "the infinite box is never contained");
+        assertFalse(FacetTerrainDriver.renderBoxContainedInSection(null, 2, 3, -1),
+                "a null box cannot be proven contained");
     }
 
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) throws Exception {

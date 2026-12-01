@@ -28,6 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       counter/log instead of swallowing silently;</li>
  *   <li>5g - the forge access seat keeps a fingerprint of a compile-failed pack
  *       and invalidates the synced marker when the pack's files change.</li>
+ *   <li>BH13-1/2 - the access seat clears the terrain pack seats on every
+ *       outcome that leaves no pack active (not only the explicit no-pack
+ *       selection), and the retry fingerprint walks the whole shaders/ tree
+ *       recursively instead of stopping at its direct children.</li>
  * </ul>
  */
 class PackLifecycleContractTest {
@@ -111,6 +115,38 @@ class PackLifecycleContractTest {
                 "the synced marker falls only when the failed pack's files changed (T1-5g)");
         assertTrue(access.contains("packFingerprint"),
                 "the fingerprint of the failed pack is what the marker is checked against");
+    }
+
+    @Test
+    void failedActivationClearsTheTerrainPackSeats() throws IOException {
+        String access = read(ACCESS);
+        String clear = methodBody(access, "private static void clearTerrainPackSeats()");
+        assertTrue(clear.contains("FacetTerrainDriver.setPackBlockSettings(null)"),
+                "the clear seat returns the face table's mc_Entity column to raw ids");
+        assertTrue(clear.contains("FacetTerrainDriver.setPackVertexRequirements(null)"),
+                "the clear seat stands the terrain's auxiliary columns down");
+        String sync = methodBody(access, "public static synchronized boolean syncSelection()");
+        assertTrue(sync.contains("clearTerrainPackSeats()"),
+                "syncSelection clears the seats when no pack ends up active (BH13-1)");
+        int failureClear = sync.indexOf("clearTerrainPackSeats()",
+                sync.indexOf("boolean activated = rt.activate(wanted);"));
+        assertTrue(failureClear > sync.indexOf("boolean activated = rt.activate(wanted);"),
+                "the activation-failure path itself clears the seats, not only the"
+                        + " explicit no-pack path (BH13-1)");
+        String apply = methodBody(access, "public static synchronized boolean applyPendingOptions()");
+        assertTrue(apply.contains("clearTerrainPackSeats()"),
+                "a failed option recompile deactivated the pack inside the runtime, so"
+                        + " applyPendingOptions clears the seats too (BH13-1)");
+    }
+
+    @Test
+    void packFingerprintWalksTheShadersTreeRecursively() throws IOException {
+        String access = read(ACCESS);
+        String fingerprint = methodBody(access, "static String packFingerprint(Path root, String packName)");
+        assertTrue(fingerprint.contains("Files.walk(shaders)"),
+                "the fingerprint enumerates the whole shaders/ tree - dimension programs"
+                        + " live in shaders/world0/ and includes under lib/, one level below"
+                        + " the direct children the original walk stopped at (BH13-2)");
     }
 
     private static Path findRepoFile(String repoRelative) {

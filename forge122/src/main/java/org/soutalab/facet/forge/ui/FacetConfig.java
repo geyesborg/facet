@@ -8,7 +8,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -16,6 +15,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 
 /**
  * Facet's native client configuration, stored at {@code config/facet-options.json}.
@@ -24,6 +25,13 @@ import java.nio.file.StandardCopyOption;
  * notification flags, and omits retired Celeritas terrain/raster legacy fields. Writes are
  * atomic (temp file + rename) and loads are defensive against missing, empty, malformed, or
  * partially-null JSON files.
+ *
+ * <p>Corruption handling is confined to load time (BH25-C1): a file whose content cannot
+ * be used is quarantined — renamed to {@code facet-options.json.broken.<timestamp>} with
+ * its content untouched — and a fresh config takes its place, after which the session runs
+ * in the completely normal state (no degraded flag reaches the save paths or the UI). If
+ * the quarantine rename itself fails, the original is left in place and the returned
+ * config is read-only, so no save can ever overwrite an un-quarantined original.
  */
 public class FacetConfig {
     private static final Logger LOGGER = LogManager.getLogger("Facet");
@@ -172,8 +180,20 @@ public class FacetConfig {
          */
         public String shaderPack = "";
 
-        /** The user's option-menu choices for the selected pack, as compile overrides. */
-        public java.util.Map<String, String> shaderPackOptionOverrides = new java.util.LinkedHashMap<>();
+        /**
+         * The user's option-menu choices, as compile overrides, keyed by pack name.
+         * Overrides belong to the pack they were made under: a single global map
+         * silently carried one pack's values into every other pack that happens to
+         * share an option name (BH8-2).
+         */
+        public java.util.Map<String, java.util.Map<String, String>> shaderPackOptionOverrides =
+                new java.util.LinkedHashMap<>();
+
+        /** The saved option overrides of one pack, created empty when the pack has none. */
+        public java.util.Map<String, String> optionOverridesFor(String packName) {
+            return shaderPackOptionOverrides.computeIfAbsent(packName,
+                    name -> new java.util.LinkedHashMap<>());
+        }
     }
 
     public enum GraphicsQuality {
@@ -328,6 +348,8 @@ public class FacetConfig {
         if (config.shaders.shaderPackOptionOverrides == null) {
             config.shaders.shaderPackOptionOverrides = new java.util.LinkedHashMap<>();
         }
+        config.shaders.shaderPackOptionOverrides.replaceAll((pack, overrides) ->
+                overrides != null ? overrides : new java.util.LinkedHashMap<>());
     }
 
     private static int clamp(int value, int min, int max) {
@@ -345,29 +367,42 @@ public class FacetConfig {
     public static FacetConfig load(Path path) {
         FacetConfig config;
         boolean resaveConfig = true;
+        boolean protectOriginal = false;
 
         if (Files.exists(path)) {
-            try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-                config = GSON.fromJson(reader, FacetConfig.class);
+            try {
+                String text = Files.readString(path, StandardCharsets.UTF_8);
+                config = GSON.fromJson(migrateLegacyOptionOverrides(text), FacetConfig.class);
             } catch (IOException e) {
                 throw new RuntimeException("Could not read Facet config: " + path, e);
             } catch (JsonSyntaxException e) {
-                LOGGER.error("Could not parse Facet config at {}, falling back to defaults without overwriting file", path, e);
+                LOGGER.error("Could not parse Facet config at {}", path, e);
                 config = new FacetConfig();
-                resaveConfig = false;
+                if (!quarantineUnusableFile(path)) {
+                    resaveConfig = false;
+                    protectOriginal = true;
+                }
             }
         } else {
             config = new FacetConfig();
         }
 
         if (!isUsable(config)) {
-            LOGGER.error("Facet config at {} was empty or missing required sections, falling back to defaults without overwriting file", path);
+            LOGGER.error("Facet config at {} was empty or missing required sections", path);
             config = new FacetConfig();
-            resaveConfig = false;
+            if (Files.exists(path) && !quarantineUnusableFile(path)) {
+                resaveConfig = false;
+                protectOriginal = true;
+            }
         }
 
         config.configPath = path;
         sanitizeValues(config);
+        if (protectOriginal) {
+            // The broken original could not be moved out of the way, so it still sits
+            // at the config path: this session's config must never write over it.
+            config.setReadOnly();
+        }
 
         if (resaveConfig) {
             try {
@@ -378,6 +413,111 @@ public class FacetConfig {
         }
 
         return config;
+    }
+
+    private static final DateTimeFormatter QUARANTINE_STAMP =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+
+    /** The rename behind {@link #quarantineUnusableFile}; a seam so tests can fail it. */
+    @FunctionalInterface
+    interface QuarantineMover {
+        void move(Path from, Path to) throws IOException;
+    }
+
+    static QuarantineMover quarantineMover = (from, to) -> Files.move(from, to);
+
+    /**
+     * The quarantine target for an unusable config file:
+     * {@code <file name>.broken.<yyyyMMdd-HHmmss>}, with a sequence suffix appended
+     * while the name is taken, so a later corruption never overwrites an earlier
+     * quarantined file.
+     */
+    static Path quarantinePath(Path path) {
+        String baseName = path.getFileName() + ".broken." + QUARANTINE_STAMP.format(LocalDateTime.now());
+        Path candidate = path.resolveSibling(baseName);
+        int sequence = 2;
+        while (Files.exists(candidate)) {
+            candidate = path.resolveSibling(baseName + "." + sequence);
+            sequence++;
+        }
+        return candidate;
+    }
+
+    /**
+     * Moves an unusable config file to its quarantine name, preserving its content
+     * byte-for-byte for manual recovery, and returns whether the original path is now
+     * free for a fresh config. On failure the original is left exactly where it was
+     * and the caller keeps this session's config read-only instead.
+     */
+    private static boolean quarantineUnusableFile(Path path) {
+        Path target = quarantinePath(path);
+        try {
+            quarantineMover.move(path, target);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Could not quarantine the unusable Facet config at {};"
+                    + " leaving the original untouched and keeping this session's config"
+                    + " read-only so no save can overwrite it", path, e);
+            return false;
+        }
+        LOGGER.warn("Quarantined the unusable Facet config: {} -> {}."
+                + " The original content is preserved there; fix it and move it back"
+                + " to restore those settings", path, target);
+        return true;
+    }
+
+    /**
+     * Rewrites the pre-per-pack form of {@code shader_pack_option_overrides} - a flat
+     * option-name-to-value map - into the per-pack form before Gson sees it, so a
+     * config written by an older build keeps its values instead of failing the
+     * whole parse and resetting every section. The flat values are attributed to
+     * the pack the file has selected, the only attribution the old form supports;
+     * with no pack selected they cannot be attributed to any pack and are dropped
+     * with a warning rather than left to leak into whichever pack comes next.
+     * Anything that is not recognizably the flat form is returned unchanged and
+     * judged by the normal parse.
+     */
+    private static String migrateLegacyOptionOverrides(String json) {
+        com.google.gson.JsonElement root;
+        try {
+            root = new com.google.gson.JsonParser().parse(json);
+        } catch (JsonSyntaxException e) {
+            return json;
+        }
+        if (!root.isJsonObject()) {
+            return json;
+        }
+        com.google.gson.JsonElement shadersElement = root.getAsJsonObject().get("shaders");
+        if (shadersElement == null || !shadersElement.isJsonObject()) {
+            return json;
+        }
+        com.google.gson.JsonObject shaders = shadersElement.getAsJsonObject();
+        com.google.gson.JsonElement overridesElement = shaders.get("shader_pack_option_overrides");
+        if (overridesElement == null || !overridesElement.isJsonObject()) {
+            return json;
+        }
+        com.google.gson.JsonObject overrides = overridesElement.getAsJsonObject();
+        for (java.util.Map.Entry<String, com.google.gson.JsonElement> entry : overrides.entrySet()) {
+            if (!entry.getValue().isJsonPrimitive()
+                    || !entry.getValue().getAsJsonPrimitive().isString()) {
+                return json; // Already the per-pack form (or something else entirely).
+            }
+        }
+        if (overrides.size() == 0) {
+            return json;
+        }
+        com.google.gson.JsonElement packElement = shaders.get("shader_pack");
+        String pack = packElement != null && packElement.isJsonPrimitive()
+                ? packElement.getAsString() : "";
+        if (pack.isEmpty()) {
+            LOGGER.warn("Dropping shader pack option overrides saved without a selected pack:"
+                    + " they cannot be attributed to a pack");
+            shaders.add("shader_pack_option_overrides", new com.google.gson.JsonObject());
+        } else {
+            com.google.gson.JsonObject wrapped = new com.google.gson.JsonObject();
+            wrapped.add(pack, overrides);
+            shaders.add("shader_pack_option_overrides", wrapped);
+        }
+        return GSON.toJson(root);
     }
 
     private static Path getConfigPath(String name) {
