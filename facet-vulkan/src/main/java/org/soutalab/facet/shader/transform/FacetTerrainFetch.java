@@ -36,11 +36,24 @@ import java.util.List;
  * binds the variant matching each run's stream.
  * <p>
  * Values without a Lane 1 counterpart decision yet: {@code facet_Color} carries the
- * lane's own composite (tint x shade x per-corner AO, alpha 1), and
+ * lane's own composite (tint x shade x per-corner AO, alpha = the quad's baked
+ * vertex-colour alpha byte - WATER-02), and
  * {@code facet_LightCoord} carries the corner-light sums in the GL lightmap convention
  * (sum x 4, range 0..240 for a 0..60 sum). The end-to-end light/color fidelity pass
  * (diagnosis T1-1) owns re-checking those two scales; the ABI - which buffers, which
- * fields, which per-corner values - is fixed here.
+ * fields, which per-corner values - is fixed here. A pack whose directives ask for
+ * separate AO ({@code separateAo}) gets the Iris form instead: the AO factor travels in
+ * {@code facet_Color}'s alpha and the rgb carries tint x shade only - see
+ * {@link #headerGlsl(boolean, boolean)}.
+ * <p>
+ * {@code facet_fetchMidBlock()} supplies the Iris {@code at_midBlock} attribute from the
+ * mid-block column of the auxiliary slab (four packed ints per logical quad, one per
+ * corner, based by {@code SectionDesc.midBlockBase}): the corner's block-centre offset in
+ * 1/64-block units and the block's light emission, baked by the mesher. A section with no
+ * column reads the neutral value (vertex at the block centre, no emission), never garbage.
+ * The mc_Entity column covers both quad kinds in the corner-light numbering, so the
+ * general variant's {@code facet_fetchEntityRaw()} reads the same column at the
+ * axis-then-general index, exactly like its mid-texcoord fetch.
  * <p>
  * {@code facet_fetchTangent()} (the {@code at_tangent} supply, Neon at_tangent ruling,
  * Wave 3) derives the tangent in the vertex shader itself - Lane 1 carries no tangent
@@ -132,7 +145,27 @@ public final class FacetTerrainFetch {
      * own form.
      */
     public static String headerGlsl(boolean generalStream) {
-        return (generalStream ? GENERAL_HEADER : AXIS_HEADER);
+        return headerGlsl(generalStream, false);
+    }
+
+    /**
+     * The fetch header for one quad stream, with the colour composition the pack's
+     * directives ask for: with {@code separateAo} the header emits the Iris separate-AO
+     * form {@code facet_Color = vec4(tint * shade, aoFactor)} - the ambient-occlusion
+     * factor travels in the alpha channel for the pack to apply (or ignore) itself -
+     * instead of baking it into the rgb product. Only the one assignment line differs;
+     * every other fetched value is identical between the two forms.
+     */
+    public static String headerGlsl(boolean generalStream, boolean separateAo) {
+        String header = generalStream ? GENERAL_HEADER : AXIS_HEADER;
+        if (!separateAo) {
+            return header;
+        }
+        return header
+                .replace("facet_Color = vec4(tint * shade * aoFactor, alpha);",
+                        "facet_Color = vec4(tint * shade, aoFactor);")
+                .replace("facet_Color = vec4(tint * aoFactor * shade, alpha);",
+                        "facet_Color = vec4(tint * shade, aoFactor);");
     }
 
     private static final String COMMON_HEADER = """
@@ -148,6 +181,7 @@ public final class FacetTerrainFetch {
                 int lightBase;
                 int mcEntityBase;
                 int midTexCoordBase;
+                int midBlockBase;
             };
             layout(std430, set = 0, binding = 48) readonly buffer FacetTerrainDescs {
                 FacetSectionDesc facet_descs[];
@@ -155,6 +189,13 @@ public final class FacetTerrainFetch {
             layout(std430, set = 0, binding = 50) readonly buffer FacetTerrainAux {
                 uint facet_auxWords[];
             };
+            vec4 facet_unpackMidBlock(uint packed) {
+                int x = int(packed << 24u) >> 24;
+                int y = int(packed << 16u) >> 24;
+                int z = int(packed << 8u) >> 24;
+                int w = int(packed >> 24u);
+                return vec4(float(x), float(y), float(z), float(w));
+            }
             vec3 facet_Position;
             vec4 facet_Color;
             vec2 facet_TexCoord;
@@ -206,23 +247,25 @@ public final class FacetTerrainFetch {
                 uint lightWord = facet_auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
-                facet_Color = vec4(tint * shade * aoFactor, 1.0);
+                // The baked vertex-colour alpha byte is split across the record
+                // (PackedAxisQuad.alpha): its low seven bits ride in word3's flags
+                // byte and its top bit in word0 bit 29 - word0's old top byte now
+                // carries the 12-bit texture cells' high bits. 255 for canonical
+                // FaceBakery faces, a real translucency for a mod baker's quad
+                // (WATER-02).
+                float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;
+                facet_Color = vec4(tint * shade * aoFactor, alpha);
                 facet_LightCoord = ivec2(int((field >> 6) & 63u) * 4, int(field & 63u) * 4);
-                float cellU = float(q.z & 255u);
-                float cellV = float((q.z >> 8) & 255u);
+                float cellU = float((q.z & 255u) | (((q.x >> 21u) & 15u) << 8u));
+                float cellV = float(((q.z >> 8u) & 255u) | (((q.x >> 25u) & 15u) << 8u));
                 bool flipU = (axis == 0u && !negativeFacing) || (axis == 2u && negativeFacing);
                 bool flipV = (axis != 1u) || negativeFacing;
                 vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
                         flipV ? (1.0 - corner.y) : corner.y);
-                // BH14-2 width-basis invariant: cellsAcross comes from the atlas WIDTH
-                // and divides both cell components, even though atlasSize carries the
-                // real height in .y - cellV is produced on the width basis (the face
-                // table's sprite index is seeded with the width in both slots), so the
-                // scaling cancels and V is correct on non-square atlases. Do not "fix"
-                // the V divisor to atlasSize.y here alone (see AtlasWidthBasisPinTest).
-                float cellsAcross = float(max(atlasSize.x / 16, 1));
+                vec2 cells = vec2(float(max(atlasSize.x / 16, 1)),
+                        float(max(atlasSize.y / 16, 1)));
                 facet_TexCoord = (vec2(cellU, cellV)
-                        + uvCorner * vec2(float(extentU), float(extentV))) / cellsAcross;
+                        + uvCorner * vec2(float(extentU), float(extentV))) / cells;
                 if (axis == 0u) {
                     facet_Normal = vec3(negativeFacing ? -1.0 : 1.0, 0.0, 0.0);
                 } else if (axis == 1u) {
@@ -249,6 +292,24 @@ public final class FacetTerrainFetch {
                 uint word = uint(d.midTexCoordBase) * 2u + localQuad * 2u;
                 return vec2(uintBitsToFloat(facet_auxWords[word]),
                         uintBitsToFloat(facet_auxWords[word + 1u]));
+            }
+            vec4 facet_fetchMidBlock() {
+                FacetSectionDesc d = facet_descs[gl_InstanceIndex];
+                if (d.midBlockBase < 0) {
+                    return vec4(0.0);
+                }
+                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uvec4 q = facet_quads[quadIndex];
+                vec2 corner = facet_CORNERS[gl_VertexIndex % 6];
+                uint axis = (q.x >> 18) & 3u;
+                bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
+                if (negativeFacing == (axis == 2u)) {
+                    corner.x = 1.0 - corner.x;
+                }
+                uint localQuad = quadIndex - uint(d.axisOffset.x / 16u);
+                uint slot = uint(corner.x) + 2u * uint(corner.y);
+                uint packed = facet_auxWords[uint(d.midBlockBase) + localQuad * 4u + slot];
+                return facet_unpackMidBlock(packed);
             }
             vec4 facet_fetchTangent() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
@@ -311,7 +372,11 @@ public final class FacetTerrainFetch {
                 float aoFactor = float((gfield >> 12) & 15u) / 15.0;
                 int shadeWord = floatBitsToInt(facet_generalWords[wordBase + 20u]);
                 float shade = float(shadeWord & 255) / 255.0;
-                facet_Color = vec4(tint * aoFactor * shade, 1.0);
+                // The shade word's second byte is the baked vertex-colour alpha
+                // (GeneralQuad.alpha): a mod fluid's or baker's real translucency
+                // survives into the vertex colour (WATER-02).
+                float alpha = float((shadeWord >> 8) & 255) / 255.0;
+                facet_Color = vec4(tint * aoFactor * shade, alpha);
                 facet_LightCoord = ivec2(int((gfield >> 6) & 63u) * 4, int(gfield & 63u) * 4);
                 int normalPacked = floatBitsToInt(facet_generalWords[wordBase + 14u]);
                 facet_Normal = vec3(facet_unpackNormalComponent(normalPacked, 0),
@@ -319,13 +384,14 @@ public final class FacetTerrainFetch {
                         facet_unpackNormalComponent(normalPacked, 20));
             }
             uint facet_fetchEntityRaw() {
-                // The defined fallback, not a stub: the mesher emits the
-                // mc_Entity column on the axis path only (MeshBuffers carries
-                // no general aux storage and the store's column is axis-sized),
-                // so a general-stream quad has no entity channel to read. 0u
-                // decodes through iris_Entity() to -1 - "no entity" - exactly
-                // what the axis fetch returns for a section with no column.
-                return 0u;
+                FacetSectionDesc d = facet_descs[gl_InstanceIndex];
+                if (d.mcEntityBase < 0) {
+                    return 0u;
+                }
+                uint localQuad = uint(d.axisCount)
+                        + (uint(gl_VertexIndex) / 6u - uint(d.generalOffset.x / 84u));
+                uint element = uint(d.mcEntityBase) + localQuad;
+                return (facet_auxWords[element >> 1u] >> ((element & 1u) * 16u)) & 0xFFFFu;
             }
             vec2 facet_fetchMidRaw() {
                 FacetSectionDesc d = facet_descs[gl_InstanceIndex];
@@ -337,6 +403,17 @@ public final class FacetTerrainFetch {
                 uint word = uint(d.midTexCoordBase) * 2u + localQuad * 2u;
                 return vec2(uintBitsToFloat(facet_auxWords[word]),
                         uintBitsToFloat(facet_auxWords[word + 1u]));
+            }
+            vec4 facet_fetchMidBlock() {
+                FacetSectionDesc d = facet_descs[gl_InstanceIndex];
+                if (d.midBlockBase < 0) {
+                    return vec4(0.0);
+                }
+                int corner = facet_CORNER_INDEX[gl_VertexIndex % 6];
+                uint localQuad = uint(d.axisCount)
+                        + (uint(gl_VertexIndex) / 6u - uint(d.generalOffset.x / 84u));
+                uint packed = facet_auxWords[uint(d.midBlockBase) + localQuad * 4u + uint(corner)];
+                return facet_unpackMidBlock(packed);
             }
             vec2 facet_unpackLocalUv(int corner) {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;

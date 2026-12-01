@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
 
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -46,7 +47,7 @@ public final class AtlasSpriteIndex {
     }
 
     /**
-     * A snapshot of the index-to-cell table, packed {@code cellU | (cellV << 8)} per index, for the
+     * A snapshot of the index-to-cell table, packed {@link PackedAxisQuad#packCell} per index, for the
      * backend's texture-cell buffer. Entry 0 (the unknown sprite) is cell 0.
      */
     public synchronized int[] cellTable() {
@@ -97,12 +98,12 @@ public final class AtlasSpriteIndex {
      * packed cell as the sampling origin and compute everything past it in float from
      * the quad's block extents, so a sprite whose origin is inside the grid samples
      * correctly however many cells it spans, and one whose origin is outside wraps no
-     * matter how small it is. The components are computed in the same units
-     * {@code cellFor} packs - including the width-based V scaling of BH14-2, whose
-     * cancellation is exact only below this bound - so this check must not be
-     * "corrected" to a real-height basis on this side alone. False when the sprite is
-     * unknown or no atlas size has been set (the world where {@code cellFor} returns
-     * 0 and nothing wraps).
+     * matter how small it is. The components are computed in exactly the units
+     * {@code cellFor} packs - per axis, U from the atlas width and V from the atlas
+     * height (the L-I per-axis basis, ruled canonical over BH14-2's width basis) -
+     * so this check mirrors {@code cellFor} and must move if its basis ever moves.
+     * False when the sprite is unknown or no atlas size has been set (the world
+     * where {@code cellFor} returns 0 and nothing wraps).
      */
     public synchronized boolean cellOutOfGrid(TextureAtlasSprite sprite) {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {
@@ -113,7 +114,7 @@ public final class AtlasSpriteIndex {
         return cellU >= 256 || cellV >= 256;
     }
 
-    /** The sprite's atlas cell, packed {@code cellU | (cellV << 8)}; 0 when unknown. */
+    /** The sprite's atlas cell, packed {@link PackedAxisQuad#packCell}; 0 when unknown. */
     public synchronized int cellFor(TextureAtlasSprite sprite) {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {
             return 0;
@@ -124,7 +125,7 @@ public final class AtlasSpriteIndex {
         }
         int cellU = Math.round(sprite.getMinU() * atlasWidthPx / 16.0f);
         int cellV = Math.round(sprite.getMinV() * atlasHeightPx / 16.0f);
-        int packed = (cellU & 0xFF) | ((cellV & 0xFF) << 8);
+        int packed = PackedAxisQuad.packCell(cellU, cellV);
         cells.put(sprite, packed);
         return packed;
     }
@@ -156,7 +157,7 @@ public final class AtlasSpriteIndex {
 
     /**
      * The first registered sprite whose atlas cell is {@code packedCell}
-     * ({@code cellU | cellV << 8}), or null when none resolves there. Cell (0, 0) is also
+     * ({@link PackedAxisQuad#packCell}), or null when none resolves there. Cell (0, 0) is also
      * the fallback every unset entry reads as, so this names the sprite a fallback quad
      * would actually sample.
      */

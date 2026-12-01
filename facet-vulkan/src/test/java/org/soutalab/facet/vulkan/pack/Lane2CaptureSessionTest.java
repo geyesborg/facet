@@ -32,8 +32,8 @@ class Lane2CaptureSessionTest {
         Lane2CaptureSession session = new Lane2CaptureSession(42L);
         var sky = payload(7, 4);
         var entity = payload(1, 8);
-        long skyId = session.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 0, false, sky);
-        long entityId = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, entity);
+        long skyId = session.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 0, false, Lane2CaptureLedger.SkySubStage.NONE, sky);
+        long entityId = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, entity);
         assertEquals(1L, skyId);
         assertEquals(2L, entityId);
         assertSame(sky, session.payload(skyId));
@@ -45,11 +45,11 @@ class Lane2CaptureSessionTest {
     @Test
     void sealedSessionRefusesFurtherCaptures() {
         Lane2CaptureSession session = new Lane2CaptureSession(1L);
-        session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, payload(1, 4));
+        session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(1, 4));
         session.seal();
         assertTrue(session.sealed());
         assertEquals(-1L, session.capture(
-                Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, payload(1, 4)));
+                Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(1, 4)));
         assertEquals(1L, session.ledger().counters().captureAfterSeal());
         assertEquals(1L, session.ledger().counters().captured());
     }
@@ -57,10 +57,10 @@ class Lane2CaptureSessionTest {
     @Test
     void mainWindowsConsumeEachInputExactlyOnce() {
         Lane2CaptureSession session = new Lane2CaptureSession(7L);
-        session.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 0, false, payload(7, 4));
-        session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, payload(1, 4));
-        session.capture(Lane2CaptureLedger.InputKind.PARTICLE, true, false, 0, false, payload(5, 4));
-        session.capture(Lane2CaptureLedger.InputKind.OTHER, false, false, 0, false, payload(1, 4));
+        session.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(7, 4));
+        session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(1, 4));
+        session.capture(Lane2CaptureLedger.InputKind.PARTICLE, true, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(5, 4));
+        session.capture(Lane2CaptureLedger.InputKind.OTHER, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(1, 4));
         session.seal();
         Lane2CaptureLedger ledger = session.ledger();
         // The windows' own iteration shape: sky, opaque entities, then the tail.
@@ -95,8 +95,8 @@ class Lane2CaptureSessionTest {
     @Test
     void shadowConsumptionIsIndependentOfTheMainView() {
         Lane2CaptureSession session = new Lane2CaptureSession(9L);
-        long id = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, payload(1, 4));
-        session.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 0, false, payload(7, 4));
+        long id = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(1, 4));
+        session.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(7, 4));
         session.seal();
         Lane2CaptureLedger ledger = session.ledger();
         assertTrue(ledger.consumeDrawnShadow(id));
@@ -111,7 +111,7 @@ class Lane2CaptureSessionTest {
     @Test
     void consumptionBeforeSealIsRefusedAndCounted() {
         Lane2CaptureSession session = new Lane2CaptureSession(3L);
-        long id = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, payload(1, 4));
+        long id = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, false, 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload(1, 4));
         assertFalse(session.ledger().consumeDrawnMain(id));
         assertEquals(1L, session.ledger().counters().consumeBeforeSeal());
         session.seal();
