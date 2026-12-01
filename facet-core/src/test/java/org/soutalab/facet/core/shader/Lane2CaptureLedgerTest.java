@@ -65,6 +65,27 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void destroyAndWorldBorderResolveTheirPhasePrograms() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.DESTROY, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        ledger.capture(Lane2CaptureLedger.InputKind.WORLD_BORDER, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        var inputs = ledger.inputs();
+        // BH10-2: the world-pass tails outside the seven sections carry the
+        // programs Iris's own render conditions select for those phases, so
+        // they classify into programs instead of vanishing as UNCLASSIFIED.
+        // The destroy overlay draws with the entities window (its translucency
+        // split still routes it to the tail pass), the border with the tail.
+        assertEquals("gbuffers_damagedblock", inputs.get(0).programName());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(0).window());
+        assertFalse(inputs.get(0).castsShadow());
+        assertEquals("gbuffers_textured_lit", inputs.get(1).programName());
+        assertEquals(Lane2CaptureLedger.Window.TRANSLUCENT_TAIL, inputs.get(1).window());
+        assertFalse(inputs.get(1).castsShadow());
+    }
+
+    @Test
     void waterAndTesrResolveTheirProgramsAndWindows() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);

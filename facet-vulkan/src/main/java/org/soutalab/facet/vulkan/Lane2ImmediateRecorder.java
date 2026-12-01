@@ -11440,6 +11440,22 @@ this.frame.frameBufferOpen = false;
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND;
         } else if (org.soutalab.facet.vulkan.FramePassTimings.weatherSectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.WEATHER;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.destroyProgressSectionActive()) {
+            // The destroy-progress tail (drawBlockDamageTexture) sits outside
+            // every section above; unclassified, its batches vanished from
+            // pack frames as counted UNCLASSIFIED skips (BH10-2). Iris gives
+            // the phase its own render condition and program.
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.DESTROY;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.worldBorderSectionActive()) {
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.WORLD_BORDER;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.renderLastSectionActive()) {
+            // Forge's RenderWorldLast handlers: a mod's own world draws inside
+            // the pass. Iris has no program family for the dispatch - the
+            // draws inherit whatever phase surrounds them - so the honest
+            // home here is the generic world-draw kind; its translucency
+            // split still routes blended draws to the tail, keeping vanilla
+            // order for the common form (BH10-2).
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ENTITY;
         } else {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.OTHER;
         }
@@ -11457,19 +11473,28 @@ this.frame.frameBufferOpen = false;
                 textureSampler = texture.sampler();
             }
         }
-        float[] lightmap = this.owner.facet$lightmapForCapture();
+        // The lightmap constant is the value the repack adopts for every format
+        // without a LIGHTMAP field of its own (only BLOCK and PARTICLE carry
+        // one), so it has to be this draw's own coordinate: the same live
+        // decision the group seat makes for the fixed path - the captured
+        // world light while the light-map unit is enabled, the full-bright
+        // pair while it is disabled (BH10-1; the same seat hunt L-E D-5 fixed
+        // through the group supply's read). The pair travels in Minecraft's
+        // raw light space (0..240), the space the repack emits per-vertex
+        // values in; a null read (no coordinate captured yet) or a short one
+        // falls back to full bright, the model seat's discipline for the same
+        // case. The pair is copied out of the read: the read can hand back
+        // the shared full-bright constant, and a captured payload must not
+        // alias it.
+        float[] capturedLightmap = this.owner.facet$lightmapForCapture();
+        float[] lightmap = capturedLightmap != null && capturedLightmap.length >= 2
+                ? new float[]{capturedLightmap[0], capturedLightmap[1]}
+                : new float[]{240.0f, 240.0f};
         var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
                 new float[]{this.immediateState.colorRed(), this.immediateState.colorGreen(),
                         this.immediateState.colorBlue(), this.immediateState.colorAlpha()},
                 new float[]{0.0f, 0.0f},
-                // The lightmap constant travels in Minecraft's raw light space
-                // (0..240), the space the repack now emits per-vertex values in:
-                // full bright is 240, the funnel's own FULL_BRIGHT_LIGHTMAP. The
-                // value is this draw's own captured coordinate (hunt L-E D-5) -
-                // the group supply's read, minus its statistic; only a draw
-                // captured before any coordinate was ever set keeps the
-                // full-bright pair the capture used to hardcode for every draw.
-                lightmap != null ? lightmap : new float[]{240.0f, 240.0f});
+                lightmap);
         session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
                 boundTextureName, texture2dEnabled, skySubStage,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(

@@ -811,12 +811,14 @@ final class CopyReadSide {
     }
 
     /**
-     * The same value {@link #facet$lightmapForGroup()} answers, without the
-     * full-bright group statistic: the Lane 2 capture reads the coordinate for a
-     * draw the group path will also supply when the capture settles or flushes,
-     * so noting the statistic here as well would count one draw's full-bright
-     * supply twice (hunt L-E D-5). Null still means "no coordinate captured
-     * yet"; the caller falls back to the full-bright pair, the pre-fix capture
+     * The same pair {@link #facet$lightmapForGroup()} returns, without the census
+     * note: the Lane 2 capture seat reads the live decision for the batch it is
+     * registering, and that batch's own group seat notes the decision when the
+     * group opens later in the same submission. Noting here too would count one
+     * batch's full-bright decision twice in every pack frame, and the census
+     * counter's unit is the group (BH10-1; the same seat hunt L-E D-5 fixed for
+     * the group path's supply). Null still means "no coordinate captured yet";
+     * the caller falls back to the full-bright pair, the pre-fix capture
      * constant.
      */
     float[] facet$lightmapForCapture() {
