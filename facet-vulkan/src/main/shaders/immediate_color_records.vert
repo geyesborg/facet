@@ -56,6 +56,10 @@ void main() {
     DrawRecord record = records[gl_InstanceIndex];
     v_Color = a_Color;
     gl_Position = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
+    // The point-list variant of this family's pipeline rasterizes points at this size; every
+    // other topology ignores the value. 1.0 is the size this renderer implements - a batch
+    // that asked OpenGL for another size is counted at the accept path (pointBatchesNarrowed).
+    gl_PointSize = 1.0;
     // Mode 0 means "no fog for this batch", and the rows above are then whatever the previous group left in the shared
     // push block, so the coordinate is not computed at all in that case.
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);

@@ -3,6 +3,7 @@ package org.soutalab.facet.shader.shaderpack;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -65,6 +66,26 @@ public enum DimensionId {
 		}
 
 		return LEGACY_DIMENSION_PREFIX + numericId;
+	}
+
+	/**
+	 * Finds the vanilla dimension a name canonicalizes to, if any.
+	 *
+	 * <p>The match is the whole-name exact match of {@link #canonicalize(String)}: a custom
+	 * dimension whose name merely contains a vanilla alias as a substring (e.g. "legend",
+	 * "the_nether_realm") does not resolve to a vanilla dimension.
+	 *
+	 * @param dimensionName the provider name or shader-pack dimension identifier
+	 * @return the vanilla dimension the name canonicalizes to, or empty for a custom dimension
+	 */
+	public static Optional<DimensionId> fromName(String dimensionName) {
+		String canonical = canonicalize(dimensionName);
+		for (DimensionId dimension : values()) {
+			if (dimension.canonicalId.equals(canonical)) {
+				return Optional.of(dimension);
+			}
+		}
+		return Optional.empty();
 	}
 
 	/**
