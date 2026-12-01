@@ -1611,8 +1611,6 @@ final class DirectGlDrawAssembler {
         return new IndexSpan(slice.bufferId(), slice.offsetBytes(), values.length,
                 wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
     }
-                wide ? IndexSpan.IndexType.UINT32 : IndexSpan.IndexType.UINT16);
-    }
 
     /** Expands quad indices (four per quad) into triangle indices (six per quad). */
     private IndexSpan quadIndices(int[] quadVertices, int length, int subtract) {
