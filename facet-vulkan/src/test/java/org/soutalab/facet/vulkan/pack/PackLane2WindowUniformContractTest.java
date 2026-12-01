@@ -81,6 +81,7 @@ class PackLane2WindowUniformContractTest {
         assertTrue(patch.contains("writeMatrix(slice, \"iris_ProjectionMatrix\""),
                 "the per-draw projection no longer lands in its alias seat");
         assertTrue(patch.contains("readMatrix(slice, \"shadowModelView\",")
+                        && patch.contains("readMatrix(slice, \"gbufferModelViewInverse\"")
                         && patch.contains("readMatrix(slice, \"gbufferModelView\","),
                 "the shadow composition no longer reads the slice's named views");
     }

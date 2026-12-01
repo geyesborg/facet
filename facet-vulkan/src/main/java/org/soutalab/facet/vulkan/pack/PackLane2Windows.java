@@ -627,13 +627,24 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * its result is reused by the rest: before #445 every shadow draw re-ran
      * all of it for a result that cannot differ within the frame. The outcome,
      * available or not, is the frame's; the cache resets at {@link #bind}.
+     * The frame view's inverse itself is read back from the slice when the
+     * frame supply wrote it there (CS-1e: the feeder computes
+     * {@code gbufferModelViewInverse} alongside the normalized
+     * {@code gbufferModelView}); only a layout without the inverse falls
+     * back to inverting the frame view here.
      */
     private float[] shadowRebase(MemorySegment slice) {
         if (shadowRebaseState == SHADOW_REBASE_PENDING) {
-            boolean read = readMatrix(slice, "shadowModelView", scratchShadowView)
-                    && readMatrix(slice, "gbufferModelView", scratchFrameView);
-            composeShadowRebase(read ? scratchShadowView : null,
-                    read ? scratchFrameView : null);
+            boolean readShadow = readMatrix(slice, "shadowModelView", scratchShadowView);
+            if (readShadow && readMatrix(slice, "gbufferModelViewInverse",
+                    scratchFrameInverse)) {
+                composeShadowRebaseFromInverse(scratchShadowView, scratchFrameInverse);
+            } else {
+                boolean read = readShadow
+                        && readMatrix(slice, "gbufferModelView", scratchFrameView);
+                composeShadowRebase(read ? scratchShadowView : null,
+                        read ? scratchFrameView : null);
+            }
         }
         return shadowRebaseState == SHADOW_REBASE_AVAILABLE ? shadowRebaseMatrix : null;
     }
@@ -655,6 +666,27 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 && PackMatrixMath.invert(frameView, scratchFrameInverse,
                         scratchInvertWorkspace)) {
             PackMatrixMath.multiply(shadowView, scratchFrameInverse, shadowRebaseMatrix);
+            shadowRebaseState = SHADOW_REBASE_AVAILABLE;
+            return shadowRebaseMatrix;
+        }
+        shadowRebaseState = SHADOW_REBASE_UNAVAILABLE;
+        return null;
+    }
+
+    /**
+     * The CS-1e form of the composition: the frame supply's own inverse of
+     * the frame view, read back from the slice, stands in for the inversion
+     * in {@link #composeShadowRebase}. The once-per-frame caching and the
+     * settled-outcome semantics are the same; package-private for the same
+     * contract-test seam.
+     */
+    float[] composeShadowRebaseFromInverse(float[] shadowView, float[] frameInverse) {
+        if (shadowRebaseState != SHADOW_REBASE_PENDING) {
+            return shadowRebaseState == SHADOW_REBASE_AVAILABLE ? shadowRebaseMatrix : null;
+        }
+        shadowRebaseComputations++;
+        if (shadowView != null && frameInverse != null) {
+            PackMatrixMath.multiply(shadowView, frameInverse, shadowRebaseMatrix);
             shadowRebaseState = SHADOW_REBASE_AVAILABLE;
             return shadowRebaseMatrix;
         }

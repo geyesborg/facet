@@ -150,6 +150,78 @@ class FacetTerrainTransformerTest {
                 "the chunkOffset uniform declaration is removed, not zero-written");
     }
 
+    @Test
+    void terrainFetchRegionOffsetUsesTheIntegerCameraDifference() {
+        // CS-5: the fetch composes the region offset from the camera's split
+        // integer/fraction pair, never from a float32 absolute subtraction -
+        // at |coordinate| >= 2^24 the old form quantized the offset to whole
+        // blocks and the terrain jittered against the camera. The split pair
+        // is already supplied by the frame block (Std140UniformPacker), so
+        // the header declares exactly those two uniforms.
+        String vsh = """
+                #version 120
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    gl_Position = ftransform();
+                }
+                """;
+        String fsh = """
+                #version 120
+                uniform sampler2D texture;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(texture, texcoord);
+                }
+                """;
+        for (org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream stream
+                : org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters.Stream.values()) {
+            String patched = TransformPatcher.patchFacetTerrain(vsh, null, fsh, null, stream)
+                    .get(PatchShaderType.VERTEX);
+            assertTrue(patched.contains(
+                            "facet_RegionOffset = vec3(d.section * 16 - cameraPositionInt)"
+                                    + " - cameraPositionFract;"),
+                    stream + " fetch does not use the integer camera difference");
+            assertFalse(patched.contains("vec3(d.section) * 16.0 - cameraPosition"),
+                    stream + " fetch still subtracts the absolute camera in float32");
+            assertTrue(patched.contains("uniform ivec3 cameraPositionInt;"),
+                    stream + " fetch does not declare the integer camera");
+            assertTrue(patched.contains("uniform vec3 cameraPositionFract;"),
+                    stream + " fetch does not declare the fractional camera");
+        }
+    }
+
+    @Test
+    void integerCameraDifferenceIsExactAtEveryWorldCoordinate() {
+        // The arithmetic the CS-5 shader form performs, mirrored in Java:
+        // vec3(section * 16 - floor(camera)) - fract(camera) must equal
+        // section * 16 - camera exactly, in every quadrant and at the world
+        // border, where the float32 form it replaces loses whole blocks.
+        double[][] cases = {
+                {0, -0.25}, {0, 0.0}, {3, 100.5}, {-2, -200.75},
+                {1_874_999, 29_999_999.75}, {-1_874_999, -29_999_999.75},
+                {1_875_000, 30_000_000.0}, {-1_875_000, -30_000_000.0}};
+        for (double[] c : cases) {
+            int section = (int) c[0];
+            double camera = c[1];
+            int cameraInt = (int) Math.floor(camera);
+            double cameraFract = camera - Math.floor(camera);
+            double viaSplit = (section * 16.0 - cameraInt) - cameraFract;
+            double direct = section * 16.0 - camera;
+            assertEquals(direct, viaSplit, 0.0,
+                    "section " + section + " camera " + camera);
+        }
+        // The float32 form the shader used before: at the border the camera
+        // operand itself rounds onto the 2-block float32 grid (the ulp at
+        // 3.0e7 is 2), so a section 15 blocks away is fetched as 16 blocks
+        // away - a full block of positional error, the defect pinned shut
+        // above. (29,999,999 is a tie on that grid and rounds to even,
+        // 30,000,000; the section origin 29,999,984 is representable.)
+        float viaFloat = (float) (1_874_999 * 16.0) - (float) 29_999_999.0;
+        assertEquals(1.0, Math.abs(viaFloat - (1_874_999 * 16.0 - 29_999_999.0)), 0.0,
+                "the float32 form must be a full block off at the border");
+    }
+
     private static final String TANGENT_FSH = """
             #version 120
             uniform sampler2D texture;

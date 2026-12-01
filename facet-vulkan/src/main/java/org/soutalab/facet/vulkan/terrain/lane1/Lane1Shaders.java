@@ -131,15 +131,15 @@ public final class Lane1Shaders {
             layout(push_constant) uniform DrawPush {
                 mat4 viewProj;
                 ivec4 cameraSection;
-                ivec4 gridOrigin;
+                ivec4 gridOriginSection;
                 int lightCount;
                 float pushPad1;
                 int textureCellCount;
                 int pushPad2;
                 vec4 cameraFrac;
             } pc;
-            vec3 evaluateLights(vec3 worldPos) {
-                ivec3 cell = ivec3(floor((worldPos - vec3(pc.gridOrigin.xyz)) / 16.0));
+            vec3 evaluateLights(ivec3 section, vec3 local, vec3 relativePos) {
+                ivec3 cell = (section - pc.gridOriginSection.xyz) + ivec3(floor(local * 0.0625));
                 if (any(lessThan(cell, ivec3(0))) || cell.x >= 16 || cell.y >= 8 || cell.z >= 16) return vec3(0.0);
                 uint64_t mask = masks[(cell.y * 16 + cell.z) * 16 + cell.x];
                 vec3 sum = vec3(0.0);
@@ -147,7 +147,7 @@ public final class Lane1Shaders {
                     int bit = int(findLSB(mask));
                     mask &= mask - 1ul;
                     LightRecord light = lights[bit];
-                    float distance = length(light.position - worldPos);
+                    float distance = length(light.position - relativePos);
                     float attenuation = clamp(1.0 - distance / light.radius, 0.0, 1.0);
                     sum += light.color * (light.intensity * attenuation * attenuation);
                 }
@@ -165,7 +165,7 @@ public final class Lane1Shaders {
             layout(location = 0) out vec2 fragCell;
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out vec2 fragLightMap;
-            layout(location = 3) out vec3 fragWorldPos;
+            layout(location = 3) out vec3 fragRelativePos;
             layout(location = 4) out vec3 fragDynamicLight;
             layout(location = 5) out vec2 fragLocalUv;
             const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
@@ -192,7 +192,6 @@ public final class Lane1Shaders {
                 if (axis == 0u) { local.z += corner.x * float(extentU); local.y += corner.y * float(extentV); }
                 else if (axis == 1u) { local.x += corner.x * float(extentU); local.z += corner.y * float(extentV); }
                 else { local.x += corner.x * float(extentU); local.y += corner.y * float(extentV); }
-                vec3 worldPos = vec3(d.section) * 16.0 + local;
                 vec3 relative = relativeSectionOrigin(d.section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
                 gl_Position = pc.viewProj * vec4(relative, 1.0);
                 float cellU = float((q.z & 255u) | (((q.x >> 21u) & 15u) << 8u));
@@ -239,9 +238,9 @@ public final class Lane1Shaders {
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
                 fragColor = vec4(tint * shade * aoFactor, alpha);
                 fragLightMap = vec2(float((field >> 6) & 63u), float(field & 63u)) / 60.0;
-                fragWorldPos = worldPos;
+                fragRelativePos = relative;
                 // V2-5: the vertex stage evaluates the cluster's dynamic lights (findLSB walk).
-                fragDynamicLight = evaluateLights(worldPos + vec3(0.5));
+                fragDynamicLight = evaluateLights(d.section, local, relative);
             }
             """;
 
@@ -264,7 +263,7 @@ public final class Lane1Shaders {
             layout(location = 0) out vec2 fragAtlasUv;
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out vec2 fragLightMap;
-            layout(location = 3) out vec3 fragWorldPos;
+            layout(location = 3) out vec3 fragRelativePos;
             layout(location = 4) out vec3 fragDynamicLight;
             const int CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
             void main() {
@@ -275,7 +274,6 @@ public final class Lane1Shaders {
                 vec3 local = vec3(generalWords[wordBase + uint(corner * 3)],
                                   generalWords[wordBase + uint(corner * 3) + 1u],
                                   generalWords[wordBase + uint(corner * 3) + 2u]);
-                vec3 worldPos = vec3(d.section) * 16.0 + local;
                 vec3 relative = relativeSectionOrigin(d.section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
                 gl_Position = pc.viewProj * vec4(relative, 1.0);
                 // The 84 B record's per-corner sprite-local UVs (words 16..19, Q1.15 packed:
@@ -318,8 +316,8 @@ public final class Lane1Shaders {
                 float alpha = float((shadeWord >> 8) & 255) / 255.0;
                 fragColor = vec4(tint * aoFactor * shade, alpha);
                 fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
-                fragWorldPos = worldPos;
-                fragDynamicLight = evaluateLights(worldPos + vec3(0.5));
+                fragRelativePos = relative;
+                fragDynamicLight = evaluateLights(d.section, local, relative);
             }
             """;
 
@@ -329,7 +327,9 @@ public final class Lane1Shaders {
             layout(set = 0, binding = 7) uniform sampler2D lightMap;
             layout(set = 0, binding = 8) uniform FogBlock {
                 vec4 fogColor;
-                vec3 fogCameraPos;
+                int fogShape;
+                int fogPad0;
+                int fogPad1;
                 float fogStart;
                 float fogEnd;
                 float fogDensity;
@@ -341,7 +341,7 @@ public final class Lane1Shaders {
             layout(location = 5) in vec2 fragLocalUv;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in vec2 fragLightMap;
-            layout(location = 3) in vec3 fragWorldPos;
+            layout(location = 3) in vec3 fragRelativePos;
             layout(location = 4) in vec3 fragDynamicLight;
             layout(location = 0) out vec4 outColor;
             void main() {
@@ -363,7 +363,9 @@ public final class Lane1Shaders {
                 vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
 
                 if (fog.fogMode != 0) {
-                    float dist = length(fragWorldPos - fog.fogCameraPos);
+                    float dist = (fog.fogShape == 1)
+                            ? max(length(fragRelativePos.xz), abs(fragRelativePos.y))
+                            : length(fragRelativePos);
                     float factor;
                     if (fog.fogMode == 1) {
                         factor = clamp((dist - fog.fogStart) / max(fog.fogEnd - fog.fogStart, 0.001), 0.0, 1.0);
@@ -391,7 +393,9 @@ public final class Lane1Shaders {
             layout(set = 0, binding = 7) uniform sampler2D lightMap;
             layout(set = 0, binding = 8) uniform FogBlock {
                 vec4 fogColor;
-                vec3 fogCameraPos;
+                int fogShape;
+                int fogPad0;
+                int fogPad1;
                 float fogStart;
                 float fogEnd;
                 float fogDensity;
@@ -402,7 +406,7 @@ public final class Lane1Shaders {
             layout(location = 0) in vec2 fragAtlasUv;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in vec2 fragLightMap;
-            layout(location = 3) in vec3 fragWorldPos;
+            layout(location = 3) in vec3 fragRelativePos;
             layout(location = 4) in vec3 fragDynamicLight;
             layout(location = 0) out vec4 outColor;
             void main() {
@@ -414,7 +418,9 @@ public final class Lane1Shaders {
                 vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
 
                 if (fog.fogMode != 0) {
-                    float dist = length(fragWorldPos - fog.fogCameraPos);
+                    float dist = (fog.fogShape == 1)
+                            ? max(length(fragRelativePos.xz), abs(fragRelativePos.y))
+                            : length(fragRelativePos);
                     float factor;
                     if (fog.fogMode == 1) {
                         factor = clamp((dist - fog.fogStart) / max(fog.fogEnd - fog.fogStart, 0.001), 0.0, 1.0);

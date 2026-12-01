@@ -41,8 +41,19 @@ public final class TerrainWorld {
 
     // -- block entities (G-7) -------------------------------------------------
 
-    private static long blockKey(int x, int y, int z) {
-        return ((long) (x & 0x3FFFFF) << 42) | ((long) (y & 0xFFFFF) << 22) | (long) (z & 0x3FFFFF);
+    /**
+     * The block-entity map key, in the {@code BlockPos.toLong()} layout
+     * (26 / 12 / 26 bits): x and z cover [-33,554,432, +33,554,431] - the
+     * whole world border at +-30,000,000 - and y covers [-2,048, +2,047].
+     * The 22-bit x/z packing this replaces collided every 2,097,152 blocks,
+     * so two block entities a world apart silently shared one registry
+     * entry (CS-7). Package-private so the collision freedom is pinned by
+     * direct test.
+     */
+    static long blockKey(int x, int y, int z) {
+        return (((long) x & 0x3FFFFFFL) << 38)
+                | (((long) y & 0xFFFL) << 26)
+                | ((long) z & 0x3FFFFFFL);
     }
 
     public synchronized void putBlockEntity(int blockX, int blockY, int blockZ, int typeId) {
