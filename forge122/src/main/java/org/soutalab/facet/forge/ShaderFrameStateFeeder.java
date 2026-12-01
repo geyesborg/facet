@@ -51,10 +51,14 @@ public final class ShaderFrameStateFeeder {
     private static long lastFrameNanos;
     private static float frameTimeCounter;
 
+    /** Natural logarithm of 2, the halflife smoothing's decay base. */
+    private static final double LN_OF_2 = Math.log(2.0);
+
     private ShaderFrameStateFeeder() {
     }
 
-    public static void fill(Minecraft mc, ShaderFrameState state, float partialTicks) {
+    public static void fill(Minecraft mc, ShaderFrameState state, float partialTicks,
+                            float wetnessHalfLife, float drynessHalfLife, float eyeBrightnessHalfLife) {
         World world = mc.world;
         Entity view = mc.getRenderViewEntity();
         if (world == null || view == null) {
@@ -92,7 +96,7 @@ public final class ShaderFrameStateFeeder {
         // angle itself; their rotation is built on it directly.
         float packAngle = packScalarAngle(celestial);
         state.sunAngle = packAngle;
-        state.shadowAngle = packAngle;
+        state.shadowAngle = packShadowAngle(packAngle);
         state.skyAngle = packAngle;
         // The raw angle rides on the state beside its pack form: the
         // environment's shadow camera math contracts on the raw angle (see
@@ -103,7 +107,12 @@ public final class ShaderFrameStateFeeder {
         state.frameCounter = SystemTimeUniforms.COUNTER.getAsInt();
         state.rainStrength = world.getRainStrength(partialTicks);
         state.thunderStrength = world.getThunderStrength(partialTicks);
-        state.wetness = Math.max(state.wetness * 0.99f, state.rainStrength);
+        // Wetness approaches the rain strength on the pack's halflife pair:
+        // wetnessHalflife while it rises, drynessHalflife while it dries. The
+        // fixed per-frame decay this replaces ignored both directives, so a
+        // pack's surfaces wetted and dried at one hardcoded rate.
+        state.wetness = smoothHalfLife(state.wetness, state.rainStrength, frameTime,
+                wetnessHalfLife, drynessHalfLife);
 
         double camX = view.prevPosX + (view.posX - view.prevPosX) * partialTicks;
         double camY = view.prevPosY + (view.posY - view.prevPosY) * partialTicks;
@@ -129,8 +138,13 @@ public final class ShaderFrameStateFeeder {
         int combinedLight = world.getCombinedLight(new BlockPos(view), 0);
         state.eyeBrightnessBlock = ((combinedLight >> 4) & 0xF) * 16;
         state.eyeBrightnessSky = ((combinedLight >> 20) & 0xF) * 16;
-        state.eyeBrightnessSmoothBlock = state.eyeBrightnessBlock;
-        state.eyeBrightnessSmoothSky = state.eyeBrightnessSky;
+        // The smoothed eye brightness follows the raw pair on the pack's
+        // eyeBrightnessHalflife; feeding the raw values straight through made
+        // the "smooth" uniforms step with every light-level change.
+        state.eyeBrightnessSmoothBlock = smoothHalfLife(state.eyeBrightnessSmoothBlock,
+                state.eyeBrightnessBlock, frameTime, eyeBrightnessHalfLife, eyeBrightnessHalfLife);
+        state.eyeBrightnessSmoothSky = smoothHalfLife(state.eyeBrightnessSmoothSky,
+                state.eyeBrightnessSky, frameTime, eyeBrightnessHalfLife, eyeBrightnessHalfLife);
         state.isEyeInWater = view.isInsideOfMaterial(net.minecraft.block.material.Material.WATER) ? 1
                 : view.isInsideOfMaterial(net.minecraft.block.material.Material.LAVA) ? 2 : 0;
         if (mc.player != null) {
@@ -263,6 +277,19 @@ public final class ShaderFrameStateFeeder {
     }
 
     /**
+     * The {@code shadowAngle} the packs consume, from the pack scalar angle:
+     * the Iris fold (CelestialUniforms.getShadowAngle) - the angle of the
+     * shadow-casting body within its own half cycle, always in [0, 0.5). By
+     * day the body is the sun and the value is the scalar itself; by night the
+     * moon takes over and the second half cycle folds back onto the first, so
+     * a night scalar in [0.5, 1.0) reads as its distance past midnight
+     * (hunt H1-02).
+     */
+    static float packShadowAngle(float packAngle) {
+        return packAngle < 0.5f ? packAngle : packAngle - 0.5f;
+    }
+
+    /**
      * The world-space unit direction toward the sun, in the Iris convention
      * (CelestialUniforms): the base vector (0, 1, 0) carried by RotX(celestial *
      * 360°) - the sun's daily circle - tilted by the pack's sun path rotation about
@@ -350,6 +377,30 @@ public final class ShaderFrameStateFeeder {
                 (float) Math.toDegrees(Math.atan2(-lightDir.x(), lightDir.z())),
                 (float) Math.toDegrees(Math.asin(
                         Math.max(-1.0f, Math.min(1.0f, -lightDir.y())))));
+    }
+
+    /**
+     * One halflife smoothing step, the packs' halflife directives' meaning:
+     * the value approaches the target exponentially, halving the remaining
+     * distance every half-life seconds of frame time, with the up/down pair
+     * picking the half-life by direction. A non-positive half-life disables
+     * smoothing in that direction (the value snaps to the target); a
+     * non-positive frame time changes nothing.
+     */
+    static float smoothHalfLife(float current, float target, float dtSeconds,
+                                float halfLifeUp, float halfLifeDown) {
+        if (current == target) {
+            return current;
+        }
+        float halfLife = target > current ? halfLifeUp : halfLifeDown;
+        if (halfLife <= 0.0f) {
+            return target;
+        }
+        if (dtSeconds <= 0.0f) {
+            return current;
+        }
+        double factor = 1.0 - Math.exp(-LN_OF_2 * dtSeconds / halfLife);
+        return (float) (current + (target - current) * factor);
     }
 
     /**

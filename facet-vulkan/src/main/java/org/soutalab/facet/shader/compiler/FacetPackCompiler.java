@@ -36,6 +36,7 @@ import org.soutalab.facet.shader.model.BufferBlendOverride;
 import org.soutalab.facet.shader.model.InputAvailability;
 import org.soutalab.facet.shader.model.InternalTextureFormat;
 import org.soutalab.facet.shader.shaderpack.ComputeSource;
+import org.soutalab.facet.shader.shaderpack.ConstDirectiveParser;
 import org.soutalab.facet.shader.shaderpack.PackDirectives;
 import org.soutalab.facet.shader.shaderpack.PackRenderTargetDirectives;
 import org.soutalab.facet.shader.shaderpack.PackShadowDirectives;
@@ -448,10 +449,16 @@ public final class FacetPackCompiler {
         for (RenderTargetSpec spec : renderTargets) {
             renderTargetNames.add(spec.name());
         }
+        Set<String> translucentCatalogNames = new LinkedHashSet<>();
+        for (CatalogPatch patch : catalogPatches) {
+            if (!patch.shadow() && isTranslucentStage(patch.id())) {
+                translucentCatalogNames.add(patch.id().getSourceName());
+            }
+        }
         List<OrderedPass> passes = buildOrderedPasses(programSet, directives, terrainProgramSet.hasShadowPass(),
                 caps, namedBindings, computeModules, computeIndirectPointers,
                 terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames, uniformPacker.layout(),
-                enablement);
+                enablement, translucentCatalogNames);
         PackExecutionPlan executionPlan = new PackExecutionPlan(
                 renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack));
 
@@ -563,7 +570,81 @@ public final class FacetPackCompiler {
         }
         programSet.getCompositeFinal()
                 .ifPresent(src -> mipmapped.addAll(src.getDirectives().getMipmappedBuffers()));
+        // Compute programs declare the same consts, but they carry no
+        // ProgramDirectives of their own, so their declarations are read off
+        // the source directly. The setup group joins too: it is a program of
+        // the pack like any other, and a buffer it writes under a mipmap
+        // declaration needs the chain to exist - on current main it rides
+        // computeGroupsOf's SETUP group like every other compute group.
+        for (ComputeGroup computeGroup : computeGroupsOf(programSet)) {
+            ComputeSource[][] groups = computeGroup.sources();
+            if (groups == null) {
+                continue;
+            }
+            for (ComputeSource[] group : groups) {
+                if (group == null) {
+                    continue;
+                }
+                for (ComputeSource cs : group) {
+                    mipmapped.addAll(computeMipmappedBuffers(cs));
+                }
+            }
+        }
         return mipmapped;
+    }
+
+    /**
+     * One compute source's declared mipmapped colour buffers, resolved with
+     * the key rules the graphics directives holder applies: a
+     * {@code colortex<N>MipmapEnabled} or legacy target-name
+     * {@code <name>MipmapEnabled} const bool, a literal {@code true} adds the
+     * buffer and a literal {@code false} removes it, in source order.
+     */
+    private static Set<Integer> computeMipmappedBuffers(ComputeSource source) {
+        if (source == null || !source.isValid()) {
+            return Set.of();
+        }
+        String text = source.getSource().orElse(null);
+        if (text == null) {
+            return Set.of();
+        }
+        Set<Integer> buffers = new LinkedHashSet<>();
+        for (ConstDirectiveParser.ConstDirective directive : ConstDirectiveParser.findDirectives(text)) {
+            if (directive.getType() != ConstDirectiveParser.Type.BOOL) {
+                continue;
+            }
+            Integer index = mipmappedBufferIndex(directive.getKey());
+            if (index == null) {
+                continue;
+            }
+            if ("true".equals(directive.getValue())) {
+                buffers.add(index);
+            } else if ("false".equals(directive.getValue())) {
+                buffers.remove(index);
+            }
+        }
+        return buffers;
+    }
+
+    /** The colour buffer index a {@code *MipmapEnabled} directive key names, or null when it names none. */
+    private static Integer mipmappedBufferIndex(String key) {
+        String suffix = "MipmapEnabled";
+        if (!key.endsWith(suffix)) {
+            return null;
+        }
+        String name = key.substring(0, key.length() - suffix.length());
+        if (name.startsWith("colortex")) {
+            try {
+                int index = Integer.parseInt(name.substring("colortex".length()));
+                return PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(index)
+                        ? index : null;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        int legacy = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(name);
+        return legacy >= 0 && PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(legacy)
+                ? legacy : null;
     }
 
     private List<RenderTargetSpec> buildRenderTargets(
@@ -734,7 +815,8 @@ public final class FacetPackCompiler {
             Map<String, List<String>> nonTerrainDrawTargets,
             Set<String> renderTargetNames,
             PackUniformLayout uniformLayout,
-            EnablementFilter enablement) {
+            EnablementFilter enablement,
+            Set<String> translucentCatalogNames) {
         List<OrderedPass> passes = new ArrayList<>();
 
         // Setup compute passes head the plan: they initialise the state the
@@ -898,10 +980,6 @@ public final class FacetPackCompiler {
         }
 
         // GBuffer stage
-        List<TerrainPassKind> mainKinds = List.of(
-                TerrainPassKind.MAIN_SOLID,
-                TerrainPassKind.MAIN_CUTOUT,
-                TerrainPassKind.MAIN_TRANSLUCENT);
         // The stage's attachment set is the union of the draw targets its programs
         // declare (terrain kinds + the non-shadow catalog programs the stage's
         // windows draw), in target-index order, plus the depth target. The old
@@ -910,14 +988,37 @@ public final class FacetPackCompiler {
         // full draw-buffer format list - and its declared inputs covered only
         // three shadow names while sampling is name-driven in the executor
         // (PACK-DEVLOST-DIAGNOSIS-2026-11-30, F2: the 00344/09592/09600 family).
-        List<String> gbufferInputs = new ArrayList<>(
-                hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of());
-        for (TerrainPassKind kind : mainKinds) {
-            addSampledTargets(gbufferInputs, namedBindings.get("terrain:" + kind.name()),
+        List<TerrainPassKind> opaqueKinds = List.of(
+                TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT);
+        List<TerrainPassKind> translucentKinds = List.of(TerrainPassKind.MAIN_TRANSLUCENT);
+        // The halves' declared inputs are split by which half actually samples
+        // them (ledger R-200, hunt O-3): the executor derives each half's
+        // feedback-isolated targets from its declared inputs, and one union
+        // list made the translucent half treat every ping-pong target any
+        // opaque program samples as feedback - drawing into the stale back
+        // image and flipping the deferred-lit opaque scene away. The shadow
+        // catalog programs run in the shadow stage, not here, so neither half
+        // inherits their sampled targets (the shadow stage's own input list
+        // covers them). The attachment scope (outputs) stays one shared
+        // contract; only the input lists are split in scope as well as time.
+        List<String> shadowSeed = hasShadowPass
+                ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of();
+        List<String> opaqueInputs = new ArrayList<>(shadowSeed);
+        List<String> translucentInputs = new ArrayList<>(shadowSeed);
+        for (TerrainPassKind kind : opaqueKinds) {
+            addSampledTargets(opaqueInputs, namedBindings.get("terrain:" + kind.name()),
                     renderTargetNames);
         }
+        addSampledTargets(translucentInputs,
+                namedBindings.get("terrain:" + TerrainPassKind.MAIN_TRANSLUCENT.name()),
+                renderTargetNames);
         for (Map.Entry<String, List<String>> catalog : nonTerrainDrawTargets.entrySet()) {
-            addSampledTargets(gbufferInputs, namedBindings.get(catalog.getKey()), renderTargetNames);
+            if (isShadowCatalogProgram(catalog.getKey())) {
+                continue;
+            }
+            addSampledTargets(translucentCatalogNames.contains(catalog.getKey())
+                            ? translucentInputs : opaqueInputs,
+                    namedBindings.get(catalog.getKey()), renderTargetNames);
         }
         List<String> gbufferOutputs = new ArrayList<>(
                 gbufferColorUnion(terrainDrawTargets, nonTerrainDrawTargets));
@@ -932,15 +1033,13 @@ public final class FacetPackCompiler {
         // hand is seated after that snapshot, in its own pass (EXE-04): Iris defines
         // depthtex2 as the depth before the hand is drawn, so a hand riding inside
         // the translucent half would leak into every composite sample of depthtex2.
-        // Both G-buffer halves declare the same input/output lists: the stage's
-        // attachment scope is one contract, split in time, not in scope.
-        List<TerrainPassKind> opaqueKinds = List.of(
-                TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT);
-        List<TerrainPassKind> translucentKinds = List.of(TerrainPassKind.MAIN_TRANSLUCENT);
+        // The halves share the output list - the stage's attachment scope is one
+        // contract, split in time - while their input lists are split per half
+        // (O-3, above).
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
                 opaqueKinds,
-                List.copyOf(gbufferInputs),
+                List.copyOf(opaqueInputs),
                 List.copyOf(gbufferOutputs),
                 hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE,
                 false));
@@ -978,7 +1077,7 @@ public final class FacetPackCompiler {
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers_translucent",
                 translucentKinds,
-                List.copyOf(gbufferInputs),
+                List.copyOf(translucentInputs),
                 List.copyOf(gbufferOutputs),
                 BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                 true));
@@ -1113,13 +1212,20 @@ public final class FacetPackCompiler {
     private static List<String> fullscreenFlips(ProgramSource source, List<String> outputs,
                                                 Set<String> renderTargetNames) {
         Set<String> flips = new LinkedHashSet<>(outputs);
-        source.getDirectives().getExplicitFlips().forEach((index, enabled) -> {
-            String target = "colortex" + index;
-            // Explicit false suppresses the draw-buffer flip. Explicit true adds
-            // a flip, so a target already flipped by the draw buffers stays put.
-            boolean implicit = flips.remove(target);
-            if (enabled && !implicit && renderTargetNames.contains(target)) {
-                flips.add(target);
+        // The pack's explicit flip directives are absolute, not a toggle
+        // (Iris semantics): true means the target flips after this pass -
+        // including a target the draw buffers already flip, where the
+        // previous remove-then-maybe-readd shape silently dropped the flip
+        // (ledger R-200, hunt O-2) - and false means it does not. The target
+        // name carries its own namespace (colortex / shadowcolor), so no
+        // prefix is reconstructed here (hunt C4-05, flips part).
+        source.getDirectives().getExplicitFlips().forEach((target, enabled) -> {
+            if (enabled) {
+                if (renderTargetNames.contains(target)) {
+                    flips.add(target);
+                }
+            } else {
+                flips.remove(target);
             }
         });
         return List.copyOf(flips);

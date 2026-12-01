@@ -795,6 +795,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                 .filter(attachments::pingPong)
                 .filter(pass.inputTargets()::contains)
                 .toList();
+        if (pass.translucent()) {
+            // The translucent half composites over the deferred-lit opaque
+            // scene, which lives on the read side: a feedback target's write
+            // side must start as a snapshot of that scene, not as its stale
+            // pre-flip content - otherwise the stage-end flip replaces the
+            // lit scene with the stale image plus this half's draws alone
+            // (ledger R-200, hunt O-3). The opaque half builds the frame's
+            // picture from scratch, so it needs no snapshot.
+            for (String output : alternateOutputs) {
+                attachments.copyReadToOwnWrite(cmd, output);
+            }
+        }
         for (String output : pass.outputTargets()) {
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
@@ -1683,11 +1695,16 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * The next per-draw uniform slice of this frame: a copy of the frame's own slot
-     * block the window patches with the draw's matrices before binding. Null when
+     * The next per-draw uniform slice of this frame: a copy of the frame's block
+     * for the window's own stage slice - the shadow window copies the SHADOW
+     * slice, the main windows the GBUFFER slice (hunt L-E S-4: the copy used to
+     * come from the gbuffer slice unconditionally, so a shadow draw's
+     * stage-relative fields - the lowered {@code gl_ModelViewProjectionMatrix},
+     * {@code cameraUp} and friends - carried the world camera's values). The
+     * window patches the copy with the draw's matrices before binding. Null when
      * the ring is full for this frame (a counted staging skip).
      */
-    WindowUbo nextWindowUbo(int slot) {
+    WindowUbo nextWindowUbo(int slot, PackStageSlice stageSlice) {
         int blockSize = pack.executionPlan().uniformLayout().blockSizeBytes();
         if (blockSize <= 0) {
             return null;
@@ -1706,7 +1723,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 * windowUboStride;
         java.lang.foreign.MemorySegment slice = windowUboRing.slice(offset, blockSize);
         java.lang.foreign.MemorySegment.copy(
-                uniforms.slotSegment(slot), 0L, slice, 0L, blockSize);
+                uniforms.stageSegment(slot, stageSlice), 0L, slice, 0L, blockSize);
         return new WindowUbo(windowUboRing.bufferHandle(), offset, slice);
     }
 

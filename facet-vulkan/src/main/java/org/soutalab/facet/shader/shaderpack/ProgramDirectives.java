@@ -31,11 +31,11 @@ public class ProgramDirectives {
 	private final Optional<BlendModeOverride> blendModeOverride;
 	private final List<BufferBlendInformation> bufferBlendInformations;
 	private final ImmutableSet<Integer> mipmappedBuffers;
-	private final ImmutableMap<Integer, Boolean> explicitFlips;
+	private final ImmutableMap<String, Boolean> explicitFlips;
 
 	private ProgramDirectives(int[] drawBuffers, ViewportData viewportScale, @Nullable AlphaTestOverride alphaTestOverride,
 							  Optional<BlendModeOverride> blendModeOverride, List<BufferBlendInformation> bufferBlendInformations, ImmutableSet<Integer> mipmappedBuffers,
-							  ImmutableMap<Integer, Boolean> explicitFlips) {
+							  ImmutableMap<String, Boolean> explicitFlips) {
 		this.drawBuffers = drawBuffers;
 		this.viewportScale = viewportScale;
 		this.alphaTestOverride = alphaTestOverride;
@@ -90,14 +90,14 @@ public class ProgramDirectives {
 			this.bufferBlendInformations = bufferBlendInformations != null ? bufferBlendInformations : Collections.emptyList();
 
 			final PackDirectives packDirectives = source.getParent().getPackDirectives();
-			final ImmutableMap<Integer, Boolean> bareFlips = packDirectives.getExplicitFlips(programName);
+			final ImmutableMap<String, Boolean> bareFlips = packDirectives.getExplicitFlips(programName);
 
 			if (qualifiedName.equals(programName)) {
 				explicitFlips = bareFlips;
 			} else {
-				final ImmutableMap<Integer, Boolean> qualifiedFlips = packDirectives.getExplicitFlips(qualifiedName);
+				final ImmutableMap<String, Boolean> qualifiedFlips = packDirectives.getExplicitFlips(qualifiedName);
 				explicitFlips = qualifiedFlips.isEmpty() ? bareFlips
-						: ImmutableMap.<Integer, Boolean>builder().putAll(bareFlips).putAll(qualifiedFlips).build();
+						: ImmutableMap.<String, Boolean>builder().putAll(bareFlips).putAll(qualifiedFlips).build();
 			}
 		} else {
 			viewportScale = ViewportData.defaultValue();
@@ -263,7 +263,7 @@ public class ProgramDirectives {
 		return mipmappedBuffers;
 	}
 
-	public ImmutableMap<Integer, Boolean> getExplicitFlips() {
+	public ImmutableMap<String, Boolean> getExplicitFlips() {
 		return explicitFlips;
 	}
 }

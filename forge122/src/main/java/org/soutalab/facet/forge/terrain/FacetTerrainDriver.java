@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -90,6 +91,16 @@ public final class FacetTerrainDriver {
     public static void setPackBlockSettings(
             org.soutalab.facet.shader.block_rendering.BlockRenderingSettings settings) {
         configuredPackBlockSettings = settings;
+    }
+
+    /**
+     * The active pack's block rendering settings, or null when no pack is active: the
+     * read the entity-id brackets resolve against (hunt L-E D-5), beside the face
+     * table's own identity check on the same seat.
+     */
+    public static org.soutalab.facet.shader.block_rendering.BlockRenderingSettings
+            packBlockSettings() {
+        return configuredPackBlockSettings;
     }
 
     // ---- the pack vertex-requirements seat (diagnosis T1-2) ------------------------------------
@@ -198,6 +209,26 @@ public final class FacetTerrainDriver {
 
     /** Sections whose upload the store refused, with the frame at which a retry is due. */
     private final Map<Long, Long> starvedUntil = new HashMap<>();
+
+    /**
+     * The block-entity index the per-tick diff maintains for {@link #renderBlockEntities}:
+     * tile entities that have a renderer, grouped by the section their render box is
+     * contained in, so a frame can skip a whole section the camera cannot see instead of
+     * walking every loaded tile entity twice per frame. Tile entities whose render box
+     * escapes their section (an infinite box included) sit in
+     * {@link #unsectionedTileEntities} and are always tested individually, exactly as the
+     * old full walk tested everything.
+     */
+    private final Map<Long, List<TileEntity>> tileEntitiesBySection = new HashMap<>();
+    /** The frustum box of each indexed section, built with the index (never per frame). */
+    private final Map<Long, net.minecraft.util.math.AxisAlignedBB> tileEntitySectionBoxes =
+            new HashMap<>();
+    /** Tile entities the section index cannot early-out (see {@link #tileEntitiesBySection}). */
+    private final List<TileEntity> unsectionedTileEntities = new ArrayList<>();
+    /** Every tile entity the last index build saw, renderer or not; the freshness check. */
+    private int tileEntityPopulation;
+    /** Whether the index describes the current world at all (cleared on a world change). */
+    private boolean tileEntityIndexBuilt;
     /** setupTerrain calls so far; the refusal cooldown's clock. */
     private long frameCounter;
 
@@ -211,6 +242,10 @@ public final class FacetTerrainDriver {
     private int frameSnapshots;
     private int frameUploads;
     private int frameRefusals;
+
+    /** The top-K window {@link #scheduleBuilds} fills per frame: the nearest schedulable sections. */
+    private final long[] buildPickKeys = new long[MAX_SNAPSHOTS_PER_FRAME];
+    private final double[] buildPickDistances = new double[MAX_SNAPSHOTS_PER_FRAME];
 
     public FacetTerrainDriver() {
         instance = this;
@@ -505,6 +540,11 @@ public final class FacetTerrainDriver {
         animatedTextures.clear();
         lightFingerprints.clear();
         present.clear();
+        tileEntitiesBySection.clear();
+        tileEntitySectionBoxes.clear();
+        unsectionedTileEntities.clear();
+        tileEntityPopulation = 0;
+        tileEntityIndexBuilt = false;
         dirty.clear();
         dirtySinceFrame.clear();
         tickGate.reset();
@@ -855,6 +895,7 @@ public final class FacetTerrainDriver {
                 }
             }
         }
+        rebuildTileEntityIndex(provider);
         FacetBackend backend = FacetBackends.current();
         // Sections that vanished: unload from the store.
         LongIterator residentIt = resident.iterator();
@@ -888,6 +929,89 @@ public final class FacetTerrainDriver {
         if (statsActive && addedByDiff > 0) {
             setupStats.noteDirtyAddedByDiff(addedByDiff);
         }
+    }
+
+    /**
+     * Rebuilds the block-entity index from the loaded chunks' own tile-entity maps, on
+     * the tick boundary that already walks every loaded chunk for the section diff. The
+     * world's loaded list is fed by the same chunk load/unload events, so the two
+     * populations agree in steady state; {@link #renderBlockEntities} compares them and
+     * falls back to the full walk whenever they disagree, so a population the index
+     * somehow missed is rendered the old way for those frames, never dropped.
+     * <p>
+     * Classification happens here, at tick rate, not per frame: a tile entity joins a
+     * section's list only when its render box is contained in that section (the one case
+     * where the section's frustum verdict implies the box's). A box that cannot be asked
+     * - null, or a mod box that throws when read - cannot be proven contained and goes
+     * to the unsectioned list, which the frame tests individually as before.
+     */
+    private void rebuildTileEntityIndex(ChunkProviderClient provider) {
+        tileEntitiesBySection.clear();
+        tileEntitySectionBoxes.clear();
+        unsectionedTileEntities.clear();
+        tileEntityPopulation = 0;
+        tileEntityIndexBuilt = false;
+        if (!(provider instanceof ChunkProviderClientAccessor accessor)) {
+            return;
+        }
+        tileEntityIndexBuilt = true;
+        for (Chunk chunk : accessor.celeritas$getLoadedChunks().values()) {
+            if (chunk == null) {
+                continue;
+            }
+            for (TileEntity te : chunk.getTileEntityMap().values()) {
+                tileEntityPopulation++;
+                if (TileEntityRendererDispatcher.instance.getRenderer(te) == null) {
+                    continue;
+                }
+                net.minecraft.util.math.BlockPos pos = te.getPos();
+                boolean sectioned = false;
+                if (pos != null) {
+                    int sx = pos.getX() >> 4;
+                    int sy = pos.getY() >> 4;
+                    int sz = pos.getZ() >> 4;
+                    net.minecraft.util.math.AxisAlignedBB box = null;
+                    try {
+                        box = te.getRenderBoundingBox();
+                    } catch (RuntimeException ignored) {
+                        // A box that throws when read cannot be proven contained.
+                    }
+                    if (renderBoxContainedInSection(box, sx, sy, sz)) {
+                        long k = key(sx, sy, sz);
+                        tileEntitiesBySection
+                                .computeIfAbsent(k, absent -> new ArrayList<>())
+                                .add(te);
+                        tileEntitySectionBoxes.computeIfAbsent(k, absent ->
+                                new net.minecraft.util.math.AxisAlignedBB(
+                                        sx * 16.0, sy * 16.0, sz * 16.0,
+                                        sx * 16.0 + 16.0, sy * 16.0 + 16.0, sz * 16.0 + 16.0));
+                        sectioned = true;
+                    }
+                }
+                if (!sectioned) {
+                    unsectionedTileEntities.add(te);
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether a tile entity's render box lies entirely inside its own section's cell -
+     * the only case where the section's frustum verdict implies the box's: a box that
+     * reaches past the cell (an infinite box included), or a null box, can be visible
+     * while its section is not.
+     */
+    static boolean renderBoxContainedInSection(net.minecraft.util.math.AxisAlignedBB box,
+                                               int sx, int sy, int sz) {
+        if (box == null) {
+            return false;
+        }
+        double minX = sx * 16.0;
+        double minY = sy * 16.0;
+        double minZ = sz * 16.0;
+        return box.minX >= minX && box.maxX <= minX + 16.0
+                && box.minY >= minY && box.maxY <= minY + 16.0
+                && box.minZ >= minZ && box.maxZ <= minZ + 16.0;
     }
 
     /** Rebuilds sections that were meshed before their chunk's light was populated. */
@@ -1160,30 +1284,30 @@ public final class FacetTerrainDriver {
             return;
         }
         // Nearest first, so the view fills in around the camera instead of at the horizon.
-        // The copy and the sort are stPrepare's seat: every frame pays for all of dirty,
-        // boxed, before a single build is scheduled.
+        // The selection is stPrepare's seat: one unboxed pass over dirty keeping the
+        // nearest schedulable sections in a fixed top-K window. The old form copied the
+        // whole set into a boxed list and sorted all of it on every frame, to schedule at
+        // most MAX_SNAPSHOTS_PER_FRAME of them. The frame's caps fold into the window
+        // size: the pending cap can only shrink the count, never change which sections
+        // the walk would have reached first.
         org.soutalab.facet.vulkan.FramePassTimings.begin("stPrepare");
-        List<Long> queue = new ArrayList<>(dirty);
-        queue.sort((a, b) -> Double.compare(distanceSq(a, cameraX, cameraY, cameraZ),
-                distanceSq(b, cameraX, cameraY, cameraZ)));
+        int limit = Math.min(MAX_SNAPSHOTS_PER_FRAME, MAX_PENDING_BUILDS - pending.size());
+        int picks = limit > 0
+                ? pickNearestBuilds(dirty, starvedUntil, pending.keySet(), frameCounter,
+                        cameraX, cameraY, cameraZ, limit, buildPickKeys, buildPickDistances)
+                : 0;
         org.soutalab.facet.vulkan.FramePassTimings.end("stPrepare");
         int snapshots = 0;
-        for (long k : queue) {
-            if (pending.size() >= MAX_PENDING_BUILDS || snapshots >= MAX_SNAPSHOTS_PER_FRAME) {
-                break;
-            }
+        for (int i = 0; i < picks; i++) {
+            long k = buildPickKeys[i];
             if (pending.containsKey(k)) {
-                // Re-dirtied while its build is in flight (R2-7): issuing a
-                // second build now would race the first and overwrite its
-                // future in pending, losing its buffers and its upload. The
-                // key stays in dirty; the frame after the in-flight build
-                // drains issues the rebuild from the current world state.
-                continue;
-            }
-            Long starved = starvedUntil.get(k);
-            if (starved != null && starved.longValue() > frameCounter) {
-                // Refused recently: rebuilding now would only be refused again and the
-                // snapshot+mesh cost is what starves the frame. Retry on the cooldown.
+                // Re-dirtied while its build is in flight (R2-7): the picker
+                // already excludes in-flight keys from the selection, and the
+                // issue seat keeps the same refusal itself - issuing a second
+                // build now would race the first and overwrite its future in
+                // pending, losing its buffers and its upload. The key stays in
+                // dirty; the frame after the in-flight build drains issues the
+                // rebuild from the current world state.
                 continue;
             }
             unmarkDirty(k);
@@ -1220,6 +1344,64 @@ public final class FacetTerrainDriver {
             pendingSinceMillis.put(k, System.currentTimeMillis());
         }
         frameSnapshots = snapshots;
+    }
+
+    /**
+     * Selects the {@code limit} nearest schedulable sections out of {@code dirty} into
+     * {@code outKeys} (their distances in {@code outDistances}), ascending by distance,
+     * and returns how many were selected. A section on refusal cooldown is not
+     * schedulable and never takes a slot - the same skip the old sorted walk applied when
+     * it reached one: rebuilding it now would only be refused again, and the
+     * snapshot+mesh cost is what starves the frame. A section whose build is already
+     * in flight is not schedulable either (R2-7): it can be re-dirtied while its build
+     * runs, and issuing a second build would race the first and overwrite its future
+     * in pending, losing its buffers and its upload; the key stays in dirty and the
+     * frame after the in-flight build drains issues the rebuild. One pass, one
+     * distance per key, no boxing; the window holds at most {@code limit} entries, so
+     * the pass stays linear in the dirty set however large it grows. Ties keep
+     * set-iteration order, as the stable sort over the same iteration order did.
+     */
+    static int pickNearestBuilds(LongOpenHashSet dirty, Map<Long, Long> starvedUntil,
+                                 Set<Long> inFlight, long frameCounter,
+                                 double cameraX, double cameraY,
+                                 double cameraZ, int limit, long[] outKeys,
+                                 double[] outDistances) {
+        if (limit <= 0) {
+            return 0;
+        }
+        int picks = 0;
+        LongIterator it = dirty.iterator();
+        while (it.hasNext()) {
+            long k = it.nextLong();
+            if (inFlight.contains(k)) {
+                continue;
+            }
+            Long starved = starvedUntil.get(k);
+            if (starved != null && starved.longValue() > frameCounter) {
+                continue;
+            }
+            double d = distanceSq(k, cameraX, cameraY, cameraZ);
+            if (picks < limit) {
+                int at = picks++;
+                while (at > 0 && outDistances[at - 1] > d) {
+                    outKeys[at] = outKeys[at - 1];
+                    outDistances[at] = outDistances[at - 1];
+                    at--;
+                }
+                outKeys[at] = k;
+                outDistances[at] = d;
+            } else if (d < outDistances[limit - 1]) {
+                int at = limit - 1;
+                while (at > 0 && outDistances[at - 1] > d) {
+                    outKeys[at] = outKeys[at - 1];
+                    outDistances[at] = outDistances[at - 1];
+                    at--;
+                }
+                outKeys[at] = k;
+                outDistances[at] = d;
+            }
+        }
+        return picks;
     }
 
     private static double distanceSq(long k, double cameraX, double cameraY, double cameraZ) {
@@ -1505,6 +1687,14 @@ public final class FacetTerrainDriver {
      * The block-entity seat inside renderEntities: every loaded tile entity with a renderer,
      * frustum-tested against the pass camera, drawn through the vanilla dispatcher (whose draws
      * ride the backend's immediate capture like any other mod draw).
+     * <p>
+     * The walk runs over the per-tick section index (see {@link #rebuildTileEntityIndex}):
+     * a section the camera cannot see is skipped whole, and only the tile entities in
+     * visible sections - plus the unsectioned ones, whose boxes escape their section -
+     * pay the per-entity renderer and bounding-box calls the old full walk paid for every
+     * loaded tile entity on both passes. When the index does not describe the loaded
+     * population (the first frames, a world change, or a tile entity that arrived since
+     * the tick's rebuild), the full walk below runs exactly as it always did.
      */
     public void renderBlockEntities(ICamera camera, float partialTicks) {
         if (world == null) {
@@ -1512,11 +1702,33 @@ public final class FacetTerrainDriver {
         }
         int pass = net.minecraftforge.client.MinecraftForgeClient.getRenderPass();
         TileEntityRendererDispatcher.instance.preDrawBatch();
-        for (TileEntity te : world.loadedTileEntityList) {
-            if (te.shouldRenderInPass(pass)
-                    && TileEntityRendererDispatcher.instance.getRenderer(te) != null
-                    && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
-                TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+        if (!tileEntityIndexBuilt
+                || tileEntityPopulation != world.loadedTileEntityList.size()) {
+            for (TileEntity te : world.loadedTileEntityList) {
+                if (te.shouldRenderInPass(pass)
+                        && TileEntityRendererDispatcher.instance.getRenderer(te) != null
+                        && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                }
+            }
+        } else {
+            for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
+                if (camera != null && !camera.isBoundingBoxInFrustum(
+                        tileEntitySectionBoxes.get(entry.getKey()))) {
+                    continue;
+                }
+                for (TileEntity te : entry.getValue()) {
+                    if (te.shouldRenderInPass(pass)
+                            && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    }
+                }
+            }
+            for (TileEntity te : unsectionedTileEntities) {
+                if (te.shouldRenderInPass(pass)
+                        && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                }
             }
         }
         TileEntityRendererDispatcher.instance.drawBatch(pass);
