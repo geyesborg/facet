@@ -39,6 +39,7 @@ import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.FramebufferClearState;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
+import org.soutalab.facet.vulkan.GlAnisotropyCap;
 import org.soutalab.facet.vulkan.GlComputeLimits;
 import org.soutalab.facet.vulkan.GlsmBufferState;
 import org.soutalab.facet.vulkan.GlsmClientArrayState;
@@ -3928,8 +3929,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 1;
             case 0x8F38: // GL_MAX_IMAGE_UNITS - the native image binding ledger size
                 return NativeImageBindings.IMAGE_UNITS_PER_PROGRAM;
-            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the sampler path does not filter anisotropically
-                return 1;
+            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the published device cap
+                // (GlAnisotropyCap): the created device's limit when it carries the
+                // samplerAnisotropy feature, 1 before any device publishes or without it
+                return GlAnisotropyCap.maxTextureMaxAnisotropyInt();
             case 0x8872: // GL_MAX_TEXTURE_IMAGE_UNITS - the per-stage count the binding ledger backs
                 return TEXTURE_UNITS_PER_STAGE;
             case 0x8B4C: // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS - the pipeline binds vertex-stage samplers too
@@ -4151,8 +4154,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 3, GLStateManager.ctx().blendState.getBlendColorA(), asDouble);
                 return;
             }
-            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer,
+                // from the same published cap so the two spellings cannot disagree
+                putFloatOrDouble(out, 0, GlAnisotropyCap.maxTextureMaxAnisotropy(), asDouble);
+
                 return;
             case 0x0B53: { // GL_LIGHT_MODEL_AMBIENT - the ambient the shader lighting uses
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
