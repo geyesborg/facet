@@ -179,23 +179,27 @@ public final class ShaderFrameStateFeeder {
         PREVIOUS_PROJECTION.set(state.gbufferProjection);
         havePrevious = true;
 
-        // The camera position the packs read is the real camera position -
-        // eye height and the third-person offset included - taken from the
-        // model view just read (bundle L-H): its inverse's translation is
-        // the point the frame is actually viewed from, the same anchor the
-        // packs' world reconstruction (mat3(gbufferModelViewInverse) *
-        // viewPos + cameraPosition) assumes. Feeding the view entity's feet
-        // position instead put every reconstructed world Y one eye height
-        // low and pinned the "camera" to the feet in third person. A model
-        // view that does not invert to a finite position falls back to the
-        // view entity's eye position.
+        // The camera position the packs read is the real camera position in
+        // absolute world coordinates - eye height and the third-person boom
+        // included - the anchor the packs' world reconstruction
+        // (mat3(gbufferModelViewInverse) * viewPos + cameraPosition)
+        // assumes. It is composed here, not read off the model view: the
+        // vanilla model view carries NO world translation (orientCamera
+        // stacks only local terms - the 0.05 nudge, the pitch/yaw rotations,
+        // the -eyeHeight drop, the third-person boom), so its inverse's
+        // translation is a world-axis offset from the view entity's feet,
+        // not a world position. The camera is the interpolated feet position
+        // plus that offset. Anchoring on the eye instead would count the eye
+        // height twice, because the offset already contains it. A model view
+        // that does not invert to a finite offset falls back to the view
+        // entity's eye position.
         double eyeX = camX;
         double eyeY = camY + view.getEyeHeight();
         double eyeZ = camZ;
-        Vector3d derivedCamera = cameraPositionFromModelView(state.gbufferModelView);
-        double newCamX = derivedCamera != null ? derivedCamera.x : eyeX;
-        double newCamY = derivedCamera != null ? derivedCamera.y : eyeY;
-        double newCamZ = derivedCamera != null ? derivedCamera.z : eyeZ;
+        Vector3d camera = cameraPositionFromModelView(state.gbufferModelView, camX, camY, camZ);
+        double newCamX = camera != null ? camera.x : eyeX;
+        double newCamY = camera != null ? camera.y : eyeY;
+        double newCamZ = camera != null ? camera.z : eyeZ;
         if (snapPrevious) {
             state.previousCameraPosition.set(newCamX, newCamY, newCamZ);
         } else {
@@ -639,13 +643,19 @@ public final class ShaderFrameStateFeeder {
     }
 
     /**
-     * The world-space camera position a model view matrix views from: the
-     * translation column of its inverse. Null when the inverse carries a
-     * non-finite translation (a degenerate matrix), in which case the
-     * feeder falls back to the view entity's eye position.
+     * The world-space camera position for a frame viewed by the entity whose
+     * interpolated feet stand at (feetX, feetY, feetZ): the feet plus the
+     * translation column of the model view's inverse. The vanilla model view
+     * holds no world translation, so the inverse's translation is the
+     * camera's offset from the feet anchor in world axes (the eye height,
+     * the 0.05 nudge and any third-person boom, rotated back into world
+     * axes); adding the feet turns it into the absolute position the packs
+     * read. Null when the inverse carries a non-finite translation (a
+     * degenerate matrix), in which case the feeder falls back to the view
+     * entity's eye position.
      */
     static @org.jetbrains.annotations.Nullable Vector3d cameraPositionFromModelView(
-            Matrix4fc modelView) {
+            Matrix4fc modelView, double feetX, double feetY, double feetZ) {
         float[] flat = new Matrix4f(modelView).invert().get(new float[16]);
         double x = flat[12];
         double y = flat[13];
@@ -653,7 +663,7 @@ public final class ShaderFrameStateFeeder {
         if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
             return null;
         }
-        return new Vector3d(x, y, z);
+        return new Vector3d(feetX + x, feetY + y, feetZ + z);
     }
 
     /** A player gauge normalized into the packs' [0, 1] range; a non-positive max reads 0. */
