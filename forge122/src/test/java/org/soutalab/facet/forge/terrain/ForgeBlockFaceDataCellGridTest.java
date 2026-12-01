@@ -16,13 +16,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The BH14-1 routing pin: the fillRow axis gate ({@link ForgeBlockFaceData#faceRoutesToAxisInGrid})
  * turns a canonical full-sprite face away from the packed axis path when its sprite's
- * cell origin lies outside the 256x256 grid - {@code cellFor} would mask the origin to
- * 8 bits and the face would sample a sprite 256 cells away. The escaped face falls
- * into the general pool by the gate's false (fillRow's else branch is the escape), and
- * only these grid escapes are counted by FACET_AXIS_CELL_ESCAPE_CENSUS: faces the
- * plain section 5.3 gate rejects (partial rectangles, multi-quad faces) are ordinary
- * routing and must not inflate the count. The atlas is 8192px (512 cells across), the
- * shape a large modpack atlas takes; sprites are 16x16 at the origins under test.
+ * cell origin lies outside the packed form's cell grid - {@code cellFor} cannot
+ * represent such an origin in its per-component cell field. (Re-pinned at the BH14
+ * landing: the bound follows PackedAxisQuad.CELL_MASK, 4096 cells on the current
+ * CELL_BITS=12 form; BH14-1 was written against the 8-bit form's 256 grid.) The
+ * escaped face falls into the general pool by the gate's false (fillRow's else
+ * branch is the escape), and only these grid escapes are counted by
+ * FACET_AXIS_CELL_ESCAPE_CENSUS: faces the plain section 5.3 gate rejects (partial
+ * rectangles, multi-quad faces) are ordinary routing and must not inflate the
+ * count. In-grid routing cases use an 8192px atlas (512 cells across), the shape a
+ * large modpack atlas takes; the escape cases need an axis past 4096 cells, so
+ * they use a 131072px atlas. Sprites are 16x16 at the origins under test.
  */
 class ForgeBlockFaceDataCellGridTest {
 
@@ -53,6 +57,22 @@ class ForgeBlockFaceDataCellGridTest {
     private static AtlasSpriteIndex index8192() {
         AtlasSpriteIndex index = new AtlasSpriteIndex();
         index.setAtlasSize(8192, 8192);
+        return index;
+    }
+
+    /** A 16x16 sprite whose origin is atlas pixel ({@code originX}, {@code originY}) of a 131072x131072 atlas. */
+    private static TextureAtlasSprite spriteAtHuge(int originX, int originY) {
+        TextureAtlasSprite sprite = new TextureAtlasSprite("minecraft:blocks/cellh_" + originX + "_" + originY) {
+        };
+        sprite.setIconWidth(16);
+        sprite.setIconHeight(16);
+        sprite.initSprite(131072, 131072, originX, originY, false);
+        return sprite;
+    }
+
+    private static AtlasSpriteIndex indexHuge() {
+        AtlasSpriteIndex index = new AtlasSpriteIndex();
+        index.setAtlasSize(131072, 131072);
         return index;
     }
 
@@ -91,10 +111,10 @@ class ForgeBlockFaceDataCellGridTest {
     }
 
     @Test
-    void originAtCell255StaysOnTheAxisPath() {
-        AtlasSpriteIndex index = index8192();
-        // Origin cell 255 is the last the packed form represents exactly.
-        BakedQuad face = quad(spriteAt(4080, 0), TerrainDirs.SOUTH, FULL_LOCALS);
+    void originAtLastRepresentableCellStaysOnTheAxisPath() {
+        AtlasSpriteIndex index = indexHuge();
+        // Origin cell 4095 is the last the packed form represents exactly.
+        BakedQuad face = quad(spriteAtHuge(65520, 0), TerrainDirs.SOUTH, FULL_LOCALS);
         assertTrue(ForgeBlockFaceData.faceRoutesToAxisInGrid(
                 List.of(face), TerrainDirs.SOUTH, index));
         assertEquals(0, ForgeBlockFaceData.axisCellEscapeCensusSnapshot());
@@ -102,15 +122,15 @@ class ForgeBlockFaceDataCellGridTest {
 
     @Test
     void outOfGridCanonicalFaceEscapesAndIsCounted() {
-        AtlasSpriteIndex index = index8192();
-        // Origin cell 256: cellFor would pack it as cell 0.
-        BakedQuad face = quad(spriteAt(4096, 0), TerrainDirs.SOUTH, FULL_LOCALS);
+        AtlasSpriteIndex index = indexHuge();
+        // Origin cell 4096: the first the packed form cannot represent.
+        BakedQuad face = quad(spriteAtHuge(65536, 0), TerrainDirs.SOUTH, FULL_LOCALS);
         assertFalse(ForgeBlockFaceData.faceRoutesToAxisInGrid(
                 List.of(face), TerrainDirs.SOUTH, index),
-                "a face whose sprite origin wraps must escape to the general pool");
+                "a face whose sprite origin is unrepresentable must escape to the general pool");
         assertEquals(1, ForgeBlockFaceData.axisCellEscapeCensusSnapshot());
-        // A second escaped face (origin cell (300, 400)) accumulates.
-        BakedQuad further = quad(spriteAt(4800, 6400), TerrainDirs.SOUTH, FULL_LOCALS);
+        // A second escaped face (origin cell (5000, 6000)) accumulates.
+        BakedQuad further = quad(spriteAtHuge(80000, 96000), TerrainDirs.SOUTH, FULL_LOCALS);
         assertFalse(ForgeBlockFaceData.faceRoutesToAxisInGrid(
                 List.of(further), TerrainDirs.SOUTH, index));
         assertEquals(2, ForgeBlockFaceData.axisCellEscapeCensusSnapshot());
@@ -118,8 +138,8 @@ class ForgeBlockFaceDataCellGridTest {
 
     @Test
     void ordinaryGeneralRoutingIsNotCountedAsAGridEscape() {
-        AtlasSpriteIndex index = index8192();
-        TextureAtlasSprite outSprite = spriteAt(4096, 0);
+        AtlasSpriteIndex index = indexHuge();
+        TextureAtlasSprite outSprite = spriteAtHuge(65536, 0);
         // A partial rectangle on an out-of-grid sprite: the plain gate rejects it
         // first, so the grid bound never sees it and the census stays silent.
         float[][] half = {
