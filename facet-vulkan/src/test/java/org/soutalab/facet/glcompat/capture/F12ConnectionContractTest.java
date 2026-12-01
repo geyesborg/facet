@@ -8,6 +8,7 @@ import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.glcompat.DirectGlDispatcher;
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLSMFramebuffer;
+import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.GlsmBufferState;
@@ -239,7 +240,7 @@ class F12ConnectionContractTest {
         int renderbuffer = GLSMFramebuffer.glGenRenderbuffers();
         GLSMFramebuffer.glBindFramebuffer(GL_FRAMEBUFFER, other);
         call("glNamedFramebufferRenderbuffer", framebuffer, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, renderbuffer);
-        assertEquals(other, FramebufferBindings.current().drawFramebuffer(),
+        assertEquals(other, GLStateManager.ctx().drawFramebuffer,
                 "the DSA emulation restores the draw binding it borrowed");
         GLSMFramebuffer.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         assertEquals(renderbuffer, DirectGlExecutor.EXECUTOR.getFramebufferAttachmentParameteri(

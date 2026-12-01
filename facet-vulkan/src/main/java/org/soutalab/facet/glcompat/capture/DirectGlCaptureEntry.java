@@ -778,6 +778,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return (int) Math.max(1L, Math.min(size, Integer.MAX_VALUE - 8));
     }
 
+    /** Bytes of one glTexSubImage3D upload: the per-image size times the depth, clamped. */
+    private static int texSubImage3DBytes(long[] c) {
+        long perImage = texBytes((int) c[8], (int) c[9], (int) c[5], (int) c[6]);
+        long size = perImage * Math.max(0L, c[7]);
+        return (int) Math.min(size, Integer.MAX_VALUE - 8);
+    }
+
     /**
      * The client bytes of one pixel upload, for the sub-image routes. With no unpack
      * buffer bound the last argument is the caller's memory and is wrapped directly;
@@ -786,13 +793,6 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * resolved - the door then receives no pixels rather than a view over memory that
      * is not the caller's upload.
      */
-    /** Bytes of one glTexSubImage3D upload: the per-image size times the depth, clamped. */
-    private static int texSubImage3DBytes(long[] c) {
-        long perImage = texBytes((int) c[8], (int) c[9], (int) c[5], (int) c[6]);
-        long size = perImage * Math.max(0L, c[7]);
-        return (int) Math.min(size, Integer.MAX_VALUE - 8);
-    }
-
     private static ByteBuffer uploadPixels(long address, int size) {
         if (size <= 0) {
             return null;
