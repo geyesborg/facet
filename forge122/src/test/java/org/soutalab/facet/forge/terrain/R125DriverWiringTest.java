@@ -45,13 +45,23 @@ class R125DriverWiringTest {
         int build = driver.indexOf(
                 "faceData = ForgeBlockFaceData.build(spriteIndex, configuredPackBlockSettings);");
         int generation = driver.indexOf("faceDataGeneration++;", build);
-        int note = driver.indexOf("noteFaceTableCensus(atlasPx);", build);
+        int note = driver.indexOf("noteFaceTableCensus(width, height);", build);
         assertTrue(build >= 0 && generation > build && note > generation,
                 "the build increments the generation and notes the census, in that order");
         assertTrue(driver.contains("FaceTableCensus.noteBuild("),
                 "the census note carries the built table's readings");
         assertTrue(driver.contains("SectionQuadCensus.noteWatchedStates(stateIds);"),
                 "the watched state ids for the path census are noted at the same build");
+    }
+
+    @Test
+    void faceCellsUseBothDimensionsOfTheRecordedAtlasAllocation() throws IOException {
+        String driver = read(DRIVER);
+        int width = driver.indexOf("textures.textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_WIDTH)");
+        int height = driver.indexOf("textures.textureLevelParameter(atlasId, 0, GL11.GL_TEXTURE_HEIGHT)");
+        int set = driver.indexOf("spriteIndex.setAtlasSize(width, height);");
+        int build = driver.indexOf("faceData = ForgeBlockFaceData.build", set);
+        assertTrue(width >= 0 && height > width && set > height && build > set);
     }
 
     @Test

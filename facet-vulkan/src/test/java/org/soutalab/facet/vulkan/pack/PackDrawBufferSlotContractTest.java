@@ -105,6 +105,57 @@ class PackDrawBufferSlotContractTest {
             }
             """;
 
+    private static final String WATER_EXPLICIT_FSH = """
+            #version 120
+            /* DRAWBUFFERS:03648 */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            layout (location = 0) out vec4 waterOut0;
+            layout (location = 1) out vec4 waterOut1;
+            layout (location = 2) out vec4 waterOut2;
+            layout (location = 3) out vec4 waterOut3;
+            layout (location = 4) out vec4 waterOut4;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord) * tint;
+                waterOut0 = c;
+                waterOut1 = c;
+                waterOut2 = c;
+                waterOut3 = c;
+                waterOut4 = c;
+            }
+            """;
+
+    private static final String WEATHER_EXPLICIT_FSH = """
+            #version 120
+            /* RENDERTARGETS:1,2 */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            layout (location = 0) out vec4 weatherColor;
+            layout (location = 1) out vec3 weatherData;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord);
+                weatherColor = c;
+                weatherData = c.rgb;
+            }
+            """;
+
+    private static final String WEATHER_EXPLICIT_OVERFLOW_FSH = """
+            #version 120
+            /* RENDERTARGETS:1,2 */
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            layout (location = 0) out vec4 weatherColor;
+            layout (location = 1) out vec4 weatherData;
+            layout (location = 2) out vec4 weatherExtra;
+            void main() {
+                vec4 c = texture2D(gtexture, texcoord);
+                weatherColor = c;
+                weatherData = c;
+                weatherExtra = c;
+            }
+            """;
+
     private static final String SINGLE_FSH = """
             #version 120
             uniform sampler2D gtexture;
@@ -274,6 +325,95 @@ class PackDrawBufferSlotContractTest {
             assertEquals(AttachmentBlendSpec.opaque(), weatherBlend.forAttachment(2));
             assertEquals(AttachmentBlendSpec.noWrite(), weatherBlend.forAttachment(0));
         }
+    }
+
+    @Test
+    void explicitLayoutOutputsAreRemappedToUnionSlots(@TempDir Path tempDir) throws IOException {
+        // INT-05 (NEON-APP-COMPLEMENTARY-AUDIT-2026-12-01): a pack that
+        // declares its own layout (location = k) out outputs instead of
+        // writing gl_FragData numbers them by its own DRAWBUFFERS list, so
+        // they must take the same union remap as the flattened shape. Before
+        // the fix the remap pattern matched only iris_FragDataK vec4
+        // declarations, and these programs kept their local locations -
+        // writing the union's first attachments instead of their declared
+        // buffers.
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_064_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_water.fsh"), WATER_EXPLICIT_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.fsh"), WEATHER_EXPLICIT_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_entities.fsh"), SINGLE_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            // The flattened control program is unchanged: terrain 064 still
+            // lands on union slots 0, 4, 5 of the union [0,1,2,3,4,6,8].
+            TerrainStageProgram terrain = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_SOLID).orElseThrow();
+            assertEquals(List.of(0, 4, 5),
+                    fragOutputLocations(terrain.spirv().fragmentWords()),
+                    "terrain DRAWBUFFERS:064 outputs take union slots");
+
+            // Water's explicit outs are numbered by its own list (03648):
+            // local locations 0..4 must land on union slots 0, 3, 4, 5, 6 -
+            // on both the terrain kind and the catalog entry fed by the
+            // same source.
+            TerrainStageProgram water = compiled.terrainPrograms()
+                    .programFor(TerrainPassKind.MAIN_TRANSLUCENT).orElseThrow();
+            assertEquals(List.of(0, 3, 4, 5, 6),
+                    fragOutputLocations(water.spirv().fragmentWords()),
+                    "water's explicit outputs take union slots");
+            NonTerrainProgramCatalog.ProgramSpec waterCatalog = compiled.nonTerrainPrograms()
+                    .program("gbuffers_water").orElseThrow();
+            assertEquals(List.of(0, 3, 4, 5, 6),
+                    fragOutputLocations(waterCatalog.spirv().fragmentWords()),
+                    "catalog water's explicit outputs take the same union slots");
+
+            // Weather's explicit outs (a vec4 and a vec3: the remap is not
+            // vec4-only) are numbered by RENDERTARGETS:1,2, so local
+            // locations 0/1 land on union slots 1/2.
+            NonTerrainProgramCatalog.ProgramSpec weather = compiled.nonTerrainPrograms()
+                    .program("gbuffers_weather").orElseThrow();
+            assertEquals(List.of(1, 2),
+                    fragOutputLocations(weather.spirv().fragmentWords()),
+                    "weather's explicit outputs take union slots");
+        }
+    }
+
+    @Test
+    void explicitLayoutOutputPastTheDeclaredBuffersFailsLoudly(@TempDir Path tempDir)
+            throws IOException {
+        // A pack-declared output whose location runs past the program's own
+        // DRAWBUFFERS list has no union slot: the compile fails loudly
+        // instead of silently writing a wrong attachment, the same rule the
+        // flattened gl_FragData shape already follows.
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), SINGLE_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_weather.fsh"),
+                WEATHER_EXPLICIT_OVERFLOW_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> {
+            try (CompiledShaderPack ignored = compiler.compile(
+                    shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+                // Not reached: the weather program's third output has no slot.
+            }
+        });
+        assertTrue(failure.getMessage().contains("no stage slot exists for that write"),
+                failure.getMessage());
+        assertTrue(failure.getMessage().contains("weatherExtra"), failure.getMessage());
     }
 
     @Test
