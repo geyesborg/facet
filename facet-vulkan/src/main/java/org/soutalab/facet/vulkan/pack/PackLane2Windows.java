@@ -162,6 +162,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         return switch (input.skySubStage()) {
             case SUN -> !directives.renderSun();
             case MOON -> !directives.renderMoon();
+            case STARS -> !directives.renderStars();
             default -> false;
         };
     }

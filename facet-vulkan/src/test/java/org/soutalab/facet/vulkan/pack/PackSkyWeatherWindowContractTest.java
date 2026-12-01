@@ -74,6 +74,21 @@ class PackSkyWeatherWindowContractTest {
                 sky(Lane2CaptureLedger.SkySubStage.NONE)));
     }
 
+    private static final PackSkyWeatherDirectives NO_STARS =
+            new PackSkyWeatherDirectives(true, true, false, true, true);
+
+    @Test
+    void starsDirectiveDisablesOnlyTheStarField() {
+        assertTrue(PackLane2Windows.skyInputDisabled(NO_STARS,
+                sky(Lane2CaptureLedger.SkySubStage.STARS)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_STARS,
+                sky(Lane2CaptureLedger.SkySubStage.SUN)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_STARS,
+                sky(Lane2CaptureLedger.SkySubStage.MOON)));
+        assertFalse(PackLane2Windows.skyInputDisabled(NO_STARS,
+                sky(Lane2CaptureLedger.SkySubStage.NONE)));
+    }
+
     @Test
     void defaultsDisableNoSkyPart() {
         for (Lane2CaptureLedger.SkySubStage subStage
