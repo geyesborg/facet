@@ -2694,8 +2694,9 @@ public final class VulkanSwapchain {
             if (vkAllocateCommandBuffers(this.context.device(), alloc, handles) != VK_SUCCESS) {
                 return VK_NULL_HANDLE;
             }
-            // The source is read bottom-to-top so the presented image lands upright, and it is blitted over the whole
-            // swapchain image rather than 1:1. A 1:1 lower-left-anchored blit was what the GL composite did, but the
+            // The frame image is blitted over the whole swapchain image rather than 1:1 - see
+            // {@link #presentBlitSourceOffsets} for the orientation contract (the present flips once, there).
+            // A 1:1 lower-left-anchored blit was what the GL composite did, but the
             // swapchain extent follows the *surface*, and the surface is resized before the game resizes its own
             // framebuffer: the transitional frames then blitted an 854x480 frame into a 1920x1080 image and showed it
             // in the lower left with its right side and bottom cut off - the shifted-and-clipped menu the launcher
@@ -2732,6 +2733,34 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * {@return the present blit's source offsets as {x0, y0, x1, y1}}: the source Y is INVERTED -
+     * srcOffsets (0, blitHeight) -&gt; (blitWidth, 0) - so the blit reads the frame image back to front.
+     * <p>
+     * This is the design contract for orientation, stated the same way everywhere else in the renderer
+     * ({@code PresentSwapchain}: "the present flips once"; {@code TextureCopyService}: "VulkanSwapchain
+     * flips once at present"; {@code Lane2ImmediateRecorder}: "the present blit reads it back to front to
+     * leave the swapchain image upright"): every image this renderer owns is stored in GL texture order -
+     * row 0 is the picture's BOTTOM - and the present flips exactly once, here, so the swapchain image
+     * leaves upright (a display shows a swapchain image's row 0 at the top). Per the Vulkan blit scaling
+     * equations the inverted source Y gives scalev = -1: destination row j samples source row
+     * height-1-j.
+     * <p>
+     * History: the fp2 present-flip fix (main {@code 9f5c050b9}) removed this flip on the derivation that
+     * the presented dump traverses this blit and proved it one flip too many. The re-derivation
+     * (FP2-FLIP-REDERIVATION-2026-12-01) showed from the rerun #13 log originals that the dumps never
+     * traverse the composed present at all - every presented frame went through the direct (borrow)
+     * present, which has no transform - so the removal could not change the dump and instead regressed
+     * this path's contract: composed-present frames (shader-pack frames among them) left bottom-up. This
+     * form restores the design. The dump-vs-display orientation question (why the direct present's dump
+     * reads mirrored against the game's screenshot) is deliberately NOT settled here and stays open
+     * pending a grim capture of the real display; the dump/readback path is untouched by this decision.
+     * Pinned by {@code PresentBlitOrientationContractTest}.
+     */
+    static int[] presentBlitSourceOffsets(int blitWidth, int blitHeight) {
+        return new int[] {0, blitHeight, blitWidth, 0};
+    }
+
+    /**
      * Records one pre-recorded present blit buffer for swapchain image {@code imageIndex}.
      * <p>
      * With {@code initVariant} set, an opaque-black clear of the destination is inserted right after the
@@ -2761,8 +2790,9 @@ public final class VulkanSwapchain {
         org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
         region.get(0).srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
-        region.get(0).srcOffsets().get(0).set(0, blitHeight, 0);
-        region.get(0).srcOffsets().get(1).set(blitWidth, 0, 1);
+        int[] srcOffsets = presentBlitSourceOffsets(blitWidth, blitHeight);
+        region.get(0).srcOffsets().get(0).set(srcOffsets[0], srcOffsets[1], 0);
+        region.get(0).srcOffsets().get(1).set(srcOffsets[2], srcOffsets[3], 1);
         region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
         region.get(0).dstOffsets().get(0).set(0, 0, 0);

@@ -63,6 +63,7 @@ public final class BufferStorageRecord {
             // kept the previous storage and size, so the buffer still mapped and still answered the old extent (#387).
             this.store.remove(name);
             this.logicalSize.put(name, 0);
+            GlsmBufferState.current().noteStorageWrite(name);
             return;
         }
         this.logicalSize.put(name, (int) size);
@@ -86,6 +87,9 @@ public final class BufferStorageRecord {
         } else {
             storage.clear();
         }
+        // A respec is a content write (the storage block may have been replaced, and is
+        // rewritten or cleared either way): adopted copies of the old bytes are stale.
+        GlsmBufferState.current().noteStorageWrite(name);
     }
 
     /**
@@ -133,7 +137,14 @@ public final class BufferStorageRecord {
     /** {@code glUnmapBuffer} on a named buffer: the storage is the caller's memory already, so there is nothing to flush. */
     public static boolean unmap(int name) {
         NativeGeometryBuffer mapped = NativeGeometryBuffer.find(name);
-        return mapped == null || mapped.unmap();
+        if (mapped == null) {
+            // A mirror name's map writes land in the storage itself, invisible to every
+            // other producer: the unmap is their only observable flush point, so it is
+            // recorded as a write for the adoption freshness check.
+            GlsmBufferState.current().noteStorageWrite(name);
+            return true;
+        }
+        return mapped.unmap();
     }
 
     public long mapBufferFor(int name, boolean range, long rangeOffset, long rangeLength, long access) {

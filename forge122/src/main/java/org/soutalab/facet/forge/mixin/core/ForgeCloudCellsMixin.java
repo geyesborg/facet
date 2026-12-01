@@ -53,8 +53,6 @@ public abstract class ForgeCloudCellsMixin {
     @Unique
     private static final boolean FACET_FAST_BUILD = DebugProps.bool("facet.native.cloudCellsFastBuild");
     @Unique
-    private static final float FACET_PX = 1 / 256F;
-    @Unique
     private static final int FACET_HEIGHT = 4;
     @Unique
     private static final float FACET_ALPHA = 0.8F;
@@ -66,6 +64,10 @@ public abstract class ForgeCloudCellsMixin {
     private int cloudMode;
     @Shadow(remap = false)
     private int renderDistance;
+    @Shadow(remap = false)
+    private int texW;
+    @Shadow(remap = false)
+    private int texH;
     @Shadow(remap = false)
     @org.spongepowered.asm.mixin.Final
     private ResourceLocation texture;
@@ -235,6 +237,10 @@ public abstract class ForgeCloudCellsMixin {
             this.facet$fastRowBases = rows;
             this.facet$fastExtent = extent;
         }
+        float stepU = 1.0F / this.facet$maskW;
+        float stepV = 1.0F / this.facet$maskH;
+        float correctionU = CloudCellIndex.textureOffsetCorrection(offU, this.facet$maskW, this.texW);
+        float correctionV = CloudCellIndex.textureOffsetCorrection(offV, this.facet$maskH, this.texH);
         float bottom = fancy ? 0.7F : 1.0F;
         BufferBuilder buffer = Tessellator.getInstance().getBuffer();
         buffer.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR);
@@ -249,9 +255,9 @@ public abstract class ForgeCloudCellsMixin {
                 float x1 = x0 + scale;
                 float z0 = j * scale;
                 float z1 = z0 + scale;
-                // The texel's centre, before Forge's texture matrix adds the integer offset.
-                float u = (i + 0.5F) * FACET_PX;
-                float v = (j + 0.5F) * FACET_PX;
+                // Sample the same texel as the mask after Forge applies its texture matrix.
+                float u = (i + 0.5F) * stepU + correctionU;
+                float v = (j + 0.5F) * stepV + correctionV;
                 facet$quad(buffer, u, v, bottom, x0, 0, z0, x1, 0, z0, x1, 0, z1, x0, 0, z1);
                 if (!fancy) {
                     continue;

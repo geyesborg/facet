@@ -24,6 +24,8 @@ import org.soutalab.facet.shader.shaderpack.option.menu.OptionMenuContainer;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.io.IOException;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -62,6 +64,12 @@ public final class ShaderPackRuntime {
     private String activePackName;
     private Path activePackShadersRoot;
     private CompiledShaderPack compiledPack;
+    /**
+     * The dimension the active pack was compiled for, as last supplied by the
+     * world side through {@link #noteDimension(String)}. Dimension is world
+     * state, not pack-selection state, so {@link #deactivate()} keeps it.
+     */
+    private String activeDimensionName = "overworld";
     private PackFrameExecutor executor;
     /** The device the live executor was built on; its destruction is retired against it. */
     private long executorDevice;
@@ -162,26 +170,71 @@ public final class ShaderPackRuntime {
     }
 
     /**
-     * Compiles and activates a pack by directory-manager name. Zip packs are not compiled by
-     * this seat (the compiler consumes a {@code shaders/} directory); a folder pack is.
+     * Compiles and activates a pack by directory-manager name, for the dimension
+     * last supplied through {@link #noteDimension(String)}.
      *
      * @return true when the pack compiled and is now active
      */
     public boolean activate(String packName) {
+        return activate(packName, activeDimensionName);
+    }
+
+    /**
+     * Compiles and activates a pack by directory-manager name, for one dimension.
+     * Both pack forms the directory manager enumerates are compiled: a folder
+     * pack through its {@code shaders/} directory, and a zip pack through the
+     * {@code shaders/} directory inside the archive (R-204: the zip form used to
+     * fail activation outright because no on-disk {@code shaders/} directory
+     * exists for it). The archive filesystem is only held for the compile:
+     * {@code ShaderPack} completes all of its disk I/O inside its constructor,
+     * so nothing reads through the path once compilation returns.
+     *
+     * @return true when the pack compiled and is now active
+     */
+    public boolean activate(String packName, String dimensionName) {
         deactivate();
-        Path packDir = shaderpacksRoot.resolve(packName);
-        Path shadersRoot = packDir.resolve("shaders");
-        if (!Files.isDirectory(shadersRoot)) {
+        String dimension = dimensionName == null ? "overworld" : dimensionName;
+        Path packEntry = shaderpacksRoot.resolve(packName);
+        Path shadersRoot;
+        FileSystem zipSystem = null;
+        try {
+            if (Files.isDirectory(packEntry)) {
+                shadersRoot = packEntry.resolve("shaders");
+            } else if (Files.isRegularFile(packEntry)
+                    && packEntry.getFileName().toString().endsWith(".zip")) {
+                zipSystem = FileSystems.newFileSystem(packEntry,
+                        ShaderPackRuntime.class.getClassLoader());
+                shadersRoot = findShadersRoot(zipSystem);
+            } else {
+                shadersRoot = null;
+            }
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(zipSystem);
             machine.compileFailed(packName, seatFrameId);
-            ShaderLogger.LOGGER.warn("Shader pack '{}' has no shaders/ directory at {}", packName, shadersRoot);
+            ShaderLogger.LOGGER.warn("Failed to open shader pack '{}'", packName, e);
+            return false;
+        }
+        if (shadersRoot == null || !Files.isDirectory(shadersRoot)) {
+            closeQuietly(zipSystem);
+            machine.compileFailed(packName, seatFrameId);
+            ShaderLogger.LOGGER.warn("Shader pack '{}' has no shaders/ directory at {}",
+                    packName, packEntry);
             return false;
         }
         try {
+            // The real device's capabilities, published at device creation
+            // (hunt H4-03): this seat has no device handle of its own, and the
+            // specification floor it used to pass unconditionally miscompiles
+            // for any device whose clip/cull limits or geometry support differ
+            // from the defaults. Before a device exists the floor still applies.
+            PackCompilerCapabilities caps = PackCompilerCapabilities.deviceOrDefault();
             CompiledShaderPack compiled = compiler.compile(shadersRoot,
-                    Map.copyOf(pendingOptionValues), PackCompilerCapabilities.DEFAULT_VULKAN_13);
+                    Map.copyOf(pendingOptionValues),
+                    FacetPackCompiler.defaultEnvironmentDefines(caps), dimension, caps);
             this.compiledPack = compiled;
             this.activePackName = packName;
             this.activePackShadersRoot = shadersRoot;
+            this.activeDimensionName = dimension;
             this.frameAttempts = 0L;
             Integer inject = Integer.getInteger("facet.vulkan.packFaultInject");
             this.faultInjectAt = inject == null ? 0 : Math.max(0, inject);
@@ -194,7 +247,80 @@ public final class ShaderPackRuntime {
             machine.compileFailed(packName, seatFrameId);
             ShaderLogger.LOGGER.warn("Failed to compile shader pack '{}'", packName, e);
             return false;
+        } finally {
+            closeQuietly(zipSystem);
         }
+    }
+
+    /**
+     * The shallowest {@code shaders} directory inside an opened pack archive, or
+     * null when the archive holds none - the same predicate the directory
+     * manager's validity check walks for.
+     */
+    private static Path findShadersRoot(FileSystem fileSystem) throws IOException {
+        Path best = null;
+        for (Path root : fileSystem.getRootDirectories()) {
+            try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
+                java.util.Iterator<Path> it = stream
+                        .filter(Files::isDirectory)
+                        .filter(path -> path.getFileName() != null
+                                && path.getFileName().toString().equals("shaders"))
+                        .iterator();
+                while (it.hasNext()) {
+                    Path candidate = it.next();
+                    if (best == null || candidate.getNameCount() < best.getNameCount()) {
+                        best = candidate;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static void closeQuietly(FileSystem fileSystem) {
+        if (fileSystem != null) {
+            try {
+                fileSystem.close();
+            } catch (IOException ignored) {
+                // The compile is already settled; a close failure changes nothing.
+            }
+        }
+    }
+
+    /** The dimension the active pack was compiled for. */
+    public String activeDimensionName() {
+        return activeDimensionName;
+    }
+
+    /**
+     * Supplies the world's current dimension (R-203: dimension switching was
+     * unwired - every pack compiled for the overworld and stayed there). When
+     * the new dimension resolves to a different shader folder than the compiled
+     * one, the active pack is recompiled for it; a dimension that resolves to
+     * the same folder (or the base shaders) needs no recompile, because the
+     * compiled program set is already the one it resolves to.
+     *
+     * @return true when the pack was recompiled and the caller must re-supply
+     *         the fresh compiled pack's seats (block settings, vertex
+     *         requirements)
+     */
+    public boolean noteDimension(String dimensionName) {
+        if (compiledPack == null || activePackName == null || dimensionName == null
+                || dimensionName.equals(activeDimensionName)) {
+            return false;
+        }
+        String compiledFolder = compiledPack.sourcePack().folderForDimension(activeDimensionName);
+        String nextFolder = compiledPack.sourcePack().folderForDimension(dimensionName);
+        if (java.util.Objects.equals(compiledFolder, nextFolder)) {
+            ShaderLogger.LOGGER.info(
+                    "Shader pack '{}': dimension {} resolves to the same shaders as {}, no recompile",
+                    activePackName, dimensionName, activeDimensionName);
+            activeDimensionName = dimensionName;
+            return false;
+        }
+        ShaderLogger.LOGGER.info("Shader pack '{}': dimension {} -> {}, recompiling",
+                activePackName, activeDimensionName, dimensionName);
+        return activate(activePackName, dimensionName);
     }
 
     /**
@@ -365,7 +491,13 @@ public final class ShaderPackRuntime {
                 + " packFallbackNullSupply=" + PackTextures.fallbackNullSupply()
                 + " packFallbackNameUnresolved=" + PackTextures.fallbackNameUnresolved()
                 + " packFallbackOther=" + PackTextures.fallbackOther()
-                + " packFallbackFirstFrame=" + PackTextures.fallbackFirstFrame();
+                + " packFallbackFirstFrame=" + PackTextures.fallbackFirstFrame()
+                // The raw-refusal census (bug hunt 9, BH9-1): raw custom
+                // textures whose declared shape cannot be materialised are
+                // answered with the fallback too, but each refusal is counted
+                // here under its name with its reason - never silently.
+                + " packRawRefusals=" + PackTextures.rawRefusals()
+                + " packRawRefusalNames=" + PackTextures.rawRefusalNames();
     }
 
     /** The final poison's VERIFY label: its AARRGGBB colour, or OFF when unset. */
@@ -772,9 +904,15 @@ public final class ShaderPackRuntime {
     private static int shadowExtentOf(CompiledShaderPack compiled) {
         try {
             ShaderPack source = compiled.sourcePack();
-            var programSet = source.getProgramSet("overworld");
+            var programSet = source.getProgramSet(compiled.dimensionName());
             return programSet.getPackDirectives().getShadowDirectives().getResolution();
         } catch (RuntimeException e) {
+            // The fallback value stays, but the failure is named, not swallowed
+            // (Q-3: this reader silently pinned every pack to the overworld's
+            // directives and hid the reason whenever it threw).
+            ShaderLogger.LOGGER.warn(
+                    "Failed to read shadow resolution for dimension '{}', falling back to 2048",
+                    compiled.dimensionName(), e);
             return 2048;
         }
     }

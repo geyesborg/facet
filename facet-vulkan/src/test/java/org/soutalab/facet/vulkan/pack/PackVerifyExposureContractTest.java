@@ -68,7 +68,7 @@ class PackVerifyExposureContractTest {
         assertTrue(supply >= 0 && getter > supply, "supply seat not found");
         assertTrue(textures.substring(supply, getter).contains("lastCenterDepthSmooth = value;"),
                 "the supply seat mirrors the frame state's value for the summary");
-        int upload = textures.indexOf("private void uploadCenterDepthValue()");
+        int upload = textures.indexOf("void recordCenterDepthUpload(VkCommandBuffer cmd, int slot)");
         int next = textures.indexOf("private TextureImage uploadPng");
         assertTrue(upload >= 0 && next > upload, "upload seat not found");
         assertTrue(textures.substring(upload, next).contains("CENTER_DEPTH_UPLOADS.incrementAndGet();"),
