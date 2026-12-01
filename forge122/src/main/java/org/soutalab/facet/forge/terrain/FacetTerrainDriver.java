@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * The Lane 1 terrain driver (S2-b): facet's own replacement for the retired Celeritas world
@@ -1898,7 +1899,9 @@ public final class FacetTerrainDriver {
      * pay the per-entity renderer and bounding-box calls the old full walk paid for every
      * loaded tile entity on both passes. When the index does not describe the loaded
      * population (the first frames, a world change, or a tile entity that arrived since
-     * the tick's rebuild), the full walk below runs exactly as it always did.
+     * the tick's rebuild), the full walk below runs instead - over a snapshot, like the
+     * index path, because the walk calls arbitrary mod renderers (see
+     * {@link #walkLoadedTileEntities}).
      */
     public void renderBlockEntities(ICamera camera, float partialTicks) {
         if (world == null) {
@@ -1914,14 +1917,14 @@ public final class FacetTerrainDriver {
         TileEntityRendererDispatcher.instance.preDrawBatch();
         if (!tileEntityIndexBuilt
                 || tileEntityPopulation != world.loadedTileEntityList.size()) {
-            for (TileEntity te : world.loadedTileEntityList) {
+            walkLoadedTileEntities(world.loadedTileEntityList, te -> {
                 if (te.shouldRenderInPass(pass)
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
                     TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                 }
-            }
+            });
         } else {
             for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
                 if (camera != null && !camera.isBoundingBoxInFrustum(
@@ -2294,6 +2297,22 @@ public final class FacetTerrainDriver {
 
         EntityShadowSweepOutcome outcome() {
             return new EntityShadowSweepOutcome(frustumHits, mainDriven, driven, failures);
+        }
+    }
+
+    /**
+     * Walks the world's loaded tile entities over a snapshot taken at walk start.
+     * The walk's action calls arbitrary mod renderers, which may load or unload tile
+     * entities while it runs; iterating the live list directly throws
+     * ConcurrentModificationException in that case (ledger R-122 - bundle M moved the
+     * main path to snapshot iteration, and this fallback walk is the same discipline).
+     * The population visited is the one present when the walk starts - the same
+     * semantics the per-tick index gives the main path - and when nothing mutates
+     * during the walk, the visited set and order are exactly the live list's.
+     */
+    static void walkLoadedTileEntities(List<TileEntity> loaded, Consumer<TileEntity> action) {
+        for (TileEntity te : new ArrayList<>(loaded)) {
+            action.accept(te);
         }
     }
 }
