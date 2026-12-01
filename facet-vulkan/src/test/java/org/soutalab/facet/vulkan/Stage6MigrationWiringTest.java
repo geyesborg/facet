@@ -167,7 +167,9 @@ class Stage6MigrationWiringTest {
                         "this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,"),
                 "the capture call appears twice in the wiring: the attempt and the mid-flush retry");
         int capture = backend.indexOf("boolean facet$tryCaptureBatchGroup(");
-        String body = backend.substring(capture, capture + 9000);
+        // The window covers the capture method's body; widened from 9000 when the R-155 line
+        // twin construction lengthened the wiring inside it (the retry call sat at its edge).
+        String body = backend.substring(capture, capture + 12000);
         int attempt = body.indexOf("boolean captured = this.batchBatcher.captureQuads(");
         int flush = body.indexOf("facet$flushBatchSegment();", attempt);
         int retry = body.indexOf("captured = this.batchBatcher.captureQuads(", flush);

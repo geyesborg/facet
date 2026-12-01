@@ -44,6 +44,17 @@ public final class ImmediateGroup {
      * one seat that writes the record, never here.
      */
     public float pointSize = 1.0f;
+     * The width this group's line batches are drawn at (R-155): the width OpenGL was asked for, clamped to
+     * the device's line-width range when the device was created with {@code wideLines} enabled, and 1.0
+     * everywhere else - a device without the feature rasterizes lines one pixel wide whatever it is told,
+     * which is also the value a non-line group carries. One group carries exactly one width, for the same
+     * reason it carries one draw mode: the accept path's split predicate compares it, so two batches asking
+     * different widths never share a draw. Captured when the group opens, like the scissor and the fog -
+     * the live GL width at flush time is a later batch's, not this group's. Read only by the draw seats
+     * that issue {@code vkCmdSetLineWidth} for a line-pipeline group.
+     */
+    public float lineWidth = 1.0f;
+
     /** The GL texture id this group's draws sample; 0 when untextured. */
     public int texture;
 
@@ -395,6 +406,8 @@ public final class ImmediateGroup {
     private void clearForReuse() {
         this.drawMode = org.lwjgl.opengl.GL11.GL_QUADS;
         this.pointSize = 1.0f;
+        this.lineWidth = 1.0f;
+
         this.modelRun = null;
         this.indexFlushExempt = false;
         this.color = null;

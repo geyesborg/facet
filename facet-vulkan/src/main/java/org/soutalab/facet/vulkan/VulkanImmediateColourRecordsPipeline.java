@@ -119,7 +119,9 @@ public final class VulkanImmediateColourRecordsPipeline {
      * expanded to a line list cannot be drawn by a triangle pipeline. Whether the width OpenGL
      * was asked for can be honoured is decided by the caller from the device's {@code wideLines}
      * and line-width range before this is built at all, so this factory simply builds the
-     * variant it is told to.
+     * variant it is told to. The honoured width itself is not a build input (R-155): the line
+     * variant declares it dynamic, and the caller sets each group's captured width with
+     * {@code vkCmdSetLineWidth} before the group's draw.
      */
     public static VulkanImmediateColourRecordsPipeline createForLines(VulkanContext context, long renderPass,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
@@ -359,6 +361,10 @@ public final class VulkanImmediateColourRecordsPipeline {
                                 // instead of being drawn with GL's default pair.
                                 .cullMode(VulkanCullState.vkCullMode(this.cull))
                                 .frontFace(VulkanCullState.vkFrontFace(this.cull))
+                                // R-155: for the line variant the width is command state too (declared dynamic
+                                // below), so this baked value never applies there - the recorder sets each line
+                                // group's captured width with vkCmdSetLineWidth before its draw. The triangle and
+                                // point variants keep the baked 1.0, which their rasterization never reads.
                                 .lineWidth(1.0f);
                 VkPipelineMultisampleStateCreateInfo multisample =
                         VkPipelineMultisampleStateCreateInfo.calloc(stack).sType$Default()
@@ -391,7 +397,16 @@ public final class VulkanImmediateColourRecordsPipeline {
                         .sType$Default().logicOpEnable(false).pAttachments(blendAttachment);
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                         .sType$Default()
-                        .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS));
+                        // R-155: the line variant also declares VK_DYNAMIC_STATE_LINE_WIDTH - one pipeline
+                        // per drawing state then serves every width the device honours, and the width rides
+                        // the group instead of the pipeline cache key (a per-width cache would multiply
+                        // pipelines by a continuous value). Only the line variant declares it: the width is
+                        // meaningless to the other topologies, and a state no draw may need stays undeclared.
+                        .pDynamicStates(this.lines
+                                ? stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH)
+                                : stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        VK_DYNAMIC_STATE_DEPTH_BIAS));
 
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default()
