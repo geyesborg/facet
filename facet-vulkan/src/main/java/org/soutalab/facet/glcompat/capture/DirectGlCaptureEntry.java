@@ -309,8 +309,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * {@code SEM_BUFFER_DATA}; the mirror machinery is built on this storage);</li>
      * <li>{@code GL_ARB_copy_image} (glCopyImageSubData - {@code SEM_COPY_IMAGE_SUB_DATA},
      * served in full);</li>
-     * <li>{@code GL_ARB_draw_indirect} and {@code GL_ARB_multi_draw_indirect} (the four
-     * indirect draw entry points - all direct routes into the multi-draw executor);</li>
+     * <li>{@code GL_ARB_multi_draw_indirect} (glMultiDrawArraysIndirect,
+     * glMultiDrawElementsIndirect - both direct routes into the multi-draw executor);</li>
      * <li>{@code GL_ARB_compute_shader} (glDispatchCompute, glDispatchComputeIndirect - direct
      * routes; the compiler's compute lowering and the sink's dispatch execute them);</li>
      * <li>{@code GL_ARB_clip_control} (glClipControl - direct route into the clip-control
@@ -320,7 +320,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the framebuffer
      * attach family, the shader lifecycle family, instanced draws, {@code glWaitSync},
      * {@code glFlushMappedBufferRange}) fail the predicate by its own design and stay
-     * unadvertised until those rows gain substantive semantics or direct routes; the DSA and
+     * unadvertised until those rows gain substantive semantics or direct routes;
+     * {@code GL_ARB_draw_indirect} is incomplete on this surface - glDrawElementsIndirect
+     * carries a direct route but glDrawArraysIndirect is a counted no-op arrival here (its
+     * route serves transformed callers only), so the pair does not pass; the DSA and
      * transform-feedback families have load-bearing members that are plain no-ops or not
      * registered at all; storage images are refused by the compiler, so
      * {@code GL_ARB_shader_image_load_store} stays unadvertised even though its two entry
@@ -332,7 +335,6 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             "GL_ARB_vertex_array_object",
             "GL_ARB_buffer_storage",
             "GL_ARB_copy_image",
-            "GL_ARB_draw_indirect",
             "GL_ARB_multi_draw_indirect",
             "GL_ARB_compute_shader",
             "GL_ARB_clip_control");

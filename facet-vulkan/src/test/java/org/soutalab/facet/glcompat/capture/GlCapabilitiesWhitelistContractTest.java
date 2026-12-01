@@ -37,7 +37,6 @@ class GlCapabilitiesWhitelistContractTest {
                     "glIsVertexArray"),
             "GL_ARB_buffer_storage", List.of("glBufferStorage", "glNamedBufferStorage"),
             "GL_ARB_copy_image", List.of("glCopyImageSubData"),
-            "GL_ARB_draw_indirect", List.of("glDrawArraysIndirect", "glDrawElementsIndirect"),
             "GL_ARB_multi_draw_indirect", List.of(
                     "glMultiDrawArraysIndirect", "glMultiDrawElementsIndirect"),
             "GL_ARB_compute_shader", List.of("glDispatchCompute", "glDispatchComputeIndirect"),
@@ -62,6 +61,10 @@ class GlCapabilitiesWhitelistContractTest {
             "GL_EXT_memory_object",
             // Deliberate under-claims: defining calls carried by the legacy name switch
             // over SEM_NOOP rows fail the implementation predicate by its own design.
+            // GL_ARB_draw_indirect is the sharp case: glDrawElementsIndirect carries a
+            // direct route, but glDrawArraysIndirect is a counted no-op arrival on this
+            // surface, so the extension's defining pair is incomplete.
+            "GL_ARB_draw_indirect",
             "GL_ARB_framebuffer_object",
             "GL_ARB_shader_objects",
             "GL_ARB_uniform_buffer_object",
