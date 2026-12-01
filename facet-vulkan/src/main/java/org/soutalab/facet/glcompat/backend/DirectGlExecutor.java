@@ -1309,15 +1309,18 @@ public final class DirectGlExecutor {
     public boolean framebufferCompletenessIsMeaningful() { return true; }
 
     public void framebufferTexture1D(int target, int attachment, int textarget, int texture, int level) {
-            throw new UnsupportedOperationException(getName() + ": 1D framebuffer attachments unsupported");
+            // Served by the framebuffer controller, which lowers every texture
+            // attachment to its (texture, level) record - the same lowering
+            // framebufferTexture2D takes. This seat used to throw (#439).
+            this.runtime.framebufferController.framebufferTexture1D(target, attachment, textarget, texture, level);
         }
 
     public void framebufferTexture3D(int target, int attachment, int textarget, int texture, int level, int zoffset) {
-            throw new UnsupportedOperationException(getName() + ": 3D framebuffer attachments unsupported");
+            this.runtime.framebufferController.framebufferTexture3D(target, attachment, textarget, texture, level, zoffset);
         }
 
     public void framebufferTextureLayer(int target, int attachment, int texture, int level, int layer) {
-            throw new UnsupportedOperationException(getName() + ": layered framebuffer attachments unsupported");
+            this.runtime.framebufferController.framebufferTextureLayer(target, attachment, texture, level, layer);
         }
 
     public void genQueries(IntBuffer ids) {
@@ -1413,7 +1416,10 @@ public final class DirectGlExecutor {
     }
 
     public boolean isVertexArray(int array) {
-            throw new UnsupportedOperationException("isVertexArray is only supported by the LWJGL3 backend");
+            // The draw assembler owns the vertex-array records (genVertexArrays /
+            // deleteVertexArrays above delegate to it); it answers this directly.
+            // This seat used to throw (#439).
+            return this.runtime.drawAssembler.isVertexArray(array);
         }
 
     public long mapBufferRangeAddress(int target, long offset, long length, int access) {
@@ -1549,7 +1555,9 @@ public final class DirectGlExecutor {
        public void drawBuffers(int[] bufs) { drawBuffers(IntBuffer.wrap(bufs)); }
 
        public void readPixels(int x, int y, int width, int height, int format, int type, long pixelBufferOffset) {
-            throw new UnsupportedOperationException(getName() + ": pixel-pack-buffer readback unsupported");
+            // Delegates to the framebuffer controller like the client-pointer forms;
+            // this seat used to throw (#439).
+            this.runtime.framebufferController.readPixels(x, y, width, height, format, type, pixelBufferOffset);
         }
 
        public String getShaderInfoLog(int shader) {
