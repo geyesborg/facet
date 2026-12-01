@@ -246,6 +246,18 @@ public final class WorldSectionSnapshot {
         return fluids;
     }
 
+    /**
+     * Whether the current fill logged any fluid at all. The flag is exact, not a hint:
+     * {@link #setFluid} is the only writer of the {@code fluids} array and sets the flag
+     * whenever it writes a non-zero entry, and {@link #fill} clears array and flag
+     * together - so a false answer means every entry is zero and a consumer can skip
+     * the array entirely instead of scanning it for the first non-zero entry
+     * (earlyS7 rank 6).
+     */
+    public boolean hasFluids() {
+        return fluidsWritten;
+    }
+
     public byte[] blockLight() {
         return blockLight;
     }
