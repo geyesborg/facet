@@ -1,7 +1,10 @@
 package org.soutalab.facet.shader.transform.parameter;
 
+import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import org.soutalab.facet.shader.transform.ShaderInstancing;
 import org.soutalab.facet.shader.model.InputAvailability;
+import org.soutalab.facet.shader.model.TextureType;
+import org.soutalab.facet.shader.model.Tri;
 import org.soutalab.facet.shader.transform.Patch;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
 
@@ -36,12 +39,37 @@ public class AttributeParameters extends Parameters {
 	}
 
 	public AttributeParameters(Patch patch, boolean hasGeometry, boolean hasTesselation, InputAvailability inputs, ShaderInstancing instancing, boolean clipDiscard) {
-		super(patch, null);
+		this(patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard, null);
+	}
+
+	/**
+	 * The texture-map-carrying form (hunt H3-05 evidence 1): without the pack's
+	 * texture map the {@code TextureTransformer} returns immediately, so the
+	 * {@code texture.gbuffers.*} / {@code texture.shadow.*} renames never fired
+	 * for catalog programs and their custom-texture samplers kept the render
+	 * target names. The map is part of the base class's {@code hashCode} /
+	 * {@code equals}, so carrying it keeps the transform cache honest.
+	 */
+	public AttributeParameters(Patch patch, boolean hasGeometry, boolean hasTesselation, InputAvailability inputs, ShaderInstancing instancing, boolean clipDiscard,
+			Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
+		super(patch, textureMap);
 		this.hasGeometry = hasGeometry;
 		this.hasTesselation = hasTesselation;
 		this.inputs = inputs;
 		this.instancing = instancing;
 		this.clipDiscard = clipDiscard;
+	}
+
+	@Override
+	public Parameters snapshot() {
+		// The texture map rides along (defensively copied): the map-carrying
+		// constructor form exists, and the base class's hashCode / equals read
+		// the map, so a snapshot without it would collide a with-map key with
+		// the no-map key in the transform cache.
+		AttributeParameters copy = new AttributeParameters(
+				patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard, copyTextureMap());
+		copy.type = type;
+		return copy;
 	}
 
 	@Override

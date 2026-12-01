@@ -46,6 +46,18 @@ public interface FrameImageTarget {
     default long presentAcquireSemaphore() {
         return org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
     }
+
+    /**
+     * Hands back an acquire wait {@link #presentAcquireSemaphore()} gave out whose submission never
+     * reached the queue (a failure between the hand-out and the submit): the wait is owed again, so
+     * the next reader - a later submission, the present's own transition submission, or the borrow
+     * release's drain - takes it exactly as if the failed hand-out had not happened. Without the
+     * hand-back the signaled semaphore is waited by nobody and drained by nobody: later submissions
+     * write the borrowed image unordered, and the release cannot give the pool slot back (BH1-2).
+     * The default target owes no acquire wait, so there is nothing to hand back.
+     */
+    default void facet$restorePresentAcquireWait() {
+    }
     void beginFrame();
 
     /** {@link #beginFrame()} variant for the composite moment, when the game framebuffer is not the bound one. */

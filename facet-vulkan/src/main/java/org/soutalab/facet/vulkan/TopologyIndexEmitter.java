@@ -87,6 +87,9 @@ public final class TopologyIndexEmitter {
             case GL11.GL_TRIANGLES:
             case GL11.GL_LINES:
                 return glMode == GL11.GL_LINES && vertexCount % 2 != 0 ? -1 : vertexCount;
+            case GL11.GL_POINTS:
+                // A point per vertex: the expansion is the identity sequence, as for triangles.
+                return vertexCount;
             case GL11.GL_TRIANGLE_FAN:
             case GL11.GL_TRIANGLE_STRIP:
             case GL11.GL_POLYGON:
@@ -155,6 +158,7 @@ public final class TopologyIndexEmitter {
                 return out;
             }
             case GL11.GL_TRIANGLES:
+            case GL11.GL_POINTS:
             case GL11.GL_LINES: {
                 // The vertex order is already the index order; the old code generated the identity
                 // array for these, and the stream keeps it (the non-indexed draw form belongs to

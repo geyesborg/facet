@@ -197,13 +197,13 @@ public class PackDirectives {
 		directives.acceptConstFloatDirective("sunPathRotation", sunPathRotation -> this.sunPathRotation = sunPathRotation);
 		directives.acceptConstFloatDirective("ambientOcclusionLevel", ambientOcclusionLevel -> this.ambientOcclusionLevel = clamp(ambientOcclusionLevel, 0.0f, 1.0f));
 		directives.acceptConstFloatDirective("wetnessHalflife", wetnessHalfLife -> this.wetnessHalfLife = wetnessHalfLife);
-		directives.acceptConstFloatDirective("drynessHalflife", wetnessHalfLife -> this.wetnessHalfLife = wetnessHalfLife);
+		directives.acceptConstFloatDirective("drynessHalflife", drynessHalfLife -> this.drynessHalfLife = drynessHalfLife);
 		directives.acceptConstFloatDirective("eyeBrightnessHalflife", eyeBrightnessHalfLife -> this.eyeBrightnessHalfLife = eyeBrightnessHalfLife);
 		directives.acceptConstFloatDirective("centerDepthHalflife", centerDepthHalfLife -> this.centerDepthHalfLife = centerDepthHalfLife);
 	}
 
-	public ImmutableMap<Integer, Boolean> getExplicitFlips(String pass) {
-		final ImmutableMap.Builder<Integer, Boolean> explicitFlips = ImmutableMap.builder();
+	public ImmutableMap<String, Boolean> getExplicitFlips(String pass) {
+		final ImmutableMap.Builder<String, Boolean> explicitFlips = ImmutableMap.builder();
 
 		Object2BooleanMap<String> explicitFlipsStr = this.explicitFlips.get(pass);
 
@@ -212,26 +212,46 @@ public class PackDirectives {
 		}
 
 		explicitFlipsStr.forEach((buffer, shouldFlip) -> {
-			int index = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(buffer);
+			String target = canonicalFlipTarget(buffer);
 
-			if (index == -1 && buffer.startsWith("colortex")) {
-				final String id = buffer.substring("colortex".length());
-
-				try {
-					index = Integer.parseInt(id);
-				} catch (NumberFormatException e) {
-					// fall through to index == null check for unknown buffer.
-				}
-			}
-
-			if (index != -1) {
-				explicitFlips.put(index, shouldFlip);
+			if (target != null) {
+				explicitFlips.put(target, shouldFlip);
 			} else {
 				ShaderLogger.LOGGER.warn("Unknown buffer with ID " + buffer + " specified in flip directive for pass " + pass);
 			}
 		});
 
 		return explicitFlips.build();
+	}
+
+	/**
+	 * The canonical render-target name a flip directive's buffer name denotes.
+	 * Legacy names ({@code gcolor}, {@code gaux1}, ...) resolve to their
+	 * colortex index; {@code colortex} and {@code shadowcolor} names keep
+	 * their own namespace - the name carries its stage, so a flip written for
+	 * a shadow target can never be dropped as unknown or land on the colour
+	 * target of the same index (ledger R-200, hunt C4-05 flips part). Null
+	 * for names that denote no render target.
+	 */
+	private static String canonicalFlipTarget(String buffer) {
+		int legacy = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(buffer);
+
+		if (legacy != -1) {
+			return "colortex" + legacy;
+		}
+
+		for (String prefix : new String[]{"colortex", "shadowcolor"}) {
+			if (buffer.startsWith(prefix)) {
+				try {
+					Integer.parseInt(buffer.substring(prefix.length()));
+					return buffer;
+				} catch (NumberFormatException e) {
+					return null;
+				}
+			}
+		}
+
+		return null;
 	}
 
 	/** The raw {@code size.buffer.*} override declared for one colour buffer, if any. */

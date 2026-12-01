@@ -35,7 +35,7 @@ final class ImmediateRecordsPipelines {
     // The branch key folds the prepared key with the pass, not with the format, so two
     // textured variants sharing a state and a pass would fold to the same key: the textured
     // family keeps one cache per variant, as the backend's dispatch did. The colour family's
-    // two forms share one cache because the line bit is part of the key itself.
+    // three forms share one cache because the topology bits are part of the key itself.
     private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> texturePipelines =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> positionTexPipelines =
@@ -239,8 +239,14 @@ final class ImmediateRecordsPipelines {
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors);
         }
         boolean lineBatch = (key & Lane2ImmediateRecorder.LINE_KEY_BIT) != 0;
+        boolean pointBatch = (key & Lane2ImmediateRecorder.POINT_KEY_BIT) != 0;
         VulkanColorBlendState colorBlend = Lane2ImmediateRecorder.facet$blendState(state);
-        return lineBatch
+        return pointBatch
+                ? VulkanImmediateColourRecordsPipeline.createForPoints(b.context, pass, colorBlend,
+                        state[3] != 0, state[4] != 0, state[5],
+                        Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
+                        recordsLayout, targetColors)
+                : lineBatch
                 ? VulkanImmediateColourRecordsPipeline.createForLines(b.context, pass, colorBlend,
                         state[3] != 0, state[4] != 0, state[5],
                         Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),

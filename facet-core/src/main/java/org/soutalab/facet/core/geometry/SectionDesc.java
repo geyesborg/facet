@@ -7,9 +7,9 @@ import java.lang.foreign.ValueLayout;
 /**
  * The 64-byte descriptor of one resident terrain section (design V040-FINAL-PLAN section 2.1): where
  * the section sits in the world, where its quads live in the terrain slab, and how many there are.
- * The fields occupy 52 bytes; the record size is the std430 array stride of the GLSL twin in
+ * The fields occupy 56 bytes; the record size is the std430 array stride of the GLSL twin in
  * {@code Lane1Shaders} - the {@code ivec3} member raises the struct alignment to 16, so shaderc
- * rounds the 52-byte body up to a 64-byte stride, and the CPU writes must land on that same
+ * rounds the 56-byte body up to a 64-byte stride, and the CPU writes must land on that same
  * stride or every descriptor past slot 0 is read shifted (the terrain fragmentation regression
  * of 2026-11-30). {@code SectionDescStrideContractTest} pins the compiled stride to this size.
  * The main pass and the shadow pass read the same descriptors against the same resident slab - there
@@ -27,6 +27,15 @@ import java.lang.foreign.ValueLayout;
  * while no pack terrain program reads {@code mc_midTexCoord}; the column is a dedicated field
  * because the Q8 ruling (ledger D-137) forbids riding an existing base: the mesher computes each
  * value from the original quad's UVs, never from the packed quads' rectified coordinates.
+ * <p>
+ * {@code midBlockBase} is the offset of the section's {@code at_midBlock} column (four packed
+ * {@code int}s per logical quad - one per corner, in the corner-light column's numbering and
+ * corner order), expressed in 4-byte words. It is {@link #NO_MID_BLOCK} while no pack terrain
+ * program reads {@code at_midBlock}; like the mid-texcoord column it is a dedicated field under
+ * the Q8 ruling, and it occupies four of the record's former padding bytes, so the 64-byte
+ * stride is unchanged. Each packed int carries the corner's block-centre offset in 1/64-block
+ * units (signed bytes x, y, z at bits 0/8/16) and the block's light emission (0..15) at bits
+ * 24..31 - the Iris {@code at_midBlock} value, baked by the mesher from the corner's own block.
  */
 public record SectionDesc(
         int sectionX,
@@ -39,7 +48,8 @@ public record SectionDesc(
         int generalQuadCount,
         int lightDataBase,
         int mcEntityBase,
-        int midTexCoordBase) {
+        int midTexCoordBase,
+        int midBlockBase) {
 
     public static final long BYTE_SIZE = 64L;
 
@@ -48,6 +58,9 @@ public record SectionDesc(
 
     /** {@link #midTexCoordBase()} value while no mid-texcoord column exists for the section. */
     public static final int NO_MID_TEXCOORD = -1;
+
+    /** {@link #midBlockBase()} value while no mid-block column exists for the section. */
+    public static final int NO_MID_BLOCK = -1;
 
     public static final MemoryLayout LAYOUT = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("sectionX"),
@@ -61,7 +74,8 @@ public record SectionDesc(
             ValueLayout.JAVA_INT.withName("lightDataBase"),
             ValueLayout.JAVA_INT.withName("mcEntityBase"),
             ValueLayout.JAVA_INT.withName("midTexCoordBase"),
-            MemoryLayout.paddingLayout(12));
+            ValueLayout.JAVA_INT.withName("midBlockBase"),
+            MemoryLayout.paddingLayout(8));
 
     static {
         if (LAYOUT.byteSize() != BYTE_SIZE) {
@@ -79,12 +93,34 @@ public record SectionDesc(
         }
     }
 
+    /** A descriptor without a mid-block column (the pre-supply shape). */
+    public SectionDesc(
+            int sectionX,
+            int sectionY,
+            int sectionZ,
+            int flags,
+            long axisSlabOffset,
+            long generalSlabOffset,
+            int axisQuadCount,
+            int generalQuadCount,
+            int lightDataBase,
+            int mcEntityBase,
+            int midTexCoordBase) {
+        this(sectionX, sectionY, sectionZ, flags, axisSlabOffset, generalSlabOffset,
+                axisQuadCount, generalQuadCount, lightDataBase, mcEntityBase, midTexCoordBase,
+                NO_MID_BLOCK);
+    }
+
     public boolean hasAuxiliaryColumn() {
         return mcEntityBase != NO_AUXILIARY;
     }
 
     public boolean hasMidTexCoordColumn() {
         return midTexCoordBase != NO_MID_TEXCOORD;
+    }
+
+    public boolean hasMidBlockColumn() {
+        return midBlockBase != NO_MID_BLOCK;
     }
 
     public int totalQuadCount() {
@@ -103,6 +139,7 @@ public record SectionDesc(
         segment.set(ValueLayout.JAVA_INT, offset + 40L, lightDataBase);
         segment.set(ValueLayout.JAVA_INT, offset + 44L, mcEntityBase);
         segment.set(ValueLayout.JAVA_INT, offset + 48L, midTexCoordBase);
+        segment.set(ValueLayout.JAVA_INT, offset + 52L, midBlockBase);
     }
 
     public static SectionDesc readFrom(MemorySegment segment, long offset) {
@@ -117,6 +154,7 @@ public record SectionDesc(
                 segment.get(ValueLayout.JAVA_INT, offset + 36L),
                 segment.get(ValueLayout.JAVA_INT, offset + 40L),
                 segment.get(ValueLayout.JAVA_INT, offset + 44L),
-                segment.get(ValueLayout.JAVA_INT, offset + 48L));
+                segment.get(ValueLayout.JAVA_INT, offset + 48L),
+                segment.get(ValueLayout.JAVA_INT, offset + 52L));
     }
 }

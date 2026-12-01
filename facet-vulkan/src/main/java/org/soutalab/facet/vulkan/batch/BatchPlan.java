@@ -9,8 +9,11 @@ package org.soutalab.facet.vulkan.batch;
  *
  * <p>Entries come from {@link ImmediateBatcher#endFrame()}: opaque items sorted by
  * {@link DrawSortKey}, ordered items in capture sequence, and adjacent entries fused when they
- * describe one contiguous, identically-stated run (see the batcher). Arrays are sized to the
- * entry count exactly; the plan is a per-frame value, not reused.
+ * describe one contiguous, identically-stated run (see the batcher). Only the first
+ * {@link #entryCount()} slots of each array are live; a plan the batcher produced is a view
+ * over the batcher's kept workspace, so it stays valid only until that batcher's next
+ * {@code endFrame} - every consumer in the tree reads the plan inside the frame that
+ * produced it, while it is recorded.
  *
  * <p>Each entry also carries the texture slot of its first item and whether that item's
  * texture rides in its instance record ({@link #textureInRecord(int)}). For a record-riding
@@ -36,11 +39,20 @@ public final class BatchPlan {
     private final int[] textureSlots;
     private final int[] stateKeys;
     private final boolean[] textureInRecord;
+    private final int entryCount;
     private final int sourceItems;
 
     BatchPlan(int[] pipelineKeys, int[] indexCounts, int[] instanceCounts, int[] firstIndices,
               int[] vertexOffsets, int[] firstInstances, int[] textureSlots, int[] stateKeys,
               boolean[] textureInRecord, int sourceItems) {
+        this(pipelineKeys, indexCounts, instanceCounts, firstIndices, vertexOffsets,
+                firstInstances, textureSlots, stateKeys, textureInRecord,
+                pipelineKeys.length, sourceItems);
+    }
+
+    BatchPlan(int[] pipelineKeys, int[] indexCounts, int[] instanceCounts, int[] firstIndices,
+              int[] vertexOffsets, int[] firstInstances, int[] textureSlots, int[] stateKeys,
+              boolean[] textureInRecord, int entryCount, int sourceItems) {
         this.pipelineKeys = pipelineKeys;
         this.indexCounts = indexCounts;
         this.instanceCounts = instanceCounts;
@@ -50,11 +62,12 @@ public final class BatchPlan {
         this.textureSlots = textureSlots;
         this.stateKeys = stateKeys;
         this.textureInRecord = textureInRecord;
+        this.entryCount = entryCount;
         this.sourceItems = sourceItems;
     }
 
     public int entryCount() {
-        return this.pipelineKeys.length;
+        return this.entryCount;
     }
 
     /** Captured items this plan was compiled from (before fusion). */
