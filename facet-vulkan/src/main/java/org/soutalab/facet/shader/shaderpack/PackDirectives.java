@@ -76,8 +76,14 @@ public class PackDirectives {
 		this(supportedRenderTargets, new PackShadowDirectives(properties));
 		cloudSetting = properties.getCloudSetting();
 		dhCloudSetting = properties.getDhCloudSetting();
-		underwaterOverlay = properties.getUnderwaterOverlay().orElse(false);
-		vignette = properties.getVignette().orElse(false);
+		// The two overlay toggles are vanilla-feature switches like sun / moon /
+		// sky below - the vanilla overlay renders unless the pack turns it off -
+		// so their undeclared default is true. They read orElse(false) until the
+		// consumption wiring landed (PACK-TOGGLES-WIRE-FIX-2026-12-01), which
+		// made every pack silently lose both overlays the moment the values
+		// gained a consumer.
+		underwaterOverlay = properties.getUnderwaterOverlay().orElse(true);
+		vignette = properties.getVignette().orElse(true);
 		sun = properties.getSun().orElse(true);
 		moon = properties.getMoon().orElse(true);
 		stars = properties.getStars().orElse(true);
