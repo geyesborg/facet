@@ -122,7 +122,7 @@
 | `facet.debug.lineStreamDump` | `DebugProps.bool` | [LineStreamDump.java:39](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/LineStreamDump.java#L39>) |
 | `facet.debug.logLinesPerTag` | `Integer.getInteger`, `System.getProperty` | [FacetLogLimiter.java:32](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FacetLogLimiter.java#L32>), [FacetLogLimiter.java:48](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FacetLogLimiter.java#L48>), [FacetLogLimiter.java:58](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FacetLogLimiter.java#L58>) |
 | `facet.debug.ltCacheProbe` | `System.getProperty` | [LittleTilesTerrainAdapter.java:60](<../forge122/src/main/java/org/soutalab/facet/impl/compat/littletiles/LittleTilesTerrainAdapter.java#L60>) |
-| `facet.debug.mirrorFontAtlas` | `DebugProps.bool` | [FacetFontAtlas.java:46](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L46>) |
+| `facet.debug.mirrorFontAtlas` | `DebugProps.bool` | [FacetFontAtlas.java:52](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L52>) |
 | `facet.debug.mirrorSourceLogLimit` | `Integer.getInteger` | [VulkanTextureRegistry.java:362](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java#L362>) |
 | `facet.debug.mirrorSourceWatch` | `System.getProperty` | [VulkanTextureRegistry.java:372](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java#L372>) |
 | `facet.debug.modelLightFrame` | `Long.getLong` | [ModelReplay.java:576](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/ModelReplay.java#L576>) |
@@ -212,9 +212,9 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
-| `facet.fontAtlas` | `DebugProps.bool` | [FacetFontAtlas.java:49](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L49>) |
-| `facet.fontAtlas.dump` | `System.getProperty` | [FacetFontAtlas.java:47](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L47>) |
-| `facet.fontAtlas.gray` | `DebugProps.bool` | [FacetFontAtlas.java:52](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L52>) |
+| `facet.fontAtlas` | `DebugProps.bool` | [FacetFontAtlas.java:55](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L55>) |
+| `facet.fontAtlas.dump` | `System.getProperty` | [FacetFontAtlas.java:53](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L53>) |
+| `facet.fontAtlas.gray` | `DebugProps.bool` | [FacetFontAtlas.java:58](<../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontAtlas.java#L58>) |
 
 <a id="group-facet-fontGlyph"></a>
 ## `facet.fontGlyph.*`

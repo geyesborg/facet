@@ -113,7 +113,7 @@ public final class FacetFontAtlas {
     }
 
     /** Opens one sheet's stream; {@link FileNotFoundException} from it is the expected absence case. */
-    private interface SheetOpener {
+    interface SheetOpener {
         InputStream open() throws IOException;
     }
 
