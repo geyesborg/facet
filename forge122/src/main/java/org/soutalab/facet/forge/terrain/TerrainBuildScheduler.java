@@ -104,10 +104,22 @@ public final class TerrainBuildScheduler implements AutoCloseable {
             if (out == null) {
                 out = new MeshBuffers();
             }
-            byte[][] scratch = lightRuleScratch.get();
-            snapshot.applyRenderLightRule(scratch[0], scratch[1]);
-            meshers.get().mesh(snapshot, data, options, out);
-            return out;
+            try {
+                byte[][] scratch = lightRuleScratch.get();
+                snapshot.applyRenderLightRule(scratch[0], scratch[1]);
+                meshers.get().mesh(snapshot, data, options, out);
+                return out;
+            } catch (RuntimeException | Error failure) {
+                // A build that throws after the checkout returns its buffers here
+                // (BH7-2): the future completes exceptionally and the drain has no
+                // handle on them, so without this they leaked out of the pool on
+                // every failed build. Reuse is safe: mesh() resets the counts
+                // before writing anything, and consumers read only a successful
+                // build's counts. Neither callee declares a checked exception, so
+                // RuntimeException | Error covers every way this can throw.
+                releaseBuffers(out);
+                throw failure;
+            }
         }, meshPool);
     }
 

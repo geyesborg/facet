@@ -581,11 +581,17 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                                 registry == null || this.funnel.atlasGlId <= 0 ? null
                                         : registry.existing(this.funnel.atlasGlId));
                     }
+                    // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
+                    // The frontend derives atlasCellsU from this width and atlasCellsV
+                    // from this height, and each packed cell component is produced and
+                    // consumed on its own axis' basis (the driver seeds AtlasSpriteIndex
+                    // with the real width and height). Do not move any one seat to a
+                    // different basis alone; pinned by AtlasPerAxisBasisPinTest.
                     frontend.recordPass(
                             kind,
                             this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
-                            this.atlasTexture.width() / 16.0f, this.atlasTexture.samplerMaxLod(),
+                            this.atlasTexture.width(), this.atlasTexture.height(), this.atlasTexture.samplerMaxLod(),
                             this.atlasTexture.key());
                     if (this.funnel.selectionMatrixDump != null
                             && kind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID) {
@@ -1474,12 +1480,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.copyReadSide.setLightmapCoords(x, y);
     }
 
+    @Override
+    public void pushCurrentEntityId(int entityId) {
+        this.funnel.pushCurrentEntityId(entityId);
+    }
+
+    @Override
+    public void popCurrentEntityId() {
+        this.funnel.popCurrentEntityId();
+    }
+
     float[] lightmapCoords() {
         return this.copyReadSide.lightmapCoords();
     }
 
     float[] facet$lightmapForGroup() {
         return this.copyReadSide.facet$lightmapForGroup();
+    }
+
+    float[] facet$lightmapForCapture() {
+        return this.copyReadSide.facet$lightmapForCapture();
     }
 
     public boolean facet$ensureTargetForBoundFramebuffer() {

@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import org.lwjgl.PointerBuffer;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.harness.HarnessConfig;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.vulkan.batch.SharedQuadIndexBuffer;
 import org.soutalab.facet.vulkan.bindless.BindlessTextureBinding;
 import org.soutalab.facet.vulkan.hal.PresentEngine;
@@ -3311,20 +3312,30 @@ public final class VulkanContext {
             }
             this.idleDeferredFenceCount = 0;
             // The bindless binding dies before the shared quad index buffer and the frame-linear ring
-            // (plan section 2.1's fixed order): its descriptor array and deferred-release queue are
-            // drained against a device the teardown wait above has already confirmed idle.
-            if (this.bindlessBinding != null) {
-                this.bindlessBinding.delete();
-                this.bindlessBinding = null;
-            }
-            if (this.sharedQuadIndexBuffer != null) {
-                this.sharedQuadIndexBuffer.delete();
-                this.sharedQuadIndexBuffer = null;
-            }
-            destroyStaging();
-            destroyTextureStagingBacking();
+            // (plan section 2.1's fixed order). The whole group - bindless, quad index, both staging
+            // backings and the upload ring - is gated on ringDrained, the one confirmation that
+            // postdates the teardown flush: queued submissions read the staging bytes and the ring,
+            // so destroying any of them on an unconfirmed drain is the use-after-free the ring's own
+            // gate exists to prevent (DS audit L-4: the staging destroys used to run ungated, beside
+            // a comment claiming an idle confirmation that only ringDrained establishes). When the
+            // drain did not confirm, the group is left to the process teardown, the same disposition
+            // as the held deferred submissions above; the device is destroyed below regardless.
             if (ringDrained) {
+                if (this.bindlessBinding != null) {
+                    this.bindlessBinding.delete();
+                    this.bindlessBinding = null;
+                }
+                if (this.sharedQuadIndexBuffer != null) {
+                    this.sharedQuadIndexBuffer.delete();
+                    this.sharedQuadIndexBuffer = null;
+                }
+                destroyStaging();
+                destroyTextureStagingBacking();
                 destroyUploadRing();
+            } else {
+                System.out.println("[Facet] FACET_TEARDOWN the bindless binding, shared quad index"
+                        + " buffer, staging backings and upload ring are NOT destroyed (the teardown"
+                        + " drain did not confirm idle); they are left to the process teardown");
             }
             savePipelineCache();
             for (Long ballast : EXPERIMENT_BALLAST) {
@@ -4166,8 +4177,16 @@ public final class VulkanContext {
     private boolean shaderClipDistanceSupported;
     /** Whether shaderCullDistance was reported by the device and therefore enabled at creation. */
     private boolean shaderCullDistanceSupported;
+    /** Whether geometryShader was reported by the device and therefore enabled at creation. */
+    private boolean geometryShaderSupported;
     /** Whether independentBlend was reported by the device and therefore enabled at creation. */
     private boolean independentBlendSupported;
+    /** Whether logicOp was reported by the device and therefore enabled at creation. */
+    private boolean logicOpSupported;
+    /** Whether fillModeNonSolid was reported by the device and therefore enabled at creation. */
+    private boolean fillModeNonSolidSupported;
+    /** Whether wideLines was reported by the device and therefore enabled at creation. */
+    private boolean wideLinesSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
     private boolean storageImageReadWithoutFormatSupported;
@@ -4247,6 +4266,21 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code independentBlend} enabled}. */
     public boolean independentBlendEnabled() {
         return this.independentBlendSupported;
+    }
+
+    /** {@return whether the device was created with {@code logicOp} enabled}. */
+    public boolean logicOpEnabled() {
+        return this.logicOpSupported;
+    }
+
+    /** {@return whether the device was created with {@code fillModeNonSolid} enabled}. */
+    public boolean fillModeNonSolidEnabled() {
+        return this.fillModeNonSolidSupported;
+    }
+
+    /** {@return whether the device was created with {@code wideLines} enabled}. */
+    public boolean wideLinesEnabled() {
+        return this.wideLinesSupported;
     }
 
     /** {@return whether the device was created with {@code timelineSemaphore} enabled (Stage 2)}. */
@@ -4836,6 +4870,14 @@ public final class VulkanContext {
             // limits read below before anything reaches the driver.
             this.shaderClipDistanceSupported = supportedFeatures.shaderClipDistance();
             this.shaderCullDistanceSupported = supportedFeatures.shaderCullDistance();
+            // The geometry seat of the same family (hunt H4-03): the pack
+            // compiler gates geometry sources against the published capability
+            // below, and a module declaring the Geometry capability on a device
+            // created without the feature is the same VUID-08740 illegality as
+            // ClipDistance above - so the supported bit is enabled here too,
+            // and the published capability then states what the device will
+            // actually accept, not merely what it reports.
+            this.geometryShaderSupported = supportedFeatures.geometryShader();
             // Pack programs declare blend state per colour attachment (the pack
             // format's blend.<program>.colortexN directives: Complementary blends
             // gbuffers_water as a program and turns blending off for its colortex4
@@ -4846,6 +4888,17 @@ public final class VulkanContext {
             // declared states as-is where this is enabled and flattens to
             // attachment 0 where it is not.
             this.independentBlendSupported = supportedFeatures.independentBlend();
+            // The DirectGL fixed-state features the converter's pipelines name: a pipeline
+            // that sets logicOpEnable without logicOp enabled is invalid
+            // (VUID-VkPipelineColorBlendStateCreateInfo-logicOpEnable-00607), LINE/POINT
+            // polygon modes require fillModeNonSolid, and a dynamic line width above 1
+            // requires wideLines. None of the three was ever queried or enabled, so the
+            // sink set all three unconditionally; they now follow the same
+            // query-and-enable discipline as every feature above, and the sink gates its
+            // use of each on the published answer.
+            this.logicOpSupported = supportedFeatures.logicOp();
+            this.fillModeNonSolidSupported = supportedFeatures.fillModeNonSolid();
+            this.wideLinesSupported = supportedFeatures.wideLines();
             this.drawIndirectFirstInstanceSupported = supportedFeatures.drawIndirectFirstInstance();
             this.storageImageReadWithoutFormatSupported = supportedFeatures.shaderStorageImageReadWithoutFormat();
             this.storageImageWriteWithoutFormatSupported = supportedFeatures.shaderStorageImageWriteWithoutFormat();
@@ -4854,7 +4907,11 @@ public final class VulkanContext {
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
             enabledFeatures.shaderCullDistance(this.shaderCullDistanceSupported);
+            enabledFeatures.geometryShader(this.geometryShaderSupported);
             enabledFeatures.independentBlend(this.independentBlendSupported);
+            enabledFeatures.logicOp(this.logicOpSupported);
+            enabledFeatures.fillModeNonSolid(this.fillModeNonSolidSupported);
+            enabledFeatures.wideLines(this.wideLinesSupported);
             enabledFeatures.drawIndirectFirstInstance(this.drawIndirectFirstInstanceSupported);
             enabledFeatures.shaderStorageImageReadWithoutFormat(this.storageImageReadWithoutFormatSupported);
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
@@ -4866,6 +4923,16 @@ public final class VulkanContext {
             this.maxClipDistances = deviceProperties.limits().maxClipDistances();
             this.maxCullDistances = deviceProperties.limits().maxCullDistances();
             this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
+            // The pack compiler's copy of these device facts, published once for
+            // the compile seats that hold no device handle (hunt H4-03, the
+            // GlComputeLimits pattern below): the runtime's activation used to
+            // compile against the specification floor unconditionally, so the
+            // clip/cull trim and the geometry-source gate ran on defaults that
+            // need not be this device's.
+            PackCompilerCapabilities.publishDevice(PackCompilerCapabilities.forDevice(
+                    this.geometryShaderSupported,
+                    this.maxClipDistances, this.maxCullDistances,
+                    this.maxCombinedClipAndCullDistances));
             // The compute capability answers GL queries give (GlComputeLimits): the same limits
             // read, published once for the query routers, which have no device handle of their own.
             GlComputeLimits.publish(
@@ -4881,6 +4948,16 @@ public final class VulkanContext {
                     deviceProperties.limits().maxPerStageDescriptorSampledImages(),
                     deviceProperties.limits().maxPerStageDescriptorStorageImages(),
                     deviceProperties.limits().maxPerStageDescriptorStorageBuffers());
+            // The general device limits the converter's state queries answer
+            // (GlDeviceLimits): published beside the compute limits from the same read,
+            // replacing the tracker's fixed claims (16384 / 32 / 16 and a viewport width
+            // standing in for GL_MAX_VIEWPORT_DIMS).
+            GlDeviceLimits.publish(
+                    deviceProperties.limits().maxImageDimension2D(),
+                    deviceProperties.limits().maxViewportDimensions(0),
+                    deviceProperties.limits().maxViewportDimensions(1),
+                    deviceProperties.limits().maxVertexInputAttributes(),
+                    deviceProperties.limits().maxPerStageDescriptorSampledImages());
 
             // What a shared-descriptor design (architecture section 11.6) can build here: the array sizes the device
             // promises and whether it can index them non-uniformly. Logged once per device because the answer decides

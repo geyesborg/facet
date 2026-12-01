@@ -17,9 +17,11 @@ public enum FeatureFlags {
     PER_BUFFER_BLENDING(true, PackCompilerCapabilities::supportsBufferBlending),
     COMPUTE_SHADERS(true, PackCompilerCapabilities::supportsCompute),
     ENTITY_TRANSLUCENT(true, caps -> true),
-    // Not engine-supported (INT-06): at_midBlock / vaEmission are not supplied
-    // to terrain programs. Re-enable only with the emission attribute supply.
-    BLOCK_EMISSION_ATTRIBUTE(false, caps -> true),
+    // Engine-supported: at_midBlock is supplied to terrain programs from the
+    // mid-block column (per-corner block-centre offsets + block light emission,
+    // hunt bundle L-I / C4-04). vaEmission belongs to the entity path, not this
+    // flag's terrain contract.
+    BLOCK_EMISSION_ATTRIBUTE(true, caps -> true),
     CUSTOM_IMAGES(true, PackCompilerCapabilities::supportsImageLoadStore),
     SSBO(true, PackCompilerCapabilities::supportsSSBO),
     HIGHER_SHADOWCOLOR(true, caps -> true),

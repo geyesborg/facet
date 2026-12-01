@@ -761,6 +761,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * Takes back a handed-out acquire wait whose submission never reached the queue (BH1-2): the
+     * pending flag is the one bit every later consumer keys on - the next submission and the present
+     * path read it through {@link #presentAcquireSemaphore()}, and {@link #releasePresentBorrow()}
+     * drains only while it stands - so restoring it returns the semaphore to all three. A borrow
+     * that already ended, or a hand-out that never happened, has nothing to take back.
+     */
+    @Override
+    public void facet$restorePresentAcquireWait() {
+        if (this.presentBorrow != null && this.presentAcquireSemaphoreUsed != VK_NULL_HANDLE) {
+            this.presentAcquireWaitPending = true;
+        }
+    }
+
+    /**
      * Sizes the acquire semaphore pool to the lender's image count. A pool of the previous size is retired
      * through the retire queue rather than destroyed in place: a replaced semaphore can still be the one a
      * queued submission waits on, the same hazard the swapchain's own pool replacement guards against.
@@ -798,7 +812,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.presentAcquireCursor = 0;
         if (replaced.length > 0) {
             final long[] retired = replaced;
-            VulkanRetireQueue.retire(() -> {
+            VulkanRetireQueue.retire(device.address(), () -> {
                 for (long semaphore : retired) {
                     org.lwjgl.vulkan.VK10.vkDestroySemaphore(device, semaphore, null);
                 }
@@ -855,7 +869,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         }
         final long retired = this.presentAcquireSemaphores[slot];
         this.presentAcquireSemaphores[slot] = created;
-        VulkanRetireQueue.retire(() -> org.lwjgl.vulkan.VK10.vkDestroySemaphore(device, retired, null));
+        VulkanRetireQueue.retire(device.address(),
+                () -> org.lwjgl.vulkan.VK10.vkDestroySemaphore(device, retired, null));
     }
 
 
@@ -882,6 +897,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * @param frameImageAttached whether this window's pass attaches the frame image (or a clear needs its layout)
      */
     public void recordAcquireBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {
+        // The converter boundary (fp2 rerun #11, the VUID 09553 family):
+        // every pass begin in the frame's unified buffer is preceded by this
+        // acquire - the terrain layers, the Lane 2 windows and the
+        // coordinator's pack recording all enter here - and the barriers
+        // recorded below, and the pass begin that follows them, are invalid
+        // inside a dynamic rendering instance. The converter may hold its
+        // coalesced main instance open in this buffer (its draws arrive in
+        // game phases, between the machinery's own recordings), so the
+        // instance ends here, before the first barrier records; the next
+        // converter entrance reopens it through the resume construction.
+        DirectGlFrameBridge.closeConverterRendering(commandBuffer);
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;

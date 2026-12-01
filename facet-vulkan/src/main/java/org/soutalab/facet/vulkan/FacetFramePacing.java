@@ -72,7 +72,17 @@ public final class FacetFramePacing {
     private static int cachedTargetFps = Integer.MIN_VALUE;
     private static long cachedTargetIntervalNanos;
     private static boolean fifoPacing;
-    private static boolean refreshQueried;
+    /**
+     * The longest the latched refresh interval may stand before it is re-queried (BH16-1). The
+     * answer changes when the window moves to a display with a different refresh rate and when
+     * the OS changes a display mode, and neither event has a seat that reaches this class, so
+     * the latch is bounded instead: the pacing calls themselves re-query at most once per this
+     * interval - one SDL query a second on the callers' own cadence, never on a timer thread
+     * and never per frame.
+     */
+    static final long REFRESH_RECHECK_NANOS = 1_000_000_000L;
+    /** {@link System#nanoTime()} of the last refresh query; 0 means never queried. */
+    private static long lastRefreshQueryNanos;
     /** Idle-cap configuration, pushed from the video settings by the call site every frame. Off by default. */
     private static volatile boolean idleCapEnabled;
     private static volatile int idleCapUnfocusedFps;
@@ -287,20 +297,50 @@ public final class FacetFramePacing {
         return capFps > 0 && 1_000_000_000L / capFps > refreshIntervalNanos;
     }
 
-    /** {@return the display's refresh interval}, queried once; the 60 Hz default stands when SDL has no answer. */
+    /**
+     * {@return the refresh interval of the display the window is on}, re-queried on the
+     * {@link #REFRESH_RECHECK_NANOS} cadence (BH16-1); the 60 Hz default stands until SDL has
+     * an answer, and a failed re-query keeps the last known interval.
+     */
     private static long refreshIntervalNanos() {
-        if (!refreshQueried) {
-            refreshQueried = true;
+        long now = System.nanoTime();
+        if (facet$refreshRecheckDue(lastRefreshQueryNanos, now)) {
+            lastRefreshQueryNanos = now;
             try {
-                SDL_DisplayMode mode = SDLVideo.SDL_GetCurrentDisplayMode(SDLVideo.SDL_GetPrimaryDisplay());
+                SDL_DisplayMode mode = SDLVideo.SDL_GetCurrentDisplayMode(pacingDisplay());
                 if (mode != null && mode.refresh_rate() > 1.0F) {
                     intervalNanos = (long) (1_000_000_000D / mode.refresh_rate());
                 }
             } catch (RuntimeException | LinkageError ignored) {
-                // No SDL display query here: the 60 Hz default applies.
+                // No SDL display query here: the last known interval applies.
             }
         }
         return intervalNanos;
+    }
+
+    /**
+     * {@return whether the latched refresh interval is due for a re-query} (BH16-1): the first
+     * query is always due; after that, one query per {@link #REFRESH_RECHECK_NANOS}. Pure, so
+     * the boundary is the one the contract tests pin.
+     */
+    static boolean facet$refreshRecheckDue(long lastQueryNanos, long nowNanos) {
+        return lastQueryNanos == 0L || nowNanos - lastQueryNanos >= REFRESH_RECHECK_NANOS;
+    }
+
+    /**
+     * {@return the display whose refresh rate paces the loop}: the one the window is on, so a
+     * mixed-refresh multi-monitor setup paces to the panel the player is looking at; the
+     * primary display answers when there is no window to ask, or it names no display.
+     */
+    private static int pacingDisplay() {
+        long window = FacetWindow.sdlWindowPointer();
+        if (window != 0L) {
+            int display = SDLVideo.SDL_GetDisplayForWindow(window);
+            if (display != 0) {
+                return display;
+            }
+        }
+        return SDLVideo.SDL_GetPrimaryDisplay();
     }
 
     /**
@@ -357,7 +397,7 @@ public final class FacetFramePacing {
      */
     static void facet$resetForTest() {
         intervalNanos = 1_000_000_000L / 60L;
-        refreshQueried = true;
+        lastRefreshQueryNanos = System.nanoTime();
         nextFrameNanos = 0L;
         cachedTargetFps = Integer.MIN_VALUE;
         cachedTargetIntervalNanos = 0L;

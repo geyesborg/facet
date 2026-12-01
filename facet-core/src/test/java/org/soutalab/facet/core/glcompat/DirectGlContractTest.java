@@ -142,12 +142,13 @@ class DirectGlContractTest {
 
         var state = DirectGlVulkanSink.ExtendedFixedState.of(
                 1, 0, 1, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 1, 3, 7, 0, -1, -1, 0, 0, 0,
-                true, 0.0f, 0.0f, 0, 0, 0, 0, 0, 0, 0, 0, 1.0f);
+                7, 0, -1, -1, 0, 0, 0,
+                true, false, 0.0f, 0.0f, 0, 0, 0, 0, false, 0, 0, -1, -1, 1.0f, 0.0f, 1.0f);
         assertEquals(DirectGlVulkanSink.ExtendedFixedState.DEFAULT, state);
         // R-136: DEFAULT is documented as GL's defaults translated, so its depth compare is
         // VK_COMPARE_OP_LESS (1) - it carried LESS_OR_EQUAL (3) against its own javadoc.
         assertEquals(1, DirectGlVulkanSink.ExtendedFixedState.DEFAULT.depthFunc());
-        var moved = state.withDynamic(4, 5, 640, 480, 0, 0, 640, 480, 2.0f);
+        var moved = state.withDynamic(4, 5, 640, 480, 0, 0, 640, 480, 2.0f, 0.25f, 0.75f);
         assertEquals(state.hash(), moved.hash());
         assertEquals(640, moved.viewportWidth());
     }
