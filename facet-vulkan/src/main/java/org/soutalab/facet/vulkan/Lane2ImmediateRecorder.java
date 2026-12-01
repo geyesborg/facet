@@ -11658,12 +11658,19 @@ this.frame.frameBufferOpen = false;
     /** Native model-list draws refused during a capture (the caller fell back). */
     long lane2ModelDrawRefusals;
 
+    /** Model-list draws the capture branch registered into the open capture instead of refusing. */
+    long lane2ModelCaptureRegistrations;
+
     long lane2ReplayMisses() {
         return this.lane2ReplayMisses;
     }
 
     long lane2ModelDrawRefusals() {
         return this.lane2ModelDrawRefusals;
+    }
+
+    long lane2ModelCaptureRegistrations() {
+        return this.lane2ModelCaptureRegistrations;
     }
 
     /**
