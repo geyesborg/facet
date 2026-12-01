@@ -589,6 +589,12 @@ final class PackPipelineFactory implements AutoCloseable {
     /** Binds a pipeline and the dynamic viewport/scissor for an extent. */
     static void bindGraphics(VkCommandBuffer cmd, long pipeline, int width, int height) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        // Every pipeline this factory creates declares VK_DYNAMIC_STATE_FRONT_FACE, so the
+        // bind seat issues the baked base: a draw whose command buffer never saw the call
+        // reads an undefined face and is VUID-*-07841 (measured by leg-104-accept). The one
+        // pass with a different truth - the final, whose face follows the present borrow -
+        // re-issues it in PackFrameExecutor.applyFinalPresentFlip after this bind.
+        vkCmdSetFrontFace(cmd, FRONT_FACE);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
             org.lwjgl.vulkan.VkViewport viewport0 = viewport.get(0);
