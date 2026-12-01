@@ -318,7 +318,7 @@ public final class ImmediateGroup {
             group.geometryLease = null;
         }
     }
-
+}
 
 /**
  * A {@code glClear} a group carries, to be replayed inside the pass right after the group's draws.
