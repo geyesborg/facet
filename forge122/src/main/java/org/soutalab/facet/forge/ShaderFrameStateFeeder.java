@@ -11,10 +11,12 @@ import net.minecraft.world.World;
 import org.joml.Matrix3f;
 import org.joml.Matrix3fc;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.joml.Vector3d;
 import org.joml.Vector3dc;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
+import org.joml.Vector4f;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
@@ -49,7 +51,8 @@ public final class ShaderFrameStateFeeder {
     private static final Matrix4f PREVIOUS_PROJECTION = new Matrix4f();
     private static boolean havePrevious;
     private static long lastFrameNanos;
-    private static float frameTimeCounter;
+    /** The dimension the previous pair was last fed in; a change snaps the pair. */
+    private static int lastDimension = Integer.MIN_VALUE;
 
     /** Natural logarithm of 2, the halflife smoothing's decay base. */
     private static final double LN_OF_2 = Math.log(2.0);
@@ -68,7 +71,6 @@ public final class ShaderFrameStateFeeder {
         float frameTime = lastFrameNanos == 0L ? 1.0f / 60.0f
                 : Math.min((now - lastFrameNanos) / 1_000_000_000.0f, 0.5f);
         lastFrameNanos = now;
-        frameTimeCounter += frameTime;
         // The shared time uniforms advance with the fed frame (diagnosis
         // T1-2): TIMER is the stareval smoothing dt's source - it sat at its
         // 1/60 initial value forever while nothing called beginFrame - and
@@ -103,7 +105,11 @@ public final class ShaderFrameStateFeeder {
         // shadowCameraOf), and only the state survives from here to there.
         state.celestialAngle = celestial;
         state.frameTime = frameTime;
-        state.frameTimeCounter = frameTimeCounter;
+        // The counter the packs read wraps at 3600 s (bundle L-H): the
+        // shared TIMER already accumulates with exactly that wrap, while the
+        // feeder's own accumulator that used to feed this field never
+        // wrapped, so long sessions drifted past the packs' [0, 3600) range.
+        state.frameTimeCounter = SystemTimeUniforms.TIMER.getFrameTimeCounter();
         state.frameCounter = SystemTimeUniforms.COUNTER.getAsInt();
         state.rainStrength = world.getRainStrength(partialTicks);
         state.thunderStrength = world.getThunderStrength(partialTicks);
@@ -117,8 +123,64 @@ public final class ShaderFrameStateFeeder {
         double camX = view.prevPosX + (view.posX - view.prevPosX) * partialTicks;
         double camY = view.prevPosY + (view.posY - view.prevPosY) * partialTicks;
         double camZ = view.prevPosZ + (view.posZ - view.prevPosZ) * partialTicks;
-        state.previousCameraPosition.set(state.cameraPosition);
-        state.cameraPosition.set(camX, camY, camZ);
+
+        // Matrices: the gbuffer pair is the live GL state of the world pass;
+        // the previous pair is last frame's. The first feed and a dimension
+        // change snap the previous pair onto the current one (bundle L-H):
+        // a previous pair carried across a dimension change - or the
+        // identity pair of the very first frame - hands the packs a motion
+        // field from a world that is not on screen, one frame of velocity
+        // spike in every TAA / motion-blur derivation.
+        int dimension = world.provider.getDimension();
+        boolean snapPrevious = !havePrevious || dimension != lastDimension;
+        lastDimension = dimension;
+        readGlMatrix(GL11.GL_MODELVIEW_MATRIX, state.gbufferModelView);
+        readGlMatrix(GL11.GL_PROJECTION_MATRIX, state.gbufferProjection);
+        if (snapPrevious) {
+            state.gbufferPreviousModelView.set(state.gbufferModelView);
+            state.gbufferPreviousProjection.set(state.gbufferProjection);
+        } else {
+            state.gbufferPreviousModelView.set(PREVIOUS_MODEL_VIEW);
+            state.gbufferPreviousProjection.set(PREVIOUS_PROJECTION);
+        }
+        state.gbufferModelViewInverse.set(state.gbufferModelView).invert();
+        state.gbufferProjectionInverse.set(state.gbufferProjection).invert();
+        // The near plane is a fact of the projection just read, not a
+        // constant (diagnosis T1-2): the state sat at its 0.05 default while
+        // the host's actual near (0.05 in vanilla, but a modded camera's may
+        // differ) went unreported. A projection that does not yield a
+        // positive finite near (ortho, identity) keeps the previous value.
+        float near = nearPlaneFromProjection(state.gbufferProjection);
+        if (near > 0.0f && Float.isFinite(near)) {
+            state.nearPlane = near;
+        }
+        PREVIOUS_MODEL_VIEW.set(state.gbufferModelView);
+        PREVIOUS_PROJECTION.set(state.gbufferProjection);
+        havePrevious = true;
+
+        // The camera position the packs read is the real camera position -
+        // eye height and the third-person offset included - taken from the
+        // model view just read (bundle L-H): its inverse's translation is
+        // the point the frame is actually viewed from, the same anchor the
+        // packs' world reconstruction (mat3(gbufferModelViewInverse) *
+        // viewPos + cameraPosition) assumes. Feeding the view entity's feet
+        // position instead put every reconstructed world Y one eye height
+        // low and pinned the "camera" to the feet in third person. A model
+        // view that does not invert to a finite position falls back to the
+        // view entity's eye position.
+        double eyeX = camX;
+        double eyeY = camY + view.getEyeHeight();
+        double eyeZ = camZ;
+        Vector3d derivedCamera = cameraPositionFromModelView(state.gbufferModelView);
+        double newCamX = derivedCamera != null ? derivedCamera.x : eyeX;
+        double newCamY = derivedCamera != null ? derivedCamera.y : eyeY;
+        double newCamZ = derivedCamera != null ? derivedCamera.z : eyeZ;
+        if (snapPrevious) {
+            state.previousCameraPosition.set(newCamX, newCamY, newCamZ);
+        } else {
+            state.previousCameraPosition.set(state.cameraPosition);
+        }
+        state.cameraPosition.set(newCamX, newCamY, newCamZ);
 
         // The weather feed's per-frame vectors (weather contract): translation is
         // floor(view) - view per axis with y negated; the radius follows the vanilla
@@ -135,7 +197,11 @@ public final class ShaderFrameStateFeeder {
                 state.rainStrength, (float) (state.worldTime + partialTicks));
         state.weatherParams3.set(0.0f, 0.0f, 0.0f, 0.0f);
 
-        int combinedLight = world.getCombinedLight(new BlockPos(view), 0);
+        // The eye brightness is the light at the eye, not at the feet
+        // (bundle L-H): sampled at the feet it disagreed with the eye
+        // whenever the block underfoot differed - carpet, snow layers, the
+        // block below a water surface.
+        int combinedLight = world.getCombinedLight(new BlockPos(eyeX, eyeY, eyeZ), 0);
         state.eyeBrightnessBlock = ((combinedLight >> 4) & 0xF) * 16;
         state.eyeBrightnessSky = ((combinedLight >> 20) & 0xF) * 16;
         // The smoothed eye brightness follows the raw pair on the pack's
@@ -151,24 +217,36 @@ public final class ShaderFrameStateFeeder {
             state.nightVision = mc.player.isPotionActive(MobEffects.NIGHT_VISION) ? 1.0f : 0.0f;
             state.blindness = mc.player.isPotionActive(MobEffects.BLINDNESS) ? 1.0f : 0.0f;
             ItemStack main = mc.player.getHeldItemMainhand();
-            state.heldItemId = main.isEmpty() ? -1 : Item.getIdFromItem(main.getItem());
-            state.heldItemId2 = -1;
             ItemStack off = mc.player.getHeldItemOffhand();
-            if (!off.isEmpty()) {
-                state.heldItemId2 = Item.getIdFromItem(off.getItem());
-            }
+            // The held ids are the pack's own item ids (bundle L-H): the
+            // active pack's item.properties map, resolved through the block
+            // settings seat ShaderPackAccess pushes at activation - an item
+            // the pack does not map reads -1, the map's own unmapped value.
+            // Feeding the raw registry ids instead made every pack-defined
+            // held-item distinction (torch vs lantern light colours, special
+            // items) miss. With no settings pushed the raw ids remain.
+            org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings =
+                    org.soutalab.facet.forge.terrain.FacetTerrainDriver.packBlockSettings();
+            state.heldItemId = heldItemId(main, packSettings);
+            state.heldItemId2 = heldItemId(off, packSettings);
             // The player facts the packer writes but nothing fed (diagnosis
             // T1-2): the held stacks' light values (the dynamic-light
             // service's own stack light, so the uniform and the light agree),
             // the health / hunger / air gauges and the state booleans. The
             // maxima with no host getter are the vanilla construction caps.
+            // The current gauges are the packs' normalized [0, 1] values
+            // (bundle L-H) - the raw counts (0..20 health, 0..300 air) sat
+            // pinned past every threshold the packs test - while the maxima
+            // beside them stay the raw caps.
             state.heldBlockLightValue = MinecraftDynamicLightService.stackLight(main);
             state.heldBlockLightValue2 = MinecraftDynamicLightService.stackLight(off);
-            state.currentPlayerHealth = mc.player.getHealth();
+            state.currentPlayerHealth = normalizedGauge(
+                    mc.player.getHealth(), mc.player.getMaxHealth());
             state.maxPlayerHealth = mc.player.getMaxHealth();
-            state.currentPlayerHunger = mc.player.getFoodStats().getFoodLevel();
+            state.currentPlayerHunger = normalizedGauge(
+                    mc.player.getFoodStats().getFoodLevel(), 20.0f);
             state.maxPlayerHunger = 20.0f;
-            state.currentPlayerAir = mc.player.getAir();
+            state.currentPlayerAir = normalizedGauge(mc.player.getAir(), 300.0f);
             state.maxPlayerAir = 300.0f;
             state.isSneaking = mc.player.isSneaking();
             state.isSprinting = mc.player.isSprinting();
@@ -183,17 +261,31 @@ public final class ShaderFrameStateFeeder {
         state.firstPersonCamera = mc.gameSettings.thirdPersonView == 0;
 
         // The biome at the view position (diagnosis T1-2): id, temperature
-        // category, temperature and rainfall off the biome itself, and the
-        // precipitation form - none where the biome cannot rain, snow under
-        // the freezing temperature the host itself uses for it, rain else.
+        // and rainfall off the biome itself. The category is the packs'
+        // BiomeCategories ordinal mapped from the biome's dictionary types
+        // (bundle L-H) - the host's four TempCategory classes the feeder
+        // used to supply are a different numbering the packs misread
+        // wholesale - and the precipitation form follows the biome's own
+        // snow enablement first, because canRain is false exactly where
+        // snow is enabled, which used to report every snow biome as NONE.
         BlockPos viewPos = new BlockPos(view);
         net.minecraft.world.biome.Biome biome = world.getBiome(viewPos);
         state.biomeId = net.minecraft.world.biome.Biome.getIdForBiome(biome);
-        state.biomeCategory = biome.getTempCategory().ordinal();
+        java.util.Set<String> biomeTypeNames = new java.util.HashSet<>();
+        for (net.minecraftforge.common.BiomeDictionary.Type type
+                : net.minecraftforge.common.BiomeDictionary.getTypes(biome)) {
+            biomeTypeNames.add(type.getName());
+        }
+        state.biomeCategory = BiomeCategoryMapping.categoryFor(biomeTypeNames);
         state.biomeTemperature = biome.getTemperature(viewPos);
         state.biomeRainfall = biome.getRainfall();
-        state.biomePrecipitation = !biome.canRain() ? 0
-                : state.biomeTemperature < 0.15f ? 2 : 1;
+        state.biomePrecipitation = BiomeCategoryMapping.precipitationFor(
+                biome.getEnableSnow(), biome.canRain());
+        fillBiomeDefineIds(state);
+
+        // The lightning bolt the packs flash on (bundle L-H): the first
+        // live bolt entity's player-space position, or all zero.
+        fillLightning(state, world);
 
         Vec3d sky = world.getSkyColor(view, partialTicks);
         state.skyColor.set((float) sky.x, (float) sky.y, (float) sky.z);
@@ -209,32 +301,11 @@ public final class ShaderFrameStateFeeder {
         state.fogStart = glGetFloat(GL11.GL_FOG_START);
         state.fogEnd = glGetFloat(GL11.GL_FOG_END);
 
-        // Matrices: the gbuffer pair is the live GL state of the world pass; the previous
-        // pair is last frame's. The celestial positions and the shadow pair are filled
-        // right after the read (fillCelestialAndShadow): the positions are view-space
-        // vectors carried by the gbuffer model view just read, and the shadow camera is
-        // built from the same sun direction and the pack's own shadow distance.
-        if (havePrevious) {
-            state.gbufferPreviousModelView.set(PREVIOUS_MODEL_VIEW);
-            state.gbufferPreviousProjection.set(PREVIOUS_PROJECTION);
-        }
-        readGlMatrix(GL11.GL_MODELVIEW_MATRIX, state.gbufferModelView);
-        readGlMatrix(GL11.GL_PROJECTION_MATRIX, state.gbufferProjection);
-        state.gbufferModelViewInverse.set(state.gbufferModelView).invert();
-        state.gbufferProjectionInverse.set(state.gbufferProjection).invert();
-        // The near plane is a fact of the projection just read, not a
-        // constant (diagnosis T1-2): the state sat at its 0.05 default while
-        // the host's actual near (0.05 in vanilla, but a modded camera's may
-        // differ) went unreported. A projection that does not yield a
-        // positive finite near (ortho, identity) keeps the previous value.
-        float near = nearPlaneFromProjection(state.gbufferProjection);
-        if (near > 0.0f && Float.isFinite(near)) {
-            state.nearPlane = near;
-        }
-        PREVIOUS_MODEL_VIEW.set(state.gbufferModelView);
-        PREVIOUS_PROJECTION.set(state.gbufferProjection);
-        havePrevious = true;
-
+        // The celestial positions and the shadow pair are filled from the
+        // gbuffer model view read above (fillCelestialAndShadow): the
+        // positions are view-space vectors carried by that model view, and
+        // the shadow camera is built from the same sun direction and the
+        // pack's own shadow distance.
         fillCelestialAndShadow(state, celestial);
         state.farPlane = mc.gameSettings.renderDistanceChunks * 16.0f;
 
@@ -526,6 +597,100 @@ public final class ShaderFrameStateFeeder {
     static float nearPlaneFromProjection(Matrix4f projection) {
         float[] flat = projection.get(new float[16]);
         return flat[14] / (flat[10] - 1.0f);
+    }
+
+    /**
+     * The world-space camera position a model view matrix views from: the
+     * translation column of its inverse. Null when the inverse carries a
+     * non-finite translation (a degenerate matrix), in which case the
+     * feeder falls back to the view entity's eye position.
+     */
+    static @org.jetbrains.annotations.Nullable Vector3d cameraPositionFromModelView(
+            Matrix4fc modelView) {
+        float[] flat = new Matrix4f(modelView).invert().get(new float[16]);
+        double x = flat[12];
+        double y = flat[13];
+        double z = flat[14];
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return null;
+        }
+        return new Vector3d(x, y, z);
+    }
+
+    /** A player gauge normalized into the packs' [0, 1] range; a non-positive max reads 0. */
+    static float normalizedGauge(float current, float max) {
+        if (max <= 0.0f) {
+            return 0.0f;
+        }
+        float value = current / max;
+        return value < 0.0f ? 0.0f : Math.min(value, 1.0f);
+    }
+
+    /**
+     * The pack id of a held stack: the active pack's item.properties mapping
+     * through its block rendering settings (whose unmapped value is -1, the
+     * id an unmapped item reads), or the raw registry id while no pack
+     * settings are pushed. An empty stack reads -1 either way.
+     */
+    static int heldItemId(ItemStack stack,
+                          org.soutalab.facet.shader.block_rendering.BlockRenderingSettings
+                                  packSettings) {
+        if (stack.isEmpty()) {
+            return -1;
+        }
+        Item item = stack.getItem();
+        if (packSettings != null) {
+            net.minecraft.util.ResourceLocation name = item.getRegistryName();
+            if (name == null) {
+                return -1;
+            }
+            return packSettings.resolveItemId(
+                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                            name.getNamespace(), name.getPath()));
+        }
+        return Item.getIdFromItem(item);
+    }
+
+    /**
+     * Builds the state's BIOME_* stareval constants from the biome registry
+     * (once - registry ids are fixed for the run): define name from the
+     * registry path, value the registry id the biome uniform carries.
+     */
+    private static void fillBiomeDefineIds(ShaderFrameState state) {
+        if (!state.biomeIdsByDefine.isEmpty()) {
+            return;
+        }
+        for (net.minecraft.world.biome.Biome biome : net.minecraft.world.biome.Biome.REGISTRY) {
+            net.minecraft.util.ResourceLocation name =
+                    net.minecraft.world.biome.Biome.REGISTRY.getNameForObject(biome);
+            if (name != null) {
+                state.biomeIdsByDefine.put(
+                        "BIOME_" + name.getPath().toUpperCase(java.util.Locale.ROOT),
+                        net.minecraft.world.biome.Biome.getIdForBiome(biome));
+            }
+        }
+    }
+
+    /** The packs' lightning position: the first live bolt in player space, or all zero. */
+    private static void fillLightning(ShaderFrameState state, World world) {
+        state.lightningBoltPosition.set(0.0f, 0.0f, 0.0f, 0.0f);
+        for (Entity entity : world.loadedEntityList) {
+            if (entity instanceof net.minecraft.entity.effect.EntityLightningBolt) {
+                state.lightningBoltPosition.set(lightningBoltPositionOf(
+                        entity.posX, entity.posY, entity.posZ, state.cameraPosition));
+                return;
+            }
+        }
+    }
+
+    /** A bolt's position relative to the camera - player space - with the rendering flag set. */
+    static Vector4f lightningBoltPositionOf(double boltX, double boltY, double boltZ,
+                                            Vector3dc cameraPosition) {
+        return new Vector4f(
+                (float) (boltX - cameraPosition.x()),
+                (float) (boltY - cameraPosition.y()),
+                (float) (boltZ - cameraPosition.z()),
+                1.0f);
     }
 
     /** The executor's per-frame environment over the just-fed state. */

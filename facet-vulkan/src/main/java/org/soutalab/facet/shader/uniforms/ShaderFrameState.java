@@ -194,6 +194,30 @@ public final class ShaderFrameState {
     public final Vector3f upPosition = new Vector3f(0.0f, 100.0f, 0.0f);
 
     /**
+     * The player-space position of a lightning bolt currently being rendered
+     * (the packs' {@code lightningBoltPosition}): xyz is the bolt's world
+     * position relative to this frame's camera position - the same player
+     * space the packs reconstruct world positions in - and w is 1 while a
+     * bolt is being rendered. All zero while no bolt renders, the value the
+     * packs test against. Filled by the host feeder each frame from the
+     * world's live lightning entities.
+     */
+    public final Vector4f lightningBoltPosition = new Vector4f(0.0f, 0.0f, 0.0f, 0.0f);
+
+    /**
+     * The stareval {@code BIOME_*} constants of the host's biome registry:
+     * define name ({@code BIOME_<registry path, upper case>}) to the biome's
+     * registry id - the same id the {@code biome} uniform carries - built
+     * once by the host feeder from the registry itself and registered by the
+     * packer as constant stareval inputs, so a pack's custom uniform can
+     * compare {@code biome == BIOME_PLAINS} the way it does under Iris.
+     * Empty until the feeder's first fill (and in drivers that run no
+     * feeder): no BIOME_* constants are registered then.
+     */
+    public final java.util.Map<String, Integer> biomeIdsByDefine =
+            new java.util.LinkedHashMap<>();
+
+    /**
      * The weather feed's per-frame parameters (the weather contract's iris_WeatherParams0..3),
      * filled by the host feeder each frame; the executor's weather feed writes the same values
      * into the frame's uniform slot. Component layout: params0 = translate.xyz + inverse
