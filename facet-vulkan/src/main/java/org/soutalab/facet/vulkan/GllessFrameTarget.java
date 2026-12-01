@@ -577,6 +577,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     @Override
+    public boolean colorImageSampled() {
+        if (!hasLivePresentBorrow()) {
+            return true;
+        }
+        PresentEngine engine = this.context.presentEngine();
+        return engine != null && (engine.swapchainUsage() & SwapchainCreateArguments.USAGE_SAMPLED) != 0;
+    }
+
+    @Override
     public long depthImage() {
         checkAlive();
         return this.depthImage;

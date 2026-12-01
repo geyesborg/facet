@@ -547,6 +547,9 @@ public final class TextureCopyService {
                 blitRefusal = "the source is the window outside a world pass (the background chain needs the read"
                         + " that flushes and waits)";
             }
+            if (blitRefusal == null && windowSource && !this.host.frameTarget().colorImageSampled()) {
+                blitRefusal = "the borrowed swapchain image lacks VK_IMAGE_USAGE_SAMPLED_BIT";
+            }
             if (blitRefusal == null && windowSource) {
                 try {
                     if (this.opaqueCopyUnavailable != null) {

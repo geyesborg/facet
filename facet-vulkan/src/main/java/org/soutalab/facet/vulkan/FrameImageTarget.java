@@ -38,6 +38,15 @@ public interface FrameImageTarget {
     }
 
     /**
+     * {@return whether the active colour image was created with {@code VK_IMAGE_USAGE_SAMPLED_BIT}}.
+     * An owned frame target always carries sampled usage; a borrowed swapchain image carries it only
+     * when the surface offered it at swapchain creation time.
+     */
+    default boolean colorImageSampled() {
+        return true;
+    }
+
+    /**
      * {@return the acquire semaphore the next submission touching the frame's colour image must wait on},
      * or {@code VK_NULL_HANDLE} when no wait is owed. Consume-on-read: a borrow's acquire is waited on
      * exactly once, by the first submission recorded after the borrow, so only that reader is handed the
