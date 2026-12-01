@@ -12,6 +12,9 @@ import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.lwjgl.vulkan.VkSamplerCreateInfo;
 import org.soutalab.facet.shader.model.TextureType;
+import org.soutalab.facet.shader.model.InternalTextureFormat;
+import org.soutalab.facet.shader.model.PixelFormat;
+import org.soutalab.facet.shader.model.PixelType;
 import org.soutalab.facet.shader.shaderpack.texture.CustomTextureData;
 import org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData;
 import org.soutalab.facet.shader.texture.mipmap.CustomMipmapGenerator;
@@ -64,6 +67,8 @@ final class PackTextures implements AutoCloseable {
     private final Map<String, Long> samplers = new LinkedHashMap<>();
     private final Map<String, TextureImage> customTextures = new LinkedHashMap<>();
     private TextureImage fallback;
+    private TextureImage flatNormals;
+    private TextureImage zeroSpecular;
 
     // The iris_centerDepthSmooth supply (diagnosis T0-5d): a dedicated 1x1 float
     // image whose single texel carries the frame state's smoothed centre depth.
@@ -173,6 +178,52 @@ final class PackTextures implements AutoCloseable {
         return fallback;
     }
 
+    /**
+     * The default supply for the block atlas's PBR companion {@code normals}:
+     * one flat tangent-space normal texel (0.5, 0.5, 1.0, 1.0) - the value a
+     * pack samples for a surface with no normal map. No PBR mirror of the
+     * atlas exists in this backend, so the executor answers the name with
+     * this constant instead of the white fallback: white as a normal map is
+     * a diagonal normal (1, 1, 1), which visibly tilts every lit surface.
+     * An environment that does supply a real PBR texture is consulted first
+     * and wins over this default.
+     */
+    TextureImage flatNormals() {
+        if (flatNormals == null) {
+            flatNormals = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
+                    new byte[]{(byte) 128, (byte) 128, (byte) 0xFF, (byte) 0xFF},
+                    VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+        }
+        return flatNormals;
+    }
+
+    /**
+     * The default supply for the block atlas's PBR companion {@code specular}:
+     * one all-zero texel - no smoothness, no metalness, no emissive - the
+     * value a pack samples for a surface with no specular map. Same
+     * precedence as {@link #flatNormals()}: an environment supply wins.
+     */
+    TextureImage zeroSpecular() {
+        if (zeroSpecular == null) {
+            zeroSpecular = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
+                    new byte[]{0, 0, 0, 0},
+                    VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+        }
+        return zeroSpecular;
+    }
+
+    /**
+     * The mip filter of one filtering shape: a blurred (linear) shape samples
+     * its mip chain linearly, a nearest shape keeps nearest levels. The mode
+     * follows the filtering data instead of being pinned to NEAREST for every
+     * sampler - a mipmapped pack texture sampled through a NEAREST-mode
+     * sampler shimmers at every level boundary no matter what its filters say.
+     */
+    static int samplerMipmapMode(TextureFilteringData filtering) {
+        return filtering.shouldBlur()
+                ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    }
+
     /** A sampler for the given filtering shape (cached; owned for the executor's lifetime). */
     long sampler(TextureFilteringData filtering, boolean comparison) {
         String key = (filtering.shouldBlur() ? "linear" : "nearest") + "|"
@@ -187,7 +238,7 @@ final class PackTextures implements AutoCloseable {
                     .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
                     .magFilter(filtering.shouldBlur() ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
                     .minFilter(filtering.shouldBlur() ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
-                    .mipmapMode(VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                    .mipmapMode(samplerMipmapMode(filtering))
                     .addressModeU(filtering.shouldClamp()
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
                     .addressModeV(filtering.shouldClamp()
@@ -241,9 +292,12 @@ final class PackTextures implements AutoCloseable {
         if (customTextures.containsKey("noisetex")) {
             return;
         }
+        // The generated field is sampled as a smooth random field (the Iris
+        // form for its own generated noise texture is LINEAR filtering), so
+        // the procedural substitute is registered blurred, not nearest.
         customTextures.put("noisetex", uploadRgba(TextureType.TEXTURE_2D,
                 NOISE_SIZE, NOISE_SIZE, 1, proceduralNoiseRgba(NOISE_SIZE),
-                VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, false), null));
+                VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(true, false), null));
     }
 
     /**
@@ -541,22 +595,238 @@ final class PackTextures implements AutoCloseable {
     }
 
     private TextureImage uploadRaw(CustomTextureData.RawData raw) {
-        // Raw pack textures are uploaded byte-for-byte in their declared internal format; the
-        // definition's dimensions live on the matching TextureDefinition, whose sizes the
-        // caller folds into the data's content length for the common RGBA8 case. Only the
-        // 2D RGBA-family shapes are materialised here; exotic raw shapes resolve to the
-        // fallback rather than a malformed image.
-        int vkFormat = raw.getInternalFormat().getVkFormat();
-        byte[] content = raw.getContent();
-        int bytesPerPixel = 4;
-        int pixels = content.length / bytesPerPixel;
-        int side = (int) Math.sqrt(pixels);
-        if (side * side != pixels || vkFormat != VK_FORMAT_R8G8B8A8_UNORM
-                && vkFormat != VK_FORMAT_R8G8B8A8_SRGB) {
+        // Raw pack textures upload in their declared internal format and their
+        // own declared dimensions (the data subclass carries them). The bytes
+        // are materialised only when the declared client arrangement is the
+        // image format's texel layout, byte for byte - or the one widening the
+        // GL fill rule defines (see rawUploadBytes). Every other arrangement
+        // resolves to the fallback rather than a malformed image, as before.
+        RawShape shape = rawShape(raw);
+        byte[] upload = rawUploadBytes(raw, shape);
+        if (upload == null) {
             return fallback();
         }
-        return uploadRgba(TextureType.TEXTURE_2D, side, side, 1, content, vkFormat,
-                raw.getFilteringData(), null);
+        return uploadRgba(shape.type(), shape.width(), shape.height(), shape.depth(), upload,
+                raw.getInternalFormat().getVkFormat(), raw.getFilteringData(), null);
+    }
+
+    /** The resolved shape of one raw texture: its texture type and extents. */
+    record RawShape(TextureType type, int width, int height, int depth) {
+    }
+
+    /** The declared shape of a raw texture, from the data's own dimensionality. */
+    static RawShape rawShape(CustomTextureData.RawData raw) {
+        if (raw instanceof CustomTextureData.RawData1D data) {
+            return new RawShape(TextureType.TEXTURE_1D, data.getSizeX(), 1, 1);
+        }
+        if (raw instanceof CustomTextureData.RawDataRect data) {
+            return new RawShape(TextureType.TEXTURE_RECTANGLE, data.getSizeX(), data.getSizeY(), 1);
+        }
+        if (raw instanceof CustomTextureData.RawData3D data) {
+            return new RawShape(TextureType.TEXTURE_3D,
+                    data.getSizeX(), data.getSizeY(), data.getSizeZ());
+        }
+        CustomTextureData.RawData2D data = (CustomTextureData.RawData2D) raw;
+        return new RawShape(TextureType.TEXTURE_2D, data.getSizeX(), data.getSizeY(), 1);
+    }
+
+    /**
+     * The texel layout of a Vulkan format the pack texture model can name:
+     * component count and per-component byte size, plus the whole texel size.
+     * A zero component size marks a packed format, whose components share one
+     * packed word of {@code texelBytes}.
+     */
+    record FormatLayout(int components, int componentBytes, int texelBytes) {
+    }
+
+    /** The texel layout of one Vulkan format, or {@code null} when unmodelled. */
+    static FormatLayout formatLayout(int vkFormat) {
+        return switch (vkFormat) {
+            case VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT ->
+                    new FormatLayout(1, 1, 1);
+            case VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT,
+                 VK_FORMAT_R8G8_SINT -> new FormatLayout(2, 1, 2);
+            case VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT,
+                 VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_SRGB -> new FormatLayout(4, 1, 4);
+            case VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_UINT, VK_FORMAT_R16_SINT,
+                 VK_FORMAT_R16_SFLOAT -> new FormatLayout(1, 2, 2);
+            case VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16_UINT,
+                 VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16_SFLOAT -> new FormatLayout(2, 2, 4);
+            case VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R16G16B16A16_SNORM,
+                 VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT,
+                 VK_FORMAT_R16G16B16A16_SFLOAT -> new FormatLayout(4, 2, 8);
+            case VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SFLOAT ->
+                    new FormatLayout(1, 4, 4);
+            case VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32_SFLOAT ->
+                    new FormatLayout(2, 4, 8);
+            case VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT,
+                 VK_FORMAT_R32G32B32A32_SFLOAT -> new FormatLayout(4, 4, 16);
+            case VK_FORMAT_R4G4B4A4_UNORM_PACK16, VK_FORMAT_R5G5B5A1_UNORM_PACK16 ->
+                    new FormatLayout(4, 0, 2);
+            case VK_FORMAT_R5G6B5_UNORM_PACK16 -> new FormatLayout(3, 0, 2);
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2B10G10R10_UINT_PACK32 ->
+                    new FormatLayout(4, 0, 4);
+            case VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 ->
+                    new FormatLayout(3, 0, 4);
+            default -> null;
+        };
+    }
+
+    /** The interpretation family of an unpacked Vulkan format. */
+    enum FormatClass {
+        UNORM,
+        SNORM,
+        UINT,
+        SINT,
+        SFLOAT
+    }
+
+    /** The interpretation family of one format, or {@code null} when unmodelled. */
+    static FormatClass formatClass(int vkFormat) {
+        return switch (vkFormat) {
+            case VK_FORMAT_R8_UNORM, VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8B8A8_UNORM,
+                 VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R16_UNORM, VK_FORMAT_R16G16_UNORM,
+                 VK_FORMAT_R16G16B16A16_UNORM -> FormatClass.UNORM;
+            case VK_FORMAT_R8_SNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8B8A8_SNORM,
+                 VK_FORMAT_R16_SNORM, VK_FORMAT_R16G16_SNORM, VK_FORMAT_R16G16B16A16_SNORM ->
+                    FormatClass.SNORM;
+            case VK_FORMAT_R8_UINT, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8B8A8_UINT,
+                 VK_FORMAT_R16_UINT, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16B16A16_UINT,
+                 VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32A32_UINT ->
+                    FormatClass.UINT;
+            case VK_FORMAT_R8_SINT, VK_FORMAT_R8G8_SINT, VK_FORMAT_R8G8B8A8_SINT,
+                 VK_FORMAT_R16_SINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16B16A16_SINT,
+                 VK_FORMAT_R32_SINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32B32A32_SINT ->
+                    FormatClass.SINT;
+            case VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
+                 VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT ->
+                    FormatClass.SFLOAT;
+            default -> null;
+        };
+    }
+
+    /** Component count of one client texel of a pixel format (integer variants share it). */
+    static int pixelFormatComponents(PixelFormat format) {
+        return switch (format) {
+            case RED, RED_INTEGER -> 1;
+            case RG, RG_INTEGER -> 2;
+            case RGB, BGR, RGB_INTEGER, BGR_INTEGER -> 3;
+            case RGBA, BGRA, RGBA_INTEGER, BGRA_INTEGER -> 4;
+        };
+    }
+
+    /** Byte size of one unpacked client component, or 0 for the packed pixel types. */
+    static int pixelTypeComponentBytes(PixelType type) {
+        return switch (type) {
+            case BYTE, UNSIGNED_BYTE -> 1;
+            case SHORT, UNSIGNED_SHORT, HALF_FLOAT -> 2;
+            case INT, UNSIGNED_INT, FLOAT -> 4;
+            default -> 0;
+        };
+    }
+
+    /**
+     * Whether one pixel type reads client bytes with the interpretation the
+     * format stores, at the format's component width. Packed formats accept
+     * only their exact packed pairing (the bit layouts coincide for these
+     * pairs in GL and Vulkan); unpacked formats accept the signedness family
+     * of their class at the matching width.
+     */
+    static boolean pixelTypeMatchesFormat(int vkFormat, PixelType type, FormatLayout layout) {
+        if (layout.componentBytes() == 0) {
+            return switch (vkFormat) {
+                case VK_FORMAT_R4G4B4A4_UNORM_PACK16 -> type == PixelType.UNSIGNED_SHORT_4_4_4_4;
+                case VK_FORMAT_R5G5B5A1_UNORM_PACK16 -> type == PixelType.UNSIGNED_SHORT_5_5_5_1;
+                case VK_FORMAT_R5G6B5_UNORM_PACK16 -> type == PixelType.UNSIGNED_SHORT_5_6_5;
+                case VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_A2B10G10R10_UINT_PACK32 ->
+                        type == PixelType.UNSIGNED_INT_2_10_10_10_REV;
+                default -> false;
+            };
+        }
+        if (pixelTypeComponentBytes(type) != layout.componentBytes()) {
+            return false;
+        }
+        FormatClass formatClass = formatClass(vkFormat);
+        if (formatClass == null) {
+            return false;
+        }
+        return switch (formatClass) {
+            case UNORM -> type == PixelType.UNSIGNED_BYTE || type == PixelType.UNSIGNED_SHORT;
+            case SNORM -> type == PixelType.BYTE || type == PixelType.SHORT;
+            case UINT -> type == PixelType.UNSIGNED_BYTE || type == PixelType.UNSIGNED_SHORT
+                    || type == PixelType.UNSIGNED_INT;
+            case SINT -> type == PixelType.BYTE || type == PixelType.SHORT
+                    || type == PixelType.INT;
+            case SFLOAT -> type == PixelType.HALF_FLOAT || type == PixelType.FLOAT;
+        };
+    }
+
+    /** The little-endian bytes of the value 1 in one component of a format class. */
+    static byte[] alphaOneBytes(FormatClass formatClass, int componentBytes) {
+        long bits = switch (formatClass) {
+            case UNORM -> componentBytes == 1 ? 0xFFL : 0xFFFFL;
+            case SNORM -> componentBytes == 1 ? 0x7FL : 0x7FFFL;
+            case UINT, SINT -> 1L;
+            case SFLOAT -> componentBytes == 2 ? 0x3C00L : Float.floatToRawIntBits(1.0f);
+        };
+        byte[] bytes = new byte[componentBytes];
+        for (int i = 0; i < componentBytes; i++) {
+            bytes[i] = (byte) (bits >>> (8 * i));
+        }
+        return bytes;
+    }
+
+    /**
+     * The exact bytes to upload for one raw texture, or {@code null} when the
+     * declared client arrangement cannot be expressed as the image format's
+     * texels by a byte copy (the caller then resolves the name to the
+     * fallback, as before). The arrangement must be the internal format's own
+     * pixel format - so swapped orders (BGR / BGRA) and cross-family pairings
+     * never qualify - with a pixel type that reads the bytes as the format
+     * stores them. A byte-exact arrangement uploads unchanged. An arrangement
+     * narrower than the format only in the trailing position - the RGB
+     * family, whose Vulkan formats are all RGBA - is widened with the GL fill
+     * rule: missing colour components are 0 and a missing alpha is 1.
+     */
+    static byte[] rawUploadBytes(CustomTextureData.RawData raw, RawShape shape) {
+        InternalTextureFormat internal = raw.getInternalFormat();
+        int vkFormat = internal.getVkFormat();
+        FormatLayout layout = formatLayout(vkFormat);
+        if (layout == null || raw.getPixelFormat() != internal.getPixelFormat()) {
+            return null;
+        }
+        PixelType type = raw.getPixelType();
+        if (!pixelTypeMatchesFormat(vkFormat, type, layout)) {
+            return null;
+        }
+        byte[] content = raw.getContent();
+        long texels = (long) shape.width() * shape.height() * shape.depth();
+        if (texels <= 0) {
+            return null;
+        }
+        if (layout.componentBytes() == 0) {
+            return content.length == texels * layout.texelBytes() ? content : null;
+        }
+        int clientComponents = pixelFormatComponents(raw.getPixelFormat());
+        int componentBytes = layout.componentBytes();
+        if (clientComponents == layout.components()) {
+            return content.length == texels * layout.texelBytes() ? content : null;
+        }
+        if (clientComponents == 3 && layout.components() == 4
+                && content.length == texels * 3L * componentBytes) {
+            byte[] widened = new byte[Math.toIntExact(texels * layout.texelBytes())];
+            byte[] alpha = alphaOneBytes(formatClass(vkFormat), componentBytes);
+            int sourceStride = 3 * componentBytes;
+            int targetStride = layout.texelBytes();
+            for (long texel = 0; texel < texels; texel++) {
+                int source = (int) (texel * sourceStride);
+                int target = (int) (texel * targetStride);
+                System.arraycopy(content, source, widened, target, sourceStride);
+                System.arraycopy(alpha, 0, widened, target + sourceStride, componentBytes);
+            }
+            return widened;
+        }
+        return null;
     }
 
     /**
@@ -685,7 +955,11 @@ final class PackTextures implements AutoCloseable {
                         regions.get(0).imageExtent()
                                 .width(Math.max(1, width >> level))
                                 .height(Math.max(1, height >> level))
-                                .depth(1);
+                                // The image's own depth: a 3D upload copies
+                                // every slice, not just the first. (Mip levels
+                                // exist only on the generated 2D path, whose
+                                // depth is 1.)
+                                .depth(Math.max(depth, 1));
                         vkCmdCopyBufferToImage(cmd, staging.bufferHandle(), owned.image,
                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
                         bufferOffset += finalLevels.get(level).length;
