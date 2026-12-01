@@ -706,6 +706,10 @@ final class DirectGlStateTracker {
         if (compute != Integer.MIN_VALUE) {
             return compute;
         }
+        Integer pixelStore = pixelStoreAnswer(pname);
+        if (pixelStore != null) {
+            return pixelStore.intValue();
+        }
         return switch (pname) {
             // The device-limit family answers from the published device limits
             // (GlDeviceLimits), replacing this tracker's former fixed claims.
@@ -717,8 +721,57 @@ final class DirectGlStateTracker {
             case 0x0D3A -> org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(); // GL_MAX_VIEWPORT_DIMS, buffer form writes both
             case 0x80E8, 0x80E9 -> 4096; // GL_MAX_ELEMENTS_VERTICES / GL_MAX_ELEMENTS_INDICES - the recommended
             // draw-range hint, aligned with the hint layer's named answer; the decode passes count through
+            // The state this tracker itself records: its fields carry GL's initial values,
+            // so an unmodified record answers the spec default rather than the former
+            // blanket 0 (C-10: the capture entrance already answered several of these
+            // from its own holders while this entrance answered 0 for all of them).
+            case 0x0B74 -> this.depthFunc; // GL_DEPTH_FUNC
+            case 0x80C9 -> this.blendSrcRgb; // GL_BLEND_SRC_RGB
+            case 0x80C8 -> this.blendDstRgb; // GL_BLEND_DST_RGB
+            case 0x80CB -> this.blendSrcAlpha; // GL_BLEND_SRC_ALPHA
+            case 0x80CA -> this.blendDstAlpha; // GL_BLEND_DST_ALPHA
+            case 0x8009 -> this.blendEquationRgb; // GL_BLEND_EQUATION_RGB
+            case 0x883D -> this.blendEquationAlpha; // GL_BLEND_EQUATION_ALPHA
+            case 0x0B45 -> this.cullFaceMode; // GL_CULL_FACE_MODE
+            case 0x0B46 -> this.frontFaceMode; // GL_FRONT_FACE
+            case 0x0B40 -> this.polygonMode; // GL_POLYGON_MODE - the front face's mode, as the scalar query reports it
+            case 0x0B92 -> this.stencilFunc; // GL_STENCIL_FUNC
+            case 0x0B93 -> this.stencilFuncMask; // GL_STENCIL_VALUE_MASK
+            case 0x0B94 -> this.stencilFail; // GL_STENCIL_FAIL
+            case 0x0B95 -> this.stencilDepthFail; // GL_STENCIL_PASS_DEPTH_FAIL
+            case 0x0B96 -> this.stencilPass; // GL_STENCIL_PASS_DEPTH_PASS
+            case 0x0B97 -> this.stencilRef; // GL_STENCIL_REF
+            case 0x0B98 -> this.stencilWriteMask; // GL_STENCIL_WRITEMASK
+            case 0x8800 -> this.stencilBackFunc; // GL_STENCIL_BACK_FUNC
+            case 0x8801 -> this.stencilBackFail; // GL_STENCIL_BACK_FAIL
+            case 0x8802 -> this.stencilBackDepthFail; // GL_STENCIL_BACK_PASS_DEPTH_FAIL
+            case 0x8803 -> this.stencilBackPass; // GL_STENCIL_BACK_PASS_DEPTH_PASS
+            case 0x8CA3 -> this.stencilBackRef; // GL_STENCIL_BACK_REF
+            case 0x8CA4 -> this.stencilBackFuncMask; // GL_STENCIL_BACK_VALUE_MASK
+            case 0x8CA5 -> this.stencilBackWriteMask; // GL_STENCIL_BACK_WRITEMASK
+            case 0x0BF0 -> this.logicOp; // GL_LOGIC_OP_MODE
+            case 0x0B91 -> this.clearStencil; // GL_STENCIL_CLEAR_VALUE
             default -> 0;
         };
+    }
+
+    /**
+     * The pixel-store family answers from this tracker's own record, with GL's initial
+     * values where nothing was recorded (the two alignments start at 4, the rest at 0).
+     * Null for a pname outside the family.
+     */
+    private Integer pixelStoreAnswer(int pname) {
+        switch (pname) {
+            case 0x0CF0, 0x0CF1, 0x0CF2, 0x0CF3, 0x0CF4, 0x0CF5, 0x806D, 0x806E,
+                 0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0D04, 0x0D05, 0x806B, 0x806C:
+                Integer recorded = this.pixelStore.get(pname);
+                if (recorded != null) {
+                    return recorded;
+                }
+                return Integer.valueOf(pname == 0x0CF5 || pname == 0x0D05 ? 4 : 0);
+            default:
+                return null;
+        }
     }
 
     public void getInteger(int pname, IntBuffer params) {
@@ -763,6 +816,7 @@ final class DirectGlStateTracker {
             case 0x0B13 -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeGranularity();
             case 0x0803 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
             case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
+            case 0x0B73 -> (float) this.clearDepth; // GL_DEPTH_CLEAR_VALUE
             default -> 0.0f;
         };
     }
@@ -789,6 +843,12 @@ final class DirectGlStateTracker {
         if (pname == 0x8005) { // GL_BLEND_COLOR: a four-component answer.
             for (int i = 0; i < 4 && i < params.remaining(); i++) {
                 params.put(params.position() + i, this.blendColor[i]);
+            }
+            return;
+        }
+        if (pname == 0x0C22) { // GL_COLOR_CLEAR_VALUE: a four-component answer.
+            for (int i = 0; i < 4 && i < params.remaining(); i++) {
+                params.put(params.position() + i, this.clearColor[i]);
             }
             return;
         }
@@ -836,8 +896,26 @@ final class DirectGlStateTracker {
         return "";
     }
 
+    private int errorFlag = GL_NO_ERROR;
+
+    /**
+     * Records an error the way GL keeps one: the first unread error is the one
+     * glGetError reports, and an error recorded while one is pending does not
+     * replace it. Until this slot existed the entrance answered GL_NO_ERROR
+     * unconditionally, so a recorded error had nowhere to live (C-10).
+     */
+    public void recordError(int error) {
+        if (this.errorFlag == GL_NO_ERROR) {
+            this.errorFlag = error;
+        }
+    }
+
     public int getError() {
-        return GL_NO_ERROR;
+        // GL's read-and-clear: reporting the recorded error consumes it, which is
+        // what the drain loops that poll glGetError until GL_NO_ERROR rely on.
+        int error = this.errorFlag;
+        this.errorFlag = GL_NO_ERROR;
+        return error;
     }
 
     // -- sync objects ---------------------------------------------------------------------

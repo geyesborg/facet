@@ -848,6 +848,13 @@ public final class GLSMDraws {
             }
         }
 
+    // The name stack is a deliberate stub, accepted as such (ruling 2026-12-02,
+    // F7-F12-CONNECT): the stack only has meaning in GL_SELECT render mode, selection
+    // is not emulated anywhere in the converter (see glSelectBuffer above), and there
+    // is no Facet-side counterpart a name could be recorded into. The four stay no-ops
+    // on purpose - do not "connect" them to invented state. Pinned by
+    // NameStackDeliberateStubContractTest.
+
     public static void glInitNames() { /* no-op: ignored outside GL_SELECT */ }
 
     public static void glPushName(int name) { /* no-op */ }

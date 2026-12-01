@@ -778,6 +778,39 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return (int) Math.max(1L, Math.min(size, Integer.MAX_VALUE - 8));
     }
 
+    /** Bytes of one glTexSubImage3D upload: the per-image size times the depth, clamped. */
+    private static int texSubImage3DBytes(long[] c) {
+        long perImage = texBytes((int) c[8], (int) c[9], (int) c[5], (int) c[6]);
+        long size = perImage * Math.max(0L, c[7]);
+        return (int) Math.min(size, Integer.MAX_VALUE - 8);
+    }
+
+    /**
+     * The client bytes of one pixel upload, for the sub-image routes. With no unpack
+     * buffer bound the last argument is the caller's memory and is wrapped directly;
+     * with one bound it is an offset into that buffer's recorded storage, resolved the
+     * way the readback side resolves a pack offset. Null when the span cannot be
+     * resolved - the door then receives no pixels rather than a view over memory that
+     * is not the caller's upload.
+     */
+    private static ByteBuffer uploadPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            ByteBuffer storage = PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return bytes(address, size);
+    }
+
     private long dispatchSemantics(GlFn fn, long[] c) {
         switch (fn.semantics) {
             case SEM_NOOP:
@@ -3896,8 +3929,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
                 return vulkan != null ? vulkan.facet$depthFuncGl() : this.attribDepthFunc;
             }
-            case 0x0D05: // GL_PACK_ALIGNMENT
-                return 4;
+            case 0x0D05: // GL_PACK_ALIGNMENT - the recorded value, read the same way as its unpack twin below
+                return GlsmBufferState.current().pixelStore(0x0D05);
             case 0x0CF5: // GL_UNPACK_ALIGNMENT - the recorded value the upload conversion reads rows with
                 return GlsmBufferState.current().unpackAlignment();
             case 0x0CF2: // GL_UNPACK_ROW_LENGTH
@@ -4745,6 +4778,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glBindFragDataLocation":
                 GLSMPrograms.glBindFragDataLocation((int) c[0], (int) c[1], cString(c[2]));
                 return 0L;
+            case "glUniformBlockBinding":
+                GLSMPrograms.glUniformBlockBinding((int) c[0], (int) c[1], (int) c[2]);
+                return 0L;
             // vertex input
             case "glEnableVertexAttribArray": case "glEnableVertexAttribArrayARB":
                 recordVertexAttribEnabled((int) c[0], true);
@@ -4856,6 +4892,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glFramebufferRenderbuffer": case "glFramebufferRenderbufferEXT": case "glFramebufferRenderbufferARB":
                 GLSMFramebuffer.glFramebufferRenderbuffer((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
                 return 0L;
+            case "glNamedFramebufferRenderbuffer":
+                GLSMFramebuffer.glNamedFramebufferRenderbuffer((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+                return 0L;
             case "glRenderbufferStorage": case "glRenderbufferStorageEXT": case "glRenderbufferStorageARB":
                 GLSMFramebuffer.glRenderbufferStorage((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
                 return 0L;
@@ -4886,6 +4925,33 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glGetTexImage":
                 serveGetTexImage((int) c[0], (int) c[1], (int) c[2], (int) c[3], c[4]);
+                return 0L;
+            case "glSamplerParameteri":
+                GLSMTextures.glSamplerParameteri((int) c[0], (int) c[1], (int) c[2]);
+                return 0L;
+            case "glSamplerParameterf":
+                GLSMTextures.glSamplerParameterf((int) c[0], (int) c[1], f(c[2]));
+                return 0L;
+            case "glTexSubImage1D":
+                GLSMTextures.glTexSubImage1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
+                        (int) c[5], uploadPixels(c[6], texBytes((int) c[4], (int) c[5], (int) c[3], 1)));
+                return 0L;
+            case "glTexSubImage3D":
+                GLSMTextures.glTexSubImage3D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
+                        (int) c[5], (int) c[6], (int) c[7], (int) c[8], (int) c[9],
+                        uploadPixels(c[10], texSubImage3DBytes(c)));
+                return 0L;
+            case "glGenerateTextureMipmap":
+                GLStateManager.glGenerateTextureMipmap((int) c[0]);
+                return 0L;
+            case "glGetCompressedTexImage":
+                // The arrival reaches the door and the executor, but with no buffer: the
+                // door's stage behaviour fills the span it is handed, a native call does
+                // not carry its allocation's span, and no layer records a level's
+                // compressed size - so handing over an invented span would overwrite
+                // client memory past the image. The write itself lands when a compressed
+                // size is recorded somewhere (F7-F12-CONNECT-2026-12-02).
+                GLStateManager.glGetCompressedTexImage((int) c[0], (int) c[1], null);
                 return 0L;
             // fixed-function state with integer payloads
             case "glDepthMask":
