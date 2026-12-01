@@ -16,10 +16,13 @@ import java.util.Objects;
  * {@code generalMeta[layer]} ([textureIndex, lightWord, normalPacked, flags, uvPacked x4,
  * shade] - exactly the 36 meta bytes of the 84 B slab layout, after the 48 position bytes). When
  * {@code auxEnabled} is set, {@code axisAux[layer]} and {@code generalAux[layer]} hold one
- * {@code mc_Entity} id per quad of that layer and kind. {@code cornerLight} is the per-corner
- * light column in the store's layout (every axis quad's two words in layer order, then every
- * general quad's - the shape {@code SectionGeometry.cornerLight()} carries on the object
- * path), or an empty array when the mesh produced none. When {@code midEnabled} is set,
+ * {@code mc_Entity} id per quad of that layer and kind. The per-corner light column rides
+ * per layer as {@code axisLight[layer]} / {@code generalLight[layer]} (two words per quad of
+ * that layer and kind): the store writes the six runs straight into the light segment in its
+ * layout order (every axis quad in layer order, then every general quad's - the shape {@code
+ * SectionGeometry.cornerLight()} carries on the object path), so no concatenated copy of the
+ * column is ever materialised (earlyS7). A carrier whose light arrays are all empty holds no
+ * column - the mesher-produced-none shape. When {@code midEnabled} is set,
  * {@code axisMid[layer]} and {@code generalMid[layer]} hold the {@code mc_midTexCoord}
  * column's two floats per quad of that layer (the centre of the original quad's UVs, Q8 /
  * ledger D-137). When {@code midBlockEnabled} is set, {@code axisMidBlock[layer]} and
@@ -38,7 +41,8 @@ public record SectionGeometryRaw(
         float[][] generalPositions,
         int[][] generalMeta,
         int[] generalCounts,
-        int[] cornerLight,
+        int[][] axisLight,
+        int[][] generalLight,
         float[][] axisMid,
         float[][] generalMid,
         boolean midEnabled,
@@ -56,9 +60,10 @@ public record SectionGeometryRaw(
             float[][] generalPositions,
             int[][] generalMeta,
             int[] generalCounts,
-            int[] cornerLight) {
+            int[][] axisLight,
+            int[][] generalLight) {
         this(axisWords, axisCounts, axisAux, auxEnabled, generalPositions, generalMeta,
-                generalCounts, cornerLight,
+                generalCounts, axisLight, generalLight,
                 new float[TerrainSectionStore.LAYER_COUNT][],
                 new float[TerrainSectionStore.LAYER_COUNT][], false,
                 new short[TerrainSectionStore.LAYER_COUNT][],
@@ -75,12 +80,13 @@ public record SectionGeometryRaw(
             float[][] generalPositions,
             int[][] generalMeta,
             int[] generalCounts,
-            int[] cornerLight,
+            int[][] axisLight,
+            int[][] generalLight,
             float[][] axisMid,
             float[][] generalMid,
             boolean midEnabled) {
         this(axisWords, axisCounts, axisAux, auxEnabled, generalPositions, generalMeta,
-                generalCounts, cornerLight, axisMid, generalMid, midEnabled,
+                generalCounts, axisLight, generalLight, axisMid, generalMid, midEnabled,
                 new short[TerrainSectionStore.LAYER_COUNT][],
                 new int[TerrainSectionStore.LAYER_COUNT][],
                 new int[TerrainSectionStore.LAYER_COUNT][], false);
@@ -98,6 +104,8 @@ public record SectionGeometryRaw(
         Objects.requireNonNull(generalAux, "generalAux");
         Objects.requireNonNull(axisMidBlock, "axisMidBlock");
         Objects.requireNonNull(generalMidBlock, "generalMidBlock");
+        Objects.requireNonNull(axisLight, "axisLight");
+        Objects.requireNonNull(generalLight, "generalLight");
         for (int layer = 0; layer < generalAux.length && layer < TerrainSectionStore.LAYER_COUNT;
                 layer++) {
             if (generalAux[layer] == null) {
@@ -110,12 +118,32 @@ public record SectionGeometryRaw(
                 generalMidBlock[layer] = new int[0];
             }
         }
-        cornerLight = cornerLight == null ? new int[0] : cornerLight;
-        int quadTotal = axisCounts[0] + axisCounts[1] + axisCounts[2]
-                + generalCounts[0] + generalCounts[1] + generalCounts[2];
-        if (cornerLight.length != 0 && cornerLight.length != quadTotal * 2) {
-            throw new IllegalArgumentException("raw cornerLight must hold two words per quad: "
-                    + cornerLight.length + " words for " + quadTotal + " quads");
+        // The corner-light column's length rule, in its per-layer shape: either every
+        // layer holds at least its two words per quad (backing arrays may be longer -
+        // they are the mesher's growable storage), or no layer holds anything (the
+        // mesher-produced-none shape). A partial column is rejected, as the
+        // concatenated column's exact-length rule rejected it.
+        if (axisLight.length == TerrainSectionStore.LAYER_COUNT
+                && generalLight.length == TerrainSectionStore.LAYER_COUNT
+                && axisCounts.length == TerrainSectionStore.LAYER_COUNT
+                && generalCounts.length == TerrainSectionStore.LAYER_COUNT) {
+            boolean lightAbsent = true;
+            boolean lightComplete = true;
+            for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
+                if (axisLight[layer] == null) {
+                    axisLight[layer] = new int[0];
+                }
+                if (generalLight[layer] == null) {
+                    generalLight[layer] = new int[0];
+                }
+                lightAbsent &= axisLight[layer].length == 0 && generalLight[layer].length == 0;
+                lightComplete &= axisLight[layer].length >= axisCounts[layer] * 2
+                        && generalLight[layer].length >= generalCounts[layer] * 2;
+            }
+            if (!lightAbsent && !lightComplete) {
+                throw new IllegalArgumentException("raw corner light must hold two words"
+                        + " per quad in every layer, or no column at all");
+            }
         }
         if (axisWords.length != TerrainSectionStore.LAYER_COUNT
                 || axisCounts.length != TerrainSectionStore.LAYER_COUNT
@@ -123,6 +151,8 @@ public record SectionGeometryRaw(
                 || generalPositions.length != TerrainSectionStore.LAYER_COUNT
                 || generalMeta.length != TerrainSectionStore.LAYER_COUNT
                 || generalCounts.length != TerrainSectionStore.LAYER_COUNT
+                || axisLight.length != TerrainSectionStore.LAYER_COUNT
+                || generalLight.length != TerrainSectionStore.LAYER_COUNT
                 || axisMid.length != TerrainSectionStore.LAYER_COUNT
                 || generalMid.length != TerrainSectionStore.LAYER_COUNT
                 || generalAux.length != TerrainSectionStore.LAYER_COUNT
@@ -159,6 +189,20 @@ public record SectionGeometryRaw(
 
     public int generalQuadCount() {
         return generalCounts[0] + generalCounts[1] + generalCounts[2];
+    }
+
+    /**
+     * Whether the carrier holds a per-corner light column: every layer's arrays are
+     * empty in the produced-none shape, and the constructor's length rule guarantees
+     * any other shape is complete (two words per quad in every layer).
+     */
+    public boolean hasCornerLight() {
+        for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
+            if (axisLight[layer].length != 0 || generalLight[layer].length != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

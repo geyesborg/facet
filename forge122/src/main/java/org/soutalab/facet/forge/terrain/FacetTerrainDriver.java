@@ -1641,7 +1641,7 @@ public final class FacetTerrainDriver {
                 animatedScratch[count++] = index;
             }
         }
-        animatedTextures.setSection(k, java.util.Arrays.copyOf(animatedScratch, count));
+        animatedTextures.setSection(k, animatedScratch, count);
     }
 
     /**
@@ -1696,7 +1696,9 @@ public final class FacetTerrainDriver {
      * the pooled buffers' backing arrays, consumed synchronously by the store's bulk copy
      * before the buffers return to the pool in the caller's finally - the old form built a
      * record and two list copies per quad on this thread. The per-corner light column
-     * (R-107) rides as the one concatenated array, in the store's layout.
+     * (R-107) rides per layer in the buffers' own light arrays (earlyS7): the store
+     * bulk-copies the six runs straight into the light segment, so the concatenated
+     * column copy {@code MeshBuffers.cornerLightColumn()} built per upload is gone.
      */
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) {
         return new SectionGeometryRaw(
@@ -1708,7 +1710,10 @@ public final class FacetTerrainDriver {
                         buffers.generalPositions(2)},
                 new int[][]{buffers.generalMeta(0), buffers.generalMeta(1), buffers.generalMeta(2)},
                 new int[]{buffers.generalCount(0), buffers.generalCount(1), buffers.generalCount(2)},
-                buffers.cornerLightColumn(),
+                new int[][]{buffers.axisLightArray(0), buffers.axisLightArray(1),
+                        buffers.axisLightArray(2)},
+                new int[][]{buffers.generalLightArray(0), buffers.generalLightArray(1),
+                        buffers.generalLightArray(2)},
                 new float[][]{buffers.axisMidArray(0), buffers.axisMidArray(1),
                         buffers.axisMidArray(2)},
                 new float[][]{buffers.generalMidArray(0), buffers.generalMidArray(1),

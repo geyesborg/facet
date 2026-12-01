@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -652,10 +653,31 @@ class FacetTerrainDriverTest {
         SectionGeometryRaw raw = toRaw(buffers);
         assertEquals(3, raw.axisQuadCount());
         assertEquals(2, raw.generalQuadCount());
+        // earlyS7: the column rides per layer, as references to the buffers' own light
+        // arrays - no concatenated copy is materialised on the upload path.
+        assertTrue(raw.hasCornerLight(), "the carrier holds the light column");
+        for (int layer = 0; layer < 3; layer++) {
+            assertSame(buffers.axisLightArray(layer), raw.axisLight()[layer],
+                    "axis light layer " + layer + " is the buffers' own array");
+            assertSame(buffers.generalLightArray(layer), raw.generalLight()[layer],
+                    "general light layer " + layer + " is the buffers' own array");
+        }
+        int[] writtenRuns = new int[10];
+        int cursor = 0;
+        for (int layer = 0; layer < 3; layer++) {
+            int words = raw.axisCounts()[layer] * 2;
+            System.arraycopy(raw.axisLight()[layer], 0, writtenRuns, cursor, words);
+            cursor += words;
+        }
+        for (int layer = 0; layer < 3; layer++) {
+            int words = raw.generalCounts()[layer] * 2;
+            System.arraycopy(raw.generalLight()[layer], 0, writtenRuns, cursor, words);
+            cursor += words;
+        }
         assertArrayEquals(new int[]{1000, 1001, 1010, 1011, 1100, 1101, 2000, 2001, 2200, 2201},
-                raw.cornerLight(), "axis layers first, then general layers, two words per quad");
-        assertArrayEquals(buffers.cornerLightColumn(), raw.cornerLight(),
-                "the carrier holds the buffers' concatenated column itself");
+                writtenRuns, "axis layers first, then general layers, two words per quad");
+        assertArrayEquals(buffers.cornerLightColumn(), writtenRuns,
+                "the runs the store writes are the buffers' column, in its layout");
         // Q8: the mid-texcoord column rides in the same layout - axis layers first, then
         // general layers, two floats per quad.
         assertArrayEquals(new float[]{0.10f, 0.11f, 0.20f, 0.21f, 0.30f, 0.31f,
