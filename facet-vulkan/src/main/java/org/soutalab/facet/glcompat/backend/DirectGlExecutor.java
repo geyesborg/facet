@@ -929,7 +929,7 @@ public final class DirectGlExecutor {
     }
 
     public boolean isQuery(int query) {
-        return false;
+        return this.runtime.stateTracker.isQuery(query);
     }
 
     public ByteBuffer mapBufferRange(int target, long offset, long length, int access) {
@@ -1242,7 +1242,9 @@ public final class DirectGlExecutor {
         this.runtime.resourceStore.abandonTextureStaging(staging);
     }
 
-    public void beginQuery(int target, int id) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void beginQuery(int target, int id) {
+        this.runtime.stateTracker.beginQuery(target, id);
+    }
 
     public TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) {
         return this.runtime.resourceStore.beginTextureStaging(level, x, y, width, height);
@@ -1278,7 +1280,9 @@ public final class DirectGlExecutor {
 
     public void debugMessageInsert(int source, int type, int id, int severity, CharSequence message) {}
 
-    public void deleteQueries(int id) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void deleteQueries(int id) {
+        this.runtime.stateTracker.deleteQuery(id);
+    }
 
     public int disableDebugOutput() { return 0; }
 
@@ -1298,7 +1302,9 @@ public final class DirectGlExecutor {
             drawElementsBaseVertex(mode, count, type, indices, baseVertex);
         }
 
-    public void endQuery(int target) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void endQuery(int target) {
+        this.runtime.stateTracker.endQuery(target);
+    }
 
     public boolean framebufferCompletenessIsMeaningful() { return true; }
 
@@ -1314,9 +1320,13 @@ public final class DirectGlExecutor {
             throw new UnsupportedOperationException(getName() + ": layered framebuffer attachments unsupported");
         }
 
-    public void genQueries(IntBuffer ids) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void genQueries(IntBuffer ids) {
+        this.runtime.stateTracker.genQueries(ids);
+    }
 
-    public int genQueries() { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public int genQueries() {
+        return this.runtime.stateTracker.genQuery();
+    }
 
     public void getAttachedShaders(int program, IntBuffer count, IntBuffer shaders) {
             if (count != null) count.put(0, 0);
@@ -1340,17 +1350,33 @@ public final class DirectGlExecutor {
         this.runtime.programStore.getProgramBinary(program, length, binaryFormat, binary);
     }
 
-    public int getQueryObjecti(int id, int pname) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public int getQueryObjecti(int id, int pname) {
+        return (int) this.runtime.stateTracker.queryObjectValue(id, pname);
+    }
 
-    public void getQueryObjecti(int id, int pname, IntBuffer params) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void getQueryObjecti(int id, int pname, IntBuffer params) {
+        if (params != null && params.remaining() > 0) {
+            params.put(params.position(), getQueryObjecti(id, pname));
+        }
+    }
 
-    public void getQueryObjectui(int id, int pname, IntBuffer params) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public void getQueryObjectui(int id, int pname, IntBuffer params) {
+        if (params != null && params.remaining() > 0) {
+            params.put(params.position(), getQueryObjectui(id, pname));
+        }
+    }
 
-    public int getQueryObjectui(int id, int pname) { throw new UnsupportedOperationException("occlusion queries unsupported"); }
+    public int getQueryObjectui(int id, int pname) {
+        return (int) this.runtime.stateTracker.queryObjectValue(id, pname);
+    }
 
-    public long getQueryObjectui64(int id, int pname) { throw new UnsupportedOperationException("timer queries unsupported"); }
+    public long getQueryObjectui64(int id, int pname) {
+        return this.runtime.stateTracker.queryObjectValue(id, pname);
+    }
 
-    public int getSynci(long sync, int pname, IntBuffer length) { throw new UnsupportedOperationException("sync objects unsupported"); }
+    public int getSynci(long sync, int pname, IntBuffer length) {
+        return this.runtime.stateTracker.getSynci(sync, pname, length);
+    }
 
     public void getUniformfv(int program, int location, FloatBuffer params) {
         this.runtime.programStore.getUniformfv(program, location, params);
@@ -1425,7 +1451,9 @@ public final class DirectGlExecutor {
 
     public void pushDebugGroup(int source, int id, CharSequence message) {}
 
-    public void queryCounter(int id, int target) { throw new UnsupportedOperationException("timer queries unsupported"); }
+    public void queryCounter(int id, int target) {
+        this.runtime.stateTracker.queryCounter(id, target);
+    }
 
     public void sampleCoverage(float value, boolean invert) {}
 

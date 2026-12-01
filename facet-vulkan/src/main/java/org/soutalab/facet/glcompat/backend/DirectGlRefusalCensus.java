@@ -11,7 +11,11 @@ import org.soutalab.facet.glcompat.GlCompatLog;
 public final class DirectGlRefusalCensus {
     public enum Reason {
         COMPILE_FAILED, UNSUPPORTED_STAGE, NO_FRAME, TARGET_INCOMPATIBLE,
-        FEEDBACK, SAMPLER_UNBOUND, DESCRIPTOR_EXHAUSTED, PIPELINE_FAILED;
+        FEEDBACK, SAMPLER_UNBOUND, DESCRIPTOR_EXHAUSTED, PIPELINE_FAILED,
+        // An advertised GL entry point whose execution the converter does not serve
+        // (query objects, polygon offset clamp): the call is refused here instead of
+        // being thrown at the mod that issued it (#439).
+        UNSUPPORTED_FEATURE;
 
         public String key() {
             return name().toLowerCase(Locale.ROOT);
