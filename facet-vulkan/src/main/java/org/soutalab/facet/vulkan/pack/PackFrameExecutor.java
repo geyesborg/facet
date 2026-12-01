@@ -561,16 +561,29 @@ public final class PackFrameExecutor implements AutoCloseable {
             // The pack's shadow content directives ride on the plan's shadow
             // pass; the window consumes casters of a turned-off kind as
             // skipped instead of drawing them. No shadow pass (or a pack
-            // without directives) leaves every caster kind on.
+            // without directives) leaves every caster kind on - except the
+            // player, whose grammar default is off (shadowPlayer undeclared).
             boolean shadowEntities = true;
             boolean shadowBlockEntities = true;
+            boolean shadowPlayer = false;
             for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
                 if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
                     shadowEntities = shadowPass.renderEntities();
                     shadowBlockEntities = shadowPass.renderBlockEntities();
+                    shadowPlayer = shadowPass.renderPlayer();
                 }
             }
-            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities);
+            // The main-window directives (clouds, particles.ordering) are read
+            // from the compiled pack's own directives: clouds=off suppresses
+            // the captured vanilla clouds in the tail window, and the particle
+            // ordering picks the window particles are consumed in.
+            org.soutalab.facet.shader.shaderpack.PackDirectives directives =
+                    pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
+            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities, shadowPlayer,
+                    directives.getCloudSetting()
+                            == org.soutalab.facet.shader.shaderpack.CloudSetting.OFF,
+                    directives.getParticleRenderingSettings().orElse(
+                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED));
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
@@ -596,6 +609,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
+            // The pack's shadow culling directives ride on the same plan pass
+            // the window policy above read: the terrain lane's culling seat
+            // consumes the mode when the shadow stage records.
+            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
+                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                    terrainDriver.prepareShadowCulling(shadowPass.culling());
+                }
+            }
         }
 
         // The executor census' started half (diagnosis section 7.3): past the
@@ -925,7 +946,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         // shadow pass whose directives keep block entities on.
         List<PackFrameEnvironment.ShadowBlockEntity> entities = new ArrayList<>();
         if (!translucentPhase && pass.renderBlockEntities()) {
-            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
+            // The gather walks the same culling the terrain seat applies: with
+            // the pack's culling off (the frustum.culling switch or the
+            // shadow.culling DISTANCE mode) nothing inside the shadow distance
+            // is culled, so the walk takes the permissive frustum.
+            org.soutalab.facet.core.frame.FrustumPlanes gatherFrustum =
+                    pass.culling().cullingActive()
+                            ? env.shadowFrustum()
+                            : org.soutalab.facet.core.frame.FrustumPlanes.permissive();
+            terrainDriver.gatherShadowBlockEntities(gatherFrustum,
                     (x, y, z, typeId) -> entities.add(
                             new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         }

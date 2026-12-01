@@ -24,7 +24,8 @@ class Lane2CaptureSessionTest {
         var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(formatId);
         int stride = layout == null ? 0 : layout.strideBytes();
         return new Lane2CaptureSession.Payload(new byte[vertices * stride], formatId, 7,
-                new float[16], new float[16], 0L, 0L, 0, PackVertexRepack.DrawConstants.NONE);
+                new float[16], new float[16], 0L, 0L, 0, PackVertexRepack.DrawConstants.NONE,
+                false);
     }
 
     @Test

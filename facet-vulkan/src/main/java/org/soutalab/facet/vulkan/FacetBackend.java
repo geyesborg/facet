@@ -493,6 +493,20 @@ public interface FacetBackend {
     default void popCurrentEntityId() {
     }
 
+    /**
+     * Opens the player bracket beside the entity-id bracket while the local player's own
+     * render call runs: the Lane 2 capture stamps the draws submitted until the matching
+     * {@link #popCurrentEntityPlayer()} as the player's, the fact the shadow window's
+     * {@code shadowPlayer} gate reads - the pack-space entity id cannot carry it, since
+     * the player has no id-map entry of its own.
+     */
+    default void pushCurrentEntityPlayer() {
+    }
+
+    /** Closes the innermost player bracket opened by {@link #pushCurrentEntityPlayer()}. */
+    default void popCurrentEntityPlayer() {
+    }
+
     // ------------------------------------------------------------------ fixed-function fog
 
     /**

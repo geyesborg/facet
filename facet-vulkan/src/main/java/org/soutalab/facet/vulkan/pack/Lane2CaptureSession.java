@@ -40,7 +40,8 @@ public final class Lane2CaptureSession {
             long textureView,
             long textureSampler,
             int entityId,
-            PackVertexRepack.DrawConstants constants) {
+            PackVertexRepack.DrawConstants constants,
+            boolean player) {
 
         /** How many source vertices the payload carries (bytes / the layout's stride). */
         public int vertexCount() {

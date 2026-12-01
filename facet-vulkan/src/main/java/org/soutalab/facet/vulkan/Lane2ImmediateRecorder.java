@@ -2083,6 +2083,34 @@ public final class Lane2ImmediateRecorder {
         return this.entityIds.current();
     }
 
+    /**
+     * The player bracket, opened beside the entity-id bracket while the local
+     * player's own render call runs: the capture stamps its draws as the
+     * player's, so the shadow window can apply the pack's {@code shadowPlayer}
+     * directive - a fact the pack-space {@code mc_Entity} id cannot carry (the
+     * player has no id-map entry of its own; an unmapped entity reads -1 like
+     * any other). Pushes and pops pair per render call, so a depth count is
+     * the whole state.
+     */
+    private int playerBracketDepth;
+
+    /** Opens a player bracket: draws captured until the matching pop are the player's. */
+    void pushCurrentEntityPlayer() {
+        this.playerBracketDepth++;
+    }
+
+    /** Closes the innermost player bracket; an unbalanced pop leaves the empty reading. */
+    void popCurrentEntityPlayer() {
+        if (this.playerBracketDepth > 0) {
+            this.playerBracketDepth--;
+        }
+    }
+
+    /** Whether a player bracket is open at this capture point. */
+    boolean facet$currentEntityIsPlayer() {
+        return this.playerBracketDepth > 0;
+    }
+
     /** Light maps taken again on demand inside the reallocation window, and the last failure doing so. */
     int lightmapSuppliedOnDemand;
 
@@ -11500,7 +11528,8 @@ this.frame.frameBufferOpen = false;
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),
-                        textureView, textureSampler, facet$currentEntityId(), constants));
+                        textureView, textureSampler, facet$currentEntityId(), constants,
+                        facet$currentEntityIsPlayer()));
     }
 
     /**

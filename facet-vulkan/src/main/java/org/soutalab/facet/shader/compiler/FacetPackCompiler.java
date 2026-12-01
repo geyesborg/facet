@@ -19,6 +19,7 @@ import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout.UniformType;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec;
+import org.soutalab.facet.core.shader.ShadowCulling;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPackProgramSet;
 import org.soutalab.facet.core.shader.TerrainPassKind;
@@ -46,6 +47,7 @@ import org.soutalab.facet.shader.shaderpack.ProgramFallbackResolver;
 import org.soutalab.facet.shader.shaderpack.ProgramSet;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
+import org.soutalab.facet.shader.shaderpack.ShadowCullState;
 import org.soutalab.facet.shader.shaderpack.StringPair;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
@@ -816,6 +818,16 @@ public final class FacetPackCompiler {
         return images;
     }
 
+    /** The grammar's shadow-culling states in the plan's core form. */
+    private static ShadowCulling.Mode shadowCullingMode(ShadowCullState state) {
+        return switch (state) {
+            case ADVANCED -> ShadowCulling.Mode.ADVANCED;
+            case DISTANCE -> ShadowCulling.Mode.DISTANCE;
+            case SAFE_ZONE -> ShadowCulling.Mode.SAFE_ZONE;
+            case DEFAULT -> ShadowCulling.Mode.DEFAULT;
+        };
+    }
+
     private List<OrderedPass> buildOrderedPasses(
             ProgramSet programSet,
             PackDirectives directives,
@@ -924,7 +936,12 @@ public final class FacetPackCompiler {
                     List.copyOf(shadowOutputs),
                     passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
                     shadowDir.shouldRenderEntities(),
-                    shadowDir.shouldRenderBlockEntities()));
+                    shadowDir.shouldRenderBlockEntities(),
+                    shadowDir.shouldRenderPlayer(),
+                    new ShadowCulling(
+                            shadowCullingMode(shadowDir.getCullingState()),
+                            directives.shouldUseFrustumCulling(),
+                            shadowDir.getVoxelDistance())));
 
             // The shadow stage's compute runs AFTER the shadow rendering: the
             // shadow companions (shadow.csh) and the shadowcomp programs read
