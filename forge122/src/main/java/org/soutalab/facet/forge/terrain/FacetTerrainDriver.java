@@ -1290,6 +1290,16 @@ public final class FacetTerrainDriver {
         int snapshots = 0;
         for (int i = 0; i < picks; i++) {
             long k = buildPickKeys[i];
+            if (pending.containsKey(k)) {
+                // Re-dirtied while its build is in flight (R2-7): the picker
+                // already excludes in-flight keys from the selection, and the
+                // issue seat keeps the same refusal itself - issuing a second
+                // build now would race the first and overwrite its future in
+                // pending, losing its buffers and its upload. The key stays in
+                // dirty; the frame after the in-flight build drains issues the
+                // rebuild from the current world state.
+                continue;
+            }
             unmarkDirty(k);
             snapshots++;
             int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
