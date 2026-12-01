@@ -578,6 +578,10 @@ public final class FacetTerrainDriver {
         pendingSinceMillis.clear();
         pendingBuildGenerations.clear();
         littleTiles.reset();
+        // A world switch can rebuild the backend's tables against a new numbering
+        // while faceData (and its rebuild seat above) survives: re-arm the table
+        // push here too (DS-AUDIT F-3).
+        pushedTextureCellCount = -1;
         this.world = world;
     }
 
@@ -745,6 +749,11 @@ public final class FacetTerrainDriver {
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("stUpload");
         }
+        // The drain can append fresh sprite numbers (LittleTiles) after this frame's
+        // push already ran in ensureBuildSide: re-check the gate so they reach the
+        // backend in the same frame instead of one frame late (DS-AUDIT F-5). When
+        // nothing grew this is a size comparison only.
+        pushTextureCellTableIfGrown();
         scheduleBuilds(cameraX, cameraY, cameraZ);
         visibleSectionCount = resident.size();
         if (statsActive) {
@@ -806,7 +815,6 @@ public final class FacetTerrainDriver {
             }
             spriteIndex = new AtlasSpriteIndex();
             spriteIndex.setAtlasSize(width, height);
-            pushedTextureCellCount = -1;
             faceData = ForgeBlockFaceData.build(spriteIndex, configuredPackBlockSettings);
             faceDataPackSettings = configuredPackBlockSettings;
             faceDataGeneration++;
@@ -814,6 +822,10 @@ public final class FacetTerrainDriver {
             // indices of the previous numbering and are dropped, to be re-registered as
             // the resident sections' rebuilds are accepted.
             animatedTextures.clear();
+            // The backend's cell/rect tables were pushed against the previous
+            // numbering: re-arm the push even when the new index has the same size
+            // (DS-AUDIT F-3 - the size-only gate would otherwise keep stale tables).
+            pushedTextureCellCount = -1;
             noteFaceTableCensus(width, height);
         }
         pushTextureCellTableIfGrown();

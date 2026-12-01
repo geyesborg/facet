@@ -15,6 +15,15 @@ public class ComputeParameters extends TextureStageParameters {
 	}
 
 	@Override
+	public Parameters snapshot() {
+		// Must stay a ComputeParameters: equality is class-exact, so a
+		// TextureStageParameters snapshot would never match a compute lookup.
+		ComputeParameters copy = new ComputeParameters(patch, getTextureStage(), copyTextureMap());
+		copy.type = type;
+		return copy;
+	}
+
+	@Override
 	public AlphaTest getAlphaTest() {
 		return AlphaTest.ALWAYS;
 	}
