@@ -1,8 +1,11 @@
 package org.soutalab.facet.shader.shaderpack;
 
+import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.model.GlBlendState;
 import org.soutalab.facet.shader.model.BlendModeFunction;
 import org.soutalab.facet.shader.model.BufferBlendInformation;
+
+import java.util.Optional;
 
 /**
  * A parsed per-buffer blend directive ({@code blend.<program>.<buffer> = <value>}) from shaders.properties.
@@ -30,9 +33,11 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 
 	/**
 	 * Parses a per-buffer blend directive. The buffer is {@code colortexN} or a legacy name ({@code gcolor} through
-	 * {@code gaux4}); the value is {@code off} or {@code <srcRGB> <dstRGB> <srcAlpha> <dstAlpha>}. Malformed directives
-	 * fail exactly like upstream Iris: a buffer that does not resolve to an index throws {@code RuntimeException}, an
-	 * unknown blend function name throws {@code NoSuchElementException}.
+	 * {@code gaux4}); the value is {@code off} or {@code <srcRGB> <dstRGB> <srcAlpha> <dstAlpha>}. A buffer that does
+	 * not resolve to an index fails exactly like upstream Iris with a {@code RuntimeException}. The blend function
+	 * names deliberately deviate from upstream: an unknown name (or a token count other than four) logs a named
+	 * warning and returns {@code null} so the caller drops just this directive, instead of aborting the whole pack
+	 * load with a {@code NoSuchElementException} the way upstream does.
 	 */
 	static BufferBlendDirective parse(String key, String value) {
 		if (!isPerBufferKey(key)) {
@@ -61,11 +66,24 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		}
 
 		final String[] modeArray = value.split(" ");
+
+		if (modeArray.length != 4) {
+			ShaderLogger.LOGGER.warn("Ignoring per-buffer blend directive '{}': expected 4 blend functions but got {}: {}", key, modeArray.length, value);
+			return null;
+		}
+
 		final int[] modes = new int[modeArray.length];
 
 		int i = 0;
 		for (String modeName : modeArray) {
-			modes[i] = BlendModeFunction.fromString(modeName).get().getGlId();
+			final Optional<BlendModeFunction> mode = BlendModeFunction.fromString(modeName);
+
+			if (!mode.isPresent()) {
+				ShaderLogger.LOGGER.warn("Ignoring per-buffer blend directive '{}': unknown blend function {}: {}", key, modeName, value);
+				return null;
+			}
+
+			modes[i] = mode.get().getGlId();
 			i++;
 		}
 

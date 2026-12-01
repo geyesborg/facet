@@ -27,9 +27,8 @@ public interface FacetBackend {
 
     /**
      * Hands the Lane 1 frontend the sprite index-to-atlas-cell table (packed
-     * {@code cellU | (cellV << 8)} per texture index) that the general stream's shaders resolve a
-     * quad's texture index through. The forge driver pushes a fresh snapshot whenever its sprite
-     * index grows.
+     * using {@link org.soutalab.facet.core.geometry.PackedAxisQuad#packCell}).
+     * The forge driver pushes a fresh snapshot whenever its sprite index grows.
      */
     default void facet$setTextureCellTable(int[] packedCells) {
     }

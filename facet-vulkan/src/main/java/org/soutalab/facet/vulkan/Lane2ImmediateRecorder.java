@@ -11379,6 +11379,12 @@ this.frame.frameBufferOpen = false;
             org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
         }
         org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind kind;
+        // The sky sub-stage (render-stage subdivision, EXE-08): read beside the
+        // kind, from the sub-section open at this submit. Only a SKY input carries
+        // it - the window side maps it onto the pack's renderStage ordinal, and
+        // every other kind keeps NONE so the fact cannot leak across kinds.
+        org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage skySubStage =
+                org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE;
         int boundTextureName = this.immediateState.boundTextureName();
         boolean texture2dEnabled = this.immediateState.texture2dEnabled();
         // GL semantics: a draw samples only while texturing is enabled - a texture
@@ -11389,6 +11395,7 @@ this.frame.frameBufferOpen = false;
         boolean samplesTexture = texture2dEnabled && boundTextureName != 0;
         if (org.soutalab.facet.vulkan.FramePassTimings.skySectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SKY;
+            skySubStage = org.soutalab.facet.vulkan.FramePassTimings.skySubStage();
         } else if (formatId == 5
                 || org.soutalab.facet.vulkan.FramePassTimings.particlesSectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.PARTICLE;
@@ -11436,7 +11443,7 @@ this.frame.frameBufferOpen = false;
                 // full-bright pair the capture used to hardcode for every draw.
                 lightmap != null ? lightmap : new float[]{240.0f, 240.0f});
         session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
-                boundTextureName, texture2dEnabled,
+                boundTextureName, texture2dEnabled, skySubStage,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),

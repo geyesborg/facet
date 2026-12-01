@@ -400,6 +400,7 @@ final class ModelReplay {
         session.capture(
                 org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL,
                 b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
+                org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, VulkanImmediateFormats.ITEM, 7,
                         modelView.clone(), projection.clone(),

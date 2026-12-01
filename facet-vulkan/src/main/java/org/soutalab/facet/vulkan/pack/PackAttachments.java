@@ -31,6 +31,8 @@ import static org.lwjgl.vulkan.VK13.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_SHADER_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_TRANSFER_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_TRANSFER_WRITE_BIT;
+import static org.lwjgl.vulkan.VK13.VK_FILTER_LINEAR;
+import static org.lwjgl.vulkan.VK13.VK_FILTER_NEAREST;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_ASPECT_COLOR_BIT;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_ASPECT_DEPTH_BIT;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -280,6 +282,16 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
+     * The downsampling filter of one mip-generation blit. Colour chains
+     * filter linearly; depth chains must not - a linear blend of two depth
+     * values is a depth that exists nowhere in the scene, and the packs read
+     * the depth chain as geometry (depth of field, SSAO), not as colour.
+     */
+    static int mipFilterFor(boolean depth) {
+        return depth ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    }
+
+    /**
      * Arms the frame's clears: the write image of every target whose spec
      * clears is cleared by its first write of the frame. Non-clearing targets
      * keep the arm state their content dictates (armed only until first written
@@ -483,7 +495,7 @@ final class PackAttachments implements AutoCloseable {
                 org.lwjgl.vulkan.VK13.vkCmdBlitImage(cmd,
                         image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                         image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        blits, org.lwjgl.vulkan.VK13.VK_FILTER_LINEAR);
+                        blits, mipFilterFor(isDepth(target.spec)));
             }
             barrierLevel(cmd, target, image, level,
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
