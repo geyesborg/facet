@@ -1440,6 +1440,25 @@ public final class Lane2ImmediateRecorder {
 
     String lastPrepareFailure = "none";
 
+    /**
+     * Extra-slot publications ({@link #facet$publishFramebufferColorTextureAt}) refused at the
+     * method's own gate, split by cause in the refusal line: no GL-less off-target exists in
+     * this configuration, or the slot was not an extra slot at all. Both used to return in
+     * silence while every sibling refusal in the publication family names itself.
+     */
+    int slotPublishRefusals;
+
+    /**
+     * Publications the swapchain's argument guard declined
+     * ({@link PresentSwapchain#facet$publishFrameTexture}) although the recorder door that
+     * offered them reports the publication as made; counted by
+     * {@link #facet$notePublishFrameTextureRefusal}.
+     */
+    int publishFrameTextureRefusals;
+
+    /** Bounded FACET_PUBLISH_FRAME_TEXTURE_REFUSED window lines. */
+    int publishFrameTextureRefusalLogs;
+
     /** Cached highest line width the device can draw, or -1 before it has been asked. */
     float maxLineWidth = -1.0F;
 
@@ -8260,6 +8279,53 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
+     * {@return the refusal reason for an extra-slot publication
+     * ({@link #facet$publishFramebufferColorTextureAt}) that cannot be attempted at all}, or
+     * {@code null} when the publication may proceed: {@code slot-offtarget-null} when no
+     * GL-less off-target exists in this configuration (the chain pair the slot's image lives
+     * on was never created - the sampling-side caller can reach this in a shared-target
+     * configuration, where the name's draws went to the real framebuffer instead), and
+     * {@code slot-nonpositive} when the slot is not an extra slot (slot 0 is the slot-0
+     * method's own case; no current caller passes one, so this arm can only fire on an
+     * internal inconsistency). Every sibling refusal in the publication family names itself
+     * through FACET_FBO_PUBLISH_REFUSED; this gate returned in silence, so a name standing
+     * for a second colour target kept no published image and nothing in the log said why.
+     * Static and pure so the split is pinned without a device.
+     */
+    static String facet$slotPublishRefusalReason(boolean offTargetPresent, int slot) {
+        if (!offTargetPresent) {
+            return "slot-offtarget-null";
+        }
+        return slot <= 0 ? "slot-nonpositive" : null;
+    }
+
+
+    /**
+     * Counts one publication the swapchain's argument guard declined
+     * ({@link PresentSwapchain#facet$publishFrameTexture}) and names the first few in the
+     * log. The recorder doors that offer a publication treat it as made - they count it,
+     * log FACET_FBO_TEXTURE_PUBLISHED and answer true - so a guard refusal the swapchain
+     * used to keep to itself left the name unpublished (or holding a stale entry) behind a
+     * success signal, and later sampling of the name resolved to nothing. The extent arm is
+     * a state a caller can legitimately be in (the reported extent unresolved and the
+     * target not yet sized); the name and image arms can only fire past the doors' own
+     * loud refusals, so all three are counted under one tally with the reason named.
+     */
+    void facet$notePublishFrameTextureRefusal(int glTextureName, long image, int width, int height,
+            String reason) {
+        this.publishFrameTextureRefusals++;
+        if (this.publishFrameTextureRefusalLogs < 8) {
+            this.publishFrameTextureRefusalLogs++;
+            System.out.println("[Facet] FACET_PUBLISH_FRAME_TEXTURE_REFUSED name=" + glTextureName
+                    + " reason=" + reason
+                    + " image=0x" + Long.toHexString(image)
+                    + " size=" + width + "x" + height
+                    + " (the swapchain declined a publication its caller reports as made)");
+        }
+    }
+
+
+    /**
      * Publishes a framebuffer's depth texture name over the shared depth image that stands for it - the depth
      * twin of {@link #facet$publishFramebufferColorTexture}, and the sampling publication
      * SHADOW-NATIVE-DESIGN section 3.4 names as the missing half of shadow support.
@@ -8433,7 +8499,15 @@ public final class Lane2ImmediateRecorder {
     boolean facet$publishFramebufferColorTextureAt(int glTextureName, long identity, int slot,
             int width, int height) {
         GllessFrameTarget offTarget = offTargetTarget();
-        if (offTarget == null || slot <= 0) {
+        String slotRefusal = facet$slotPublishRefusalReason(offTarget != null, slot);
+        if (slotRefusal != null) {
+            this.slotPublishRefusals++;
+            if (this.fboPublishRefusalLogs < 16) {
+                this.fboPublishRefusalLogs++;
+                System.out.println("[Facet] FACET_FBO_PUBLISH_REFUSED name=" + glTextureName
+                        + " reason=" + slotRefusal + " identity=0x" + Long.toHexString(identity)
+                        + " slot=" + slot);
+            }
             return false;
         }
         long image = offTarget.chainPairColorImageAt(identity, slot);
