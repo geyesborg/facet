@@ -47,9 +47,6 @@ import static org.lwjgl.vulkan.VK10.*;
  */
 public final class VulkanSwapchain {
     /** Startup constants: create() runs once per window, but the properties cannot change mid-run. */
-    private static final boolean SWAPCHAIN_REQUESTED = DebugProps.bool(VulkanContext.SWAPCHAIN_PROPERTY);
-    private static final boolean PRESENT_FROM_COMPOSITE =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.presentFromComposite", "true"));
     /**
      * Transfer-only swapchain image usage (issue #422 (a)) is never requested. It was the composite
      * fallback path's shape, in effect only while direct present could be opted out of; direct

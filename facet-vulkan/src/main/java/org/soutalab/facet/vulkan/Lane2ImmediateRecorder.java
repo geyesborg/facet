@@ -4276,10 +4276,6 @@ public final class Lane2ImmediateRecorder {
      * groups are flushed, and format 2 is exactly the composite this changes. It now draws {@code POSITION_COLOR} and
      * passes with this on and off, so the property stays covered.
      */
-    /** Off by default: present the frame from the composite batch instead of letting GL blit it. */
-    static final boolean PRESENT_FROM_COMPOSITE =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.presentFromComposite", "true"));
-
     /**
      * How many indices a window may hold before the accept path flushes it. 32768 since 2026-11-06: two same-jar A/Bs
      * against 8192 (l10flush 4 pairs: p50 0.941, p95 0.937; l26flush 5 pairs: p50 0.988, p95 0.995, p99 0.995, tick
@@ -10525,7 +10521,7 @@ public final class Lane2ImmediateRecorder {
             return true;
         }
         facet$offerStage(3);
-        if (formatId == 2 && PRESENT_FROM_COMPOSITE && (this.targetRegistry.currentIsMain()
+        if (formatId == 2 && (this.targetRegistry.currentIsMain()
                 || facet$samplesBoundFramebufferColor(this.immediateState.boundTextureName()))) {
             // The audit's S17: this layout is not only the screen composite. `Framebuffer.func_178038_a` uses it to blend
             // an overlay *into* a framebuffer as well, and GUI, outlines, offscreen passes and postprocessing share it -

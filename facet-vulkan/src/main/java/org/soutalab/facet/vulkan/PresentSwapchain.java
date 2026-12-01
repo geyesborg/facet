@@ -349,7 +349,7 @@ final class PresentSwapchain {
     /**
      * S2 probe: builds the surface and swapchain for the window GLFW currently owns, reports what the surface
      * advertises, and presents one cleared image. GL still presents this window in the hybrid build, so this runs
-     * once and only when {@code -Dfacet.vulkan.swapchainProbe=true} is set.
+     * only when invoked explicitly; nothing calls it automatically at startup.
      */
     /**
      * Establishes the frame target's borrow of the next swapchain image, when none is live (direct

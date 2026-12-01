@@ -83,12 +83,6 @@ import static org.lwjgl.vulkan.KHRSurface.vkGetPhysicalDeviceSurfaceSupportKHR;
  * for a frame loop; a later increment replaces it with batched submissions and fences.
  */
 public final class VulkanContext {
-    /**
-     * Enables the S2 swapchain probe: a surface and swapchain are created for the game window and one image is
-     * cleared and presented, which is the evidence that the presentation path works. Off by default because GL still
-     * presents the window in the hybrid build.
-     */
-    public static final String SWAPCHAIN_PROPERTY = "facet.vulkan.swapchainProbe";
     /** Startup constants read once: every use site then pays no lookup. */
     private static final boolean VALIDATION_REQUESTED = HarnessConfig.bool("vulkanValidation", true);
 
@@ -114,9 +108,6 @@ public final class VulkanContext {
         Boolean override = validationOverride;
         return override != null ? override.booleanValue() : VALIDATION_REQUESTED;
     }
-    private static final boolean SWAPCHAIN_REQUESTED = DebugProps.bool(SWAPCHAIN_PROPERTY);
-    private static final boolean PRESENT_FROM_COMPOSITE =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.presentFromComposite", "true"));
     private static final boolean HIDE_FD_EXTENSIONS =
             DebugProps.bool(VulkanContext.HIDE_FD_EXTENSIONS_PROPERTY);
     private static final boolean PIPELINE_CACHE_DISABLED =
