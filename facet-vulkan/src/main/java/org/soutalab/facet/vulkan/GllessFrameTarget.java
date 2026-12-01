@@ -3909,6 +3909,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * issued the clear, and the mask says which buffers it names (0x4000 colour, 0x0100 depth). Unlike the
          * once-per-frame clear this may run several times in one frame - the game's own ordering, not a policy.
          */
+        /**
+         * The initialisation form of {@link #clearWith(VkCommandBuffer, int, float[], double,
+         * int, MaskedClearDraw)}: Facet's own values on a fresh pair (the sampling bootstrap),
+         * always the full mask - there is no issued game clear whose mask could apply.
+         */
+        private void clearWith(VkCommandBuffer command, int mask, float[] rgba, double depthValue) {
+            clearWith(command, mask, rgba, depthValue, 0xF, facet$maskedClearDraw());
+        }
+
         private void clearWith(VkCommandBuffer command, int mask, float[] rgba, double depthValue,
                                int channelMask, MaskedClearDraw maskedDraw) {
             this.deferredClearPending = false;
