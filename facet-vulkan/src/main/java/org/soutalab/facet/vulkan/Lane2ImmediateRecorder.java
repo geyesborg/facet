@@ -3454,17 +3454,37 @@ public final class Lane2ImmediateRecorder {
          */
         final boolean lines;
 
+        /** The twin pipeline's baked front face: the P21 issuer's base at the bind. */
+        final int frontFace;
+
         BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes) {
-            this(pipeline, layout, recordsSet, pushBytes, false, 0L, false);
+            this(pipeline, layout, recordsSet, pushBytes, false, 0L, false,
+                    org.lwjgl.vulkan.VK10.VK_FRONT_FACE_CLOCKWISE);
         }
 
         BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes,
                 boolean array, long arraySet) {
-            this(pipeline, layout, recordsSet, pushBytes, array, arraySet, false);
+            this(pipeline, layout, recordsSet, pushBytes, array, arraySet, false,
+                    org.lwjgl.vulkan.VK10.VK_FRONT_FACE_CLOCKWISE);
         }
 
         BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes,
                 boolean array, long arraySet, boolean lines) {
+            this(pipeline, layout, recordsSet, pushBytes, array, arraySet, lines,
+                    org.lwjgl.vulkan.VK10.VK_FRONT_FACE_CLOCKWISE);
+        }
+
+        BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes, int frontFace) {
+            this(pipeline, layout, recordsSet, pushBytes, false, 0L, false, frontFace);
+        }
+
+        BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes,
+                boolean array, long arraySet, int frontFace) {
+            this(pipeline, layout, recordsSet, pushBytes, array, arraySet, false, frontFace);
+        }
+
+        BatchTwinBinding(long pipeline, long layout, int recordsSet, int pushBytes,
+                boolean array, long arraySet, boolean lines, int frontFace) {
             this.pipeline = pipeline;
             this.layout = layout;
             this.recordsSet = recordsSet;
@@ -3472,6 +3492,8 @@ public final class Lane2ImmediateRecorder {
             this.array = array;
             this.arraySet = arraySet;
             this.lines = lines;
+            this.frontFace = frontFace;
+
         }
     }
 
@@ -19402,15 +19424,22 @@ this.frame.frameBufferOpen = false;
         // viewport and scissor as the last one emits nothing. On the measured scene that is 46 vkCmdSet* calls a
         // frame - two per window over 23 windows, of which 13 are GregTech's post chain at the same full-frame
         // extent.
+        // P21: a window on the borrowed present image issues the flipped form - the viewport's
+        // height negated (its origin stays 0 for the full rect) - because the borrowed image is
+        // in display order while every rectangle here is GL order. The full-rect scissor is its
+        // own flip, so only the viewport values differ; the trackers hold the issued values, so
+        // a borrowed window and an owned window never dedup against each other.
+        boolean flip = facet$currentTargetFlipped();
+        int vpHeight = flip ? -areaHeight : areaHeight;
         if (this.passVpX == 0 && this.passVpY == 0 && this.passVpW == areaWidth
-                && this.passVpH == areaHeight && this.passScX == 0 && this.passScY == 0
+                && this.passVpH == vpHeight && this.passScX == 0 && this.passScY == 0
                 && this.passScW == areaWidth && this.passScH == areaHeight) {
             this.immediateStatistics.noteStateSkipsViewport();
             return;
         }
         org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-        // Positive height: see vulkanProjection() for why the Vulkan convention is used unchanged.
-        viewport.get(0).x(0.0f).y(0.0f).width(areaWidth).height(areaHeight)
+        // Positive height on owned targets: see vulkanProjection() for why the Vulkan convention is used unchanged.
+        viewport.get(0).x(0.0f).y(0.0f).width(areaWidth).height(vpHeight)
                 .minDepth(0.0f).maxDepth(1.0f);
         vkCmdSetViewport(this.frame.commandBuffer, 0, viewport);
         org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
@@ -19419,7 +19448,7 @@ this.frame.frameBufferOpen = false;
         vkCmdSetScissor(this.frame.commandBuffer, 0, scissor);
         this.passVpX = this.passVpY = 0;
         this.passVpW = areaWidth;
-        this.passVpH = areaHeight;
+        this.passVpH = vpHeight;
         this.passScX = this.passScY = 0;
         this.passScW = areaWidth;
         this.passScH = areaHeight;
@@ -21164,6 +21193,7 @@ this.frame.frameBufferOpen = false;
             this.passBiasS = 0.0F;
         }
         this.modelRunsDrawn++;
+        facet$issueFrontFace(run.pipeline.frontFace);
         this.modelInstances.draw(this.frame.commandBuffer, run, this.pendingModelTextureSet,
                 this.context.multiDrawIndirectEnabled(), this.pendingModelProjection, this.pendingModelFog);
     }
@@ -21638,11 +21668,12 @@ this.frame.frameBufferOpen = false;
             this.batchTwinBindings.put(pipelineKey,
                     textureInRecord
                             ? new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
-                                    true, arraySet)
+                                    true, arraySet, false, facet$twinFrontFace(captureTwin))
                             : new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
                                     false, 0L,
                                     captureTwin instanceof VulkanImmediateColourRecordsPipeline colourTwin
-                                            && colourTwin.facet$lines()));
+                                            && colourTwin.facet$lines(),
+                                    facet$twinFrontFace(captureTwin)));
         } else {
             pipelineKey = keyBoxed.intValue();
         }
@@ -21829,6 +21860,7 @@ this.frame.frameBufferOpen = false;
         long variantStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindPipeline(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, twin.facet$handle());
+            facet$issueFrontFace(twin.facet$frontFace());
             vkCmdBindDescriptorSets(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     twin.facet$pipelineLayout(), 0, stack.longs(prepared.descriptor), null);
             vkCmdBindDescriptorSets(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -21853,13 +21885,16 @@ this.frame.frameBufferOpen = false;
         final int pushBytes;
         /** The draw counters' family: 0 texture, 1 item, 2 block, 3 colour. */
         final int family;
+        /** The twin pipeline's baked front face: the P21 issuer's base at the bind. */
+        final int frontFace;
 
-        TwinDraw(long handle, long layout, int recordsSet, int pushBytes, int family) {
+        TwinDraw(long handle, long layout, int recordsSet, int pushBytes, int family, int frontFace) {
             this.handle = handle;
             this.layout = layout;
             this.recordsSet = recordsSet;
             this.pushBytes = pushBytes;
             this.family = family;
+            this.frontFace = frontFace;
         }
     }
 
@@ -21873,20 +21908,43 @@ this.frame.frameBufferOpen = false;
      */
     static TwinDraw facet$twinDraw(Object twin) {
         if (twin instanceof VulkanImmediateTextureRecordsPipeline value) {
-            return new TwinDraw(value.facet$handle(), value.facet$pipelineLayout(), 1, 0, 0);
+            return new TwinDraw(value.facet$handle(), value.facet$pipelineLayout(), 1, 0, 0,
+                    value.facet$frontFace());
         }
         if (twin instanceof VulkanImmediateItemRecordsPipeline value) {
             return new TwinDraw(value.facet$handle(), value.facet$pipelineLayout(), 1,
-                    value.pushBytes(), 1);
+                    value.pushBytes(), 1, value.facet$frontFace());
         }
         if (twin instanceof VulkanImmediateBlockRecordsPipeline value) {
-            return new TwinDraw(value.facet$handle(), value.facet$pipelineLayout(), 1, 0, 2);
+            return new TwinDraw(value.facet$handle(), value.facet$pipelineLayout(), 1, 0, 2,
+                    value.facet$frontFace());
         }
         if (twin instanceof VulkanImmediateColourRecordsPipeline value) {
             return new TwinDraw(value.facet$handle(), value.facet$pipelineLayout(), 0,
-                    value.facet$pushConstantBytes(), 3);
+                    value.facet$pushConstantBytes(), 3, value.facet$frontFace());
         }
         return null;
+    }
+
+
+    /** The baked front face of a record-reading twin (the P21 issuer's base for a batch binding). */
+    static int facet$twinFrontFace(Object twin) {
+        if (twin instanceof VulkanImmediateTextureRecordsPipeline value) {
+            return value.facet$frontFace();
+        }
+        if (twin instanceof VulkanImmediateItemRecordsPipeline value) {
+            return value.facet$frontFace();
+        }
+        if (twin instanceof VulkanImmediateBlockRecordsPipeline value) {
+            return value.facet$frontFace();
+        }
+        if (twin instanceof VulkanImmediateColourRecordsPipeline value) {
+            return value.facet$frontFace();
+        }
+        if (twin instanceof VulkanImmediateParticleRecordsPipeline value) {
+            return value.facet$frontFace();
+        }
+        return org.lwjgl.vulkan.VK10.VK_FRONT_FACE_CLOCKWISE;
     }
 
 
@@ -21894,6 +21952,7 @@ this.frame.frameBufferOpen = false;
     void facet$bindTwinDraw(TwinDraw twin, PreparedImmediate prepared,
             java.nio.ByteBuffer push, MemoryStack stack) {
         vkCmdBindPipeline(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, twin.handle);
+        facet$issueFrontFace(twin.frontFace);
         if (twin.recordsSet != 0) {
             vkCmdBindDescriptorSets(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     twin.layout, 0, stack.longs(prepared.descriptor), null);
@@ -22071,6 +22130,39 @@ this.frame.frameBufferOpen = false;
      * segment's re-issue path runs the identical decision (the counters included - a group re-issued after
      * a segment flush is issued twice, and the counters say so).
      */
+    /**
+     * Whether the current window draws into the borrowed present image (the P21 flip
+     * predicate): the window's target is the main target and the frame target holds a live
+     * borrow. Offscreen pair windows answer false - their images are owned and stay in GL
+     * order, so their draws keep the positive viewport and the baked front face.
+     */
+    boolean facet$currentTargetFlipped() {
+        long identity = this.activeImmediateTarget;
+        if (identity != 0L && identity != this.targetRegistry.mainIdentity()) {
+            return false;
+        }
+        GllessFrameTarget target = offTargetTarget();
+        return target != null && target.hasLivePresentBorrow();
+    }
+
+
+    /**
+     * Issues the dynamic front face for the pipeline a bind seat just bound (P21): the
+     * pipeline's baked base, inverted while the window target is the borrowed present image
+     * (whose negative-height viewport mirrors the winding). The pipelines declare the state
+     * dynamic, so a draw whose command buffer never saw the call would read whatever the last
+     * draw left - every bind seat issues it, and {@link #passFrontFace} dedups the repeats,
+     * the same discipline as the depth bias below.
+     */
+    void facet$issueFrontFace(int baseFrontFace) {
+        int effective = PresentFlip.frontFace(baseFrontFace, facet$currentTargetFlipped());
+        if (effective != this.passFrontFace) {
+            org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(this.frame.commandBuffer, effective);
+            this.passFrontFace = effective;
+        }
+    }
+
+
     void facet$issueGroupDepthBias(ImmediateGroup group) {
         boolean offsetEnabled = group.polygonOffsetEnabled;
         float constantFactor = offsetEnabled ? group.polygonOffsetUnits : 0.0F;
@@ -22142,6 +22234,7 @@ this.frame.frameBufferOpen = false;
         public void bindPipeline(int pipelineKey) {
             this.twin = batchTwinBindings.get(pipelineKey);
             vkCmdBindPipeline(Lane2ImmediateRecorder.this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, this.twin.pipeline);
+            facet$issueFrontFace(this.twin.frontFace);
             // The records set is bound with the pipeline, at the family's own index: set 1 for the
             // texture, item, block and particle families (set 0 is the per-texture pair), set 0 for
             // the colour family, whose layout declares the records set alone. The dynamic offset is
@@ -23265,6 +23358,15 @@ this.frame.frameBufferOpen = false;
     float passBiasC = Float.NaN, passBiasS = Float.NaN;
 
     /**
+     * The dynamic front face this command buffer was last issued (P21): the immediate pipelines
+     * declare VK_DYNAMIC_STATE_FRONT_FACE, so the value is command state every bind seat issues
+     * through {@link #facet$issueFrontFace} and this tracker dedups. -1 is the never-issued
+     * sentinel (the real values are 0 and 1); reset in {@code FrameCoordinator.beginCommands}
+     * with the other pass trackers, where the buffer's dynamic state is genuinely undefined.
+     */
+    int passFrontFace = -1;
+
+    /**
      * OPT-12: {vertexBuffer, indexBuffer, vertexBindOffset, indexBindOffset, pipeline, descriptorSet} - what the
      * current command buffer actually has bound for the immediate-draw path. Consecutive groups in a flush repeat
      * pipeline, descriptor and arena buffers (~19 groups/frame); the dedup saves ~2-4 vkCmd calls per repeated
@@ -23358,6 +23460,20 @@ this.frame.frameBufferOpen = false;
         int y = rect[1];
         int width = rect[2];
         int height = rect[3];
+        int scissorX = rect[4];
+        int scissorY = rect[5];
+        int scissorWidth = rect[6];
+        int scissorHeight = rect[7];
+        if (facet$currentTargetFlipped()) {
+            // P21: the rectangle is GL order (facet$viewportScissorRect) and the borrowed image
+            // is display order: the issued viewport flips to a negative height at the converted
+            // origin, and the scissor converts to display rows. The trackers below hold the
+            // issued values, so a flipped rectangle never dedups against its owned twin.
+            int frameHeight = this.passAreaHeight;
+            y = PresentFlip.flipY(frameHeight, y, height);
+            height = -height;
+            scissorY = PresentFlip.flipY(frameHeight, scissorY, scissorHeight);
+        }
         if (x0 != this.passVpX || y != this.passVpY || width != this.passVpW || height != this.passVpH) {
             org.lwjgl.vulkan.VkViewport.Buffer vkViewport = this.groupViewportScratch;
             if (vkViewport == null) {
@@ -23376,10 +23492,6 @@ this.frame.frameBufferOpen = false;
         } else {
             this.immediateStatistics.noteStateSkipsViewport();
         }
-        int scissorX = rect[4];
-        int scissorY = rect[5];
-        int scissorWidth = rect[6];
-        int scissorHeight = rect[7];
         if (scissorX != this.passScX || scissorY != this.passScY
                 || scissorWidth != this.passScW || scissorHeight != this.passScH) {
             org.lwjgl.vulkan.VkRect2D.Buffer scissor = this.groupScissorScratch;

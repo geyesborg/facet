@@ -210,6 +210,15 @@ public final class VulkanImmediateColourRecordsPipeline {
         return this.pipeline;
     }
 
+    /**
+     * The front face this pipeline's rasterizer baked, from its captured cull state. The pipeline
+     * declares VK_DYNAMIC_STATE_FRONT_FACE (P21), so the value is only the base: the recorder's
+     * issuer inverts it while the draw target is the borrowed present image.
+     */
+    public int facet$frontFace() {
+        return VulkanCullState.vkFrontFace(this.cull);
+    }
+
     /** {@return this pipeline's layout handle} (the batch draw sink binds the records set against it). */
     public long facet$pipelineLayout() {
         return this.pipelineLayout;
@@ -402,11 +411,15 @@ public final class VulkanImmediateColourRecordsPipeline {
                         // the group instead of the pipeline cache key (a per-width cache would multiply
                         // pipelines by a continuous value). Only the line variant declares it: the width is
                         // meaningless to the other topologies, and a state no draw may need stays undeclared.
+                        // P21: every variant declares VK_DYNAMIC_STATE_FRONT_FACE - the issuer sets the
+                        // baked face (possibly flipped for the borrowed target) at every bind.
                         .pDynamicStates(this.lines
                                 ? stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                        VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH)
+                                        VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH,
+                                        org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE)
                                 : stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                        VK_DYNAMIC_STATE_DEPTH_BIAS));
+                                        VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                        org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE));
 
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default()

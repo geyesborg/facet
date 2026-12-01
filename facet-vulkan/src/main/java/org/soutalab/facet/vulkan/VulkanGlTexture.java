@@ -3551,11 +3551,12 @@ public final class VulkanGlTexture {
     public String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
             int sx, int sy, int width, int height, int xoffset, int yoffset) {
         return blitRectangleFrom(commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
-                xoffset, yoffset, null);
+                xoffset, yoffset, null, false);
     }
 
     String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
-            int sx, int sy, int width, int height, int xoffset, int yoffset, VulkanOpaqueCopy opaqueCopy) {
+            int sx, int sy, int width, int height, int xoffset, int yoffset, VulkanOpaqueCopy opaqueCopy,
+            boolean sourceFlipped) {
         if (commandBuffer == null || sourceImage == VK_NULL_HANDLE) {
             return "no command buffer or no source image";
         }
@@ -3620,8 +3621,13 @@ public final class VulkanGlTexture {
             // A 2D image's blit region must run z 0..1 (VUID-vkCmdBlitImage-srcImage-00247 / dstImage-00252): with
             // both z at 0 the region has a zero extent, and the driver is told to copy nothing - measured as 30
             // validation errors and an upload blit that did not write the mirror (the menu/loading splash path).
-            region.get(0).srcOffsets().get(0).set(sx, sy, 0);
-            region.get(0).srcOffsets().get(1).set(sx + width, sy + height, 1);
+            // P21: a flipped source (the borrowed present image) stores display-order rows:
+            // the GL rectangle's rows sit at the flipped offsets in it, and the blit reads
+            // the region upside down to land them in the mirror's GL order.
+            int srcY0 = sourceFlipped ? sourceHeight - (sy + height) : sy;
+            int srcY1 = sourceFlipped ? sourceHeight - sy : sy + height;
+            region.get(0).srcOffsets().get(0).set(sx, srcY0, 0);
+            region.get(0).srcOffsets().get(1).set(sx + width, srcY1, 1);
             region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                     .layerCount(1);
             region.get(0).dstOffsets().get(0).set(xoffset, yoffset, 0);
@@ -3631,7 +3637,8 @@ public final class VulkanGlTexture {
                 vkCmdBlitImage(commandBuffer, sourceImage, VK_IMAGE_LAYOUT_GENERAL, this.image,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region, VK_FILTER_NEAREST);
             } else {
-                opaqueCopy.record(commandBuffer, sourceImage, sx, sy, this.image, xoffset, yoffset, width, height, stack);
+                opaqueCopy.record(commandBuffer, sourceImage, sx, sy, this.image, xoffset, yoffset, width, height,
+                        sourceHeight, sourceFlipped, stack);
             }
 
             // The source can be rendered into again as soon as the game continues. Its next write must not race

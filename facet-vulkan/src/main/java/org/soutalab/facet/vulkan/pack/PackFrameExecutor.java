@@ -20,7 +20,9 @@ import org.soutalab.facet.shader.compiler.NamedDescriptorBinding;
 import org.soutalab.facet.shader.compiler.NonTerrainProgramCatalog;
 import org.soutalab.facet.shader.shaderpack.FilledIndirectPointer;
 import org.soutalab.facet.shader.shaderpack.IndirectPointer;
+import org.soutalab.facet.vulkan.FrameCoordinator;
 import org.soutalab.facet.vulkan.GpuPassTimingReport;
+import org.soutalab.facet.vulkan.PresentFlip;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.soutalab.facet.vulkan.terrain.lane1.Lane1CommandStream;
@@ -1368,18 +1370,29 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             try {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
+                float vpX = 0f;
+                float vpY = 0f;
+                float vpW = targets.width();
+                float vpH = targets.height();
                 if (viewport != null && !viewport.isFull()) {
                     // The pass' scale.* directive: the draw covers only the
                     // scaled sub-rectangle of its targets.
+                    vpX = viewport.offsetX() * targets.width();
+                    vpY = viewport.offsetY() * targets.height();
+                    vpW = viewport.scale() * targets.width();
+                    vpH = viewport.scale() * targets.height();
                     org.lwjgl.vulkan.VkViewport.Buffer scaled =
                             org.lwjgl.vulkan.VkViewport.calloc(1, stack);
                     scaled.get(0)
-                            .x(viewport.offsetX() * targets.width())
-                            .y(viewport.offsetY() * targets.height())
-                            .width(viewport.scale() * targets.width())
-                            .height(viewport.scale() * targets.height())
+                            .x(vpX)
+                            .y(vpY)
+                            .width(vpW)
+                            .height(vpH)
                             .minDepth(0f).maxDepth(1f);
                     vkCmdSetViewport(cmd, 0, scaled);
+                }
+                if (swapchain != null) {
+                    applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
                 }
                 vkCmdBindVertexBuffers(cmd, 0,
                         stack.longs(pipelines.quadBuffer()), stack.longs(0L));
@@ -1392,6 +1405,40 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         flipTargets.forEach(attachments::flip);
         return true;
+    }
+
+    /**
+     * The final pass' present form (P21): the pack pipelines declare
+     * VK_DYNAMIC_STATE_FRONT_FACE, so the final's front face is issued at every final
+     * draw - the factory's baked base, inverted while the swapchain target is the
+     * borrowed present image - and the {@code facet_fragCoordY} push constant is always
+     * written, {@code (-1, height)} borrowed and {@code (+1, 0)} owned, so a final whose
+     * fragment took the flip injection never reads an unwritten push. Borrowed, the
+     * viewport is also re-issued flipped (negative height at the converted origin of
+     * the pass' effective rectangle); the full-target scissor bindGraphics set is its
+     * own flip and stands. No other pass reaches this seat: mid passes render into
+     * owned attachments and keep the positive viewport, no front-face call and no push.
+     */
+    private void applyFinalPresentFlip(VkCommandBuffer cmd, MemoryStack stack, String key,
+                                       ActiveRenderTargets targets,
+                                       float vpX, float vpY, float vpW, float vpH) {
+        boolean borrowed = FrameCoordinator.mainTargetBorrowedAny();
+        int height = targets.height();
+        if (borrowed) {
+            org.lwjgl.vulkan.VkViewport.Buffer flipped =
+                    org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+            flipped.get(0)
+                    .x(vpX)
+                    .y(height - (vpY + vpH))
+                    .width(vpW)
+                    .height(-vpH)
+                    .minDepth(0f).maxDepth(1f);
+            vkCmdSetViewport(cmd, 0, flipped);
+        }
+        vkCmdSetFrontFace(cmd, PresentFlip.frontFace(PackPipelineFactory.FRONT_FACE, borrowed));
+        vkCmdPushConstants(cmd, descriptors.pipelineLayout(key), VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                stack.floats(PresentFlip.fragCoordScale(borrowed),
+                        PresentFlip.fragCoordBias(borrowed, height)));
     }
 
     private float[][] clearColorsOf(List<String> outputs) {

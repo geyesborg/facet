@@ -48,11 +48,57 @@ class DirectGlDynamicStateContractTest {
         assertTrue(source.contains("ExtendedFixedState drawState = this.extendedState;"));
         assertTrue(source.contains("pipelineFor(state, drawState,"));
         assertEquals(2, held.lines().filter(line -> line.contains("vertices, indices, draw, drawState);")).count());
-        assertTrue(source.contains("applyDynamicState(cmd, stack, main, drawState);"));
-        assertTrue(source.contains("applyDynamicState(cmd, stack, targets, drawState);"));
+        assertTrue(source.contains("applyDynamicState(cmd, stack, main, drawState, layout, true);"));
+        assertTrue(source.contains("applyDynamicState(cmd, stack, targets, drawState, drawLayout, mainTarget);"));
         String dynamic = source.substring(source.indexOf("private static void applyDynamicState("),
                 source.indexOf("// -- pipeline cache"));
         assertFalse(dynamic.contains("extendedState"));
+    }
+
+    /**
+     * The borrowed-target scissor (P21, contract test 4): the guest's GL-order box
+     * converts to display rows - offset mirrored, extent unchanged - while the
+     * unflipped form and the disabled full-frame box stay exactly as before.
+     */
+    @Test
+    void scissorFlipsOnlyOnTheBorrowedTarget() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkRect2D rect = VkRect2D.calloc(stack);
+            // GL box (2, 7) 40x30 in an 80x60 frame: display rows start at 60 - (7 + 30) = 23.
+            VulkanDirectGlSink.writeDrawScissor(rect, state(true, false, 2, 7, 40, 30), 80, 60, true);
+            assertEquals(2, rect.offset().x());
+            assertEquals(23, rect.offset().y());
+            assertEquals(40, rect.extent().width());
+            assertEquals(30, rect.extent().height());
+            // The full-frame box is its own flip.
+            VulkanDirectGlSink.writeDrawScissor(rect, state(false, false, 0, 0, -1, -1), 80, 60, true);
+            assertEquals(0, rect.offset().y());
+            assertEquals(60, rect.extent().height());
+        }
+    }
+
+    /**
+     * The one-sided-borrow blit conversion (P21, contract test 4): only the borrowed
+     * side's Y endpoints mirror; the owned side's rows already agree with its image,
+     * and X, aspect and filter pass through untouched.
+     */
+    @Test
+    void blitRegionFlipsOnlyTheBorrowedSide() {
+        var region = new org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlitRegion(
+                10, 100, 50, 300, 20, 200, 60, 400, 1, false);
+        var srcBorrowed = VulkanDirectGlSink.facet$flipBlitRegionY(region, true, false, 1080, 720);
+        assertEquals(780, srcBorrowed.srcY0());
+        assertEquals(980, srcBorrowed.srcY1());
+        assertEquals(200, srcBorrowed.dstY0());
+        assertEquals(400, srcBorrowed.dstY1());
+        assertEquals(10, srcBorrowed.srcX0());
+        assertEquals(1, srcBorrowed.aspectMask());
+        var dstBorrowed = VulkanDirectGlSink.facet$flipBlitRegionY(region, false, true, 1080, 720);
+        assertEquals(100, dstBorrowed.srcY0());
+        assertEquals(320, dstBorrowed.dstY0());
+        assertEquals(520, dstBorrowed.dstY1());
+        var neither = VulkanDirectGlSink.facet$flipBlitRegionY(region, false, false, 1080, 720);
+        assertEquals(region, neither);
     }
 
     @Test

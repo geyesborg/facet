@@ -534,6 +534,19 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     }
 
     /** Whether any coordinator's capture zone is open (the far seats' read). */
+    /** Whether this frame's main target is the borrowed present image (the P21 flip seats' read). */
+    boolean mainTargetBorrowed() {
+        return this.funnel != null
+                && this.funnel.frameTarget instanceof GllessFrameTarget target
+                && target.hasLivePresentBorrow();
+    }
+
+    /** Whether any coordinator's main target is the borrowed present image (the far seats' read). */
+    public static boolean mainTargetBorrowedAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null && authority.mainTargetBorrowed();
+    }
+
     public static boolean captureActiveAny() {
         FrameCoordinator authority = packWindowAuthority;
         return authority != null && authority.captureActive();
@@ -1084,6 +1097,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.funnel.passVpX = this.funnel.passVpY = this.funnel.passVpW = this.funnel.passVpH = -1;
         this.funnel.passScX = this.funnel.passScY = this.funnel.passScW = this.funnel.passScH = -1;
         this.funnel.passBiasC = this.funnel.passBiasS = Float.NaN;
+        this.funnel.passFrontFace = -1;
         // The pass area is the window's until a pass says otherwise; see the field's own note.
         this.funnel.passAreaWidth = this.funnel.targetWidth;
         this.funnel.passAreaHeight = this.funnel.targetHeight;

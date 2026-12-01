@@ -51,6 +51,7 @@ import org.soutalab.facet.core.shader.ShaderStage;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
+import org.soutalab.facet.vulkan.FrameCoordinator;
 import org.soutalab.facet.vulkan.FrameImageTarget;
 import org.soutalab.facet.vulkan.FrameSubmissionScheduler;
 import org.soutalab.facet.vulkan.GllessFrameTarget;
@@ -1601,6 +1602,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             boolean general = program == generalPrograms[kindOrdinal];
             long pipeline = pipelineFor(renderPass, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            // P21: the terrain pipelines declare VK_DYNAMIC_STATE_FRONT_FACE. A main-view pass
+            // over the borrowed present image runs under the inverted face (the viewport/scissor
+            // flip is Lane 2's seats - the shell owns the pass bracket); shadow kinds draw into
+            // the owned pair and keep the baked face. Issued at every bind: the state is dynamic,
+            // and the seats that share this buffer issue their own at their binds.
+            boolean flip = kindOrdinal < TerrainPassKind.SHADOW_SOLID.ordinal()
+                    && FrameCoordinator.mainTargetBorrowedAny();
+            org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(commandBuffer,
+                    org.soutalab.facet.vulkan.PresentFlip.frontFace(FRONT_FACE, flip));
             // R-125 sampling instrument: armed draws bind the capture set family
             // through the capture pipeline layout; off, the production pair as before.
             long layout = sampleCaptureArmed ? capturePipelineLayout : pipelineLayout;
@@ -1830,7 +1840,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO)
                     .pAttachments(attachment);
             IntBuffer dynamicStates = stack.ints(VK10.VK_DYNAMIC_STATE_VIEWPORT,
-                    VK10.VK_DYNAMIC_STATE_SCISSOR);
+                    VK10.VK_DYNAMIC_STATE_SCISSOR, org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE);
             org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo dynamic =
                     org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo.calloc(stack)
                             .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)

@@ -13,6 +13,7 @@ import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo;
+import org.lwjgl.vulkan.VkPushConstantRange;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.vulkan.VulkanContext;
@@ -303,9 +304,16 @@ final class PackDescriptorManager implements AutoCloseable {
             }
             program.layout = handle.get(0);
 
+            // The one push range every pack program layout carries (P21): the final pass'
+            // facet_fragCoordY, 8 bytes of fragment stage at offset 0. Programs that never
+            // declare the block simply never read the range; declaring it on the shared
+            // layout shape keeps every program's layout identical in form.
+            VkPushConstantRange.Buffer flipRange = VkPushConstantRange.calloc(1, stack);
+            flipRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
             VkPipelineLayoutCreateInfo pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
-                    .pSetLayouts(stack.longs(program.layout));
+                    .pSetLayouts(stack.longs(program.layout))
+                    .pPushConstantRanges(flipRange);
             if (vkCreatePipelineLayout(device, pipelineLayoutInfo, null, handle) != VK_SUCCESS) {
                 throw new IllegalStateException("vkCreatePipelineLayout failed for " + programKey);
             }
