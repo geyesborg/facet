@@ -60,6 +60,11 @@ final class IrisEraBufferBlendAdopterImpl implements IrisEraBufferBlendAdopter {
 		for (StringPair candidate : candidates) {
 			final BufferBlendDirective directive = BufferBlendDirective.parse(candidate.getKey(), candidate.getValue());
 
+			if (directive == null) {
+				// Malformed blend functions: parse already logged a named warning; drop just this directive.
+				continue;
+			}
+
 			if (isConfigured(configured, directive)) {
 				ShaderLogger.LOGGER.debug("Not adopting {}: the environment evaluation already configures {} buffer {}",
 					describe(directive.key(), directive.value()), directive.program(), directive.index());

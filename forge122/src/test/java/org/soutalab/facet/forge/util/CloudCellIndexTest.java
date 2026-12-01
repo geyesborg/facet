@@ -17,6 +17,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class CloudCellIndexTest {
 
     @Test
+    void textureMatrixAndLocalStepSampleTheMaskTexel() {
+        int[][] sizes = {{256, 256}, {512, 96}, {96, 512}};
+        for (int[] size : sizes) {
+            for (int axisSize : size) {
+                for (int forgeSize : new int[]{axisSize, 256}) {
+                    for (int offset : new int[]{-8191, -1, 0, 1, 4097}) {
+                        float correction = CloudCellIndex.textureOffsetCorrection(offset, axisSize, forgeSize);
+                        float translation = (offset % forgeSize) / 256.0F;
+                        for (int cell : new int[]{-63, -1, 0, 17, 63}) {
+                            float uv = (cell + 0.5F) * (1.0F / axisSize) + correction + translation;
+                            float wrappedUv = uv - (float) Math.floor(uv);
+                            assertEquals(Math.floorMod(offset + cell, axisSize) + 0.5F,
+                                    wrappedUv * axisSize, 0.0002F);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void axisIndicesMatchFloorMod() {
         int[] offsets = {0, 1, -1, 255, 256, -256, 4096, -4096, 1_000_003, -1_000_003,
                 Integer.MAX_VALUE / 2, Integer.MIN_VALUE / 2};

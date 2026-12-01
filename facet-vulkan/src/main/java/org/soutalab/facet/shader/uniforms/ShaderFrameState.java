@@ -13,7 +13,6 @@ import org.joml.Vector3f;
 import org.joml.Vector3fc;
 import org.joml.Vector4f;
 import org.joml.Vector4fc;
-import org.soutalab.facet.shader.model.FogMode;
 
 /**
  * Mutable per-frame state container populated by the host (Forge/Minecraft side in S5-b) or by
@@ -42,6 +41,18 @@ public final class ShaderFrameState {
     public float sunAngle = 0.25f;
     public float shadowAngle = 0.25f;
     public float skyAngle = 0.0f;
+
+    /**
+     * The frame's raw celestial angle exactly as the world reported it (0 at
+     * noon, 0.5 at midnight), carried beside the pack scalar angles above.
+     * Those run a quarter cycle ahead of the game angle (the packs' time
+     * derivations read 0.25 at noon); the host-side shadow camera
+     * construction contracts on this raw angle instead - the same angle the
+     * feeder built the shader-side shadow matrices from. Not a pack uniform:
+     * no member of the pack uniform block reads it. Zero - noon, the mate of
+     * sunAngle's 0.25 default - until the feeder reads a frame.
+     */
+    public float celestialAngle = 0.0f;
 
     public float frameTime = 1.0f / 60.0f;
     public float frameTimeCounter = 0.0f;
@@ -85,6 +96,41 @@ public final class ShaderFrameState {
     public float shadowDistance = 160.0f;
 
     /**
+     * The active pack's shadow camera field of view in degrees (its
+     * {@code shadow.fov} directive), refreshed by the host access seat with
+     * {@link #shadowDistance}. {@code null} - the directive's own unset value -
+     * keeps the orthographic shadow camera; a value switches the feeder's
+     * shadow projection to a perspective one with a square aspect.
+     */
+    public Float shadowFov = null;
+
+    /**
+     * The active pack's shadow camera near plane (its {@code shadow.nearPlane}
+     * directive), refreshed with {@link #shadowDistance}. 0.05 - the directive's
+     * own default - while no pack supplies one.
+     */
+    public float shadowNearPlane = 0.05f;
+
+    /**
+     * The active pack's shadow camera far plane (its {@code shadow.farPlane}
+     * directive), refreshed with {@link #shadowDistance}. 256 - the directive's
+     * own default - while no pack supplies one. (The pre-directive feeder built
+     * the far plane as twice the shadow distance; the directive form replaces
+     * that approximation.)
+     */
+    public float shadowFarPlane = 256.0f;
+
+    /**
+     * The active pack's shadow texel snapping interval in blocks (its
+     * {@code shadowIntervalSize} directive), refreshed with
+     * {@link #shadowDistance}. The feeder snaps the shadow camera centre to
+     * this grid in shadow view space so the shadow map does not swim as the
+     * camera moves. 2.0 - the directive's own default - while no pack supplies
+     * one; a non-positive value disables snapping.
+     */
+    public float shadowIntervalSize = 2.0f;
+
+    /**
      * The Y the current dimension's own cloud plane renders at - the value
      * the packs' {@code cloudHeight} reads as the base of their volumetric
      * cloud slab - filled by the host feeder each frame from the world
@@ -100,7 +146,15 @@ public final class ShaderFrameState {
     public float fogDensity = 0.0f;
     public float fogStart = 144.0f;
     public float fogEnd = 192.0f;
-    public FogMode fogMode = FogMode.PER_VERTEX;
+    /**
+     * The host's GL fog mode as the packs declare it ({@code uniform int fogMode}):
+     * the GL constant itself - GL_LINEAR 9729, GL_EXP 2048 or GL_EXP2 2049 - read
+     * by the feeder from the live GL state after the host's fog setup (hunt H1-09;
+     * until this field carried the value, the name fell to the harvest's zero
+     * writer). GL_EXP is GL's own initial fog mode, so it is the honest value
+     * until a feeder reads a frame.
+     */
+    public int fogMode = 2048;
     public int fogShape = 0;
     /**
      * The alpha of the frame's fog colour (the fourth component of the host's
@@ -145,6 +199,30 @@ public final class ShaderFrameState {
     public final Vector3f moonPosition = new Vector3f(0.0f, -100.0f, 0.0f);
     public final Vector3f shadowLightPosition = new Vector3f(0.0f, 100.0f, 0.0f);
     public final Vector3f upPosition = new Vector3f(0.0f, 100.0f, 0.0f);
+
+    /**
+     * The player-space position of a lightning bolt currently being rendered
+     * (the packs' {@code lightningBoltPosition}): xyz is the bolt's world
+     * position relative to this frame's camera position - the same player
+     * space the packs reconstruct world positions in - and w is 1 while a
+     * bolt is being rendered. All zero while no bolt renders, the value the
+     * packs test against. Filled by the host feeder each frame from the
+     * world's live lightning entities.
+     */
+    public final Vector4f lightningBoltPosition = new Vector4f(0.0f, 0.0f, 0.0f, 0.0f);
+
+    /**
+     * The stareval {@code BIOME_*} constants of the host's biome registry:
+     * define name ({@code BIOME_<registry path, upper case>}) to the biome's
+     * registry id - the same id the {@code biome} uniform carries - built
+     * once by the host feeder from the registry itself and registered by the
+     * packer as constant stareval inputs, so a pack's custom uniform can
+     * compare {@code biome == BIOME_PLAINS} the way it does under Iris.
+     * Empty until the feeder's first fill (and in drivers that run no
+     * feeder): no BIOME_* constants are registered then.
+     */
+    public final java.util.Map<String, Integer> biomeIdsByDefine =
+            new java.util.LinkedHashMap<>();
 
     /**
      * The weather feed's per-frame parameters (the weather contract's iris_WeatherParams0..3),

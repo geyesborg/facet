@@ -158,13 +158,20 @@ class PackShadowGenerationContractTest {
     }
 
     @Test
-    void opaqueShadowDepthIsCopiedAfterTheShadowWindowAndBeforeTranslucentTerrain() throws IOException {
+    void opaqueShadowDepthIsCopiedBetweenTheWindowPhasesAndBeforeTranslucentTerrain() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         int translucent = executor.indexOf("kind == TerrainPassKind.SHADOW_TRANSLUCENT");
-        int window = executor.indexOf("runShadowWindow(cmd,", translucent);
-        int snapshot = executor.indexOf("snapshotShadowDepth(cmd);", window);
+        int around = executor.indexOf("runShadowWindowAroundSnapshot(cmd,", translucent);
         int draw = executor.indexOf("terrainDriver.recordTerrainPass", translucent);
-        assertTrue(translucent >= 0 && translucent < window && window < snapshot && snapshot < draw);
+        assertTrue(translucent >= 0 && translucent < around && around < draw);
+        // BH10-3: inside the two-phase window, the snapshot - the copy the
+        // compiler's contract defines as opaque depth - sits between the
+        // opaque phase's draw and the translucent phase's draw, so
+        // translucent casters cannot pollute shadowtex1.
+        int opaque = executor.indexOf("runShadowWindow(cmd, first ? clear : load", around);
+        int snapshot = executor.indexOf("snapshotShadowDepth(cmd);", opaque);
+        int translucentPhase = executor.indexOf("runShadowWindow(cmd, load, slot, env, null, pass, true);", snapshot);
+        assertTrue(opaque > around && opaque < snapshot && snapshot < translucentPhase);
         assertTrue(executor.contains("attachments.copyReadToWrite(cmd, \"shadowtex0\", \"shadowtex1\");"));
         assertTrue(executor.contains("attachments.transitionWriteToAttachment(cmd, \"shadowtex0\");"));
     }
