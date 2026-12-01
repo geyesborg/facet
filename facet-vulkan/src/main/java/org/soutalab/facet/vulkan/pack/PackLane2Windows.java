@@ -44,6 +44,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     /** The bound frame's shadow content policy (the pack's own directives). */
     private boolean shadowRenderEntities = true;
     private boolean shadowRenderBlockEntities = true;
+    /**
+     * The bound frame's entity shadow cull distance (the pack's
+     * {@code entityShadowDistanceMul} scaled base distance, resolved by the
+     * executor); negative when the multiplier is neutral, in which case no
+     * caster is distance-gated (the pre-#442 behavior).
+     */
+    private float shadowEntityCullDistance = -1.0f;
+
     /** The bound frame's shadowPlayer policy: the grammar's default is off. */
     private boolean shadowRenderPlayer;
     /** The bound frame's clouds policy: true when the pack declared clouds=off. */
@@ -53,6 +61,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED;
     /** The bound frame's sky and weather display policy (the pack's own directives). */
     private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
+
 
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
@@ -64,6 +73,22 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /** Binds the executor recording this frame (called by the executor itself). */
+    void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
+              boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
+              float shadowEntityCullDistance) {
+        this.executor = executor;
+        this.slot = slot;
+        this.env = env;
+        this.shadowRenderEntities = shadowRenderEntities;
+        this.shadowRenderBlockEntities = shadowRenderBlockEntities;
+        this.shadowEntityCullDistance = shadowEntityCullDistance;
+    }
+
+    /**
+     * Binds the frame's window policy beside the distance bind above (called by
+     * the executor itself): the shadow player gate, the clouds-off tail skip,
+     * the particle ordering and the sky/weather directives.
+     */
     void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
               boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
               boolean shadowRenderPlayer, boolean cloudsOff,
@@ -115,7 +140,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (input.castsShadow() && input.translucent() == translucentPhase) {
+            if (isShadowInput(input, translucentPhase)) {
                 // The pack's content directives gate the caster kinds: a kind
                 // the pack turned off is consumed as skipped under its own
                 // reason, never drawn and never lost. Water casters carry no
@@ -135,11 +160,76 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 if (disabled) {
                     session.ledger().consumeSkippedShadow(input.id(),
                             Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else if (shadowDistanceCulled(input)) {
+                    // The pack's entity shadow distance gates entity casters
+                    // only (issue #442): a caster whose captured model view
+                    // sits beyond the scaled base distance is consumed as
+                    // skipped under its own reason. Water casters are not
+                    // entity casters and are never distance-gated; a caster
+                    // without a captured model view is drawn, not guessed at.
+                    session.ledger().consumeSkippedShadow(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
                 } else {
                     emit(input, input.shadowProgramName(), true, cmd, target);
                 }
             }
         }
+    }
+
+    /**
+     * Whether this frame's entity shadow distance culls the input: the gate
+     * is installed (non-negative), the input is an entity caster, and its
+     * captured model view places it strictly beyond the gate distance.
+     */
+    private boolean shadowDistanceCulled(Lane2CaptureLedger.Input input) {
+        if (shadowEntityCullDistance < 0.0f || !isEntityCaster(input.kind())) {
+            return false;
+        }
+        Lane2CaptureSession.Payload payload = session.payload(input.id());
+        return payload != null
+                && shadowDistanceCulled(payload.modelView(), shadowEntityCullDistance);
+    }
+
+    /**
+     * The caster kinds the entity shadow distance applies to: entities and
+     * their model/block-entity forms. Water is deliberately absent - it is a
+     * terrain-side caster, not an entity caster, and its model view is not a
+     * caster distance.
+     */
+    static boolean isEntityCaster(Lane2CaptureLedger.InputKind kind) {
+        return switch (kind) {
+            case ENTITY, MODEL, BLOCK_ENTITY, TESR -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * The eye-space distance of a captured draw from its model view: the
+     * translation column's length (the model view is column-major, so the
+     * translation sits at indices 12-14). A missing or short matrix yields
+     * -1: no distance fact, never a cull.
+     */
+    static float modelViewDistance(float[] modelView) {
+        if (modelView == null || modelView.length < 15) {
+            return -1.0f;
+        }
+        double x = modelView[12];
+        double y = modelView[13];
+        double z = modelView[14];
+        return (float) Math.sqrt(x * x + y * y + z * z);
+    }
+
+    /**
+     * Whether a model view's distance exceeds the gate: strictly beyond is
+     * culled, exactly at the gate is kept. A negative gate (multiplier
+     * neutral) or a missing distance fact never culls.
+     */
+    static boolean shadowDistanceCulled(float[] modelView, float maxDistance) {
+        if (maxDistance < 0.0f) {
+            return false;
+        }
+        float distance = modelViewDistance(modelView);
+        return distance >= 0.0f && distance > maxDistance;
     }
 
     // ------------------------------------------------------------------ sky
@@ -266,6 +356,18 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
+     * Whether an input belongs to the shadow window's call for one translucency
+     * phase: the kind casters, and the shadow supply sweep's inputs (R-176
+     * ruling) - a shadow-only input is eligible whatever its kind, because the
+     * sweep drove it precisely for this window; the pack's directive gate is
+     * applied by the caller, unchanged for both populations.
+     */
+    static boolean isShadowInput(Lane2CaptureLedger.Input input, boolean translucentPhase) {
+        return (input.castsShadow() || input.shadowOnly())
+                && input.translucent() == translucentPhase;
+    }
+
+    /**
      * Whether an input belongs to the translucent tail window: the tail-window kinds
      * and the translucent entity-window inputs, minus the hand. The tail is the part
      * of the post-translucent scene the {@code depthtex2} snapshot includes; the
@@ -292,7 +394,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 && input.kind() == Lane2CaptureLedger.InputKind.PARTICLE) {
             return false;
         }
-        return !isHandInput(input)
+        return !input.shadowOnly()
+                && !isHandInput(input)
+
                 && (input.window() == Lane2CaptureLedger.Window.TRANSLUCENT_TAIL
                         || (input.window() == Lane2CaptureLedger.Window.ENTITIES
                                 && input.translucent()));
@@ -311,7 +415,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
 
     /** Whether an input is a hand draw, consumed by the hand window after the snapshot. */
     static boolean isHandInput(Lane2CaptureLedger.Input input) {
-        return input.kind() == Lane2CaptureLedger.InputKind.HAND;
+        return !input.shadowOnly()
+                && input.kind() == Lane2CaptureLedger.InputKind.HAND;
     }
 
     // ------------------------------------------------------------------ emit

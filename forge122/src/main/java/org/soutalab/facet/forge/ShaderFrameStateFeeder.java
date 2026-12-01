@@ -5,6 +5,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.init.MobEffects;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumHandSide;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.EnumSkyBlock;
@@ -281,7 +282,16 @@ public final class ShaderFrameStateFeeder {
             state.isInvisible = mc.player.isInvisible();
             state.isBurning = mc.player.isBurning();
             state.playerMood = advancePlayerMood(mc, world);
+            // The player's own look vector (R-218): the entity's look, not
+            // the camera forward - they diverge in third person. While no
+            // player exists the state keeps its previous (or default) value.
+            Vec3d look = mc.player.getLook(partialTicks);
+            state.playerLookVector.set((float) look.x, (float) look.y, (float) look.z);
+
         }
+        // The main hand is a game setting, present whether or not a player
+        // entity currently exists (R-218).
+        state.isRightHanded = mc.gameSettings.mainHand == EnumHandSide.RIGHT;
         state.screenBrightness = mc.gameSettings.gammaSetting;
         state.hideGUI = mc.gameSettings.hideGUI;
         state.firstPersonCamera = mc.gameSettings.thirdPersonView == 0;

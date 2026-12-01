@@ -26,6 +26,16 @@ public final class FramebufferClearState {
     private double lastMainDepth = 1.0;
     private boolean mainValuesKnown;
     private long version;
+    // The glColorMask channel mask (NativeRasterState bits R=1, G=2, B=4, A=8) the pending
+    // colour clear was issued under, snapshotted at issue time under the same per-buffer
+    // rule as the colour values: it moves only when an issue names the colour buffer. The
+    // buffer mask cannot carry it (a partial mask still names the colour buffer), and the
+    // application seats read it to choose between the native clear and the masked form -
+    // reading the live mask at application time would be the mainClearValues lesson again
+    // (the mask in force then belongs to a later draw).
+    private int pendingChannelMask = 0xF;
+    private int lastMainChannelMask = 0xF;
+    private int lastForeignChannelMask = 0xF;
 
     private FramebufferClearState() {
     }
@@ -53,6 +63,15 @@ public final class FramebufferClearState {
         this.pendingMask |= mask;
         this.pendingDrawFbo = drawFbo;
         this.pendingIsMain = isMain;
+        if ((mask & 0x4000) != 0) {
+            int channels = NativeRasterState.current().colorMask();
+            this.pendingChannelMask = channels;
+            if (isMain) {
+                this.lastMainChannelMask = channels;
+            } else {
+                this.lastForeignChannelMask = channels;
+            }
+        }
         if (isMain) {
             this.mainClears++;
             if ((mask & 0x4000) != 0) {
@@ -85,6 +104,19 @@ public final class FramebufferClearState {
 
     /** {@return whether the pending clear belongs to the main render target}, false when no clear is pending. */
     public boolean pendingBelongsToMain() { return this.hasPending() && this.pendingIsMain; }
+
+    /**
+     * {@return the channel mask the pending colour clear was issued under} (NativeRasterState
+     * bits R=1, G=2, B=4, A=8), snapshotted at issue time; 0xF when the last colour-naming
+     * issue carried the full mask or none has been issued.
+     */
+    public int pendingChannelMask() { return this.pendingChannelMask; }
+
+    /** {@return the channel mask the last main-framebuffer colour clear was issued under}, snapshotted with the values {@link #mainClearValues} answers. */
+    public int lastMainChannelMask() { return this.lastMainChannelMask; }
+
+    /** {@return the channel mask the last non-main colour clear was issued under}. */
+    public int lastForeignChannelMask() { return this.lastForeignChannelMask; }
 
     /** F-9 consumption: returns the latched mask and clears the latch. */
     public int consumePending() {
@@ -144,7 +176,9 @@ public final class FramebufferClearState {
      * masked off - the fancy-cloud depth-only pass does exactly that through
      * {@code GlStateManager.colorMask} - must not erase the image's colour. The latch, the pending
      * mask and every replay read this value, so the masking belongs at this one choke point. A
-     * partial mask cannot be expressed by an attachment clear and still clears the colour.
+     * partial channel mask keeps the colour bit here - the mask itself is snapshotted at issue
+     * time (see {@link #pendingChannelMask}) and the application seats honor it with the masked
+     * clear form, because no native clear carries a per-channel mask.
      * <p>
      * The depth half is the same rule: {@code glClear} honours {@code glDepthMask}, and the game's
      * depth writes are mirrored on the backend (a {@code GlStateManager.depthMask} hook), not here,

@@ -4329,6 +4329,12 @@ public final class VulkanContext {
     private boolean shaderCullDistanceSupported;
     /** Whether geometryShader was reported by the device and therefore enabled at creation. */
     private boolean geometryShaderSupported;
+
+    /** {@return whether geometry shaders were reported by the device and enabled at creation}. */
+    public boolean geometryShaderSupported() {
+        return this.geometryShaderSupported;
+    }
+
     /** Whether independentBlend was reported by the device and therefore enabled at creation. */
     private boolean independentBlendSupported;
     /** Whether logicOp was reported by the device and therefore enabled at creation. */
@@ -4337,8 +4343,21 @@ public final class VulkanContext {
     private boolean fillModeNonSolidSupported;
     /** Whether wideLines was reported by the device and therefore enabled at creation. */
     private boolean wideLinesSupported;
+    /** Whether largePoints was reported by the device and therefore enabled at creation. */
+    private boolean largePointsSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
+    /**
+     * Whether samplerAnisotropy was reported by the device and therefore enabled at creation (BH-32).
+     * Anisotropy is the one sampler feature the engine never asked for: every sampler was built with
+     * it disabled whatever the game recorded in {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, so the value a
+     * texture asked for could not reach any sampler. It is enabled here under the same rule as the
+     * features above - only when the device reports it, because enabling an unsupported one fails
+     * vkCreateDevice outright.
+     */
+    private boolean samplerAnisotropySupported;
+    /** VkPhysicalDeviceLimits.maxSamplerAnisotropy, a limit rather than a feature (0 when unreported). */
+    private float maxSamplerAnisotropy;
     private boolean storageImageReadWithoutFormatSupported;
     private boolean storageImageWriteWithoutFormatSupported;
     /** Whether drawIndirectFirstInstance was reported by the device and therefore enabled at creation. */
@@ -4387,6 +4406,17 @@ public final class VulkanContext {
     /** VkPhysicalDeviceLimits.maxCombinedClipAndCullDistances, a limit rather than a feature (0 when unreported). */
     private int maxCombinedClipAndCullDistances;
     /**
+     * The effective point-size range the converter advertises and clamps to, derived from
+     * VkPhysicalDeviceLimits.pointSizeRange at creation: with {@code largePoints} enabled it is
+     * [max(1.0, deviceMin), deviceMax]; without it the only size Vulkan rasterizes is 1.0, so the
+     * range collapses to [1.0, 1.0]. Both read 1.0 before a device is created, which is also the
+     * answer the queries gave before this supply existed.
+     */
+    private float pointSizeRangeMin = 1.0f;
+    private float pointSizeRangeMax = 1.0f;
+    /** VkPhysicalDeviceLimits.pointSizeGranularity, the device's step between point sizes (1.0 before creation). */
+    private float pointSizeGranularity = 1.0f;
+    /**
      * The selected device's {@code maxPushConstantsSize}, recorded at selection (0 before a device is chosen).
      * The immediate pipelines read it through {@link #facet$pushConstantFallback()} when they are built, which
      * is always after selection, to pick the full or the narrow push form.
@@ -4431,6 +4461,36 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code wideLines} enabled}. */
     public boolean wideLinesEnabled() {
         return this.wideLinesSupported;
+    }
+
+    /** {@return whether the device was created with {@code samplerAnisotropy} enabled (BH-32)}. */
+    public boolean samplerAnisotropyEnabled() {
+        return this.samplerAnisotropySupported;
+    }
+
+    /** {@return the device's {@code maxSamplerAnisotropy}}; 0 means the limit was never read (BH-32). */
+    public float maxSamplerAnisotropy() {
+        return this.maxSamplerAnisotropy;
+    }
+
+    /** {@return whether the device was created with {@code largePoints} enabled}. */
+    public boolean largePointsEnabled() {
+        return this.largePointsSupported;
+    }
+
+    /** {@return the smallest point size the converter advertises and clamps to}. */
+    public float pointSizeRangeMin() {
+        return this.pointSizeRangeMin;
+    }
+
+    /** {@return the largest point size the converter advertises and clamps to}. */
+    public float pointSizeRangeMax() {
+        return this.pointSizeRangeMax;
+    }
+
+    /** {@return the device's point-size granularity, the step the queries answer}. */
+    public float pointSizeGranularity() {
+        return this.pointSizeGranularity;
     }
 
     /** {@return whether the device was created with {@code timelineSemaphore} enabled (Stage 2)}. */
@@ -5059,10 +5119,22 @@ public final class VulkanContext {
             this.logicOpSupported = supportedFeatures.logicOp();
             this.fillModeNonSolidSupported = supportedFeatures.fillModeNonSolid();
             this.wideLinesSupported = supportedFeatures.wideLines();
+            // The point-size supply (R-239 A-6): a converted program whose vertex shader writes
+            // gl_PointSize != 1.0 is only legal when largePoints was enabled at creation
+            // (VUID-RuntimeSpirv-largePoints-06332). It was never queried or enabled, so the
+            // translator had to pin the size to the constant 1.0; it now follows the same
+            // query-and-enable discipline, and the limits read below publishes the range the
+            // sink clamps the pushed value to and the queries advertise.
+            this.largePointsSupported = supportedFeatures.largePoints();
             this.drawIndirectFirstInstanceSupported = supportedFeatures.drawIndirectFirstInstance();
             this.storageImageReadWithoutFormatSupported = supportedFeatures.shaderStorageImageReadWithoutFormat();
             this.storageImageWriteWithoutFormatSupported = supportedFeatures.shaderStorageImageWriteWithoutFormat();
             this.pipelineStatisticsQuerySupported = supportedFeatures.pipelineStatisticsQuery();
+            // BH-32: anisotropic filtering is a sampler feature like the ones above - a sampler
+            // built with anisotropyEnable(true) on a device created without it is a validation
+            // error, so the recorded GL_TEXTURE_MAX_ANISOTROPY_EXT values the mirrors read had
+            // nowhere legal to go until the feature was enabled here.
+            this.samplerAnisotropySupported = supportedFeatures.samplerAnisotropy();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -5072,10 +5144,12 @@ public final class VulkanContext {
             enabledFeatures.logicOp(this.logicOpSupported);
             enabledFeatures.fillModeNonSolid(this.fillModeNonSolidSupported);
             enabledFeatures.wideLines(this.wideLinesSupported);
+            enabledFeatures.largePoints(this.largePointsSupported);
             enabledFeatures.drawIndirectFirstInstance(this.drawIndirectFirstInstanceSupported);
             enabledFeatures.shaderStorageImageReadWithoutFormat(this.storageImageReadWithoutFormatSupported);
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
             enabledFeatures.pipelineStatisticsQuery(this.pipelineStatisticsQuerySupported);
+            enabledFeatures.samplerAnisotropy(this.samplerAnisotropySupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
@@ -5083,6 +5157,19 @@ public final class VulkanContext {
             this.maxClipDistances = deviceProperties.limits().maxClipDistances();
             this.maxCullDistances = deviceProperties.limits().maxCullDistances();
             this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
+            this.maxSamplerAnisotropy = deviceProperties.limits().maxSamplerAnisotropy();
+            // The point-size range the A-6 supply advertises and clamps to: the device's own
+            // range with its minimum lifted to 1.0 (GL point sizes start at 1) when largePoints
+            // is enabled; the collapsed [1.0, 1.0] when it is not, because 1.0 is then the only
+            // size the device rasterizes. The granularity is the device's step as reported.
+            if (this.largePointsSupported) {
+                this.pointSizeRangeMin = Math.max(1.0f, deviceProperties.limits().pointSizeRange(0));
+                this.pointSizeRangeMax = deviceProperties.limits().pointSizeRange(1);
+            } else {
+                this.pointSizeRangeMin = 1.0f;
+                this.pointSizeRangeMax = 1.0f;
+            }
+            this.pointSizeGranularity = deviceProperties.limits().pointSizeGranularity();
             // The pack compiler's copy of these device facts, published once for
             // the compile seats that hold no device handle (hunt H4-03, the
             // GlComputeLimits pattern below): the runtime's activation used to
@@ -5117,7 +5204,19 @@ public final class VulkanContext {
                     deviceProperties.limits().maxViewportDimensions(0),
                     deviceProperties.limits().maxViewportDimensions(1),
                     deviceProperties.limits().maxVertexInputAttributes(),
-                    deviceProperties.limits().maxPerStageDescriptorSampledImages());
+                    deviceProperties.limits().maxPerStageDescriptorSampledImages(),
+                    this.pointSizeRangeMin, this.pointSizeRangeMax, this.pointSizeGranularity,
+                    deviceProperties.limits().lineWidthRange(0),
+                    deviceProperties.limits().lineWidthRange(1),
+                    this.wideLinesSupported);
+            // The anisotropy cap GL queries give (GlAnisotropyCap): the same limits read,
+            // published once for the same routers. The feature bit is the ENABLED one - the
+            // device as created, not as reported - so the answer states what this device
+            // will actually serve: where nothing above enables samplerAnisotropy the cap
+            // stays 1, and an enablement added to the block above (BH-32) composes here
+            // without this call changing.
+            GlAnisotropyCap.publish(enabledFeatures.samplerAnisotropy(),
+                    deviceProperties.limits().maxSamplerAnisotropy());
 
             // What a shared-descriptor design (architecture section 11.6) can build here: the array sizes the device
             // promises and whether it can index them non-uniformly. Logged once per device because the answer decides

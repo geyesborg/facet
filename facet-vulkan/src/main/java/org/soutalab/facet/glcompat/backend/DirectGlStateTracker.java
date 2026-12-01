@@ -386,7 +386,8 @@ final class DirectGlStateTracker {
                 this.enabledCaps.contains(GL_SCISSOR_TEST),
                 this.scissor[0], this.scissor[1],
                 this.scissorSet ? this.scissor[2] : -1, this.scissorSet ? this.scissor[3] : -1,
-                this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1]);
+                this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1],
+                this.pointSize);
         if (!state.equals(this.lastPushedExtendedState)) {
             this.shell.sink().setExtendedFixedState(state);
             this.lastPushedExtendedState = state;
@@ -714,6 +715,8 @@ final class DirectGlStateTracker {
             case 0x935C -> org.soutalab.facet.vulkan.ClipControlState.current().origin(); // GL_CLIP_ORIGIN
             case 0x935D -> org.soutalab.facet.vulkan.ClipControlState.current().depthMode(); // GL_CLIP_DEPTH_MODE
             case 0x0D3A -> org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth(); // GL_MAX_VIEWPORT_DIMS, buffer form writes both
+            case 0x80E8, 0x80E9 -> 4096; // GL_MAX_ELEMENTS_VERTICES / GL_MAX_ELEMENTS_INDICES - the recommended
+            // draw-range hint, aligned with the hint layer's named answer; the decode passes count through
             default -> 0;
         };
     }
@@ -749,11 +752,15 @@ final class DirectGlStateTracker {
     }
 
     public float getFloat(int pname) {
-        // The state-backed scalar answers read the tracked values; a pname this tracker
-        // does not hold still answers 0.0f rather than inventing a value.
+        // The state-backed scalar answers read the tracked values; the point-size range
+        // family answers from the published device limits (GlDeviceLimits), the same supply
+        // the capture router reads - the scalar form of a range answers its first component.
+        // A pname this tracker does not hold still answers 0.0f rather than inventing a value.
         return switch (pname) {
             case 0x0B21 -> this.lineWidth; // GL_LINE_WIDTH
             case 0x0B1D -> this.pointSize; // GL_POINT_SIZE
+            case 0x0B12, 0x846D -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin();
+            case 0x0B13 -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeGranularity();
             case 0x0803 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
             case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
             default -> 0.0f;
@@ -761,6 +768,15 @@ final class DirectGlStateTracker {
     }
 
     public void getFloat(int pname, FloatBuffer params) {
+        if (pname == 0x0B12 || pname == 0x846D) { // GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMax());
+            }
+            return;
+        }
         if (pname == 0x0B70) { // GL_DEPTH_RANGE: a two-component answer.
             if (params.remaining() >= 1) {
                 params.put(params.position(), (float) this.depthRange[0]);
@@ -846,6 +862,108 @@ final class DirectGlStateTracker {
     }
 
     public void waitSync(long sync, int flags, long timeout) {
+    }
+
+    public int getSynci(long sync, int pname, IntBuffer length) {
+        // Answered from the same model as the rest of the sync family: fences are minted
+        // names (GlsmNameLedger) whose waits report GL_ALREADY_SIGNALED, so a status
+        // query reads GL_SIGNALED and the condition is the only one fenceSync accepts.
+        // This seat used to throw UnsupportedOperationException at the caller (#439).
+        if (length != null && length.remaining() > 0) {
+            length.put(length.position(), 1);
+        }
+        return switch (pname) {
+            case GL_OBJECT_TYPE -> GL_SYNC_FENCE;
+            case GL_SYNC_CONDITION -> GL_SYNC_GPU_COMMANDS_COMPLETE;
+            case GL_SYNC_STATUS -> GL_SIGNALED;
+            default -> 0; // GL_SYNC_FLAGS (no flags were set) and unknown pnames
+        };
+    }
+
+    // -- query objects ------------------------------------------------------------------
+    // Query objects are named and answered here but never executed: the converter has
+    // no occlusion/timer query path to the sink. Begin/end and counter calls are counted
+    // refusals (UNSUPPORTED_FEATURE, #439) where this family used to throw at the mod.
+    // The value answers follow the sync objects' precedent above (a fence with no GPU
+    // backing reports itself signaled): a result is always available - nothing is ever
+    // in flight - and a samples-passed result is the minimal positive value, because
+    // the draws between begin and end really were submitted; a zero would tell a
+    // culling caller that everything it drew was invisible. Timer results read 0,
+    // the no-measurement answer a profiler degrades on gracefully.
+
+    private static final int GL_QUERY_RESULT = 0x8866;
+    private static final int GL_QUERY_RESULT_AVAILABLE = 0x8867;
+    private static final int GL_QUERY_RESULT_NO_WAIT = 0x9194;
+    private static final int GL_SAMPLES_PASSED = 0x8914;
+    private static final int GL_ANY_SAMPLES_PASSED = 0x8C2F;
+    private static final int GL_ANY_SAMPLES_PASSED_CONSERVATIVE = 0x8D6A;
+
+    private static final int GL_OBJECT_TYPE = 0x9112;
+    private static final int GL_SYNC_CONDITION = 0x9113;
+    private static final int GL_SYNC_STATUS = 0x9114;
+    private static final int GL_SYNC_FENCE = 0x9116;
+    private static final int GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+    private static final int GL_SIGNALED = 0x9119;
+
+    private int nextQuery = 1;
+    /** Live query ids -> the target recorded at beginQuery/queryCounter (0 = never begun). */
+    private final Map<Integer, Integer> queryTargets = new HashMap<>();
+
+    public int genQuery() {
+        int id = this.nextQuery++;
+        this.queryTargets.put(id, 0);
+        return id;
+    }
+
+    public void genQueries(IntBuffer ids) {
+        int position = ids.position();
+        int remaining = ids.remaining();
+        for (int i = 0; i < remaining; i++) {
+            ids.put(position + i, genQuery());
+        }
+    }
+
+    public void deleteQuery(int id) {
+        this.queryTargets.remove(id);
+    }
+
+    public boolean isQuery(int id) {
+        return this.queryTargets.containsKey(id);
+    }
+
+    public void beginQuery(int target, int id) {
+        // Lenient about a name this tracker never minted (the backend records no GL
+        // errors): the begin still gives the id its target, as a generated name's would.
+        this.queryTargets.put(id, target);
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "beginQuery target=0x" + Integer.toHexString(target) + " id=" + id
+                        + " (query objects are not executed)");
+    }
+
+    public void endQuery(int target) {
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "endQuery target=0x" + Integer.toHexString(target)
+                        + " (query objects are not executed)");
+    }
+
+    public void queryCounter(int id, int target) {
+        this.queryTargets.put(id, target);
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "queryCounter target=0x" + Integer.toHexString(target) + " id=" + id
+                        + " (query objects are not executed)");
+    }
+
+    /** The one value source behind every glGetQueryObject* form. */
+    public long queryObjectValue(int id, int pname) {
+        if (pname == GL_QUERY_RESULT_AVAILABLE) {
+            return 1;
+        }
+        if (pname == GL_QUERY_RESULT || pname == GL_QUERY_RESULT_NO_WAIT) {
+            int target = this.queryTargets.getOrDefault(id, 0);
+            return target == GL_SAMPLES_PASSED || target == GL_ANY_SAMPLES_PASSED
+                    || target == GL_ANY_SAMPLES_PASSED_CONSERVATIVE ? 1 : 0;
+        }
+        return 0;
     }
 
     public void memoryBarrier(int barriers) {

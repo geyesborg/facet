@@ -18,6 +18,20 @@ package org.soutalab.facet.core.shader;
  * Spellings outside the defined ranges are not image spellings at all and
  * pass through unchanged, so a pack texture that happens to share the prefix
  * keeps its own name.
+ * <p>
+ * The hardware-sampler spellings are a separate family, kept out of
+ * {@link #canonical(String)} on purpose: {@code shadowtex0HW} and
+ * {@code shadowtex1HW} are <em>sampled</em> spellings of the shadow depth
+ * targets {@code shadowtex0} / {@code shadowtex1} (the same depth image read
+ * through a hardware comparison sampler, where {@code shadowtex0} /
+ * {@code shadowtex1} are the raw reads), never storage images, so
+ * {@link #isStorageImageSpelling(String)} must stay false for them. A name
+ * consumer resolving a sampled binding must still apply
+ * {@link #hardwareSamplerTarget(String)}: under the raw spelling the name
+ * matches no target, and the binding falls to the 1x1 white fallback - with
+ * a comparison sampler every sample of that fallback reads "fully lit", so
+ * the pack's whole shadow presentation silently vanishes (ledger R-208,
+ * Complementary audit C4-03).
  */
 public final class PackImageNames {
 
@@ -50,6 +64,31 @@ public final class PackImageNames {
     /** Whether {@code name} is an in-range storage-image spelling. */
     public static boolean isStorageImageSpelling(String name) {
         return name != null && !name.equals(canonical(name));
+    }
+
+    /**
+     * The render target a hardware-sampler spelling samples: {@code shadowtex0}
+     * for {@code shadowtex0HW}, {@code shadowtex1} for {@code shadowtex1HW},
+     * {@code name} itself otherwise (including {@code null}). Only the two
+     * defined spellings map - a lookalike name (another index, a colour target)
+     * is a different name and keeps it. The comparison itself is not part of
+     * the mapping: it follows the binding's GLSL declaration type
+     * ({@code sampler*Shadow}), which the executor already reads per binding.
+     */
+    public static String hardwareSamplerTarget(String name) {
+        if (name == null) {
+            return null;
+        }
+        return switch (name) {
+            case "shadowtex0HW" -> "shadowtex0";
+            case "shadowtex1HW" -> "shadowtex1";
+            default -> name;
+        };
+    }
+
+    /** Whether {@code name} is one of the two hardware-sampler spellings. */
+    public static boolean isHardwareSamplerSpelling(String name) {
+        return name != null && !name.equals(hardwareSamplerTarget(name));
     }
 
     private static String mapPrefixed(String name, String prefix, String targetPrefix,

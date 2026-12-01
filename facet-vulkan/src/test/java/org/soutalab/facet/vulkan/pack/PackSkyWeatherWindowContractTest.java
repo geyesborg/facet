@@ -28,12 +28,12 @@ class PackSkyWeatherWindowContractTest {
 
     private static Lane2CaptureLedger.Input sky(Lane2CaptureLedger.SkySubStage subStage) {
         return new Lane2CaptureLedger.Input(1L, Lane2CaptureLedger.InputKind.SKY,
-                false, true, 0, 0, 0, 0, true, subStage);
+                false, true, 0, 0, 0, 0, true, subStage, false);
     }
 
     private static Lane2CaptureLedger.Input tail(Lane2CaptureLedger.InputKind kind) {
         return new Lane2CaptureLedger.Input(1L, kind, true, true,
-                0, 0, 0, 0, true, Lane2CaptureLedger.SkySubStage.NONE);
+                0, 0, 0, 0, true, Lane2CaptureLedger.SkySubStage.NONE, false);
     }
 
     private static String read(String repoRelative) throws IOException {

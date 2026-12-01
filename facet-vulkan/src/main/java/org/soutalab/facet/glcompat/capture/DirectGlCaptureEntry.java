@@ -31,6 +31,7 @@ import org.soutalab.facet.glcompat.GLSMTexEnvGen;
 import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.vulkan.BackendCallCounters;
 import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.CaptureUploadContext;
@@ -39,6 +40,7 @@ import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.FramebufferClearState;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
+import org.soutalab.facet.vulkan.GlAnisotropyCap;
 import org.soutalab.facet.vulkan.GlComputeLimits;
 import org.soutalab.facet.vulkan.GlsmBufferState;
 import org.soutalab.facet.vulkan.GlsmClientArrayState;
@@ -3956,8 +3958,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0;
             case 0x8F38: // GL_MAX_IMAGE_UNITS - the served count, not the binding ledger size
                 return IMAGE_UNITS_SERVED;
-            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the sampler path does not filter anisotropically
-                return 1;
+            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the published device cap
+                // (GlAnisotropyCap): the created device's limit when it carries the
+                // samplerAnisotropy feature, 1 before any device publishes or without it.
+                // Issue #437's draft answered a flat 1 ("the sampler path does not filter
+                // anisotropically"); BH-32 has since wired the atlas sampler to the
+                // mirror's resolved anisotropy, so the cap is the honest answer here.
+                return GlAnisotropyCap.maxTextureMaxAnisotropyInt();
             case 0x8872: // GL_MAX_TEXTURE_IMAGE_UNITS - the per-stage count the binding ledger backs
                 return TEXTURE_UNITS_PER_STAGE;
             case 0x8B4C: // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS - the pipeline binds vertex-stage samplers too
@@ -4180,8 +4187,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 3, GLStateManager.ctx().blendState.getBlendColorA(), asDouble);
                 return;
             }
-            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+            case 0x8459: { // GL_CURRENT_SECONDARY_COLOR - the tracked secondary colour, in all four components
+                // The state lives in the GLSM context (glSecondaryColor's only record); the descriptor table
+                // declares this pname a four-component float vector, like GL_CURRENT_COLOR.
+                putFloatOrDouble(out, 0, GLStateManager.ctx().secondaryColor.getRed(), asDouble);
+                putFloatOrDouble(out, 1, GLStateManager.ctx().secondaryColor.getGreen(), asDouble);
+                putFloatOrDouble(out, 2, GLStateManager.ctx().secondaryColor.getBlue(), asDouble);
+                putFloatOrDouble(out, 3, GLStateManager.ctx().secondaryColor.getAlpha(), asDouble);
+                return;
+            }
+            case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the float spelling of the int answer,
+                // from the same published cap so the two spellings cannot disagree
+                putFloatOrDouble(out, 0, GlAnisotropyCap.maxTextureMaxAnisotropy(), asDouble);
                 return;
             case 0x0B53: { // GL_LIGHT_MODEL_AMBIENT - the ambient the shader lighting uses
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
@@ -4191,12 +4208,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return;
             }
-            case 0x0B12: // GL_POINT_SIZE_RANGE - points are not rasterized, so the one supported size is one
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x0B12: // GL_POINT_SIZE_RANGE - the device's effective range (R-239 A-6 supply)
+                putFloatOrDouble(out, 0, pointSizeRangeMin(), asDouble);
+                putFloatOrDouble(out, 1, pointSizeRangeMax(), asDouble);
                 return;
-            case 0x0B13: // GL_POINT_SIZE_GRANULARITY
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+            case 0x0B13: // GL_POINT_SIZE_GRANULARITY - the device's step between point sizes
+                putFloatOrDouble(out, 0, pointSizeGranularity(), asDouble);
                 return;
             case 0x0B23: // GL_LINE_WIDTH_GRANULARITY
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
@@ -4210,9 +4227,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight(), asDouble);
                 return;
             }
-            case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - points are not rasterized; one supported size
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
-                putFloatOrDouble(out, 1, 1.0f, asDouble);
+            case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE - the same effective range as the smooth spelling
+                putFloatOrDouble(out, 0, pointSizeRangeMin(), asDouble);
+                putFloatOrDouble(out, 1, pointSizeRangeMax(), asDouble);
                 return;
             case 0x8129: // GL_POINT_DISTANCE_ATTENUATION - GL's initial value, in all three components
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
@@ -4222,6 +4239,58 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x846E: // GL_ALIASED_LINE_WIDTH_RANGE - the device's range, not the width currently set
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
+                return;
+            case 0x0B02: { // GL_CURRENT_NORMAL - the FFP owner's current normal (glNormal's only seat)
+                org.joml.Vector3f normal = ShaderManager.getCurrentNormal();
+                putFloatOrDouble(out, 0, normal.x, asDouble);
+                putFloatOrDouble(out, 1, normal.y, asDouble);
+                putFloatOrDouble(out, 2, normal.z, asDouble);
+                return;
+            }
+            case 0x0B03: { // GL_CURRENT_TEXTURE_COORDS - the FFP owner's current texcoord (unit 0 seat)
+                org.joml.Vector4f texCoord = ShaderManager.getCurrentTexCoord();
+                putFloatOrDouble(out, 0, texCoord.x, asDouble);
+                putFloatOrDouble(out, 1, texCoord.y, asDouble);
+                putFloatOrDouble(out, 2, texCoord.z, asDouble);
+                putFloatOrDouble(out, 3, texCoord.w, asDouble);
+                return;
+            }
+            // The raster family: glRasterPos is guard-refused in this converter (GLSMDraws), so the
+            // raster state can never leave GL's initial values; the answers below are those initials,
+            // in every component - the default's single component left the rest of the buffer stale.
+            case 0x0B04: // GL_CURRENT_RASTER_COLOR - GL's initial (1,1,1,1)
+                putFloatOrDouble(out, 0, 1.0f, asDouble);
+                putFloatOrDouble(out, 1, 1.0f, asDouble);
+                putFloatOrDouble(out, 2, 1.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
+                return;
+            case 0x0B05: // GL_CURRENT_RASTER_TEXTURE_COORDS - GL's initial (0,0,0,1)
+            case 0x845F: // GL_CURRENT_RASTER_SECONDARY_COLOR - the spec's initial value, in all four components
+                // OpenGL Compatibility Profile spec Table 23.13 initial value; glRasterPos is refused, so the
+                // raster secondary colour can never move off (0, 0, 0, 1).
+
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 0.0f, asDouble);
+                putFloatOrDouble(out, 2, 0.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
+                return;
+            case 0x0B06: // GL_CURRENT_RASTER_POSITION - GL's initial (0,0,0,1)
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 0.0f, asDouble);
+                putFloatOrDouble(out, 2, 0.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
+                return;
+            // The evaluator grid domains: no glMapGrid / glEvalCoord writer exists in this tree, so
+            // the domains hold GL's initial values for their whole life.
+            case 0x0DD0: // GL_MAP1_GRID_DOMAIN - GL's initial (0,1)
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 1.0f, asDouble);
+                return;
+            case 0x0DD2: // GL_MAP2_GRID_DOMAIN - GL's initial (0,1,0,1)
+                putFloatOrDouble(out, 0, 0.0f, asDouble);
+                putFloatOrDouble(out, 1, 1.0f, asDouble);
+                putFloatOrDouble(out, 2, 0.0f, asDouble);
+                putFloatOrDouble(out, 3, 1.0f, asDouble);
                 return;
             default:
                 putFloatOrDouble(out, 0, 0.0f, asDouble);
@@ -4265,6 +4334,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     private static float lineWidthRangeMax() {
         Lane2ImmediateRecorder vulkan = vulkanBackend();
         return vulkan != null ? vulkan.facet$lineWidthRangeMax() : 1.0f;
+    }
+
+    /** {@return the min of the point-size range the queries answer}: the device's effective range, or 1.0 before a backend exists. */
+    private static float pointSizeRangeMin() {
+        Lane2ImmediateRecorder vulkan = vulkanBackend();
+        return vulkan != null ? vulkan.facet$pointSizeRangeMin() : 1.0f;
+    }
+
+    /** {@return the max of the point-size range the queries answer}: the device's effective range, or 1.0 before a backend exists. */
+    private static float pointSizeRangeMax() {
+        Lane2ImmediateRecorder vulkan = vulkanBackend();
+        return vulkan != null ? vulkan.facet$pointSizeRangeMax() : 1.0f;
+    }
+
+    /** {@return the point-size granularity the query answers}: the device's step, or 1.0 before a backend exists. */
+    private static float pointSizeGranularity() {
+        Lane2ImmediateRecorder vulkan = vulkanBackend();
+        return vulkan != null ? vulkan.facet$pointSizeGranularity() : 1.0f;
     }
 
     /**
