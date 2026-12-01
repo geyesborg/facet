@@ -1543,10 +1543,10 @@ public final class FacetTerrainDriver {
             return;
         }
         int uploads = 0;
-        ObjectIterator<Long2ObjectMap.Entry<Long, CompletableFuture<MeshBuffers>>> it =
+        ObjectIterator<Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>>> it =
                 pending.long2ObjectEntrySet().iterator();
         while (it.hasNext() && uploads < MAX_UPLOADS_PER_FRAME) {
-            Long2ObjectMap.Entry<Long, CompletableFuture<MeshBuffers>> entry = it.next();
+            Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>> entry = it.next();
             CompletableFuture<MeshBuffers> future = entry.getValue();
             if (!future.isDone()) {
                 continue;
