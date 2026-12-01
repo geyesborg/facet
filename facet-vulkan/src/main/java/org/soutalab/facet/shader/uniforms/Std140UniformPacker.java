@@ -13,6 +13,7 @@ import org.joml.Matrix4fc;
 import org.joml.Vector2f;
 import org.joml.Vector2i;
 import org.joml.Vector3d;
+import org.joml.Vector3i;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
 import org.joml.Vector4fc;
@@ -23,6 +24,7 @@ import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout.Unifor
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout.UniformType;
 import org.soutalab.facet.shader.model.UniformHolder;
 import org.soutalab.facet.shader.model.UniformUpdateFrequency;
+import org.soutalab.facet.shader.parsing.BiomeCategories;
 import org.soutalab.facet.shader.uniforms.custom.CustomUniforms;
 import org.soutalab.facet.shader.uniforms.custom.cached.CachedUniform;
 
@@ -205,7 +207,7 @@ public final class Std140UniformPacker {
                             extra.sizeBytes(), extra.arrayLength(), declared);
                 } else {
                     b.addZeroSized(extra.name(), extra.type(), extra.alignmentBytes(),
-                            extra.sizeBytes());
+                            extra.sizeBytes(), extra.arrayLength());
                 }
             }
         }
@@ -298,6 +300,36 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "maxPlayerHunger", () -> s.maxPlayerHunger);
         h.uniform1f(perFrame, "currentPlayerAir", () -> s.currentPlayerAir);
         h.uniform1f(perFrame, "maxPlayerAir", () -> s.maxPlayerAir);
+        // The camera position's split forms and the lightning position the
+        // block writers below already carried (bundle L-H): a custom uniform
+        // reading cameraPositionInt or lightningBoltPosition by name failed
+        // to resolve even though the block supplied both.
+        h.uniform3i(perFrame, "cameraPositionInt", () -> new Vector3i(
+                (int) Math.floor(s.cameraPosition.x),
+                (int) Math.floor(s.cameraPosition.y),
+                (int) Math.floor(s.cameraPosition.z)));
+        h.uniform3i(perFrame, "previousCameraPositionInt", () -> new Vector3i(
+                (int) Math.floor(s.previousCameraPosition.x),
+                (int) Math.floor(s.previousCameraPosition.y),
+                (int) Math.floor(s.previousCameraPosition.z)));
+        h.uniform3f(perFrame, "cameraPositionFract", () -> fractOf(s.cameraPosition));
+        h.uniform3f(perFrame, "previousCameraPositionFract",
+                () -> fractOf(s.previousCameraPosition));
+        h.uniform4f(perFrame, "lightningBoltPosition", () -> s.lightningBoltPosition);
+        // The biome comparison constants the packs' custom uniforms are
+        // written against (Iris ShaderDoc, Biome Uniforms): CAT_* are the
+        // BiomeCategories ordinals the biome_category input carries, PPT_*
+        // the biome_precipitation encoding, and BIOME_* the host registry's
+        // own ids for the biome input. Constants, so they register ONCE.
+        UniformUpdateFrequency once = UniformUpdateFrequency.ONCE;
+        for (BiomeCategories category : BiomeCategories.values()) {
+            int ordinal = category.ordinal();
+            h.uniform1i(once, "CAT_" + category.name(), () -> ordinal);
+        }
+        h.uniform1i(once, "PPT_NONE", () -> 0);
+        h.uniform1i(once, "PPT_RAIN", () -> 1);
+        h.uniform1i(once, "PPT_SNOW", () -> 2);
+        s.biomeIdsByDefine.forEach((define, id) -> h.uniform1i(once, define, () -> id));
     }
 
     private static void registerBuiltins(Builder b) {
@@ -519,6 +551,13 @@ public final class Std140UniformPacker {
         // GL state ever holds. Appended with the census group above so every
         // pre-existing member keeps its offset.
         b.addInt("fogMode", (c, s) -> s.fogMode);
+        // The lightning bolt's player-space position (bundle L-H): declared
+        // by the packs as a vec4 with w as the "a bolt is rendering" flag.
+        // Until it was registered the member fell to the harvest's zero
+        // writer - which happens to equal the no-bolt value, so the defect
+        // was invisible until a pack actually struck lightning. Appended
+        // last so every pre-existing field keeps its offset.
+        b.addVec4("lightningBoltPosition", (c, s) -> s.lightningBoltPosition);
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */
@@ -662,11 +701,16 @@ public final class Std140UniformPacker {
 
         private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
                                    FieldWriter writer) {
+            registerSized(name, type, alignmentBytes, sizeBytes, 0, writer);
+        }
+
+        private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
+                                   int arrayLength, FieldWriter writer) {
             if (fields.containsKey(name)) {
                 return;
             }
             int offset = alignUp(cursor, alignmentBytes);
-            UniformField uf = new UniformField(name, type, offset, sizeBytes);
+            UniformField uf = new UniformField(name, type, offset, sizeBytes, arrayLength);
             fields.put(name, new BoundField(uf, writer));
             cursor = offset + sizeBytes;
         }
@@ -806,8 +850,9 @@ public final class Std140UniformPacker {
          * cannot express (array members). A name already registered keeps its
          * registered writer.
          */
-        public Builder addZeroSized(String name, UniformType type, int alignmentBytes, int sizeBytes) {
-            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s, slice) -> {
+        public Builder addZeroSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
+                                    int arrayLength) {
+            registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, (seg, off, c, s, slice) -> {
                 for (int i = 0; i < sizeBytes; i++) {
                     seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
                 }
@@ -829,7 +874,7 @@ public final class Std140UniformPacker {
         public Builder addConstantSized(String name, UniformType type, int alignmentBytes,
                                         int sizeBytes, int arrayLength, float[] values) {
             Objects.requireNonNull(values, "values");
-            registerSized(name, type, alignmentBytes, sizeBytes, (seg, off, c, s, slice) -> {
+            registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, (seg, off, c, s, slice) -> {
                 for (int i = 0; i < sizeBytes; i++) {
                     seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
                 }

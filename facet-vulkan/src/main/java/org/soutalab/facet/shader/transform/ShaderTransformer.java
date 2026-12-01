@@ -259,8 +259,7 @@ public class ShaderTransformer {
 
             int versionInt = Integer.parseInt(versionString);
             String scanSource = (patchType == Patch.FACET_TERRAIN && type == PatchShaderType.VERTEX)
-                    ? input + FacetTerrainTransformer.terrainVertexHeader(
-                            FacetTerrainTransformer.generalStream(parameters))
+                    ? input + FacetTerrainTransformer.terrainVertexHeader(parameters)
                     : input;
             int requiredVersion = getRequiredVersion(scanSource, versionInt);
             if (requiredVersion > versionInt) {
@@ -316,8 +315,7 @@ public class ShaderTransformer {
             String header = prepatched.get(shaderType);
 
             if (patchType == Patch.FACET_TERRAIN && shaderType == PatchShaderType.VERTEX) {
-                header += "\n" + FacetTerrainTransformer.terrainVertexHeader(
-                        FacetTerrainTransformer.generalStream(parameters));
+                header += "\n" + FacetTerrainTransformer.terrainVertexHeader(parameters);
             }
 
             String finalHeader = header;
@@ -362,6 +360,7 @@ public class ShaderTransformer {
                 replaceMidTexCoord(transformer, MID_TEX_SCALE);
                 replaceMCEntity(transformer, parameters);
                 replaceTangent(transformer, parameters);
+                replaceMidBlock(transformer, parameters);
                 applyIntelHd4000Workaround(transformer);
             }
             case COMPOSITE -> CompositeDepthTransformer.transform(transformer, parameters, versionInt);
@@ -490,6 +489,44 @@ public class ShaderTransformer {
                     "vec4 iris_Tangent() { return facet_fetchTangent(); }");
             default -> throw new IllegalStateException(
                     "Invalid format for at_tangent (type token " + type + ").");
+        }
+    }
+
+    /**
+     * Replaces shader-declared at_midBlock with the fetch header's mid-block column read.
+     * Lane 1 binds no vertex buffer, so leaving the declaration in place would leave a
+     * live vertex input no draw feeds; the value is pulled per corner from the auxiliary
+     * slab by {@code facet_fetchMidBlock()} - the mesher-baked block-centre offset in
+     * 1/64-block units (xyz) and the block's light emission (w) - and evaluated at each
+     * use. A shader that never declares at_midBlock gets nothing injected and pays
+     * nothing. This supply is what {@code IRIS_FEATURE_BLOCK_EMISSION_ATTRIBUTE}
+     * advertises; the yardstick packs declare it as {@code vec3} (shadow voxelization),
+     * other packs as {@code vec4} (the emission in w).
+     */
+    public static void replaceMidBlock(Transformer transformer, Parameters parameters) {
+        if (parameters.type != ShaderType.VERTEX) {
+            return;
+        }
+        int type = transformer.findType("at_midBlock");
+        if (type == 0) {
+            return;
+        }
+        transformer.removeVariable("at_midBlock");
+        transformer.replaceExpression("at_midBlock", "iris_MidBlock()");
+        switch (type) {
+            case GLSLLexer.BOOL -> {
+                return;
+            }
+            case GLSLLexer.FLOAT -> transformer.injectFunction(
+                    "float iris_MidBlock() { return facet_fetchMidBlock().x; }");
+            case GLSLLexer.VEC2 -> transformer.injectFunction(
+                    "vec2 iris_MidBlock() { return facet_fetchMidBlock().xy; }");
+            case GLSLLexer.VEC3 -> transformer.injectFunction(
+                    "vec3 iris_MidBlock() { return facet_fetchMidBlock().xyz; }");
+            case GLSLLexer.VEC4 -> transformer.injectFunction(
+                    "vec4 iris_MidBlock() { return facet_fetchMidBlock(); }");
+            default -> throw new IllegalStateException(
+                    "Invalid format for at_midBlock (type token " + type + ").");
         }
     }
 

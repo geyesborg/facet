@@ -8,16 +8,31 @@ package org.soutalab.facet.core.shader;
  * fully-armed rule, never with garbage. The {@link #midTexCoord()} requirement drives a second,
  * independent column (one {@code vec2} per logical quad over both quad kinds, based by
  * {@code SectionDesc.midTexCoordBase}) under the same materialize/release discipline; the two
- * columns never share a base or a lifetime.
+ * columns never share a base or a lifetime. The {@link #midBlock()} requirement drives a third
+ * column of the same discipline (four packed {@code int}s per logical quad over both quad
+ * kinds, based by {@code SectionDesc.midBlockBase}): the Iris {@code at_midBlock} value -
+ * per-corner block-centre offsets in 1/64-block units plus the block's light emission - which
+ * the mesher bakes from each corner's own block.
  */
 public record TerrainVertexRequirements(
         boolean mcEntity,
         boolean normal,
         boolean tangent,
-        boolean midTexCoord) {
+        boolean midTexCoord,
+        boolean midBlock) {
 
     /** No auxiliary data at all: the pack-OFF terrain shape. */
-    public static final TerrainVertexRequirements NONE = new TerrainVertexRequirements(false, false, false, false);
+    public static final TerrainVertexRequirements NONE =
+            new TerrainVertexRequirements(false, false, false, false, false);
+
+    /** Requirements without a mid-block column (the pre-supply shape). */
+    public TerrainVertexRequirements(
+            boolean mcEntity,
+            boolean normal,
+            boolean tangent,
+            boolean midTexCoord) {
+        this(mcEntity, normal, tangent, midTexCoord, false);
+    }
 
     /** Bytes of auxiliary column each axis quad needs under these requirements (the mc_Entity short). */
     public int auxiliaryBytesPerQuad() {
@@ -40,5 +55,19 @@ public record TerrainVertexRequirements(
 
     public boolean needsMidTexCoordColumn() {
         return midTexCoord;
+    }
+
+    /**
+     * Bytes of mid-block column each logical quad (axis or general) needs under these
+     * requirements: four packed {@code int}s, one per corner. The column is driven by this
+     * requirement alone - it shares neither base nor lifetime with the mc_Entity or
+     * mid-texcoord columns.
+     */
+    public int midBlockBytesPerQuad() {
+        return midBlock ? 16 : 0;
+    }
+
+    public boolean needsMidBlockColumn() {
+        return midBlock;
     }
 }
