@@ -222,6 +222,122 @@ class PackComputeLoweringContractTest {
     }
 
     @Test
+    void qualifiedBufferWithSpelledBindingKeepsIt() {
+        String glsl = """
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1) in;
+                uniform sampler2D texIn;
+                layout(rgba8) uniform writeonly image2D imgOut;
+                layout(std430, binding = 5) writeonly buffer Data { float v; };
+                void main() {
+                    v = texture(texIn, vec2(0.0)).r;
+                    imageStore(imgOut, ivec2(0), vec4(v));
+                }
+                """;
+        PackSpirvCompiler.CompiledProgram compiled =
+                PackSpirvCompiler.SHADERC.compileCompute("qualified-buffer-bound", glsl, null);
+        assertNotNull(compiled);
+        Map<String, NamedDescriptorBinding> named = byName(compiled);
+        assertEquals(3, named.size(), "sampler + image + buffer are all named: " + named.keySet());
+        assertEquals(0, named.get("texIn").binding());
+        assertEquals(1, named.get("imgOut").binding());
+        // The spelled binding survives: before the fix the buffer's span
+        // started at the buffer keyword, so the qualifier run hid the
+        // layout from the scan - binding 5 was never registered (the
+        // assignment could hand it to another descriptor) and the
+        // inserted layout landed between the qualifier and the keyword,
+        // which is not GLSL, so the program failed to compile whole.
+        assertEquals(5, named.get("Data").binding());
+        assertEquals(DescriptorBindingPlan.Kind.STORAGE_BUFFER, named.get("Data").kind());
+        SpirvReflection.DescriptorVariable buffer = SpirvReflection
+                .reflect(PackSpirvCompiler.computeWords(compiled)).descriptors().stream()
+                .filter(d -> d.kind() == SpirvReflection.DescriptorKind.STORAGE_BUFFER)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("compute module declares no storage buffer"));
+        assertEquals(5, buffer.binding(), "the compiled module carries the spelled binding");
+    }
+
+    @Test
+    void qualifiedBufferWithoutLayoutTakesABinding() {
+        String glsl = """
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1) in;
+                uniform sampler2D texIn;
+                layout(rgba8) uniform writeonly image2D imgOut;
+                writeonly buffer Data { float v; };
+                void main() {
+                    v = texture(texIn, vec2(0.0)).r;
+                    imageStore(imgOut, ivec2(0), vec4(v));
+                }
+                """;
+        PackSpirvCompiler.CompiledProgram compiled =
+                PackSpirvCompiler.SHADERC.compileCompute("qualified-buffer", glsl, null);
+        assertNotNull(compiled);
+        Map<String, NamedDescriptorBinding> named = byName(compiled);
+        assertEquals(3, named.size(), "sampler + image + buffer are all named: " + named.keySet());
+        assertEquals(0, named.get("texIn").binding());
+        assertEquals(1, named.get("imgOut").binding());
+        // The inserted layout must land ahead of the qualifier run:
+        // `writeonly layout(...) buffer` does not compile.
+        assertEquals(2, named.get("Data").binding());
+        assertEquals(DescriptorBindingPlan.Kind.STORAGE_BUFFER, named.get("Data").kind());
+    }
+
+    @Test
+    void boolUniformFoldsWithItsOwnSpelling() {
+        PackUniformLayout layout = layoutWith(new Std140UniformPacker.ExtraUniform(
+                "flag", PackUniformLayout.UniformType.INT, 4, 4, 0, null));
+        String glsl = """
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1) in;
+                uniform bool flag;
+                uniform sampler2D texIn;
+                layout(rgba8) uniform writeonly image2D imgOut;
+                void main() {
+                    vec4 c = texture(texIn, vec2(0.0));
+                    imageStore(imgOut, ivec2(0), flag ? c : vec4(0.0));
+                }
+                """;
+        // bool rides an INT plan field, but the folded block must declare
+        // it bool: declared int, the source's boolean-context use is a
+        // type error and the program is skipped whole (C4-02).
+        PackSpirvCompiler.CompiledProgram compiled =
+                PackSpirvCompiler.SHADERC.compileCompute("bool-fold", glsl, layout);
+        assertNotNull(compiled);
+        Map<String, NamedDescriptorBinding> named = byName(compiled);
+        assertEquals(DescriptorBindingPlan.Kind.UNIFORM_BUFFER,
+                named.get("FacetPackUniforms").kind(),
+                "the bool uniform folded into the block: " + named.keySet());
+    }
+
+    @Test
+    void unsignedVectorUniformFoldsWithItsOwnSpelling() {
+        PackUniformLayout layout = layoutWith(new Std140UniformPacker.ExtraUniform(
+                "tint", PackUniformLayout.UniformType.IVEC4, 16, 16, 0, null));
+        String glsl = """
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1) in;
+                uniform uvec4 tint;
+                uniform sampler2D texIn;
+                layout(rgba8) uniform writeonly image2D imgOut;
+                void main() {
+                    uvec4 wrapped = tint % uvec4(3u);
+                    imageStore(imgOut, ivec2(0), vec4(wrapped) + texture(texIn, vec2(0.0)) * 0.0);
+                }
+                """;
+        // uvec4 rides an IVEC4 plan field; declared ivec4 in the folded
+        // block, the unsigned remainder is a signedness error. The block
+        // keeps the source's spelling (C4-02).
+        PackSpirvCompiler.CompiledProgram compiled =
+                PackSpirvCompiler.SHADERC.compileCompute("uvec-fold", glsl, layout);
+        assertNotNull(compiled);
+        Map<String, NamedDescriptorBinding> named = byName(compiled);
+        assertEquals(DescriptorBindingPlan.Kind.UNIFORM_BUFFER,
+                named.get("FacetPackUniforms").kind(),
+                "the uvec4 uniform folded into the block: " + named.keySet());
+    }
+
+    @Test
     void computeGroupsPatchAgainstTheirOwnTextureStage() {
         assertEquals(TextureStage.SETUP, FacetPackCompiler.textureStageOf(
                 PackExecutionPlan.OrderedPass.ComputeStage.SETUP));
