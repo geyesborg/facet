@@ -717,6 +717,7 @@ final class BackendDiagnostics {
                 + " shadowBeSucceededDrawn=" + frame.lastSucceededCaptureShadowBeDrawn()
                 + " lane2ReplayMisses=" + funnel.lane2ReplayMisses()
                 + " lane2ModelDrawRefusals=" + funnel.lane2ModelDrawRefusals()
+                + " lane2ModelCaptureRegistrations=" + funnel.lane2ModelCaptureRegistrations()
                 + " offTargetRefusals=" + (funnel.offTargetRefusalsByReason.isEmpty()
                         ? "none" : funnel.offTargetRefusalsByReason.toString())
                 // Off-target passes whose routing failed and were redirected into the frame image
