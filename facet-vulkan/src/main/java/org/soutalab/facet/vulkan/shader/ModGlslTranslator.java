@@ -456,6 +456,55 @@ public final class ModGlslTranslator {
                 packLayout, true, false, true);
     }
 
+    /** One block's member declarations, each pinned at its plan offset when a plan rides. */
+    private static void appendBlockMembers(StringBuilder common, List<UniformMember> members,
+                                           boolean pinPlanOffsets,
+                                           Map<String, String> uniformBlockRenames) {
+        for (UniformMember m : members) {
+            common.append("    ");
+            if (pinPlanOffsets) {
+                // Pin the plan offset in the text itself: the compiled block then
+                // carries the plan's offsets whatever order the members are in,
+                // which the layout contract test reads back from the SPIR-V.
+                common.append("layout(offset = ").append(m.offset).append(") ");
+            }
+            common.append(m.type).append(' ')
+                    .append(uniformBlockRenames.getOrDefault(m.name(), glslName(m.name())))
+                    .append(m.arrayLength > 0 ? "[" + m.arrayLength + "]" : "").append(";\n");
+        }
+    }
+
+    /** The plan-agreed members minus the per-draw fields (the window partition, P0-4). */
+    private static List<UniformMember> withoutDrawFields(List<UniformMember> members) {
+        List<UniformMember> kept = new ArrayList<>(members.size());
+        for (UniformMember member : members) {
+            if (!PackDrawData.isDrawField(member.name())) {
+                kept.add(member);
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * The draw supply's header (P0-4): the record struct, the push draw
+     * index and the record array, then the defines that turn every per-draw
+     * field reference into a record read. A field the block-rename pass
+     * claimed (its name collided with an in/out) has all its references
+     * under the renamed spelling, so that spelling gets a define of its own.
+     */
+    private static void appendDrawSupplyHeader(StringBuilder common,
+                                               Map<String, String> uniformBlockRenames) {
+        common.append(PackDrawData.headerGlsl());
+        for (PackDrawData.Field field : PackDrawData.FIELDS) {
+            String renamed = uniformBlockRenames.get(field.planName());
+            if (renamed != null) {
+                common.append("#define ").append(renamed)
+                        .append(" facetDrawData[facetDrawIndex].").append(field.member())
+                        .append('\n');
+            }
+        }
+    }
+
     /**
      * The converter's compute entry: lowers ONE compute stage under the direct route's
      * conventions - the packed loose-uniform block at set 0, binding 0, samplers and images
@@ -1018,13 +1067,7 @@ public final class ModGlslTranslator {
         }
         boolean drawSupply = windowSupply && packLayout != null;
         if (drawSupply) {
-            List<UniformMember> kept = new ArrayList<>(members.size());
-            for (UniformMember member : members) {
-                if (!PackDrawData.isDrawField(member.name())) {
-                    kept.add(member);
-                }
-            }
-            members = kept;
+            members = withoutDrawFields(members);
         }
         int blockSize = packLayout != null ? packLayout.blockSizeBytes() : align(offset, 16);
         // The block travels as push constants while it fits, and as a uniform buffer when it does not: the limit
@@ -1274,18 +1317,7 @@ public final class ModGlslTranslator {
             } else {
                 common.append("layout(push_constant, std140) uniform FacetModUniforms {\n");
             }
-            for (UniformMember m : members) {
-                common.append("    ");
-                if (packLayout != null) {
-                    // Pin the plan offset in the text itself: the compiled block then
-                    // carries the plan's offsets whatever order the members are in,
-                    // which the layout contract test reads back from the SPIR-V.
-                    common.append("layout(offset = ").append(m.offset).append(") ");
-                }
-                common.append(m.type).append(' ')
-                        .append(uniformBlockRenames.getOrDefault(m.name(), glslName(m.name())))
-                        .append(m.arrayLength > 0 ? "[" + m.arrayLength + "]" : "").append(";\n");
-            }
+            appendBlockMembers(common, members, packLayout != null, uniformBlockRenames);
             common.append("};\n");
         }
         for (SamplerBinding s : samplers) {
@@ -1312,21 +1344,7 @@ public final class ModGlslTranslator {
         }
 
         if (drawSupply) {
-            // The draw supply's header (P0-4): the record struct, the push
-            // draw index and the record array, then the defines that turn
-            // every per-draw field reference into a record read. A field the
-            // block-rename pass claimed (its name collided with an in/out)
-            // has all its references under the renamed spelling, so that
-            // spelling gets a define of its own.
-            common.append(PackDrawData.headerGlsl());
-            for (PackDrawData.Field field : PackDrawData.FIELDS) {
-                String renamed = uniformBlockRenames.get(field.planName());
-                if (renamed != null) {
-                    common.append("#define ").append(renamed)
-                            .append(" facetDrawData[facetDrawIndex].").append(field.member())
-                            .append('\n');
-                }
-            }
+            appendDrawSupplyHeader(common, uniformBlockRenames);
         }
 
         // GLSM stage 1 headers: the shared per-frame block rides in the common header (both stages

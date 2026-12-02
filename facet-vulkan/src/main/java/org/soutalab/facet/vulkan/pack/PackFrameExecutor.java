@@ -1760,6 +1760,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                             | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
+            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }
     }
 
