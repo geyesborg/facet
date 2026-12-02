@@ -190,7 +190,6 @@ public final class PatchGroups {
               "core.terrain.RenderGlobalMixin",
               "core.terrain.RenderGlobalAnchorMixin",
               "core.terrain.ActiveRenderInfoAccessor",
-              "core.terrain.BlockColorsAccessor",
               "terrain.BlockColorsAccessor",
               "terrain.BlockColorsRegistrationMixin",
               "core.terrain.ChunkProviderClientAccessor",

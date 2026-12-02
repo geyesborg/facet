@@ -39,6 +39,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     @FunctionalInterface
     public interface IndirectDrawSink {
+        /**
+         * Single source of truth for whether this sink can execute indirect draws (R-242 / DS PATHS 15).
+         * When {@code false}, {@link TerrainDrawStage} falls back to CPU emission instead of invoking
+         * an indirect sink that would early-return and drop terrain silently.
+         */
+        default boolean canDrawIndirect() {
+            return true;
+        }
+
         void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer);
 
         /**
@@ -294,7 +303,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     public void recordTerrainPassIndirect(VulkanCommandStream stream, TerrainPassKind kind,
                                           TerrainStageProgram program, ActiveRenderTargets targets) {
-        if (indirectSink == null || isTranslucent(kind)) {
+        if (indirectSink == null || !indirectSink.canDrawIndirect() || isTranslucent(kind)) {
             // Translucent kinds stay on the CPU path: the cull compute appends
             // commands in atomic order, which carries no back-to-front meaning, and the
             // CPU emission is the only seat that sorts (issue #429 section 3).
@@ -358,6 +367,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // main non-translucent passes AND shadow passes when their respective GPU compute
         // culls are armed for this frame. Translucent stays on CPU back-to-front sort.
         boolean useIndirect = indirectSink != null
+                && indirectSink.canDrawIndirect()
                 && !isTranslucent(kind)
                 && (kind.isShadow()
                         ? shadowIndirectArmed(activeFrameId)

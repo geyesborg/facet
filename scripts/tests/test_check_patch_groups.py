@@ -207,9 +207,9 @@ class PatchGroupTableTests(unittest.TestCase):
     def test_repository_table_matches_the_mixin_tree(self):
         self.assertEqual(groups.check(), [])
         _, summary = groups.analyze()
-        self.assertEqual(len(summary["discovered"]), 88)
+        self.assertEqual(len(summary["discovered"]), 87)
         self.assertEqual(sorted(summary["collisions"]),
-                         ["BlockColorsAccessor", "RenderItemMixin", "TextureAtlasSpriteMixin", "TextureUtilMixin"])
+                         ["RenderItemMixin", "TextureAtlasSpriteMixin", "TextureUtilMixin"])
         self.assertEqual(summary["shadow"], ["core.GLAllocationMixin", "core.SplashProgressMixin"])
         self.assertEqual(summary["plugin_property_reads"], 0)
 

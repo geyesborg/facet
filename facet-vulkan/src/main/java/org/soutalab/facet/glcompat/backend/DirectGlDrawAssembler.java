@@ -1081,8 +1081,9 @@ final class DirectGlDrawAssembler {
         if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
-                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+                if (target == 0) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
                 if (name != null) {
                     long texture = this.shell.framebufferController.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;
@@ -1462,8 +1463,11 @@ final class DirectGlDrawAssembler {
         if (fboId != 0) {
             DirectGlRecords.Framebuffer fbo = this.shell.framebufferController.framebuffers.get(fboId);
             if (fbo != null) {
-                for (int unit : program.samplerUnits) {
-                    Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D));
+                for (int i = 0; i < program.samplerUnits.length; i++) {
+                    int unit = program.samplerUnits[i];
+                    int target = i < program.samplerTargets.length && program.samplerTargets[i] != 0
+                            ? program.samplerTargets[i] : GL_TEXTURE_2D;
+                    Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, target));
                     if (texture != null && texture != 0 && fbo.textureAttachments.containsValue(texture)) {
                         noteDrop(DirectGlDropCensus.Reason.FRAMEBUFFER_FEEDBACK);
                         DirectGlRefusalCensus.note(FEEDBACK, "draw samples its framebuffer attachment");
@@ -1493,8 +1497,9 @@ final class DirectGlDrawAssembler {
         if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
-                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+                if (target == 0) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
                 if (name != null) {
                     long texture = this.shell.framebufferController.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;
@@ -1682,12 +1687,15 @@ final class DirectGlDrawAssembler {
         // range instead was fp2's (B2): its position attribute rides a small
         // per-level table while the range names bake-arena slots, so every far
         // tile was refused on an extent its attribute never spans.
-        long[] broadcastSrc = new long[attribs.size()];
-        java.util.Arrays.fill(broadcastSrc, -1L);
+        long[] broadcastSrc = null;
         for (int a = 0; a < attribs.size(); a++) {
             ResolvedAttrib attrib = attribs.get(a);
             if (attrib.generic() || attrib.divisor() <= 0) {
                 continue;
+            }
+            if (broadcastSrc == null) {
+                broadcastSrc = new long[attribs.size()];
+                java.util.Arrays.fill(broadcastSrc, -1L);
             }
             DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
             long element = divisorElementIndex(firstInstance & 0xFFFFFFFFL, 0L, attrib.divisor());
@@ -1723,7 +1731,7 @@ final class DirectGlDrawAssembler {
                 }
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
                 ByteBuffer shadow = buffer.shadow.duplicate();
-                long src = broadcastSrc[a] >= 0 ? broadcastSrc[a]
+                long src = broadcastSrc != null && broadcastSrc[a] >= 0 ? broadcastSrc[a]
                         : attrib.offset() + (long) srcVertex * attrib.effectiveStride();
                 // src < 0 is the same refusal as an overrun: the range start now
                 // carries baseVertex, which a guest may legally make negative

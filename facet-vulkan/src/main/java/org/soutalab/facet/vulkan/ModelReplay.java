@@ -395,14 +395,19 @@ final class ModelReplay {
             return false;
         }
         int texture = boundTextureId != 0 ? boundTextureId : b.whiteTextureId();
-        if (boundTextureId != 0 && b.textureRegistry != null) {
-            VulkanGlTexture modelTexture = b.textureRegistry.get(boundTextureId);
-            if (modelTexture == null || !modelTexture.hasFullContent()) {
-                // The same one-attempt supply the native path makes before its
-                // own refusal: a display list's texture (a skin, a mod's
-                // machine atlas) is often bound around the replay without any
-                // upload the hooks saw.
-                b.facet$supplyMirrorForModel(boundTextureId);
+        if (boundTextureId != 0) {
+            if (b.textureRegistry == null) {
+                b.textureRegistry = b.owner.facet$registry();
+            }
+            if (b.textureRegistry != null) {
+                VulkanGlTexture modelTexture = b.textureRegistry.get(boundTextureId);
+                if (modelTexture == null || !modelTexture.hasFullContent()) {
+                    // The same one-attempt supply the native path makes before its
+                    // own refusal: a display list's texture (a skin, a mod's
+                    // machine atlas) is often bound around the replay without any
+                    // upload the hooks saw.
+                    b.facet$supplyMirrorForModel(boundTextureId);
+                }
             }
         }
         float[] projectionNow = b.immediateState.peekMatrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
@@ -664,7 +669,7 @@ final class ModelReplay {
     }
 
     /** {@code -Dfacet.debug.modelLightFrame=N}: print the lighting inputs of the first 80 model instances from frame N on. */
-    private static final long MODEL_LIGHT_DEBUG_FRAME = Long.getLong("facet.debug.modelLightFrame", 0L).longValue();
+    private static final long MODEL_LIGHT_DEBUG_FRAME = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.debug.modelLightFrame", 0L).longValue();
     private static int modelLightLines;
 
     /**
