@@ -58,6 +58,7 @@ public final class SectionMesher {
     private final long[] noGreedy = new long[WORDS];
     /** Cells whose state carries baked-model (general) quads; gates {@link #emitGeneralQuads}. */
     private final long[] generalCells = new long[WORDS];
+
     private final long[] shifted = new long[WORDS];
     private final long[] mask = new long[WORDS];
     private final long[] singles = new long[WORDS];
@@ -211,7 +212,8 @@ public final class SectionMesher {
             if (data.noGreedyWhenPack(state)) {
                 noGreedy[word] |= bit;
             }
-            if (data.generalQuadCount(state) > 0 || data.fluidHeight(state) > 0.0f) {
+            if (data.generalQuadCount(state) > 0 || data.fluidHeight(state) > 0.0f
+                    || data.isDynamicModel(state)) {
                 generalCells[word] |= bit;
             }
         }
@@ -916,13 +918,28 @@ public final class SectionMesher {
             return;
         }
         int count = data.generalQuadCount(state);
+        // A dynamic-model state (R-143) pools no quads: its geometry is the
+        // per-cell records the scanner captured from the extended state into the
+        // snapshot. The records carry the pool layout, so everything below -
+        // culling, light, corner fields, the quad write - is shared verbatim.
+        boolean dynamic = count == 0 && data.isDynamicModel(state);
+        if (dynamic) {
+            count = snapshot.dynamicQuadCount(i);
+        }
         if (count == 0) {
             return;
         }
         int layer = data.layer(state);
         boolean liquid = data.isLiquid(state);
         for (int q = 0; q < count; q++) {
-            data.readGeneralQuad(state, q, quadView);
+            if (dynamic) {
+                snapshot.readDynamicQuad(i, q, quadView);
+                // The snapshot record carries no no-greedy flag; the state's own
+                // row answers it, as readGeneralQuad answers it for pooled quads.
+                quadView.noGreedyWhenPack = data.noGreedyWhenPack(state);
+            } else {
+                data.readGeneralQuad(state, q, quadView);
+            }
             // Facing culling (D11-a candidate A-2): a quad baked for one facing
             // is dropped when the neighbouring cell in that direction occludes
             // the opposite side - the buried faces of full cubes that escaped
