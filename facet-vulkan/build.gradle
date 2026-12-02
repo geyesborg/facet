@@ -3,10 +3,10 @@ plugins {
     // Test fixtures (src/testFixtures): the host-backed SlabSpace fixture the terrain store
     // tests drive lives here since the legacy-zero slice 6 retired it from production sources.
     // This module compiles at release 25, where the FFM surface the fixture names is final;
-    // :forge122 compiles at release 21 (its Mixin/ASM safety boundary), where that surface is
-    // still preview, so its tests consume the fixture through the testFixturesEmbed
-    // configuration below instead of holding a source copy. The fixtures artifact is
-    // separate from the jar the mod consumes - nothing of it ships.
+    // :forge122's tests consume the fixture through the testFixturesEmbed configuration
+    // below instead of holding a source copy (that wiring dates from :forge122's release-21
+    // period and remains the delivery shape at the shared release-25 floor). The fixtures
+    // artifact is separate from the jar the mod consumes - nothing of it ships.
     id 'java-test-fixtures'
 }
 
@@ -24,12 +24,11 @@ repositories {
 
 tasks.withType(JavaCompile).configureEach {
     // Java 25 since the v0.4.0 S1-a stage (design V040-FINAL-PLAN section 2.4): the FFM
-    // MemorySegment/Arena surface is part of how this module writes off-heap state, so the release-21
-    // ceiling the 2026-10-09 decision set is superseded for this module. :forge122 stays at release 21
-    // as the Mixin/ASM safety boundary; :facet-core is release 25 as well.
-    // The preS7 Java-21 unification cannot take this module to 21 either: 40 main-source files use
-    // java.lang.foreign, preview in 21, and preview class files are version-locked - the Java 25
-    // runtime refuses the JDK 21 compiler's 65.65535 output (measured; see facet-core/build.gradle).
+    // MemorySegment/Arena surface is part of how this module writes off-heap state. 25 is
+    // also the tree's language-level floor (the current LTS; preS7 unification, final form
+    // 2026-12-02), so every module - this one, :facet-core and :forge122 alike - builds and
+    // runs at 25; java.lang.foreign has been final since Java 22, so nothing here needs
+    // preview handling.
     options.release = 25
     options.encoding = 'UTF-8'
     // Forked with an explicit compiler stack: the absorbed shader tree (S5-a) contains sources
