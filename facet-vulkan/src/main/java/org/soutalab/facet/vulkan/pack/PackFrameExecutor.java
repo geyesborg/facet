@@ -1608,7 +1608,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             vkCmdSetViewport(cmd, 0, flipped);
         }
         vkCmdSetFrontFace(cmd, PresentFlip.frontFace(PackPipelineFactory.FRONT_FACE, borrowed));
-        vkCmdPushConstants(cmd, descriptors.pipelineLayout(key), VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+        vkCmdPushConstants(cmd, descriptors.pipelineLayout(key),
+                PackDescriptorManager.PACK_PUSH_STAGE_FLAGS, 0,
                 stack.floats(PresentFlip.fragCoordScale(borrowed),
                         PresentFlip.fragCoordBias(borrowed, height)));
     }
@@ -2446,6 +2447,18 @@ public final class PackFrameExecutor implements AutoCloseable {
      * values before binding. Null when the ring is full for this frame (a
      * counted staging skip).
      */
+    /**
+     * Global record index inside {@code windowDrawRing} for a frame slot's local draw
+     * index. Because {@code windowDrawRing} is bound at byte offset 0 with
+     * {@code VK_WHOLE_SIZE}, the pushed {@code facetDrawIndex} must include the slot base
+     * {@code floorMod(slot, framesInFlight) * windowDrawCapacity} so non-zero frame slots
+     * read their own records rather than slot 0's.
+     */
+    static int windowDrawRecordIndex(int slot, int framesInFlight, int windowDrawCapacity,
+                                     int localIndex) {
+        return Math.floorMod(slot, framesInFlight) * windowDrawCapacity + localIndex;
+    }
+
     WindowDraw nextWindowDraw(int slot, PackStageSlice stageSlice) {
         if (pack.executionPlan().uniformLayout().blockSizeBytes() <= 0) {
             return null;
@@ -2460,7 +2473,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (index >= windowDrawCapacity) {
             return null;
         }
-        long offset = (Math.floorMod(slot, framesInFlight) * (long) windowDrawCapacity + index)
+        int recordIndex = windowDrawRecordIndex(slot, framesInFlight, windowDrawCapacity, index);
+        long offset = (long) recordIndex
                 * org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES;
         java.lang.foreign.MemorySegment record = windowDrawRing.slice(offset,
                 org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES);
@@ -2475,7 +2489,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 record.asSlice(field.offsetBytes(), field.sizeBytes()).fill((byte) 0);
             }
         }
-        return new WindowDraw(index, record);
+        return new WindowDraw(recordIndex, record);
     }
 
     /**
@@ -2551,8 +2565,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
             push.putInt(0, drawIndex);
             vkCmdPushConstants(cmd, layout,
-                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                            | VK_SHADER_STAGE_GEOMETRY_BIT,
+                    PackDescriptorManager.PACK_PUSH_STAGE_FLAGS,
                     org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES, push);
         }
         return true;

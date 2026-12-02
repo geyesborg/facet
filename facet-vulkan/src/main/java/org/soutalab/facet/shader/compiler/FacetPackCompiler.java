@@ -1369,6 +1369,7 @@ public final class FacetPackCompiler {
         List<String> handInputs = new ArrayList<>(
                 hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of());
         addSampledTargets(handInputs, namedBindings.get("gbuffers_hand"), renderTargetNames);
+        addSampledTargets(handInputs, namedBindings.get("gbuffers_hand_water"), renderTargetNames);
         passes.add(new OrderedPass.HandPass(
                 "gbuffers_hand",
                 List.copyOf(handInputs),

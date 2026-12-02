@@ -429,6 +429,19 @@ final class PackDescriptorManager implements AutoCloseable {
      * pipeline layout carries both set layouts in set order; a window
      * program with no material bindings keeps the one-layout shape.
      */
+    /**
+     * Stage mask for the single merged push-constant range carried by every pack
+     * graphics pipeline layout: offset 0..7 holds the final pass's
+     * {@code facet_fragCoordY} (P21) and offset 8..11 holds the window supply's
+     * {@code facetDrawIndex} (P0-4). Vulkan forbids two push-constant ranges from
+     * sharing a shader stage ({@code VUID-VkPipelineLayoutCreateInfo-pPushConstantRanges-00292}),
+     * so both spans live in one range covering {@code [0, 12)} across all graphics stages.
+     */
+    static final int PACK_PUSH_STAGE_FLAGS = VK_SHADER_STAGE_VERTEX_BIT
+            | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_GEOMETRY_BIT;
+    static final int PACK_PUSH_SIZE_BYTES =
+            org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES + Integer.BYTES;
+
     void registerProgram(String programKey, List<LayoutBinding> bindings,
                          List<LayoutBinding> materialBindings) {
         if (programs.containsKey(programKey)) {
@@ -443,18 +456,14 @@ final class PackDescriptorManager implements AutoCloseable {
                         programKey);
             }
 
-            // The two push ranges every pack program layout carries: the final pass'
-            // facet_fragCoordY (P21), 8 bytes of fragment stage at offset 0, and the
-            // window supply's draw index (P0-4), 4 bytes at offset 8 for the graphics
-            // stages. Programs that never declare a block simply never read its range;
-            // declaring both on the shared layout shape keeps every program's layout
-            // identical in form.
-            VkPushConstantRange.Buffer pushRanges = VkPushConstantRange.calloc(2, stack);
-            pushRanges.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
-            pushRanges.get(1).stageFlags(VK_SHADER_STAGE_VERTEX_BIT
-                            | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_GEOMETRY_BIT)
-                    .offset(org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES)
-                    .size(Integer.BYTES);
+            // Single merged push-constant range [0, 12) covering both the final pass's
+            // facet_fragCoordY (offset 0, 8 B) and the window supply's facetDrawIndex
+            // (offset 8, 4 B). Keeping one range per stage avoids VUID-00292 / VUID-10069.
+            VkPushConstantRange.Buffer pushRanges = VkPushConstantRange.calloc(1, stack);
+            pushRanges.get(0)
+                    .stageFlags(PACK_PUSH_STAGE_FLAGS)
+                    .offset(0)
+                    .size(PACK_PUSH_SIZE_BYTES);
             VkPipelineLayoutCreateInfo pipelineLayoutInfo = VkPipelineLayoutCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO)
                     .pPushConstantRanges(pushRanges);
