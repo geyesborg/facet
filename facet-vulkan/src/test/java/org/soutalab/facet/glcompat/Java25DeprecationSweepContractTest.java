@@ -103,6 +103,8 @@ final class Java25DeprecationSweepContractTest {
         String vertexBuffer = read(root,
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/gtnh/client/renderer/vbo/VertexBuffer.java");
         assertFalse(vertexBuffer.contains("void close()"), "the zero-use deprecated close() stays removed");
+        assertFalse(vertexBuffer.contains("AutoCloseable"),
+                "close() was the AutoCloseable implementation; the interface stays removed with it");
         String defaultFormat = read(root,
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/gtnh/client/renderer/vertex/DefaultVertexFormat.java");
         assertFalse(defaultFormat.contains("POSITION_COLOR_TEXTURE ="),

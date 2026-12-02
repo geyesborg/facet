@@ -16,7 +16,6 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.cel.model.quad.propertie
  */
 public interface ModelQuadView {
 
-    @Override
     default int getVertexCount() {
         return 4;
     }
@@ -24,7 +23,6 @@ public interface ModelQuadView {
     /**
      * @return The x-position of the vertex at index {@param idx}
      */
-    @Override
     float getX(int idx);
 
     /**
