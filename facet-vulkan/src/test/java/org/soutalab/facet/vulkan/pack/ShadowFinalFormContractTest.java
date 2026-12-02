@@ -40,16 +40,39 @@ class ShadowFinalFormContractTest {
     }
 
     @Test
-    void p11TerrainDrawStageEnablesGpuIndirectInPackScopeForMainNonTranslucent() throws IOException {
+    void s1P21SinglePassPatchingAndUnifiedUniformCollection() throws IOException {
+        String compiler = read("facet-vulkan/src/main/java/org/soutalab/facet/shader/compiler/FacetPackCompiler.java");
+        assertFalse(compiler.contains("harvestUniformMembers("),
+                "S1 / P2-1 (R-374): legacy 2-pass harvestUniformMembers must be removed");
+        assertFalse(compiler.contains("ModGlslTranslator.translatePack("),
+                "S1 / P2-1 (R-374): FacetPackCompiler must not run a duplicate ModGlslTranslator.translatePack pass");
+        assertTrue(compiler.contains("collectUniformsFromPatched(")
+                        && compiler.contains("activeFullscreenPatches")
+                        && compiler.contains("activeComputePatches"),
+                "S1 / P2-1 (R-374): single-pass patch cache + unified loose uniform scan");
+    }
+
+    @Test
+    void p11TerrainDrawStageEnablesGpuIndirectInPackScopeForMainAndShadow() throws IOException {
         String stage = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/TerrainDrawStage.java");
         int inScope = stage.indexOf("public void recordTerrainDrawsInScope(");
         assertTrue(inScope >= 0);
         String body = stage.substring(inScope, inScope + 1400);
-        assertTrue(body.contains("!kind.isShadow()") && body.contains("!isTranslucent(kind)")
+        assertTrue(body.contains("!isTranslucent(kind)")
+                        && body.contains("shadowIndirectArmed(activeFrameId)")
                         && body.contains("indirectArmed(activeFrameId)"),
-                "P1-1: main non-translucent passes use GPU indirect draw inside pack rendering scopes");
+                "P1-1 / R-369 (§1 S5-A): both main and shadow non-translucent passes use GPU indirect draw");
         assertTrue(body.contains("indirectSink.drawPass(cmd, kind, layerOf(kind), program)"),
                 "P1-1: indirect sink dispatches with the caller's TerrainStageProgram");
+        String executor = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
+        assertTrue(executor.contains("terrainDriver.recordMainCullDispatch(")
+                        && executor.contains("terrainDriver.recordShadowCullDispatch("),
+                "P1-1 / R-369: PackFrameExecutor dispatches both main and shadow GPU compute culls");
+        String frontend = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        assertTrue(frontend.contains("shadowCullCommands")
+                        && frontend.contains("shadowCullCounters")
+                        && frontend.contains("recordShadowCullDispatch("),
+                "P1-1 / R-369: Lane1TerrainFrontend owns shadow dual-cull indirect buffers");
     }
 
     @Test

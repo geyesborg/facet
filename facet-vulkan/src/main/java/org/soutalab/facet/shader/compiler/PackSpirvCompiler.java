@@ -111,41 +111,80 @@ public interface PackSpirvCompiler {
     }
 
     /** One loose (block-less, non-opaque) uniform declaration of a shader source. */
-    record LooseUniform(String name, String glslType, int arrayLength) {
+    record LooseUniform(String name, String glslType, int arrayLength,
+                        @Nullable float[] defaultValue) {
+        LooseUniform(String name, String glslType, int arrayLength) {
+            this(name, glslType, arrayLength, null);
+        }
     }
 
-    /** The loose uniform declarations of a source, in source order. */
+    /** Strips C/GLSL line and block comments so commented-out uniform lines are never harvested. */
+    private static String stripGlslComments(String glsl) {
+        if (glsl == null || (!glsl.contains("//") && !glsl.contains("/*"))) {
+            return glsl == null ? "" : glsl;
+        }
+        StringBuilder out = new StringBuilder(glsl.length());
+        int n = glsl.length();
+        for (int i = 0; i < n; i++) {
+            char c = glsl.charAt(i);
+            if (c == '/' && i + 1 < n && glsl.charAt(i + 1) == '/') {
+                i += 2;
+                while (i < n && glsl.charAt(i) != '\n') {
+                    i++;
+                }
+                if (i < n) {
+                    out.append('\n');
+                }
+            } else if (c == '/' && i + 1 < n && glsl.charAt(i + 1) == '*') {
+                i += 2;
+                while (i + 1 < n && !(glsl.charAt(i) == '*' && glsl.charAt(i + 1) == '/')) {
+                    if (glsl.charAt(i) == '\n') {
+                        out.append('\n');
+                    }
+                    i++;
+                }
+                i++;
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    /** The loose uniform declarations of a source, in source order (S1 / P2-1 unified harvest). */
     static List<LooseUniform> scanLooseUniforms(String glsl) {
+        if (glsl == null || glsl.isEmpty()) {
+            return List.of();
+        }
+        String cleaned = stripGlslComments(glsl);
         List<LooseUniform> found = new ArrayList<>();
-        java.util.Map<String, Integer> sizeDefines = scanSizeDefines(glsl);
-        java.util.regex.Matcher matcher = LOOSE_UNIFORM_PATTERN.matcher(glsl);
+        java.util.Map<String, Integer> sizeDefines = scanSizeDefines(cleaned);
+        java.util.regex.Matcher matcher = LOOSE_UNIFORM_PATTERN.matcher(cleaned);
         while (matcher.find()) {
             String type = matcher.group(1);
             for (Declarator declarator : parseDeclarators(matcher.group(2))) {
                 Integer arrayLength = resolveArrayLength(declarator, sizeDefines);
                 if (arrayLength == null) {
-                    // An array size this scan cannot resolve to a number:
-                    // the uniform is not harvested, so it stays loose and
-                    // its program is skipped, exactly as an unmatched
-                    // declaration was before - never harvested with a
-                    // guessed geometry.
                     continue;
                 }
-                found.add(new LooseUniform(declarator.name(), type, arrayLength));
+                float[] defaultValue = declarator.initializer() == null
+                        ? null
+                        : ModGlslTranslator.tryEvaluateUniformInitializer(
+                                type, declarator.name(), arrayLength, declarator.initializer());
+                found.add(new LooseUniform(declarator.name(), type, arrayLength, defaultValue));
             }
         }
         return List.copyOf(found);
     }
 
-    /** One declarator of a uniform declaration: name, raw array-size token, raw text. */
-    record Declarator(String name, @Nullable String sizeToken, String raw) {
+    /** One declarator of a uniform declaration: name, raw array-size token, raw text, optional initializer. */
+    record Declarator(String name, @Nullable String sizeToken, String raw,
+                      @Nullable String initializer) {
     }
 
     /**
      * Splits a declaration's declarator list on its top-level commas and
-     * reads each declarator's name and array-size token. Initializers ride
-     * along in the raw text (the fold's remainder reconstruction re-emits
-     * them) but are cut before the name read.
+     * reads each declarator's name, array-size token, and optional constant initializer.
      */
     static List<Declarator> parseDeclarators(String listText) {
         List<Declarator> declarators = new ArrayList<>();
@@ -165,15 +204,17 @@ public interface PackSpirvCompiler {
                     continue;
                 }
                 String head = part;
+                String initializer = null;
                 int equals = head.indexOf('=');
                 if (equals >= 0) {
+                    initializer = head.substring(equals + 1).trim();
                     head = head.substring(0, equals).trim();
                 }
                 java.util.regex.Matcher nameMatcher = java.util.regex.Pattern
                         .compile("^(\\w+)\\s*(?:\\[\\s*(\\d+|\\w+)\\s*\\])?$").matcher(head);
                 if (nameMatcher.matches()) {
                     declarators.add(new Declarator(
-                            nameMatcher.group(1), nameMatcher.group(2), part));
+                            nameMatcher.group(1), nameMatcher.group(2), part, initializer));
                 }
             }
         }

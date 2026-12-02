@@ -89,6 +89,21 @@ public interface PackTerrainDriver {
     }
 
     /**
+     * Dispatches main-view GPU frustum culling into the slot's dual indirect draw buffers
+     * outside any rendering scope (P1-1 / R-369). Drivers without GPU culling leave no-op.
+     */
+    default void recordMainCullDispatch(long nativeCommandBuffer, int frameSlot) {
+    }
+
+    /**
+     * Dispatches shadow-view GPU frustum culling into the slot's shadow dual indirect draw
+     * buffers outside any rendering scope (P1-1 / R-369 / §1 S5-A). Drivers without shadow
+     * GPU culling leave no-op and fall back to CPU culling.
+     */
+    default void recordShadowCullDispatch(long nativeCommandBuffer, int frameSlot) {
+    }
+
+    /**
      * Hands every block entity inside the shadow frustum to the sink, for the non-terrain lane to
      * draw into the shadow pass (gap G-7: this collection is explicit because the predecessor
      * design dropped these entities silently). Uses the origin installed by {@link #prepareShadowView}.

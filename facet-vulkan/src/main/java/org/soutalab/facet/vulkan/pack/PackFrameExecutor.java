@@ -735,17 +735,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         // terrain vertex pull reads is supplied here, for this frame's seat slot,
         // before any terrain pass records.
         terrainDriver.supplyFrameDescriptors(slot);
+        // P1-1 / R-369 (§1 S5-A): dispatch GPU compute culling for both main and shadow
+        // views outside any rendering scope so both stages execute via dual-buffer
+        // vkCmdDrawIndirectCount.
+        terrainDriver.recordMainCullDispatch(cmd.address(), slot);
         boolean hasShadow = pack.terrainPrograms().hasShadowPass();
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
-            // The pack's shadowDistanceRenderMul (issue #442), resolved against
-            // this frame's base shadow distance - the environment's distance is
-            // the directives' own distance. A negative result is the undeclared
-            // state: the gate installs disabled and nothing is culled by distance.
-            // The pack's shadow culling directives ride on the same plan pass:
-            // the terrain lane's culling seat consumes the mode when the shadow
-            // stage records.
             for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
                 if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
                     terrainDriver.prepareShadowDistanceGate(
@@ -753,6 +750,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     terrainDriver.prepareShadowCulling(shadowPass.culling());
                 }
             }
+            terrainDriver.recordShadowCullDispatch(cmd.address(), slot);
         }
 
         // The executor census' started half (diagnosis section 7.3): past the

@@ -4111,6 +4111,25 @@ public final class ModGlslTranslator {
      * naming the uniform: the declaration is part of the interface now, so guessing a value (or zero) would be
      * a silent wrong answer where the pre-fix behaviour at least kept the initializer in the emitted shader.
      */
+    /**
+     * S1 / P2-1: evaluates a loose uniform's constant initializer during single-pass
+     * uniform harvesting without running a full {@link #translatePack} pass. Returns
+     * {@code null} when the initializer is absent or non-constant (the compile pass
+     * surfaces any non-constant initializer refusal when lowering).
+     */
+    public static float[] tryEvaluateUniformInitializer(String type, String name,
+                                                        int arrayLength, String initializer) {
+        if (initializer == null || initializer.isBlank()) {
+            return null;
+        }
+        try {
+            return constantInitializer(new Declaration("uniform", type, name, arrayLength,
+                    -1, "", initializer, ""));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
     private static float[] constantInitializer(Declaration d) {
         String init = d.initializer.strip();
         int components = scalarComponents(d.type);

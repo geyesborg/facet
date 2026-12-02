@@ -217,14 +217,48 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * the stage only forwards the call the pack executor makes through
      * {@link PackTerrainDriver#supplyFrameDescriptors(int)}).
      */
+    private java.util.function.BiConsumer<Long, Integer> mainCullDispatcher;
+    private java.util.function.BiConsumer<Long, Integer> shadowCullDispatcher;
+    private long shadowIndirectFrame = -1L;
+    private boolean shadowArmed;
+
     public void setDescriptorSupply(java.util.function.IntConsumer supply) {
         this.descriptorSupply = supply;
+    }
+
+    public void setMainCullDispatcher(java.util.function.BiConsumer<Long, Integer> dispatcher) {
+        this.mainCullDispatcher = dispatcher;
+    }
+
+    public void setShadowCullDispatcher(java.util.function.BiConsumer<Long, Integer> dispatcher) {
+        this.shadowCullDispatcher = dispatcher;
     }
 
     @Override
     public void supplyFrameDescriptors(int frameSlot) {
         if (descriptorSupply != null) {
             descriptorSupply.accept(frameSlot);
+        }
+    }
+
+    @Override
+    public void recordMainCullDispatch(long nativeCommandBuffer, int frameSlot) {
+        if (mainCullDispatcher != null) {
+            mainCullDispatcher.accept(nativeCommandBuffer, frameSlot);
+        }
+    }
+
+    @Override
+    public void recordShadowCullDispatch(long nativeCommandBuffer, int frameSlot) {
+        org.soutalab.facet.core.shader.ShadowCulling culling = world.shadowCulling();
+        boolean standardShadowFrustum = shadowGateDistance < 0.0f
+                && (culling == null
+                        || (culling.frustumCulling()
+                                && culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.DEFAULT));
+        if (shadowCullDispatcher != null && standardShadowFrustum) {
+            shadowCullDispatcher.accept(nativeCommandBuffer, frameSlot);
+        } else {
+            disarmShadowIndirect();
         }
     }
 
@@ -243,6 +277,19 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     public boolean indirectArmed(long frameId) {
         return armed && indirectFrame == frameId;
+    }
+
+    public void armShadowIndirect(long frameId) {
+        shadowIndirectFrame = frameId;
+        shadowArmed = true;
+    }
+
+    void disarmShadowIndirect() {
+        shadowArmed = false;
+    }
+
+    public boolean shadowIndirectArmed(long frameId) {
+        return shadowArmed && shadowIndirectFrame == frameId;
     }
 
     public void recordTerrainPassIndirect(VulkanCommandStream stream, TerrainPassKind kind,
@@ -307,15 +354,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
                                           TerrainStageProgram program) {
         long activeFrameId = kind.isShadow() ? world.shadowFrameId() : world.mainFrameId();
-        // P1-1: when GPU dual-cull indirect commands are armed for the main view
-        // (non-shadow, non-translucent — translucent needs CPU back-to-front sort and
-        // shadow uses the shadow frustum / shadowCulling directives), dispatch axis and
-        // general indirect draw buffers directly inside the caller's rendering scope
-        // for both pack ON and pack OFF.
+        // P1-1 / R-369 (§1 S5-A): dispatch GPU dual-cull indirect draw commands for BOTH
+        // main non-translucent passes AND shadow passes when their respective GPU compute
+        // culls are armed for this frame. Translucent stays on CPU back-to-front sort.
         boolean useIndirect = indirectSink != null
-                && !kind.isShadow()
                 && !isTranslucent(kind)
-                && indirectArmed(activeFrameId);
+                && (kind.isShadow()
+                        ? shadowIndirectArmed(activeFrameId)
+                        : indirectArmed(activeFrameId));
         if (useIndirect) {
             indirectSink.drawPass(cmd, kind, layerOf(kind), program);
             Lane1SinkTrace.noteIndirectPass(activeFrameId, layerOf(kind));
