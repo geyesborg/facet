@@ -2063,21 +2063,6 @@ public final class MemoryUtilities {
     }
 
     /*
-     * ------------------------------------- ------------------------------------- JNI UTILITIES API
-     * ------------------------------------- -------------------------------------
-     */
-
-    /**
-     * Returns the object that the specified global reference points to.
-     *
-     * @param globalRef the global reference
-     * @param <T>       the object type
-     *
-     * @return the object pointed to by {@code globalRef}
-     */
-    public static native <T> T memGlobalRefToObject(long globalRef);
-
-    /*
      * ------------------------------------- ------------------------------------- TEXT ENCODING API
      * ------------------------------------- -------------------------------------
      */
@@ -2849,7 +2834,6 @@ public final class MemoryUtilities {
      *
      * @return the decoded {@link String}
      */
-    @SuppressWarnings("deprecation")
     public static String memASCII(long address, int length) {
         if (length <= 0) {
             return "";
@@ -2857,7 +2841,9 @@ public final class MemoryUtilities {
 
         byte[] ascii = length <= ARRAY_TLC_SIZE ? ARRAY_TLC_BYTE.get() : new byte[length];
         memByteBuffer(address, length).get(ascii, 0, length);
-        return new String(ascii, 0, 0, length);
+        // ISO-8859-1 maps each byte to the char of the same value, which is exactly the
+        // legacy hibyte=0 String constructor's semantics for every byte, not just ASCII.
+        return new String(ascii, 0, length, StandardCharsets.ISO_8859_1);
     }
 
     /**

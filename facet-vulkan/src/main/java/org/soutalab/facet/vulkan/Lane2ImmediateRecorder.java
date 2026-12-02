@@ -4438,7 +4438,7 @@ public final class Lane2ImmediateRecorder {
         if (!THREAD_CPU_SUPPORTED) {
             return -1L;
         }
-        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().getId());
+        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().threadId());
         return info == null ? -1L : info.getWaitedTime();
     }
 
@@ -4446,7 +4446,7 @@ public final class Lane2ImmediateRecorder {
         if (!THREAD_CPU_SUPPORTED) {
             return -1L;
         }
-        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().getId());
+        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().threadId());
         return info == null ? -1L : info.getBlockedTime();
     }
 
