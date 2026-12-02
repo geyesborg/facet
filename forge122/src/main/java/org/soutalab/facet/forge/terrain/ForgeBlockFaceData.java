@@ -2094,7 +2094,46 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 // of the null list, straight off the BakedQuads.
                 StringBuilder fn = new StringBuilder();
                 java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> raw =
-                        model.getQuads(extended, null, 0L);
+                        new java.util.ArrayList<>();
+                raw.addAll(model.getQuads(extended, null, 0L));
+                for (net.minecraft.util.EnumFacing f
+                        : net.minecraft.util.EnumFacing.values()) {
+                    fn.append(String.format("%n    -- list %s", f));
+                    for (net.minecraft.client.renderer.block.model.BakedQuad bq
+                            : model.getQuads(extended, f, 0L)) {
+                        if (bq.getSprite() == null || !String.valueOf(
+                                bq.getSprite().getIconName()).contains("missingno")) {
+                            continue;
+                        }
+                        int[] vd0 = bq.getVertexData();
+                        net.minecraft.client.renderer.vertex.VertexFormat fmt0 =
+                                bq.getFormat();
+                        int noff0 = -1;
+                        int boff0 = 0;
+                        for (net.minecraft.client.renderer.vertex.VertexFormatElement el
+                                : fmt0.getElements()) {
+                            if (el.getUsage() == net.minecraft.client.renderer.vertex
+                                    .VertexFormatElement.EnumUsage.NORMAL) {
+                                noff0 = boff0 / 4;
+                                break;
+                            }
+                            boff0 += el.getSize();
+                        }
+                        String nrm0 = "?";
+                        if (noff0 >= 0 && vd0.length >= noff0 + 1) {
+                            int p = vd0[noff0];
+                            nrm0 = String.format("(%.1f,%.1f,%.1f)",
+                                    ((byte) (p & 0xFF)) / 127f,
+                                    ((byte) ((p >> 8) & 0xFF)) / 127f,
+                                    ((byte) ((p >> 16) & 0xFF)) / 127f);
+                        }
+                        float sx = vd0.length >= 3 ? Float.intBitsToFloat(vd0[0]) : -9f;
+                        float sy = vd0.length >= 3 ? Float.intBitsToFloat(vd0[1]) : -9f;
+                        float sz = vd0.length >= 3 ? Float.intBitsToFloat(vd0[2]) : -9f;
+                        fn.append(String.format("%n    rawquad face=%s n0=%s p0=(%.2f,%.2f,%.2f)",
+                                bq.getFace(), nrm0, sx, sy, sz));
+                    }
+                }
                 for (net.minecraft.client.renderer.block.model.BakedQuad bq : raw) {
                     if (bq.getSprite() == null || !String.valueOf(
                             bq.getSprite().getIconName()).contains("missingno")) {
