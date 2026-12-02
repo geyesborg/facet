@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -132,16 +131,10 @@ class RetainedIndexFlushExemptTest {
 
     /** A group with a real (device-free, shell) mesh, the shape the stamp tests need. */
     private static ImmediateGroup group() throws Exception {
-        VulkanDynamicMesh mesh = (VulkanDynamicMesh) unsafe().allocateInstance(VulkanDynamicMesh.class);
+        VulkanDynamicMesh mesh = TestInstances.allocate(VulkanDynamicMesh.class);
         setField(VulkanDynamicMesh.class, mesh, "indexCount", Integer.valueOf(6));
         return ImmediateGroup.obtain(mesh, new float[16], new float[16],
                 VulkanImmediateFormats.ITEM, 7, 11L, null, 0L);
-    }
-
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
     }
 
     private static void setField(Class<?> owner, Object target, String name, Object value) throws Exception {

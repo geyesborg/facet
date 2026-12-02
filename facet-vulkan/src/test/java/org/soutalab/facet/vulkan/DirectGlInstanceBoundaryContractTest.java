@@ -145,10 +145,7 @@ class DirectGlInstanceBoundaryContractTest {
         // The idiom of DirectGlFrameGateContractTest: a device allocated without its
         // constructor, so the buffer's constructor only stores the reference and nothing on
         // the paths asserted here ever calls natively on it.
-        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
-        VkDevice device = (VkDevice) unsafe.allocateInstance(VkDevice.class);
+        VkDevice device = TestInstances.allocate(VkDevice.class);
         return new VkCommandBuffer(1L, device);
     }
 }
