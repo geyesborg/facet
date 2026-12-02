@@ -8,6 +8,7 @@ import org.lwjgl.glfw.GLFWNativeWayland;
 import org.lwjgl.glfw.GLFWNativeX11;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRAndroidSurface;
 import org.lwjgl.vulkan.KHRWin32Surface;
 import org.lwjgl.vulkan.VkWin32SurfaceCreateInfoKHR;
 import org.lwjgl.vulkan.KHRWaylandSurface;
@@ -20,6 +21,7 @@ import org.lwjgl.vulkan.VkPresentInfoKHR;
 import org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR;
 import org.lwjgl.vulkan.VkSurfaceFormatKHR;
 import org.lwjgl.vulkan.VkSwapchainCreateInfoKHR;
+import org.lwjgl.vulkan.VkAndroidSurfaceCreateInfoKHR;
 import org.lwjgl.vulkan.VkWaylandSurfaceCreateInfoKHR;
 import org.lwjgl.vulkan.VkXlibSurfaceCreateInfoKHR;
 
@@ -1182,6 +1184,40 @@ public final class VulkanSwapchain {
                         reasons.add("macOS presentation requires enabled VK_KHR_surface and "
                                 + "VK_EXT_metal_surface instance extensions");
                         return null;
+                    }
+                }
+                if (compositor != null && compositor.equalsIgnoreCase("ANDROID")) {
+                    // Android: the surface wraps the window's ANativeWindow, which SDL exposes as a
+                    // window property. Build it directly from that pointer, the way the Wayland path
+                    // above takes SDL's two pointers and leaves the surface to Vulkan alone, instead
+                    // of asking SDL_Vulkan_CreateSurface to install SDL-side state on the window.
+                    // The extension check comes first for the same reason as the COCOA branch above:
+                    // without VK_KHR_android_surface enabled at instance creation the creation can
+                    // only fail, and SDL's error would not name the missing extension. When the
+                    // property is absent (a launcher whose SDL does not surface it) this branch
+                    // falls through to the SDL_Vulkan_CreateSurface call below, which is SDL's own
+                    // Android backend path.
+                    if (!context.hasInstanceExtension("VK_KHR_surface")
+                            || !context.hasInstanceExtension("VK_KHR_android_surface")) {
+                        reasons.add("Android presentation requires enabled VK_KHR_surface and "
+                                + "VK_KHR_android_surface instance extensions");
+                        return null;
+                    }
+                    int properties = org.lwjgl.sdl.SDLVideo.SDL_GetWindowProperties(sdlWindow);
+                    long androidWindow = properties == 0 ? 0L
+                            : org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
+                                    "SDL.window.android.window", 0L);
+                    if (androidWindow != 0L) {
+                        VkAndroidSurfaceCreateInfoKHR create = VkAndroidSurfaceCreateInfoKHR.calloc(stack)
+                                .sType$Default().window(androidWindow);
+                        int result = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(
+                                context.instance(), create, null, handle);
+                        if (result != VK_SUCCESS) {
+                            reasons.add("vkCreateAndroidSurfaceKHR on SDL's ANativeWindow failed with VkResult "
+                                    + result);
+                            return null;
+                        }
+                        return new SurfaceAttempt(handle.get(0), "android-raw");
                     }
                 }
                 if (!org.lwjgl.sdl.SDLVulkan.SDL_Vulkan_CreateSurface(sdlWindow, context.instance(), null, handle)) {
