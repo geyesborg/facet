@@ -2019,7 +2019,33 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         dynCaptureCellsTotal++;
         dynCaptureQuadsTotal += written;
         dynCaptureNanosTotal += System.nanoTime() - started;
+        if (dynDiagBudget.getAndDecrement() > 0) {
+            // TEMPORARY diagnostic (R-143 acceptance iteration): the first
+            // captures print what the extended state actually produced, so a leg
+            // log separates "not flagged" from "flagged but baked plain".
+            StringBuilder seen = new StringBuilder();
+            for (int k = 0; k < written && k < 64; k++) {
+                int texture = dynMeta.getInt(k * 4);
+                TextureAtlasSprite sprite = sprites.spriteAt(texture);
+                String name = sprite == null ? "?" : sprite.getIconName();
+                if (seen.indexOf(name) < 0) {
+                    if (seen.length() > 0) {
+                        seen.append(',');
+                    }
+                    seen.append(name);
+                }
+            }
+            System.out.println("[Facet] FACET_DYN_CAPTURE block="
+                    + state.getBlock().getRegistryName()
+                    + " extended=" + (extended != state)
+                    + " extClass=" + extended.getClass().getSimpleName()
+                    + " model=" + (model == null ? "null" : model.getClass().getName())
+                    + " quads=" + written + " sprites=" + seen);
+        }
     }
+
+    private static final java.util.concurrent.atomic.AtomicInteger dynDiagBudget =
+            new java.util.concurrent.atomic.AtomicInteger(24);
 
     /** Distinct baked tint indices for this state, or null when its model is untinted. */
     int[] stateTintIndices(int state) {
