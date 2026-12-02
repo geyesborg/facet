@@ -2074,6 +2074,20 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 te = world.getTileEntity(pos);
             } catch (Throwable ignored) {
             }
+            String facingInfo = "";
+            if (state.getBlock().getRegistryName() != null
+                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
+                StringBuilder fi = new StringBuilder(" pos=" + pos.getX() + "," + pos.getY()
+                        + "," + pos.getZ() + " stateProps=" + state.getProperties());
+                if (te != null) {
+                    try {
+                        java.lang.reflect.Method gf = te.getClass().getMethod("getFacing");
+                        fi.append(" teFacing=").append(gf.invoke(te));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                facingInfo = fi.toString();
+            }
             StringBuilder spans = new StringBuilder();
             for (int q = 0; q < written && q < 4; q++) {
                 spans.append(String.format(" [%.2f,%.2f,%.2f|%.2f,%.2f,%.2f]",
@@ -2111,7 +2125,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     + " census=" + census
                     + " unlisted=[" + unlisted + "]"
                     + " te=" + (te == null ? "null" : te.getClass().getSimpleName())
-                    + " spans=" + spans);
+                    + " spans=" + spans + facingInfo);
         }
     }
 
