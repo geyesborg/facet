@@ -10678,6 +10678,14 @@ public final class Lane2ImmediateRecorder {
                     // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
                     // batch fast-merged past this term would be re-expanded in the open group's mode, not its own.
                     && this.currentGroupDrawMode == drawMode
+                    // R-118: a primitive-stream mode (strip, fan, polygon, quad strip, line strip/loop) is
+                    // one continuous stream over its vertex list, so a second batch of the mode appended to
+                    // a group that already holds one is not drawn as two batches - the non-quad draw
+                    // re-expands the group's whole vertex list under the one mode and bridges the seam
+                    // (the font wedge: two TRIANGLE_STRIP runs drawn as one strip). A stream-mode offer
+                    // therefore only ever joins a group that holds no batch yet; the slow predicate below
+                    // carries the same term.
+                    && !(VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)
                     // The point size's term, on the draw mode's: a draw record carries one size per group,
                     // so a point batch offered under another size cannot join the open group either. The
                     // comparison is unconditional because a non-point offer reads 1.0 on both sides.
@@ -10886,6 +10894,8 @@ public final class Lane2ImmediateRecorder {
                     this.mergeRefusal("affine-f" + formatId + (this.currentGroupPreTransformed ? "-pre" : ""));
                 } else if (this.currentGroupDrawMode != drawMode) {
                     this.mergeRefusal("draw-mode");
+                } else if (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0) {
+                    this.mergeRefusal("stream-boundary");
                 } else if (facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)) {
                     this.mergeRefusal("point-size");
                 } else {
@@ -10899,6 +10909,11 @@ public final class Lane2ImmediateRecorder {
             if (NO_MERGE || retained != null || this.currentImmediateMesh == null
                     || this.currentGroupFormatId != formatId
                     || this.currentGroupDrawMode != drawMode
+                    // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
+                    // batch offered to a group that already holds a batch starts a new group, so a group's
+                    // vertex list is always a single primitive stream and the draw side's whole-list
+                    // re-expansion stays faithful to the batches that were offered.
+                    || (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)
                     || facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)
                     || this.currentGroupLineWidth != drawnLineWidth
                     || this.currentGroupTexture != boundTexture
