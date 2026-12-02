@@ -20,6 +20,7 @@ import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -147,6 +148,28 @@ final class PackAttachments implements AutoCloseable {
         for (PackExecutionPlan.RenderTargetSpec spec : plan.renderTargets()) {
             targets.put(spec.name(), new Target(spec));
         }
+        // depthtex2 is depthtex1 under its second name (P0-2): the plan seats
+        // the one depth snapshot at a single point ahead of the deferred
+        // passes, the translucent half and the hand, so the two names denote
+        // the same content by construction, and depthtex2's entry resolves to
+        // depthtex1's Target - its image, views and layout state - instead of
+        // a second full-screen depth image and a per-frame copy into it. The
+        // two specs are built identically (same kind, format and sizing), so
+        // no per-name state is lost; if a future plan ever separates the two
+        // snapshot points, this alias must go with the copy pass that returns.
+        Target depthtex1 = targets.get("depthtex1");
+        if (depthtex1 != null && targets.containsKey("depthtex2")) {
+            targets.put("depthtex2", depthtex1);
+        }
+    }
+
+    /**
+     * The distinct physical targets: an aliased name (depthtex2) shares its
+     * Target with the name it aliases, and the lifecycle loops below must
+     * create, arm and destroy each physical target once.
+     */
+    private Collection<Target> distinctTargets() {
+        return new LinkedHashSet<>(targets.values());
     }
 
     /** (Re)creates every image for the given view extent. Call only while no pack frame is in flight. */
@@ -157,7 +180,7 @@ final class PackAttachments implements AutoCloseable {
         destroyImages();
         viewWidth = newViewWidth;
         viewHeight = newViewHeight;
-        for (Target target : targets.values()) {
+        for (Target target : distinctTargets()) {
             boolean shadowSized = target.spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
                     || target.spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_COLOR;
             // Per-axis sizing: a fixed extent pins the axis, otherwise the axis
@@ -181,7 +204,7 @@ final class PackAttachments implements AutoCloseable {
         // slab to fit every image this resize will bind in one segment, and the per-image
         // claims below then fit without further growth.
         long footprint = 0L;
-        for (Target target : targets.values()) {
+        for (Target target : distinctTargets()) {
             for (TargetImage image : target.images) {
                 footprint += image.requirementSize + image.requirementAlignment;
             }
@@ -190,7 +213,7 @@ final class PackAttachments implements AutoCloseable {
             TransientAttachmentSlab.Allocation sizing = slab.acquire(footprint, 1L);
             slab.release(sizing);
         }
-        for (Target target : targets.values()) {
+        for (Target target : distinctTargets()) {
             for (TargetImage image : target.images) {
                 bindImage(target, image);
             }
@@ -310,7 +333,7 @@ final class PackAttachments implements AutoCloseable {
      * after a resize), so history content is loaded, never cleared.
      */
     void beginFrame() {
-        for (Target target : targets.values()) {
+        for (Target target : distinctTargets()) {
             if (target.spec.clear()) {
                 for (TargetImage image : target.images) {
                     image.clearArmed = true;
@@ -770,7 +793,7 @@ final class PackAttachments implements AutoCloseable {
 
     private void destroyImages() {
         org.lwjgl.vulkan.VkDevice device = context.device();
-        for (Target target : targets.values()) {
+        for (Target target : distinctTargets()) {
             for (TargetImage image : target.images) {
                 if (image.sampledView != 0L && image.sampledView != image.view) {
                     vkDestroyImageView(device, image.sampledView, null);
