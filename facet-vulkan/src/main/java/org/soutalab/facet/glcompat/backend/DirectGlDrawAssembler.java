@@ -996,7 +996,13 @@ final class DirectGlDrawAssembler {
 
     public void multiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F); // GL_DRAW_INDIRECT_BUFFER
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read: a command buffer whose bytes live
+        // only in the capture mirror (the guest wrote them on the raw route, so
+        // this store holds no record for the name) has no shadow yet, and the raw
+        // read dropped every command at this gate (R-287: fp2's CPU-culling
+        // configuration, whose indirect array is mirror-only by construction).
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
         if (IndirectGateDump.enabled()) {
             IndirectGateDump.noteGate(this.shell.resourceStore, "arrays", bufferId, buffer,
                     this.shell.programStore.currentProgram, this.boundVertexArray);
@@ -1047,7 +1053,11 @@ final class DirectGlDrawAssembler {
 
     public void multiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read (see multiDrawArraysIndirect):
+        // a mirror-only command buffer has no record or shadow here yet, and
+        // the raw read dropped the whole array at this gate (R-287).
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
         if (IndirectGateDump.enabled()) {
             IndirectGateDump.noteGate(this.shell.resourceStore, "elements", bufferId, buffer,
                     this.shell.programStore.currentProgram, this.boundVertexArray);
@@ -1119,7 +1129,10 @@ final class DirectGlDrawAssembler {
 
     public void dispatchComputeIndirect(long offset) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read (see multiDrawArraysIndirect):
+        // the same mirror-only command buffer shape, silently returning here.
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
         if (buffer == null || buffer.shadow == null || offset + 12 > buffer.shadow.capacity()) {
             return;
         }
