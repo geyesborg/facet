@@ -150,3 +150,5 @@ facet.options.shaders.state_off=パックが選択されていません。Facet 
 facet.options.shaders.state_active=実行中: %s はコンパイルされ、パックランタイムで有効です。
 facet.options.shaders.state_inactive=未実行: %s は選択されていますが、パックランタイムが実行していません（有効化に失敗したか、まだ行われていません）。パックのコンパイル結果についてはログを確認してください。
 facet.options.shaders.description_hint=パックを選択するとすぐに適用されます。パックごとのオプションは「パックオプション」の中にあります。
+
+key.facet.zoom=ズーム
