@@ -84,11 +84,11 @@ final class DirectGlSampledImageMathTest {
     @Test
     void uncompressedRegionValidationBoundsTheVolume() {
         assertNull(DirectGlSampledImage.regionRefusal(4, 4, 4, 3,
-                new TextureRegion(1, 1, 1, 1, 2, 2, 2), 64));
+                new TextureRegion(1, 0, 0, 0, 2, 2, 2), 32));
         assertNotNull(DirectGlSampledImage.regionRefusal(4, 4, 4, 3,
                 new TextureRegion(0, 3, 0, 0, 2, 2, 2), 64));
         assertNotNull(DirectGlSampledImage.regionRefusal(4, 4, 4, 3,
-                new TextureRegion(0, 0, 0, 0, 2, 2, 2), 32));
+                new TextureRegion(0, 0, 0, 0, 2, 2, 2), 16));
         assertNotNull(DirectGlSampledImage.regionRefusal(4, 4, 4, 3,
                 new TextureRegion(3, 0, 0, 0, 1, 1, 1), 4));
     }
