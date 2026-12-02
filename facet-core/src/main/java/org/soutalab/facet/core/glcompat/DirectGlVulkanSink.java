@@ -177,6 +177,17 @@ public interface DirectGlVulkanSink {
 
         void writeBuffer(long bufferId, long offsetBytes, MemorySegment data);
 
+        /**
+         * Reads bytes back from a sink buffer into {@code destination} (e.g. after a GPU
+         * compute dispatch wrote to a storage buffer that the CPU indirect decoder or
+         * guest readback is about to inspect). Flushes any pending compute work targeting
+         * the buffer before copying. Returns {@code true} when {@code destination} was
+         * filled, or {@code false} when the sink cannot read back the buffer.
+         */
+        default boolean readBuffer(long bufferId, long offsetBytes, MemorySegment destination) {
+            return false;
+        }
+
         void destroyBuffer(long bufferId);
     }
 

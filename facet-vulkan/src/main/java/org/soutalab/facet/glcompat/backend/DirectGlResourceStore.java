@@ -1721,6 +1721,7 @@ final class DirectGlResourceStore {
         shadow.position(0);
         shadow.limit(shadow.capacity());
         rec.shadow = shadow;
+        rec.computeWritten = false;
         // The store owns the bytes from here: a mirror generation must never trigger
         // a re-adoption that would clobber them with the mirror's copy.
         rec.mirrorGeneration = -1;
@@ -2058,12 +2059,35 @@ final class DirectGlResourceStore {
             rec.sinkId = 0L;
         }
         rec.sinkCreated = false;
+        rec.computeWritten = false;
+    }
+
+    /**
+     * Pulls GPU compute writes back into {@code rec.shadow} before a CPU reader
+     * (indirect command decode, {@code glGetBufferSubData}, {@code glMapBuffer},
+     * {@code glCopyBufferSubData}, or a partial {@code glBufferSubData}) inspects
+     * the shadow. Without this readback, compute culling shaders that write
+     * {@code DrawElementsIndirectCommand.instanceCount = 0} on the GPU leave the
+     * CPU shadow with its initial {@code instanceCount = 1} (R-287).
+     */
+    void syncComputeShadow(DirectGlRecords.Buffer rec) {
+        if (rec == null || !rec.computeWritten || !rec.sinkCreated || rec.shadow == null
+                || this.shell.sink() == null) {
+            return;
+        }
+        ByteBuffer view = rec.shadow.duplicate();
+        view.position(0);
+        view.limit(view.capacity());
+        if (this.shell.sink().bufferOps().readBuffer(rec.sinkId, 0L, MemorySegment.ofBuffer(view))) {
+            rec.computeWritten = false;
+        }
     }
 
     private void bufferSubDataImpl(DirectGlRecords.Buffer rec, long offset, ByteBuffer data) {
         if (rec == null || data == null) {
             return;
         }
+        syncComputeShadow(rec);
         // A store-side write makes the bytes store-owned, as in bufferDataImpl.
         rec.mirrorGeneration = -1;
         if (rec.shadow == null) {
@@ -2208,6 +2232,7 @@ final class DirectGlResourceStore {
         if (rec == null || rec.shadow == null) {
             return null;
         }
+        syncComputeShadow(rec);
         ByteBuffer view = rec.shadow.duplicate();
         view.position(0);
         // duplicate() resets the byte order to BIG_ENDIAN on current JDKs; a mapped view must
@@ -2225,6 +2250,7 @@ final class DirectGlResourceStore {
         if (rec == null || rec.shadow == null) {
             return null;
         }
+        syncComputeShadow(rec);
         ByteBuffer view = rec.shadow.duplicate();
         if (offset + length > view.capacity()) {
             return null;
@@ -2294,6 +2320,7 @@ final class DirectGlResourceStore {
         if (rec == null || rec.shadow == null) {
             return 0;
         }
+        syncComputeShadow(rec);
         // GL answers a negative offset, or one at or past the buffer's end, with an
         // error and no bytes written; the converter keeps that shape. The previous
         // form clamped the negative value into position() and threw.
@@ -2382,6 +2409,7 @@ final class DirectGlResourceStore {
         if (src == null || src.shadow == null) {
             return;
         }
+        syncComputeShadow(src);
         // GL answers a negative or out-of-range read with an error and no copy; the
         // converter keeps that shape, as in getBufferSubData. The previous form fed
         // the offset into position() unchecked, which throws once the source holds
