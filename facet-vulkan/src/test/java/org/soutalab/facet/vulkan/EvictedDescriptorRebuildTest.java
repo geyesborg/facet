@@ -48,9 +48,11 @@ class EvictedDescriptorRebuildTest {
         String source = backendSource();
         int evicted = source.indexOf("boolean evicted = !forced && currentTexture != null");
         assertTrue(evicted >= 0, "the draw loop computes the eviction case");
-        int query = source.indexOf(
-                "!evictionPipeline.facet$setStillCached(prepared.descriptor, prepared.textureKey)", evicted);
-        assertTrue(query > evicted, "the eviction case consults the still-cached query with the prepared set and key");
+        // R-383: the eviction case is the one shared query for every family - the helper consults
+        // each pipeline's still-cached query under that cache's own keying (the pair key for a lit
+        // textured pipeline, whose sets the old inline plain-key query could never find).
+        int query = source.indexOf("facet$siblingSetEvicted(prepared, currentTexture)", evicted);
+        assertTrue(query > evicted, "the eviction case consults the shared still-cached query");
         int branch = source.indexOf(
                 "if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey))",
                 query);
