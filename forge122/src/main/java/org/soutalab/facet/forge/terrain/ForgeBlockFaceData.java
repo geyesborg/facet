@@ -2113,6 +2113,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     all.append(String.format("%n  q%d tex=%d cull=%d x[%.2f,%.2f] y[%.2f,%.2f] z[%.2f,%.2f]",
                             q, dynMeta.getInt(q * 4), dynCullFaces.getByte(q),
                             x0, x1, y0, y1, z0, z1));
+                    if (dynMeta.getInt(q * 4) == 30 && dynCullFaces.getByte(q) == -1) {
+                        all.append(String.format("%n    corners face=%d",
+                                dynMeta.getInt(q * 4 + 1)));
+                        for (int c = 0; c < 4; c++) {
+                            all.append(String.format(" (%.3f,%.3f,%.3f)",
+                                    dynPositions.getFloat(q * 12 + c * 3),
+                                    dynPositions.getFloat(q * 12 + c * 3 + 1),
+                                    dynPositions.getFloat(q * 12 + c * 3 + 2)));
+                        }
+                    }
                 }
                 System.out.println("[Facet] FACET_DYN_QUADS" + all);
             }
