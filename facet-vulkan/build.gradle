@@ -27,6 +27,9 @@ tasks.withType(JavaCompile).configureEach {
     // MemorySegment/Arena surface is part of how this module writes off-heap state, so the release-21
     // ceiling the 2026-10-09 decision set is superseded for this module. :forge122 stays at release 21
     // as the Mixin/ASM safety boundary; :facet-core is release 25 as well.
+    // The preS7 Java-21 unification cannot take this module to 21 either: 40 main-source files use
+    // java.lang.foreign, preview in 21, and preview class files are version-locked - the Java 25
+    // runtime refuses the JDK 21 compiler's 65.65535 output (measured; see facet-core/build.gradle).
     options.release = 25
     options.encoding = 'UTF-8'
     // Forked with an explicit compiler stack: the absorbed shader tree (S5-a) contains sources

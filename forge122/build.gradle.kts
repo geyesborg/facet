@@ -18,7 +18,15 @@ version = rootProject.version
 java {
     withSourcesJar()
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(8))
+        // Java 21 since the preS7 unification (S7 prep): the tree's language-level floor is 21 and
+        // nothing in this module's own sources needs the 8 ceiling - every compile task below already
+        // emitted release 21 through the 25 compiler. The 8 declaration survived only as the project
+        // default for tasks with no explicit compiler/launcher of their own. RFG 2.0.4 runs Gradle
+        // itself on JDK 25 (build-1122/settings.gradle.kts) and resolves the toolchains its Minecraft
+        // preparation needs independently of this declaration; the tasks that must read or run the
+        // release-25 :facet-core / :facet-vulkan classes keep their explicit 25 compiler/launcher
+        // overrides below, so this change moves only the unconfigured defaults.
+        languageVersion.set(JavaLanguageVersion.of(21))
     }
 }
 
@@ -445,10 +453,9 @@ tasks.named<JavaCompile>("compileTestJava") {
     }
 }
 // The test classes are release 21 like the main ones, but a Test task launches on the
-// project toolchain (Java 8, kept for RFG) unless told otherwise - an 8 JVM cannot load
-// class file 65.0 and the suite dies before running a single test. The launcher is 25
-// since S1-a: the suite's classpath reaches the release-25 :facet-vulkan classes
-// through the main source set, and a 21 JVM cannot load class file 69 either.
+// project toolchain unless told otherwise, and the suite's classpath reaches the
+// release-25 :facet-vulkan classes through the main source set - a 21 JVM cannot load
+// class file 69, so the launcher stays 25 even after the preS7 toolchain unification.
 tasks.named<Test>("test") {
     javaLauncher.set(javaToolchains.launcherFor {
         languageVersion.set(JavaLanguageVersion.of(25))

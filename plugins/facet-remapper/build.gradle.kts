@@ -7,6 +7,17 @@ plugins {
     id("java-gradle-plugin") // so we can assign and ID to our plugin
 }
 
+// Java 21 since the preS7 unification (S7 prep): this build previously declared no level at all, so
+// the plugin compiled at whatever release the Gradle JVM happened to be (25 in CI, class file 69).
+// The plugin's own sources need nothing above 21; the classes run inside Gradle (JDK 25), which
+// loads 65 fine, and the ASM version below is what reads the Java 25 class files on the remap
+// classpath - that reading is ASM's runtime behaviour, not this module's class level.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
 dependencies {
     implementation("net.fabricmc:tiny-remapper:0.11.0")
     // ASM core at 9.10.1: tiny-remapper's own 9.7.1 cannot read Java 25 class files (the multi-release

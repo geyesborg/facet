@@ -20,6 +20,15 @@ repositories { mavenCentral() }
 // files. The harness classes ship in their own consumable artifact (the harnessJar configuration
 // below) as well as in this module's jar, so the older modules keep reading exactly the class they
 // read when it lived in :common.
+//
+// This module stays at 25 under the preS7 Java-21 unification, on measured evidence, not
+// preference: java.lang.foreign is a preview API in 21, the JDK 25 compiler refuses
+// --release 21 --enable-preview outright ("invalid source release 21 with --enable-preview"), and
+// the JDK 21 compiler's --enable-preview output (class file 65, minor version 65535) is rejected
+// by the Java 25 runtime the game runs on (UnsupportedClassVersionError: this runtime only
+// recognises preview features for class file version 69.65535). Taking this module to 21 first
+// requires removing java.lang.foreign from its main surface - an S7 design decision, recorded in
+// the preS7 lane record (PRE-S7-JAVA21-2026-12-02.md).
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
