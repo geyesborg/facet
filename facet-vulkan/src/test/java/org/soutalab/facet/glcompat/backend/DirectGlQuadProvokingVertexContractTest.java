@@ -26,6 +26,11 @@ import org.soutalab.facet.core.glcompat.IndexSpan;
  * CCW winding (asserted below from the actual vertex positions, against the
  * signed areas of the GL reference triangles {@code (a, b, c)} and
  * {@code (a, c, d)}).
+ * <p>
+ * This pin holds only while the sink stays on FIRST: switching the sink to
+ * LAST via {@code VK_EXT_provoking_vertex} requires unwinding this rotation
+ * together with {@code QuadConverter}'s (see the {@code quadIndices} javadoc
+ * in {@code DirectGlDrawAssembler}).
  */
 final class DirectGlQuadProvokingVertexContractTest {
 

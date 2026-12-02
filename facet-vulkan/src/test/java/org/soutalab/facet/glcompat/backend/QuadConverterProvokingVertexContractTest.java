@@ -48,6 +48,11 @@ import org.soutalab.facet.glcompat.QuadConverter;
  * the converted index stream each variant uploads to the scratch EBO (and
  * the shared EBO's pre-computed pattern) is read back with
  * {@code getBufferSubData}, which answers from the shadow.
+ *
+ * <p>Like the S-A pin, this shape holds only while the sink stays on FIRST:
+ * switching the sink to LAST via {@code VK_EXT_provoking_vertex} requires
+ * unwinding this rotation together with the {@code quadIndices} rotation
+ * (see the {@link QuadConverter} class javadoc).
  */
 final class QuadConverterProvokingVertexContractTest {
 

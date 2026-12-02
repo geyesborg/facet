@@ -2103,6 +2103,13 @@ final class DirectGlDrawAssembler {
      * preserves the original CCW winding (the diagonal moves from a-c to d-b; both
      * rotations of a planar quad keep its signed area). Pinned by
      * {@code DirectGlQuadProvokingVertexContractTest} (R-287 S-A).
+     * <p>
+     * Coupling warning: this rotation is only correct while the sink stays on
+     * FIRST. If the sink ever gains provoking-vertex state and is switched to
+     * LAST (e.g. via {@code VK_EXT_provoking_vertex}), the rotated form provokes
+     * from {@code b} instead and breaks. This rotation and the matching one in
+     * {@code QuadConverter} must then be unwound in the same change - the two
+     * seats cannot be decided independently (DIAG-SA-ADJACENT-2026-12-02).
      */
     private IndexSpan quadIndices(int[] quadVertices, int length, int subtract) {
         int quads = length / 4;
