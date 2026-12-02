@@ -310,6 +310,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // The escape census counts inside fillRow, so its reset precedes the loop
         // (the rescue census below counts after the loop and resets there instead).
         resetAxisCellEscapeCensus();
+        resetPoolQuadCensus();
         for (int id = 0; id < tables.size; id++) {
             IBlockState state = states.get(id);
             if (state == null) {
@@ -323,6 +324,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         correctMisdeclaredSprites(sprites, meta, uvs, atlasUvs, needsCorrection);
         printRescueCensus();
         printAxisCellEscapeCensus();
+        printPoolQuadCensus();
         tables.quadPositions = positions.toFloatArray();
         tables.quadMeta = meta.toIntArray();
         tables.quadUvs = uvs.toIntArray();
@@ -642,6 +644,125 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 + " rescued=" + rescueCensusRescued
                 + " samples=" + rescueCensusSamples
                 + " tailSamples=" + rescueCensusTailSamples);
+    }
+
+    // ------------------------------------------------------------------
+    // FACET_POOL_QUAD_CENSUS: every quad offered to the general pool, read at
+    // the pool's own door (appendQuad) in the quad's own terms - its vertex
+    // format's element list, its declared sprite (or null), whether its atlas
+    // UVs could be read, and whether the sprite correction took it as a
+    // candidate. The belt census above kept reading candidates=0 while the
+    // belt rendered as the missing-texture checker, and three diagnosis lanes
+    // could only infer the belt quads' shape from downstream readings that
+    // contradicted each other (pool index 0 in one leg, a missingno face
+    // texture in another). This census removes the inference: the signature
+    // under which the belt quads arrive - above all a usable declared sprite
+    // whose rectangle the UVs satisfy, the one shape the correction's gates
+    // pass in silence - is printed with its count, and a null, missingno or
+    // conveyor-named sprite's entry is always printed however small its
+    // count, so the belt's own line can never fall off the print bound.
+    // ------------------------------------------------------------------
+
+    /** Counts by signature key: {@code outcome sprite=<name> fmt=<elements>}. */
+    private static final java.util.Map<String, Integer> poolQuadCensusCounts =
+            new java.util.LinkedHashMap<>();
+    /** First-seen detail (sprite rectangle, UV read, centroid) per signature key. */
+    private static final java.util.Map<String, String> poolQuadCensusSamples =
+            new java.util.LinkedHashMap<>();
+    /** Vertex-format element signatures, cached per format instance. */
+    private static final java.util.Map<VertexFormat, String> poolQuadFormatSignatures =
+            new java.util.IdentityHashMap<>();
+
+    static void resetPoolQuadCensus() {
+        poolQuadCensusCounts.clear();
+        poolQuadCensusSamples.clear();
+        poolQuadFormatSignatures.clear();
+    }
+
+    /** The pool quad census counts by signature key, for the contract test. */
+    static java.util.Map<String, Integer> poolQuadCensusSnapshot() {
+        return new java.util.LinkedHashMap<>(poolQuadCensusCounts);
+    }
+
+    private static String poolQuadFormatSignature(VertexFormat format) {
+        String cached = poolQuadFormatSignatures.get(format);
+        if (cached != null) {
+            return cached;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (VertexFormatElement element : format.getElements()) {
+            if (sb.length() > 0) {
+                sb.append('|');
+            }
+            sb.append(element.getUsage()).append('[').append(element.getIndex()).append("]:")
+                    .append(element.getType()).append('x').append(element.getElementCount());
+        }
+        String signature = sb.toString();
+        poolQuadFormatSignatures.put(format, signature);
+        return signature;
+    }
+
+    /**
+     * Records one quad at the pool door. {@code outcome} is {@code rejected}
+     * (appendQuad refused it), {@code flagged} (the correction took it as a
+     * candidate) or {@code plain} (appended, not a candidate - the silent
+     * shape this census exists to name).
+     */
+    private static void recordPoolQuad(BakedQuad quad, String outcome, boolean hasUv,
+                                       float centroidU, float centroidV) {
+        TextureAtlasSprite sprite = quad.getSprite();
+        String spriteName = sprite == null ? "<null>" : sprite.getIconName();
+        String key = outcome + " sprite=" + spriteName
+                + " fmt=" + poolQuadFormatSignature(quad.getFormat());
+        poolQuadCensusCounts.merge(key, 1, Integer::sum);
+        if (!poolQuadCensusSamples.containsKey(key)) {
+            String rect = sprite == null ? "[]"
+                    : "[" + sprite.getMinU() + "," + sprite.getMinV()
+                    + " -> " + sprite.getMaxU() + "," + sprite.getMaxV() + "]";
+            poolQuadCensusSamples.put(key, "rect=" + rect + " hasUv=" + hasUv
+                    + " centroid=(" + centroidU + "," + centroidV + ")");
+        }
+    }
+
+    private static void printPoolQuadCensus() {
+        int offered = 0;
+        int flagged = 0;
+        for (java.util.Map.Entry<String, Integer> entry : poolQuadCensusCounts.entrySet()) {
+            offered += entry.getValue();
+            if (entry.getKey().startsWith("flagged")) {
+                flagged += entry.getValue();
+            }
+        }
+        System.out.println("[Facet] FACET_POOL_QUAD_CENSUS offered=" + offered
+                + " flagged=" + flagged
+                + " signatures=" + poolQuadCensusCounts.size());
+        java.util.List<java.util.Map.Entry<String, Integer>> entries =
+                new java.util.ArrayList<>(poolQuadCensusCounts.entrySet());
+        entries.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        int printed = 0;
+        int restSignatures = 0;
+        int restQuads = 0;
+        for (java.util.Map.Entry<String, Integer> entry : entries) {
+            String key = entry.getKey();
+            // The belt-relevant signatures print however small their count is:
+            // a null, missingno or conveyor-named sprite is the population the
+            // R-143 diagnosis turns on, and a top-N bound alone could hide it.
+            boolean beltRelevant = key.contains("sprite=<null>")
+                    || key.contains("sprite=missingno")
+                    || key.contains("conveyor");
+            if (beltRelevant || printed < 12) {
+                System.out.println("[Facet] FACET_POOL_QUAD_CENSUS count=" + entry.getValue()
+                        + " " + key + " sample=" + poolQuadCensusSamples.get(key));
+                printed++;
+            } else {
+                restSignatures++;
+                restQuads += entry.getValue();
+            }
+        }
+        if (restSignatures > 0) {
+            System.out.println("[Facet] FACET_POOL_QUAD_CENSUS rest signatures=" + restSignatures
+                    + " quads=" + restQuads);
+        }
     }
 
     /**
@@ -1514,9 +1635,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             elementByteOffset += element.getSize();
         }
         if (positionOffset < 0 || vertexData.length < strideInts * 4) {
+            recordPoolQuad(quad, "rejected", false, Float.NaN, Float.NaN);
             return false;
         }
         int poolIndex = meta.size() / 4;
+        int correctionMark = needsCorrection.size();
         for (int corner = 0; corner < 4; corner++) {
             int base = corner * strideInts + positionOffset;
             positions.add(Float.intBitsToFloat(vertexData[base]));
@@ -1546,12 +1669,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         float du = sprite == null ? 0.0f : sprite.getMaxU() - sprite.getMinU();
         float dv = sprite == null ? 0.0f : sprite.getMaxV() - sprite.getMinV();
         boolean spriteUsable = sprite != null && du > 0.0f && dv > 0.0f;
+        float censusCentroidU = Float.NaN;
+        float censusCentroidV = Float.NaN;
         if (hasUv) {
             for (int i = 0; i < 8; i++) {
                 atlasUvs.add(cornerUv[i]);
             }
             float centroidU = (cornerUv[0] + cornerUv[2] + cornerUv[4] + cornerUv[6]) / 4.0f;
             float centroidV = (cornerUv[1] + cornerUv[3] + cornerUv[5] + cornerUv[7]) / 4.0f;
+            censusCentroidU = centroidU;
+            censusCentroidV = centroidV;
             boolean centroidInside = spriteUsable
                     && centroidU >= sprite.getMinU() - CENTROID_EPSILON
                     && centroidU <= sprite.getMaxU() + CENTROID_EPSILON
@@ -1587,6 +1714,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 needsCorrection.add(poolIndex);
             }
         }
+        recordPoolQuad(quad, needsCorrection.size() > correctionMark ? "flagged" : "plain",
+                hasUv, censusCentroidU, censusCentroidV);
         cullFaces.add((byte) cullFace);
         return true;
     }

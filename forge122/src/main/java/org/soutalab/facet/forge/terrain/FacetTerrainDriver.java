@@ -1005,6 +1005,51 @@ public final class FacetTerrainDriver {
             stateIds[i] = watchedStateIds.get(i);
         }
         org.soutalab.facet.vulkan.SectionQuadCensus.noteWatchedStates(stateIds);
+        dumpWatchedPoolRanges(stateIds);
+    }
+
+    /**
+     * R-143 attribution: for each watched state, the built pool's own general range
+     * aggregated by (textureIndex, sprite name, cell). The mesher-side emission
+     * census (emittedGeneral) and this build-side dump bracket the mesher's range
+     * reads: a sprite present here but never emitted names the range bookkeeping,
+     * a sprite absent here was never in the pool the table built.
+     */
+    private void dumpWatchedPoolRanges(int[] stateIds) {
+        if (stateIds.length == 0 || faceData == null || spriteIndex == null) {
+            return;
+        }
+        BlockFaceData.ModelQuadView view = new BlockFaceData.ModelQuadView();
+        for (int stateId : stateIds) {
+            int count = faceData.generalQuadCount(stateId);
+            java.util.Map<Integer, Integer> byTexture = new java.util.TreeMap<>();
+            for (int q = 0; q < count; q++) {
+                faceData.readGeneralQuad(stateId, q, view);
+                byTexture.merge(view.textureIndex, 1, Integer::sum);
+            }
+            StringBuilder line = new StringBuilder("[Facet] FACET_POOL_STATE_DUMP state=")
+                    .append(stateId).append(" general=").append(count).append(" [");
+            boolean first = true;
+            for (java.util.Map.Entry<Integer, Integer> entry : byTexture.entrySet()) {
+                if (!first) {
+                    line.append(' ');
+                }
+                first = false;
+                int tex = entry.getKey();
+                net.minecraft.client.renderer.texture.TextureAtlasSprite sprite =
+                        spriteIndex.spriteAt(tex);
+                int cell = sprite == null ? 0 : spriteIndex.cellFor(sprite);
+                line.append("tex=").append(tex)
+                        .append(" sprite=").append(sprite == null ? "null" : sprite.getIconName())
+                        .append(" cell=(")
+                        .append(org.soutalab.facet.core.geometry.PackedAxisQuad.cellU(cell))
+                        .append(',')
+                        .append(org.soutalab.facet.core.geometry.PackedAxisQuad.cellV(cell))
+                        .append("):")
+                        .append(entry.getValue());
+            }
+            System.out.println(line.append(']'));
+        }
     }
 
     /**
