@@ -3861,16 +3861,26 @@ public final class VulkanContext {
         return presentationInstanceExtensions(available, false);
     }
 
+    /** As {@link #presentationInstanceExtensions(java.util.Set, boolean, boolean)} with no Android path. */
+    static List<String> presentationInstanceExtensions(java.util.Set<String> available, boolean macintosh) {
+        return presentationInstanceExtensions(available, macintosh, false);
+    }
+
     /**
      * As {@link #presentationInstanceExtensions(java.util.Set)}, with the macOS additions when
-     * {@code macintosh} holds. macOS presentation runs through a Metal surface, and a portability
-     * implementation (MoltenVK) keeps its devices out of {@code vkEnumeratePhysicalDevices} until the
-     * portability enumeration extension is enabled together with its instance-create flag (see
-     * {@link #instanceCreateFlags(List)}). Both extensions are requested only on macOS and only when the
-     * loader advertises them: anywhere else the request list is exactly what it was before macOS had a
-     * path, even if a loader there happens to advertise the names.
+     * {@code macintosh} holds and the Android addition when {@code android} holds. macOS presentation runs
+     * through a Metal surface, and a portability implementation (MoltenVK) keeps its devices out of
+     * {@code vkEnumeratePhysicalDevices} until the portability enumeration extension is enabled together
+     * with its instance-create flag (see {@link #instanceCreateFlags(List)}). Both extensions are
+     * requested only on macOS and only when the loader advertises them: anywhere else the request list is
+     * exactly what it was before macOS had a path, even if a loader there happens to advertise the names.
+     * The Android addition follows the same rule for the same reason: {@code VK_KHR_android_surface} is
+     * requested only on Android and only when advertised, because the Android surface path in
+     * VulkanSwapchain cannot create its surface without the extension enabled at instance creation. The
+     * two gates are independent - no runtime is both.
      */
-    static List<String> presentationInstanceExtensions(java.util.Set<String> available, boolean macintosh) {
+    static List<String> presentationInstanceExtensions(java.util.Set<String> available, boolean macintosh,
+                                                       boolean android) {
         List<String> selected = new ArrayList<String>();
         for (String candidate : new String[] {
                 "VK_KHR_surface", "VK_KHR_xlib_surface", "VK_KHR_wayland_surface", "VK_KHR_win32_surface"}) {
@@ -3887,6 +3897,10 @@ public final class VulkanContext {
                     selected.add(candidate);
                 }
             }
+        }
+        if (android && available.contains(
+                org.lwjgl.vulkan.KHRAndroidSurface.VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
+            selected.add(org.lwjgl.vulkan.KHRAndroidSurface.VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
         }
         return selected;
     }
@@ -3922,6 +3936,33 @@ public final class VulkanContext {
         return osName != null && osName.toLowerCase(java.util.Locale.ROOT).contains("mac");
     }
 
+    /**
+     * Android detection on the JVM's java.vendor vocabulary ("The Android Project"); String-in so it
+     * stays testable. os.name cannot carry this signal - an Android JVM reports "Linux", exactly like a
+     * desktop Linux JVM - so the vendor string is the first signal and the runtime probe in
+     * {@link #androidRuntime()} is the backstop.
+     */
+    static boolean isAndroid(String javaVendor) {
+        return javaVendor != null && javaVendor.toLowerCase(java.util.Locale.ROOT).contains("android");
+    }
+
+    /**
+     * Whether this JVM is running on Android: the java.vendor vocabulary first, with the presence of
+     * {@code android.os.Build} (looked up without initialising it) as the backstop for launchers whose
+     * bundled OpenJDK reports a vendor string that does not name Android.
+     */
+    private static boolean androidRuntime() {
+        if (isAndroid(System.getProperty("java.vendor", ""))) {
+            return true;
+        }
+        try {
+            Class.forName("android.os.Build", false, VulkanContext.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError absent) {
+            return false;
+        }
+    }
+
     private void createInstance(String applicationName) {
         boolean validation = validationRequested();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -3941,7 +3982,7 @@ public final class VulkanContext {
             // presentationInstanceExtensions only returns extensions the instance advertises.
             java.util.Set<String> available = instanceExtensionNames(stack);
             enabledInstanceExtensions.addAll(presentationInstanceExtensions(available,
-                    isMacintosh(System.getProperty("os.name", ""))));
+                    isMacintosh(System.getProperty("os.name", "")), androidRuntime()));
             Object messengerInfo = null;
             if (validation) {
                 // Validation is a diagnostic, not a requirement: a machine without the layer or the debug-utils

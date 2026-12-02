@@ -42,6 +42,14 @@ import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memPutSho
  * permutation of Mesa {@code do_quad}'s LAST-path triangles
  * {@code (0,1,3), (1,2,3)}, so the b→d diagonal, coverage and winding are
  * unchanged.
+ *
+ * <p>Coupling warning: this rotation is only correct while the sink stays on
+ * FIRST. If the sink ever gains provoking-vertex state and is switched to
+ * LAST (e.g. via {@code VK_EXT_provoking_vertex}), the rotated form provokes
+ * from the wrong vertex and breaks. This rotation and the matching one in
+ * {@code DirectGlDrawAssembler.quadIndices} must then be unwound in the same
+ * change - the two seats cannot be decided independently
+ * (DIAG-SA-ADJACENT-2026-12-02).
  */
 public final class QuadConverter {
     public static final int INDEX_TYPE = GL11.GL_UNSIGNED_INT;

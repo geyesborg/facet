@@ -70,4 +70,38 @@ class PresentationInstanceExtensionsTest {
         assertFalse(VulkanContext.isMacintosh("Windows 11"));
         assertFalse(VulkanContext.isMacintosh(null));
     }
+
+    @Test void androidSurfaceIsRequestedWhenRuntimeIsAndroid() {
+        assertEquals(List.of("VK_KHR_surface", "VK_KHR_android_surface"),
+                VulkanContext.presentationInstanceExtensions(
+                        Set.of("VK_KHR_surface", "VK_KHR_android_surface", "VK_EXT_debug_utils"),
+                        false, true));
+    }
+
+    @Test void nonAndroidNeverRequestsAndroidSurface() {
+        // Even a loader advertising the name gets nothing off Android: the request list there is
+        // exactly what it was before Android had a path. The older overloads delegate with
+        // android=false, so they are pinned here too.
+        assertEquals(List.of("VK_KHR_surface", "VK_KHR_win32_surface"),
+                VulkanContext.presentationInstanceExtensions(
+                        Set.of("VK_KHR_surface", "VK_KHR_win32_surface", "VK_KHR_android_surface"),
+                        false, false));
+        assertEquals(List.of("VK_KHR_surface"),
+                VulkanContext.presentationInstanceExtensions(
+                        Set.of("VK_KHR_surface", "VK_KHR_android_surface"), false));
+        assertEquals(List.of("VK_KHR_surface"),
+                VulkanContext.presentationInstanceExtensions(
+                        Set.of("VK_KHR_surface", "VK_KHR_android_surface")));
+    }
+
+    @Test void androidDoesNotForceAnExtensionTheLoaderDoesNotAdvertise() {
+        assertEquals(List.of("VK_KHR_surface"),
+                VulkanContext.presentationInstanceExtensions(Set.of("VK_KHR_surface"), false, true));
+    }
+
+    @Test void androidDetectionUsesTheJavaVendorVocabulary() {
+        assertTrue(VulkanContext.isAndroid("The Android Project"));
+        assertFalse(VulkanContext.isAndroid("Eclipse Adoptium"));
+        assertFalse(VulkanContext.isAndroid(null));
+    }
 }
