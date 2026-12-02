@@ -2609,8 +2609,10 @@ class ModGlslTranslatorTest {
     void directRouteWritesTheDefaultPointSize() {
         ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(POINT_FREE_VERTEX, PLAIN_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.vertex().contains("layout(push_constant, offset = 8) uniform FacetDirectPointSize"),
+        assertTrue(result.vertex().contains("layout(push_constant) uniform FacetDirectPointSize"),
                 result.vertex());
+        assertTrue(result.vertex().contains("layout(offset = 8) float facet_pointSize;"),
+                "the block's only member carries offset 8, behind the fragment flip pair");
         assertTrue(result.vertex().contains("gl_PointSize = facet_pointSize;"), result.vertex());
         assertFalse(result.fragment().contains("FacetDirectPointSize"),
                 "the push block is vertex-only: the fragment stage never declares it");

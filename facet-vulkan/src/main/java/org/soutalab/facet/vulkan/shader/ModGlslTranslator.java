@@ -1455,8 +1455,8 @@ public final class ModGlslTranslator {
         // violate it.
         boolean pointSizeDefault = direct && !vertex.contains("gl_PointSize");
         if (pointSizeDefault) {
-            vs.append("layout(push_constant, offset = 8) uniform FacetDirectPointSize {\n"
-                    + "    float facet_pointSize;\n};\n");
+            vs.append("layout(push_constant) uniform FacetDirectPointSize {\n"
+                    + "    layout(offset = 8) float facet_pointSize;\n};\n");
         }
 
         // The geometry stage, when the program declares one. Its interface is
