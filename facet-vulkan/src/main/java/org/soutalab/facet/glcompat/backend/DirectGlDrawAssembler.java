@@ -1081,8 +1081,9 @@ final class DirectGlDrawAssembler {
         if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
-                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+                if (target == 0) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
                 if (name != null) {
                     long texture = this.shell.framebufferController.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;
@@ -1462,8 +1463,11 @@ final class DirectGlDrawAssembler {
         if (fboId != 0) {
             DirectGlRecords.Framebuffer fbo = this.shell.framebufferController.framebuffers.get(fboId);
             if (fbo != null) {
-                for (int unit : program.samplerUnits) {
-                    Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D));
+                for (int i = 0; i < program.samplerUnits.length; i++) {
+                    int unit = program.samplerUnits[i];
+                    int target = i < program.samplerTargets.length && program.samplerTargets[i] != 0
+                            ? program.samplerTargets[i] : GL_TEXTURE_2D;
+                    Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, target));
                     if (texture != null && texture != 0 && fbo.textureAttachments.containsValue(texture)) {
                         noteDrop(DirectGlDropCensus.Reason.FRAMEBUFFER_FEEDBACK);
                         DirectGlRefusalCensus.note(FEEDBACK, "draw samples its framebuffer attachment");
@@ -1493,8 +1497,9 @@ final class DirectGlDrawAssembler {
         if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
-                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+                if (target == 0) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
                 if (name != null) {
                     long texture = this.shell.framebufferController.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;

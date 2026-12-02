@@ -159,7 +159,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_BIND_VERTEX_ARRAY = 38; // (vao) -> recorded vertex array binding
     public static final int SEM_TEXIMAGE_PIXELS = 39; // (target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8
     public static final int SEM_TEXSUBIMAGE = 40;     // (target,level,x,y,w,h,fmt,type,pixels) -> patch into a captured level
-    public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> extent only
+    public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> BC image upload
     public static final int SEM_PIXEL_STORE = 42;     // (pname,value) -> the unpack state upload conversion needs
     public static final int SEM_VERTEX_POINTER = 43;  // (size,type,stride,offset) -> how to read the bound array buffer
     public static final int SEM_DRAW_ARRAYS = 44;     // (mode,first,count) -> one array-buffer draw, drawn natively
@@ -906,8 +906,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 VulkanTextureRegistry.captureStore().texSubImage(CaptureUploadContext.current(), c);
                 return 0L;
             case SEM_COMPRESSED_TEXIMAGE:
-                // The converter holds no compressed-image form; the old stub recorded the
-                // extent only and stored no pixels either, so the call stays a counted arrival.
+                // The compressed image lands in the converter's BC sampled image: the
+                // bytes are the format's own blocks and pass through untouched.
+                GLStateManager.glCompressedTexImage2D((int) c[0], (int) c[1], (int) c[2],
+                        (int) c[3], (int) c[4], (int) c[5], uploadPixels(c[7], (int) c[6]));
                 return 0L;
             case SEM_PIXEL_STORE:
                 if (fn.name.indexOf('f') == fn.name.length() - 1) {
@@ -4465,8 +4467,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
-    /** The tex-image producer the dispatch lands on: the capture store files the upload (family 3, seat B). */
+    /**
+     * The tex-image producer the dispatch lands on. The 2D form files the upload with
+     * the capture store (family 3, seat B). The 1D and 3D forms take the converter
+     * route instead, with their own argument slots: the capture store is a 2D mirror
+     * whose slot reading assumes the 2D layout (it read a 1D call's border as its
+     * height and a 3D call's depth as its border), and a volume has no place in it -
+     * so these two branch to the GLSM door the transformed callers already use, which
+     * is also the only road to the sink's sampled images.
+     */
     private void texImagePixels(GlFn fn, long[] c) {
+        if ("glTexImage1D".equals(fn.name)) {
+            GLSMTextures.glTexImage1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
+                    (int) c[5], (int) c[6],
+                    uploadPixels(c[7], texBytes((int) c[5], (int) c[6], (int) c[3], 1)));
+            return;
+        }
+        if ("glTexImage3D".equals(fn.name)) {
+            GLSMTextures.glTexImage3D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
+                    (int) c[5], (int) c[6], (int) c[7], (int) c[8],
+                    uploadPixels(c[9], texBytes((int) c[7], (int) c[8], (int) c[3], (int) c[4])
+                            * Math.max(1, (int) c[5])));
+            return;
+        }
         VulkanTextureRegistry.captureStore().texImagePixels(CaptureUploadContext.current(), fn.name, c);
     }
 
@@ -4935,6 +4958,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glTexSubImage1D":
                 GLSMTextures.glTexSubImage1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
                         (int) c[5], uploadPixels(c[6], texBytes((int) c[4], (int) c[5], (int) c[3], 1)));
+                return 0L;
+            case "glCompressedTexSubImage2D":
+                GLStateManager.glCompressedTexSubImage2D((int) c[0], (int) c[1], (int) c[2],
+                        (int) c[3], (int) c[4], (int) c[5], (int) c[6],
+                        uploadPixels(c[8], (int) c[7]));
                 return 0L;
             case "glTexSubImage3D":
                 GLSMTextures.glTexSubImage3D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
