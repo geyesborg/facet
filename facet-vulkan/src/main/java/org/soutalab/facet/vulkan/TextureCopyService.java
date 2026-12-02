@@ -1365,9 +1365,15 @@ public final class TextureCopyService {
         }
         int[] extent = ownedImageExtent(image);
         if (extent == null || !rectangleFits(0, 0, width, height, extent[0], extent[1])) return false;
-        int[] pixels = readImageRectangle(image, 0, 0, width, height);
+        boolean borrowedRead = facet$borrowedFrameImage(image);
+        int[] pixels = borrowedRead
+                ? readImageRectangle(image, 0, PresentFlip.flipY(extent[1], 0, height), width, height)
+                : readImageRectangle(image, 0, 0, width, height);
         if (pixels == null) {
             return false;
+        }
+        if (borrowedRead) {
+            PresentFlip.reverseRows(pixels, width, height);
         }
         long dst = address;
         int count = Math.min(pixels.length, width * height);

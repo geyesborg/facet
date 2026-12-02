@@ -2173,6 +2173,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return attrib.normalized ? 1 : 0;
             case 0x88FD: // GL_VERTEX_ATTRIB_ARRAY_INTEGER
                 return attrib.integer ? 1 : 0;
+            case 0x88FE: // GL_VERTEX_ATTRIB_ARRAY_DIVISOR
+                return attrib.divisor;
             default:
                 return 0;
         }
@@ -4825,9 +4827,15 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             }
-            case "glVertexAttribDivisor":
-                GLSMVertexInput.glVertexAttribDivisor((int) c[0], (int) c[1]);
+            case "glVertexAttribDivisor": {
+                int index = (int) c[0];
+                int divisor = (int) c[1];
+                if (index >= 0 && index < GlsmClientArrayState.MAX_VERTEX_ATTRIBS) {
+                    GlsmClientArrayState.current().boundAttribs()[index].divisor = divisor;
+                }
+                GLSMVertexInput.glVertexAttribDivisor(index, divisor);
                 return 0L;
+            }
             case "glTexCoordPointer": {
                 GlsmClientArrayState.current().setClientPointer(0x8078, (int) c[0], (int) c[1], (int) c[2], c[3],
                         NativeGeometryBuffer.boundId());

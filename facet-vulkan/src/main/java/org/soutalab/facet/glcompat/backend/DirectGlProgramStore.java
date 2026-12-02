@@ -452,7 +452,9 @@ final class DirectGlProgramStore {
             }
             rec.samplerUnits = new int[compiled.samplers().size()];
             for (int i = 0; i < rec.samplerUnits.length; i++) {
-                rec.uniformLocations.put(compiled.samplers().get(i).name(), compiled.uniforms().size() + i);
+                var sampler = compiled.samplers().get(i);
+                rec.samplerUnits[i] = sampler.initialUnit();
+                rec.uniformLocations.put(sampler.name(), compiled.uniforms().size() + i);
             }
             fillSamplerTables(rec, compiled);
             rec.gllessHashLocations.clear();

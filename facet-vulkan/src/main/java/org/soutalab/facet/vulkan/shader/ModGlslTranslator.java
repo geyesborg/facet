@@ -89,8 +89,12 @@ public final class ModGlslTranslator {
     /** A non-sampler uniform's place in the std140 block. */
     public record UniformMember(String name, String type, int arrayLength, int offset, int size) { }
 
-    /** A sampler uniform and the binding it was given. */
-    public record SamplerBinding(String name, String type, int binding) { }
+    /** A sampler uniform, its Vulkan descriptor binding, and its initial GLSL 430 texture unit. */
+    public record SamplerBinding(String name, String type, int binding, int initialUnit) {
+        public SamplerBinding(String name, String type, int binding) {
+            this(name, type, binding, 0);
+        }
+    }
 
     /**
      * A storage image of any graphics stage and the descriptor binding assigned after all
@@ -158,11 +162,12 @@ public final class ModGlslTranslator {
      * the qualifier words themselves, and the stored form is normalised back to the source's own spelling.
      */
     private static final Pattern DECLARATION = Pattern.compile(
-            "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
+            "(?<![\\w.])(?:layout\\s*\\(([^)]*)\\)\\s*)?"
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
                     + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                     + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
                     + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)(\\w+)\\s+([^;{}]+);");
+    private static final Pattern LAYOUT_LOCATION = Pattern.compile("\\blocation\\s*=\\s*(\\d+)");
     private static final Pattern DECLARATOR = Pattern.compile(
             "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
     /**
@@ -316,14 +321,19 @@ public final class ModGlslTranslator {
      * {@code out} / fragment {@code in} -> {@code varying}, fragment {@code out} -> {@code fragout}).
      */
     private record Declaration(String qualifier, String type, String name, int arrayLength, int explicitLocation,
-                               String interpolation, String initializer, String memoryQualifiers) {
+                               String interpolation, String initializer, String memoryQualifiers, int explicitBinding) {
+        Declaration(String qualifier, String type, String name, int arrayLength, int explicitLocation,
+                    String interpolation, String initializer, String memoryQualifiers) {
+            this(qualifier, type, name, arrayLength, explicitLocation, interpolation, initializer, memoryQualifiers, -1);
+        }
+
         Declaration(String qualifier, String type, String name, int arrayLength, int explicitLocation,
                     String interpolation, String initializer) {
-            this(qualifier, type, name, arrayLength, explicitLocation, interpolation, initializer, "");
+            this(qualifier, type, name, arrayLength, explicitLocation, interpolation, initializer, "", -1);
         }
 
         Declaration(String qualifier, String type, String name, int arrayLength) {
-            this(qualifier, type, name, arrayLength, -1, "", null, "");
+            this(qualifier, type, name, arrayLength, -1, "", null, "", -1);
         }
     }
 
@@ -591,7 +601,7 @@ public final class ModGlslTranslator {
                 if (d.arrayLength != 0) {
                     throw new IllegalArgumentException("sampler arrays are not lowered: " + d.name);
                 }
-                samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size()));
+                samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size(), Math.max(0, d.explicitBinding)));
                 continue;
             }
             if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
@@ -785,28 +795,8 @@ public final class ModGlslTranslator {
         Map<String, Declaration> uniforms = new LinkedHashMap<>();
         for (List<Declaration> stage : List.of(vertexDecls, fragmentDecls, geometryDecls)) {
             for (Declaration d : stage) {
-                if (!"uniform".equals(d.qualifier)) {
-                    continue;
-                }
-                Declaration seen = uniforms.putIfAbsent(d.name, d);
-                if (seen != null) {
-                    if (!seen.type.equals(d.type) || seen.arrayLength != d.arrayLength) {
-                        throw new IllegalArgumentException("uniform " + d.name + " is declared as " + seen.type
-                                + " and " + d.type);
-                    }
-                    if (seen.initializer == null && d.initializer != null) {
-                        // The class contract is that a constant initializer in either stage is the
-                        // uniform's default; keeping only the first stage's declaration silently
-                        // dropped a fragment-only initializer and the uniform started at zero.
-                        uniforms.put(d.name, new Declaration(seen.qualifier, seen.type, seen.name,
-                                seen.arrayLength, seen.explicitLocation, seen.interpolation, d.initializer));
-                    } else if (seen.initializer != null && d.initializer != null
-                            && !java.util.Arrays.equals(constantInitializer(seen), constantInitializer(d))) {
-                        // Two different constant initializers are a link error in desktop GL;
-                        // silently keeping the vertex stage's value hid the disagreement.
-                        throw new IllegalArgumentException("uniform " + d.name
-                                + " is declared with different initializers in the two stages");
-                    }
+                if ("uniform".equals(d.qualifier)) {
+                    mergeStageUniform(uniforms, d);
                 }
             }
         }
@@ -853,7 +843,7 @@ public final class ModGlslTranslator {
                 if (d.arrayLength != 0) {
                     throw new IllegalArgumentException("sampler arrays are not lowered: " + d.name);
                 }
-                samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size()));
+                samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size(), Math.max(0, d.explicitBinding)));
                 continue;
             }
             if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
@@ -1787,6 +1777,31 @@ public final class ModGlslTranslator {
      * refusal instead: a name the vertex stage already declares as an attribute (the synthesized
      * output would collide with it in the emitted stage), and a type with no zero value.
      */
+    private static void mergeStageUniform(Map<String, Declaration> uniforms, Declaration d) {
+        Declaration seen = uniforms.putIfAbsent(d.name, d);
+        if (seen == null) {
+            return;
+        }
+        if (!seen.type.equals(d.type) || seen.arrayLength != d.arrayLength) {
+            throw new IllegalArgumentException("uniform " + d.name + " is declared as " + seen.type
+                    + " and " + d.type);
+        }
+        int mergedBinding = seen.explicitBinding >= 0 ? seen.explicitBinding : d.explicitBinding;
+        if (seen.initializer == null && d.initializer != null) {
+            uniforms.put(d.name, new Declaration(seen.qualifier, seen.type, seen.name,
+                    seen.arrayLength, seen.explicitLocation, seen.interpolation, d.initializer,
+                    seen.memoryQualifiers, mergedBinding));
+        } else if (seen.initializer != null && d.initializer != null
+                && !java.util.Arrays.equals(constantInitializer(seen), constantInitializer(d))) {
+            throw new IllegalArgumentException("uniform " + d.name
+                    + " is declared with different initializers in the two stages");
+        } else if (mergedBinding != seen.explicitBinding) {
+            uniforms.put(d.name, new Declaration(seen.qualifier, seen.type, seen.name,
+                    seen.arrayLength, seen.explicitLocation, seen.interpolation, seen.initializer,
+                    seen.memoryQualifiers, mergedBinding));
+        }
+    }
+
     private static Declaration synthesizeVertexOutput(Declaration fragmentDecl,
                                                       Map<String, Declaration> vertexAttributes) {
         if (vertexAttributes.containsKey(fragmentDecl.name)) {
@@ -3184,7 +3199,19 @@ public final class ModGlslTranslator {
                 // shaderc's preprocessor drops it; only the selected branch's declaration is hoisted.
                 m.appendReplacement(rest, Matcher.quoteReplacement(m.group(0)));                continue;
             }
-            int explicit = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
+            String layoutText = m.group(1);
+            int explicit = -1;
+            int explicitBinding = -1;
+            if (layoutText != null) {
+                Matcher loc = LAYOUT_LOCATION.matcher(layoutText);
+                if (loc.find()) {
+                    explicit = Integer.parseInt(loc.group(1));
+                }
+                Matcher bnd = LAYOUT_BINDING.matcher(layoutText);
+                if (bnd.find()) {
+                    explicitBinding = Integer.parseInt(bnd.group(1));
+                }
+            }
             String interpolation = m.group(2) == null ? "" : m.group(2);
             String qualifier = m.group(3);
             // The reserved-word rename runs before this parse and rewrites
@@ -3201,7 +3228,7 @@ public final class ModGlslTranslator {
                 int length = sizedArrayLength(d.group(2), m.group(0).strip());
                 String initializer = d.group(3) == null ? null : d.group(3).strip();
                 out.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, initializer,
-                        memoryQualifiers));
+                        memoryQualifiers, explicitBinding));
             }
             m.appendReplacement(rest, "");
         }

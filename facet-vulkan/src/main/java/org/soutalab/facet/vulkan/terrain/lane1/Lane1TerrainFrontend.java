@@ -1313,7 +1313,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     @Override
     public boolean canDrawIndirect() {
-        return gpuCullAvailable();
+        return context.drawIndirectCountEnabled();
     }
 
     @Override

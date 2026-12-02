@@ -1687,12 +1687,15 @@ final class DirectGlDrawAssembler {
         // range instead was fp2's (B2): its position attribute rides a small
         // per-level table while the range names bake-arena slots, so every far
         // tile was refused on an extent its attribute never spans.
-        long[] broadcastSrc = new long[attribs.size()];
-        java.util.Arrays.fill(broadcastSrc, -1L);
+        long[] broadcastSrc = null;
         for (int a = 0; a < attribs.size(); a++) {
             ResolvedAttrib attrib = attribs.get(a);
             if (attrib.generic() || attrib.divisor() <= 0) {
                 continue;
+            }
+            if (broadcastSrc == null) {
+                broadcastSrc = new long[attribs.size()];
+                java.util.Arrays.fill(broadcastSrc, -1L);
             }
             DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
             long element = divisorElementIndex(firstInstance & 0xFFFFFFFFL, 0L, attrib.divisor());
@@ -1728,7 +1731,7 @@ final class DirectGlDrawAssembler {
                 }
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
                 ByteBuffer shadow = buffer.shadow.duplicate();
-                long src = broadcastSrc[a] >= 0 ? broadcastSrc[a]
+                long src = broadcastSrc != null && broadcastSrc[a] >= 0 ? broadcastSrc[a]
                         : attrib.offset() + (long) srcVertex * attrib.effectiveStride();
                 // src < 0 is the same refusal as an overrun: the range start now
                 // carries baseVertex, which a guest may legally make negative
