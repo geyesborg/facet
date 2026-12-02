@@ -4145,17 +4145,21 @@ public final class ModGlslTranslator {
             if (!ctorType.equals(d.type)) {
                 throw notConstant(d, init);
             }
-            if (d.type.startsWith("mat")) {
-                // matN's constructor arguments fill column by column; one scalar is the diagonal.
+            if (isMatrixType(d.type)) {
+                // A matrix constructor's arguments fill column by column; one scalar is the
+                // diagonal. A non-square matrix carries columns x rows components, and its
+                // diagonal runs to the shorter of the two.
+                int columns = matrixColumns(d.type);
+                int rows = matrixRows(d.type);
                 if (args.size() == 1) {
-                    float[] values = new float[components * components];
+                    float[] values = new float[columns * rows];
                     float v = literal(d, args.get(0));
-                    for (int c = 0; c < components; c++) {
-                        values[c * components + c] = v;
+                    for (int c = 0; c < Math.min(columns, rows); c++) {
+                        values[c * rows + c] = v;
                     }
                     return values;
                 }
-                if (args.size() != components * components) {
+                if (args.size() != columns * rows) {
                     throw notConstant(d, init);
                 }
                 float[] values = new float[args.size()];
@@ -4218,14 +4222,33 @@ public final class ModGlslTranslator {
     /** {@return the scalar components of one element of a uniform type} (a matrix counts its columns' scalars). */
     private static int scalarComponents(String type) {
         return switch (type) {
-            case "vec2", "ivec2", "uvec2", "bvec2" -> 2;
-            case "vec3", "ivec3", "uvec3", "bvec3" -> 3;
-            case "vec4", "ivec4", "uvec4", "bvec4" -> 4;
+            case "vec2", "ivec2", "uvec2", "bvec2", "dvec2" -> 2;
+            case "vec3", "ivec3", "uvec3", "bvec3", "dvec3" -> 3;
+            case "vec4", "ivec4", "uvec4", "bvec4", "dvec4" -> 4;
             case "mat2" -> 2;
             case "mat3" -> 3;
             case "mat4" -> 4;
             default -> 1;
         };
+    }
+
+    /** Whether a GLSL type is a matrix type (single or double precision, square or not). */
+    private static boolean isMatrixType(String type) {
+        return type.startsWith("mat") || type.startsWith("dmat");
+    }
+
+    /** {@return the column count of a matrix type} ({@code matCxR} has C columns; {@code matN} is N). */
+    private static int matrixColumns(String type) {
+        String body = type.startsWith("dmat") ? type.substring(4) : type.substring(3);
+        int x = body.indexOf('x');
+        return Integer.parseInt(x < 0 ? body : body.substring(0, x));
+    }
+
+    /** {@return the row count of a matrix type} ({@code matCxR} has R rows; {@code matN} is N). */
+    private static int matrixRows(String type) {
+        String body = type.startsWith("dmat") ? type.substring(4) : type.substring(3);
+        int x = body.indexOf('x');
+        return Integer.parseInt(x < 0 ? body : body.substring(x + 1));
     }
 
     /**
@@ -4272,9 +4295,24 @@ public final class ModGlslTranslator {
             case "vec2", "ivec2", "uvec2", "bvec2" -> { align = 8; size = 8; }
             case "vec3", "ivec3", "uvec3", "bvec3" -> { align = 16; size = 12; }
             case "vec4", "ivec4", "uvec4", "bvec4" -> { align = 16; size = 16; }
-            case "mat2" -> { align = 16; size = 32; }
-            case "mat3" -> { align = 16; size = 48; }
-            case "mat4" -> { align = 16; size = 64; }
+            case "mat2", "mat2x2" -> { align = 16; size = 32; }
+            case "mat3", "mat3x3" -> { align = 16; size = 48; }
+            case "mat4", "mat4x4" -> { align = 16; size = 64; }
+            case "double" -> { align = 8; size = 8; }
+            case "dvec2" -> { align = 16; size = 16; }
+            case "dvec3" -> { align = 32; size = 24; }
+            case "dvec4" -> { align = 32; size = 32; }
+            case "mat2x3", "mat2x4" -> { align = 16; size = 32; }
+            case "mat3x2", "mat3x4" -> { align = 16; size = 48; }
+            case "mat4x2", "mat4x3" -> { align = 16; size = 64; }
+            case "dmat2", "dmat2x2" -> { align = 16; size = 32; }
+            case "dmat3", "dmat3x3" -> { align = 32; size = 96; }
+            case "dmat4", "dmat4x4" -> { align = 32; size = 128; }
+            case "dmat2x3", "dmat2x4" -> { align = 32; size = 64; }
+            case "dmat3x2" -> { align = 16; size = 48; }
+            case "dmat3x4" -> { align = 32; size = 96; }
+            case "dmat4x2" -> { align = 16; size = 64; }
+            case "dmat4x3" -> { align = 32; size = 128; }
             default -> throw new IllegalArgumentException("uniform type " + type + " is not lowered");
         }
         if (arrayLength > 0) {
@@ -4305,9 +4343,28 @@ public final class ModGlslTranslator {
             case "ivec2", "uvec2", "bvec2" -> PackUniformLayout.UniformType.IVEC2;
             case "ivec3", "uvec3", "bvec3" -> PackUniformLayout.UniformType.IVEC3;
             case "ivec4", "uvec4", "bvec4" -> PackUniformLayout.UniformType.IVEC4;
-            case "mat2" -> PackUniformLayout.UniformType.MAT2;
-            case "mat3" -> PackUniformLayout.UniformType.MAT3;
-            case "mat4" -> PackUniformLayout.UniformType.MAT4;
+            case "mat2", "mat2x2" -> PackUniformLayout.UniformType.MAT2;
+            case "mat3", "mat3x3" -> PackUniformLayout.UniformType.MAT3;
+            case "mat4", "mat4x4" -> PackUniformLayout.UniformType.MAT4;
+            case "double" -> PackUniformLayout.UniformType.DOUBLE;
+            case "dvec2" -> PackUniformLayout.UniformType.DVEC2;
+            case "dvec3" -> PackUniformLayout.UniformType.DVEC3;
+            case "dvec4" -> PackUniformLayout.UniformType.DVEC4;
+            case "mat2x3" -> PackUniformLayout.UniformType.MAT2X3;
+            case "mat2x4" -> PackUniformLayout.UniformType.MAT2X4;
+            case "mat3x2" -> PackUniformLayout.UniformType.MAT3X2;
+            case "mat3x4" -> PackUniformLayout.UniformType.MAT3X4;
+            case "mat4x2" -> PackUniformLayout.UniformType.MAT4X2;
+            case "mat4x3" -> PackUniformLayout.UniformType.MAT4X3;
+            case "dmat2", "dmat2x2" -> PackUniformLayout.UniformType.DMAT2;
+            case "dmat3", "dmat3x3" -> PackUniformLayout.UniformType.DMAT3;
+            case "dmat4", "dmat4x4" -> PackUniformLayout.UniformType.DMAT4;
+            case "dmat2x3" -> PackUniformLayout.UniformType.DMAT2X3;
+            case "dmat2x4" -> PackUniformLayout.UniformType.DMAT2X4;
+            case "dmat3x2" -> PackUniformLayout.UniformType.DMAT3X2;
+            case "dmat3x4" -> PackUniformLayout.UniformType.DMAT3X4;
+            case "dmat4x2" -> PackUniformLayout.UniformType.DMAT4X2;
+            case "dmat4x3" -> PackUniformLayout.UniformType.DMAT4X3;
             default -> throw new IllegalArgumentException(
                     "no plan field type for GLSL uniform type " + glslType);
         };
