@@ -5,8 +5,6 @@ import static org.lwjgl.vulkan.VK10.VK_FORMAT_FEATURE_BLIT_DST_BIT;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_FEATURE_BLIT_SRC_BIT;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-import static org.lwjgl.vulkan.VK10.VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-import static org.lwjgl.vulkan.VK10.VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -69,6 +67,12 @@ public final class DirectGlSampledImage {
 
     /** The byte alignment every staging offset keeps (VUID-vkCmdCopyBufferToImage-bufferOffset-01558). */
     static final int STAGING_ALIGNMENT = 16;
+
+    // The transfer format-feature bits, by value: LWJGL 3.4 carries them only as the
+    // 64-bit FORMAT_FEATURE_2 flags, while VkFormatProperties still reports them in
+    // these bit positions of the 32-bit tiling-features fields.
+    private static final int FORMAT_FEATURE_TRANSFER_SRC_BIT = 0x00004000;
+    private static final int FORMAT_FEATURE_TRANSFER_DST_BIT = 0x00008000;
 
     private final VulkanContext context;
     private final VkDevice device;
@@ -220,9 +224,9 @@ public final class DirectGlSampledImage {
             VkFormatProperties properties = VkFormatProperties.calloc(stack);
             VK10.vkGetPhysicalDeviceFormatProperties(context.physicalDevice(), spec.vkFormat(), properties);
             int features = properties.optimalTilingFeatures();
-            int needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT
+            int needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | FORMAT_FEATURE_TRANSFER_DST_BIT
                     | (spec.compressed() ? 0
-                            : VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT
+                            : FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT
                                     | VK_FORMAT_FEATURE_BLIT_DST_BIT);
             if ((features & needed) != needed) {
                 return null;
