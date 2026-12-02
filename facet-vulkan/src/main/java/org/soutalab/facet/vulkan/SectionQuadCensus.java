@@ -84,8 +84,21 @@ public final class SectionQuadCensus {
     private static final int TOP_ENTRIES = 16;
 
     /** The watched section keys, sorted for binary search: the gate runs per section event, so it stays allocation-free. */
-    private static volatile long[] WATCHED = parseWatchSpec(
-            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.quadCensusSections", ""));
+    private static volatile long[] WATCHED = parseWatchSpec(watchSpecProperty());
+
+    /**
+     * The watch-list property's own value (empty unless set). Read as a direct
+     * property, not through the consolidated probes list: the spec itself is
+     * comma-bearing ({@code x,y,z} triples), and the probes tokenizer splits on
+     * commas, so the R-352 consolidation silently disarmed this instrument -
+     * the knob was set in leg after leg and no section was ever watched
+     * (LEG-R143-CENSUS-2026-12-02 section 3). The key is registered in
+     * {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read directly, the
+     * pre-consolidation arming form.
+     */
+    private static String watchSpecProperty() {
+        return System.getProperty("facet.debug.quadCensusSections", "");
+    }
 
     /** Parses a watch spec into the sorted key array the gate binary-searches. */
     private static long[] parseWatchSpec(String spec) {
@@ -99,7 +112,7 @@ public final class SectionQuadCensus {
 
     /** Test seam: restores the watch list to the property value (empty unless set). */
     public static void resetWatchedForTest() {
-        WATCHED = parseWatchSpec(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.quadCensusSections", ""));
+        WATCHED = parseWatchSpec(watchSpecProperty());
     }
 
     /** Slab aggregation per section key: aggKey -> quad count. */

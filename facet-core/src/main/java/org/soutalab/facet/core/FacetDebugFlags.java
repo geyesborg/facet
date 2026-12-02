@@ -61,6 +61,7 @@ public final class FacetDebugFlags {
             "facet.debug.packAttachmentReadbackRegions",
             "facet.debug.packAttachmentReadbackTargets",
             "facet.debug.periodicLogs",
+            "facet.debug.quadCensusSections",
             "facet.debug.skipDrawCalls",
             "facet.glless.census",
             "facet.vulkan.atlasReadback",
