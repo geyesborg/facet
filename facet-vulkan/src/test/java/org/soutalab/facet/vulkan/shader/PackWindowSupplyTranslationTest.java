@@ -71,10 +71,10 @@ class PackWindowSupplyTranslationTest {
     }
 
     private static String blockBody(String lowered) {
-        int start = lowered.indexOf("uniform FacetPerFrame {");
-        assertTrue(start >= 0, "no FacetPerFrame block in:\n" + lowered);
+        int start = lowered.indexOf("uniform FacetModUniforms {");
+        assertTrue(start >= 0, "no FacetModUniforms block in:\n" + lowered);
         int end = lowered.indexOf("};", start);
-        assertTrue(end > start, "unterminated FacetPerFrame block in:\n" + lowered);
+        assertTrue(end > start, "unterminated FacetModUniforms block in:\n" + lowered);
         return lowered.substring(start, end);
     }
 
