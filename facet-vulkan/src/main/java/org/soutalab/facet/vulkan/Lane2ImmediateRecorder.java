@@ -3421,10 +3421,10 @@ public final class Lane2ImmediateRecorder {
 
     /**
      * A per-texture descriptor captured with a group: the set, the cache key it was prepared
-     * under (in the owning twin's own keying - the texture key for the texture family and an
-     * unlit item, the (texture, lightmap) pair key for a lit item, a block and a particle),
-     * and the record-reading twin that owns the cache, which the eviction check and the
-     * rebuild go through.
+     * under (in the owning twin's own keying - the texture key for an unlit textured pipeline
+     * and an unlit item, the (texture, lightmap) pair key for a lit textured pipeline, a lit
+     * item, a block and a particle), and the record-reading twin that owns the cache, which
+     * the eviction check and the rebuild go through.
      */
     private static final class BatchTextureBinding {
         long descriptor;
@@ -3456,12 +3456,15 @@ public final class Lane2ImmediateRecorder {
 
         /**
          * Rebuilds the set against the texture's current wrapper, in the family's own form:
-         * the texture family and an unlit item take the texture alone; a lit item, a block
-         * and a particle take the drain's light map as the second binding.
+         * an unlit textured pipeline and an unlit item take the texture alone; a lit textured
+         * pipeline, a lit item, a block and a particle take the drain's light map as the
+         * second binding. R-383: the textured family used to take the texture alone even when
+         * lit, which produced a set whose light-map binding was never written.
          */
         long facet$rebuild(VulkanGlTexture current, VulkanGlTexture lightmap) {
             if (this.twin instanceof VulkanImmediateTextureRecordsPipeline value) {
-                return value.descriptorSetFor(current);
+                return value.lit() ? value.descriptorSetFor(current, lightmap)
+                        : value.descriptorSetFor(current);
             }
             if (this.twin instanceof VulkanImmediateItemRecordsPipeline value) {
                 return value.lit() ? value.descriptorSetFor(current, lightmap)
@@ -20704,21 +20707,37 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
-     * {@return whether the descriptor a queued item, block or particle group was prepared with is no longer
-     * the set its pipeline's cache holds for the group's key} - the sibling families' shape of the textured
-     * family's eviction case in {@link #drawPendingImmediate}.
+     * {@return whether the descriptor a queued group was prepared with is no longer the set its
+     * pipeline's cache holds for the group's key} - the one eviction query every textured family is
+     * asked in {@link #drawPendingImmediate}.
      * <p>
-     * Their caches are keyed by the pair key {@code (texture key * 31) + light map key} - the item family's
-     * unlit variant by the texture key alone - because the light map is refreshed every few frames and a set
-     * written against its previous view must not be served for the new one. The key is therefore recomputed
-     * from the wrappers current at the draw, which makes the query answer "evicted" in the two cases that both
-     * need the rebuild it gates: the entry was evicted and its set retired (the completion-gated free does not
-     * count the group's still unrecorded use, so the flush would bind a freed set), or the light map moved
-     * since the group was prepared and the cache under the current pair key names a different set, or none.
-     * The map stays the single authority, exactly as for the textured family.
+     * The pair-keyed caches are keyed by {@code (texture key * 31) + light map key} - a lit textured
+     * pipeline, a lit item, a block and a particle - and the unlit variants by the texture key alone,
+     * because the light map is refreshed every few frames and a set written against its previous view
+     * must not be served for the new one. The key is therefore recomputed from the wrappers current
+     * at the draw, which makes the query answer "evicted" in the two cases that both need the rebuild
+     * it gates: the entry was evicted and its set retired (the completion-gated free does not count
+     * the group's still unrecorded use, so the flush would bind a freed set), or the light map moved
+     * since the group was prepared and the cache under the current pair key names a different set, or
+     * none. The map stays the single authority.
+     * <p>
+     * R-383: this query used to cover only the item, block and particle families, while the drain
+     * asked a lit textured pipeline's cache under the plain texture key inline. A pair set is never
+     * stored under that key, so every lit textured group (the painting, the fireballs, the fishing
+     * line) answered "evicted" on every drain and was rebuilt - with the one-texture call, which
+     * writes binding 0 alone - and the rebuilt set was then bound under a layout that declares the
+     * light map at binding 1: VUID-vkCmdDrawIndexed-None-08114, "u_Lightmap ... has never been
+     * updated", and light that arrived late, partially, or not at all depending on the run. The
+     * textured family is asked here now, under its own keying, beside the families it was split from.
      */
     boolean facet$siblingSetEvicted(PreparedImmediate prepared, VulkanGlTexture currentTexture) {
         long lightmapKey = this.lightmapTexture == null ? 0L : this.lightmapTexture.key();
+        if (prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline texturePipeline) {
+            long cacheKey = texturePipeline.lit()
+                    ? (currentTexture.key() * 31L) + lightmapKey
+                    : currentTexture.key();
+            return !texturePipeline.facet$setStillCached(prepared.descriptor, cacheKey);
+        }
         if (prepared.pipeline instanceof VulkanImmediateItemRecordsPipeline itemPipeline) {
             long cacheKey = itemPipeline.lit()
                     ? (currentTexture.key() * 31L) + lightmapKey
@@ -20959,13 +20978,17 @@ public final class Lane2ImmediateRecorder {
 
     /**
      * {@return the descriptor cache key a batch texture binding is checked and rebuilt under}:
-     * the texture key for the texture family and an unlit item (their caches are keyed by it);
-     * the (texture, lightmap) pair key for a lit item, a block and a particle, recomputed from
-     * the wrappers current at the drain, exactly as {@link #facet$siblingSetEvicted}
-     * recomputes it.
+     * the texture key for an unlit textured pipeline and an unlit item (their caches are keyed
+     * by it); the (texture, lightmap) pair key for a lit textured pipeline, a lit item, a block
+     * and a particle, recomputed from the wrappers current at the drain, exactly as
+     * {@link #facet$siblingSetEvicted} recomputes it.
+     * <p>
+     * R-383: the textured family used to be answered with the plain texture key unconditionally,
+     * so a lit textured twin's binding was checked under a key its pair sets are never stored
+     * under - the same false "evicted" the drain answered, one path over.
      */
     long facet$batchTextureCacheKey(Object twin, PreparedImmediate prepared, int textureSlot) {
-        if (twin instanceof VulkanImmediateTextureRecordsPipeline) {
+        if (twin instanceof VulkanImmediateTextureRecordsPipeline textureTwin && !textureTwin.lit()) {
             return prepared.textureKey;
         }
         if (twin instanceof VulkanImmediateItemRecordsPipeline itemTwin && !itemTwin.lit()) {
@@ -22224,25 +22247,31 @@ public final class Lane2ImmediateRecorder {
                     // unrecorded use, so the flush would bind a freed set - the flush-boundary crash a
                     // reporter's pack reproduces through Xaero's raw framebuffer registration. The cache map
                     // is the authority on whether the prepared set is still the live one for its key, so an
-                    // evicted set takes the same rebuild path as a moved key. The item, block and particle
-                    // families keep the same cache shape behind their own maps, so the same question is asked
-                    // of them through facet$siblingSetEvicted, with the pair key their caches are keyed by.
+                    // evicted set takes the same rebuild path as a moved key. Every family keeps the
+                    // same cache shape behind its own map, so the same question is asked of all of them
+                    // through facet$siblingSetEvicted, with the key each cache is keyed by - the pair
+                    // key for a lit textured pipeline, a lit item, a block and a particle (R-383: the
+                    // textured family used to be asked inline here under the plain texture key, which
+                    // a lit pipeline's pair sets are never stored under).
                     boolean evicted = !forced && currentTexture != null
                             && currentTexture.key() == prepared.textureKey
-                            && ((prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline evictionPipeline
-                                    && !evictionPipeline.facet$setStillCached(prepared.descriptor, prepared.textureKey))
-                                || facet$siblingSetEvicted(prepared, currentTexture));
+                            && facet$siblingSetEvicted(prepared, currentTexture);
                     if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey)) {
-                        // The rebuild has to know which family the group belongs to. The textured family needs only its
-                        // own texture; a lit ITEM group - the model path's batch - declares a second binding for the
-                        // light map, so rebuilding it with the one-texture call would produce a set the pipeline cannot
-                        // sample and a descriptor-validity error. That is why the model groups were refused here while
-                        // every other family was rebuilt: measured as modelDraws=1485 with drawnByFormat[4]=0, every
-                        // entity and held-item group retired at this line in the frame it was enqueued. The lit variant
-                        // is rebuilt with the same light map the prepare used.
+                        // The rebuild has to know which family the group belongs to, and whether it is lit.
+                        // A lit group - a lit ITEM group (the model path's batch) or a lit textured group
+                        // (the painting, the fireballs, the fishing line) - declares a second binding for the
+                        // light map, so rebuilding it with the one-texture call would produce a set whose
+                        // binding 1 was never written, bound under a layout that samples it: the
+                        // descriptor-validity error VUID-vkCmdDrawIndexed-None-08114 names exactly that
+                        // (R-383). That is why the model groups were refused here while every other family
+                        // was rebuilt: measured as modelDraws=1485 with drawnByFormat[4]=0, every entity
+                        // and held-item group retired at this line in the frame it was enqueued. A lit
+                        // variant is rebuilt with the same light map the prepare used.
                         long rebuilt;
                         if (prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline texturePipeline) {
-                            rebuilt = texturePipeline.descriptorSetFor(currentTexture);
+                            rebuilt = texturePipeline.lit()
+                                    ? texturePipeline.descriptorSetFor(currentTexture, this.lightmapTexture)
+                                    : texturePipeline.descriptorSetFor(currentTexture);
                         } else if (prepared.pipeline instanceof VulkanImmediateItemRecordsPipeline itemPipeline) {
                             rebuilt = itemPipeline.lit()
                                     ? itemPipeline.descriptorSetFor(currentTexture, this.lightmapTexture)
