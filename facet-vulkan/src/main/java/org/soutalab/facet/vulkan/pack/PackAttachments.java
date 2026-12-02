@@ -92,6 +92,8 @@ final class PackAttachments implements AutoCloseable {
         boolean clearArmed = true;
         /** Written since the mip chain was last generated. */
         boolean mipDirty;
+        /** P1-5: true when this image aliases slab memory with a disjoint-lifetime target. */
+        boolean aliased;
         TransientAttachmentSlab.Allocation allocation;
         long requirementSize;
         long requirementAlignment;
@@ -123,7 +125,9 @@ final class PackAttachments implements AutoCloseable {
         }
 
         void flip() {
-            readIndex = 1 - readIndex;
+            if (images.length > 1) {
+                readIndex = 1 - readIndex;
+            }
         }
     }
 
@@ -132,6 +136,11 @@ final class PackAttachments implements AutoCloseable {
     private final Map<String, Target> targets = new LinkedHashMap<>();
     private final Set<String> storageTargets;
     private final int shadowExtent;
+    /** R-333 Plan D: true when both depthtex1 and depthtex2 are consumed and hand depth echoes into depthtex1. */
+    private final boolean distinctDepthtex2;
+    /** P1-5: [firstPass, lastPass] intervals for disjoint-lifetime aliasing in TransientAttachmentSlab. */
+    private final Map<String, int[]> aliasableLifetimes;
+    private int aliasedTargetCount;
     private int viewWidth;
     private int viewHeight;
 
@@ -140,6 +149,9 @@ final class PackAttachments implements AutoCloseable {
         this.context = context;
         this.shadowExtent = shadowExtent;
         this.storageTargets = storageTargets;
+        this.distinctDepthtex2 = plan.passes().stream().anyMatch(
+                p -> p instanceof PackExecutionPlan.OrderedPass.HandPass h && h.depthEchoToDepthtex1());
+        this.aliasableLifetimes = computeAliasableLifetimes(plan, storageTargets);
         int memoryType = context.memoryTypeIndex(0xFFFFFFFF,
                 org.lwjgl.vulkan.VK13.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                 "shader pack attachments");
@@ -147,18 +159,72 @@ final class PackAttachments implements AutoCloseable {
         for (PackExecutionPlan.RenderTargetSpec spec : plan.renderTargets()) {
             targets.put(spec.name(), new Target(spec));
         }
-        // depthtex2 is depthtex1 under its second name (P0-2): the plan seats
-        // the one depth snapshot at a single point ahead of the deferred
-        // passes, the translucent half and the hand, so the two names denote
-        // the same content by construction, and depthtex2's entry resolves to
-        // depthtex1's Target - its image, views and layout state - instead of
-        // a second full-screen depth image and a per-frame copy into it. The
-        // two specs are built identically (same kind, format and sizing), so
-        // no per-name state is lost; if a future plan ever separates the two
-        // snapshot points, this alias must go with the copy pass that returns.
+        // depthtex2 is depthtex1 under its second name (P0-2) whenever the pack
+        // does not require both depthtex1 (with hand) and depthtex2 (no hand).
+        // When both are consumed (R-333 Plan D), depthtex2 keeps its own image
+        // and HandPass echoes hand depth into depthtex1.
         Target depthtex1 = targets.get("depthtex1");
-        if (depthtex1 != null && targets.containsKey("depthtex2")) {
+        if (!distinctDepthtex2 && depthtex1 != null && targets.containsKey("depthtex2")) {
             targets.put("depthtex2", depthtex1);
+        }
+    }
+
+    boolean hasDistinctDepthtex2() {
+        return distinctDepthtex2 && targets.containsKey("depthtex1")
+                && targets.containsKey("depthtex2")
+                && targets.get("depthtex1") != targets.get("depthtex2");
+    }
+
+    int aliasedTargetCount() {
+        return aliasedTargetCount;
+    }
+
+    /**
+     * Computes [firstPass, lastPass] intervals for transient, single-image,
+     * cleared-each-frame color targets eligible for disjoint-lifetime slab
+     * aliasing (P1-5).
+     */
+    static Map<String, int[]> computeAliasableLifetimes(
+            PackExecutionPlan plan, Set<String> storageTargets) {
+        Map<String, int[]> intervals = new LinkedHashMap<>();
+        List<PackExecutionPlan.OrderedPass> passes = plan.passes();
+        for (int idx = 0; idx < passes.size(); idx++) {
+            PackExecutionPlan.OrderedPass pass = passes.get(idx);
+            for (String name : pass.inputTargets()) {
+                recordLifetime(intervals, name, idx);
+            }
+            for (String name : pass.outputTargets()) {
+                recordLifetime(intervals, name, idx);
+            }
+        }
+        Map<String, int[]> eligible = new LinkedHashMap<>();
+        for (PackExecutionPlan.RenderTargetSpec spec : plan.renderTargets()) {
+            if (spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE
+                    && spec.clear()
+                    && !spec.pingPong()
+                    && !spec.mipmapEnabled()
+                    && !"colortex0".equals(spec.name())
+                    && !storageTargets.contains(spec.name())) {
+                int[] range = intervals.get(spec.name());
+                if (range != null) {
+                    eligible.put(spec.name(), range);
+                }
+            }
+        }
+        return eligible;
+    }
+
+    private static void recordLifetime(Map<String, int[]> intervals, String name, int passIndex) {
+        int[] range = intervals.get(name);
+        if (range == null) {
+            intervals.put(name, new int[]{passIndex, passIndex});
+        } else {
+            if (passIndex < range[0]) {
+                range[0] = passIndex;
+            }
+            if (passIndex > range[1]) {
+                range[1] = passIndex;
+            }
         }
     }
 
@@ -303,12 +369,20 @@ final class PackAttachments implements AutoCloseable {
         pendingMemoryDstAccess = 0L;
     }
 
+    /** Monotonic resize generation for P1-4 descriptor diff invalidation. */
+    private long resizeGeneration;
+
+    long resizeGeneration() {
+        return resizeGeneration;
+    }
+
     /** (Re)creates every image for the given view extent. Call only while no pack frame is in flight. */
     void resize(int newViewWidth, int newViewHeight) {
         if (newViewWidth == viewWidth && newViewHeight == viewHeight && viewWidth > 0) {
             return;
         }
         destroyImages();
+        resizeGeneration++;
         viewWidth = newViewWidth;
         viewHeight = newViewHeight;
         for (Target target : distinctTargets()) {
@@ -344,10 +418,47 @@ final class PackAttachments implements AutoCloseable {
             TransientAttachmentSlab.Allocation sizing = slab.acquire(footprint, 1L);
             slab.release(sizing);
         }
+        // P1-5: bind non-aliasable targets first, then bind disjoint-lifetime
+        // transient color targets with interval-based slab reuse so non-overlapping
+        // targets alias memory in TransientAttachmentSlab.
+        aliasedTargetCount = 0;
+        List<Target> aliasable = new ArrayList<>();
         for (Target target : distinctTargets()) {
-            for (TargetImage image : target.images) {
-                bindImage(target, image);
+            if (aliasableLifetimes.containsKey(target.spec.name()) && target.images.length == 1) {
+                aliasable.add(target);
+            } else {
+                for (TargetImage image : target.images) {
+                    bindImage(target, image);
+                }
             }
+        }
+        aliasable.sort(java.util.Comparator.comparingInt(
+                t -> aliasableLifetimes.get(t.spec.name())[0]));
+        record ActiveAlias(TargetImage image, int lastPass) {}
+        List<ActiveAlias> active = new ArrayList<>();
+        for (Target target : aliasable) {
+            int[] range = aliasableLifetimes.get(target.spec.name());
+            boolean reused = false;
+            var it = active.iterator();
+            while (it.hasNext()) {
+                ActiveAlias prev = it.next();
+                if (prev.lastPass() < range[0]) {
+                    if (prev.image().allocation != null) {
+                        slab.release(prev.image().allocation);
+                        prev.image().allocation = null;
+                    }
+                    prev.image().aliased = true;
+                    it.remove();
+                    reused = true;
+                }
+            }
+            TargetImage image = target.images[0];
+            bindImage(target, image);
+            if (reused) {
+                image.aliased = true;
+                aliasedTargetCount++;
+            }
+            active.add(new ActiveAlias(image, range[1]));
         }
     }
 
@@ -468,6 +579,9 @@ final class PackAttachments implements AutoCloseable {
             if (target.spec.clear()) {
                 for (TargetImage image : target.images) {
                     image.clearArmed = true;
+                    if (image.aliased) {
+                        image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    }
                 }
             }
         }

@@ -708,7 +708,12 @@ public record PackExecutionPlan(
          * window's, under the {@code gbuffers_hand} catalog program.
          */
         record HandPass(String name, List<String> inputTargets, List<String> outputTargets,
-                        BarrierSpec barrier) implements OrderedPass {
+                        BarrierSpec barrier, boolean depthEchoToDepthtex1) implements OrderedPass {
+            public HandPass(String name, List<String> inputTargets, List<String> outputTargets,
+                            BarrierSpec barrier) {
+                this(name, inputTargets, outputTargets, barrier, false);
+            }
+
             public HandPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);

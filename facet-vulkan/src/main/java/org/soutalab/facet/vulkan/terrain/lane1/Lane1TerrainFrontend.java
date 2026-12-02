@@ -1200,6 +1200,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     @Override
     public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer) {
+        drawPass(stream, kind, layer, null);
+    }
+
+    @Override
+    public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer,
+                         TerrainStageProgram program) {
         if (!context.drawIndirectCountEnabled()) {
             return;
         }
@@ -1212,6 +1218,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (shell != null) {
                 shell.bindTerrainProgram(streamIndex == 0
                         ? axisPrograms[kind.ordinal()] : generalPrograms[kind.ordinal()]);
+            } else if (program != null) {
+                TerrainStageProgram streamProgram = streamIndex == 0
+                        ? program
+                        : (program.generalStreamVariant() != null
+                                ? program.generalStreamVariant() : program);
+                stream.bindTerrainProgram(streamProgram);
             }
             int region = layer * 2 + streamIndex;
             VK12.vkCmdDrawIndirectCount(cmd, cullCommands[slot].buffer(),

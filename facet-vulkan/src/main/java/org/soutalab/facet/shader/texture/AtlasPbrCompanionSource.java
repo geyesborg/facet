@@ -103,6 +103,14 @@ public final class AtlasPbrCompanionSource {
     private static final AtomicLong GENERATIONS = new AtomicLong();
     private static final AtomicLong OFFERS = new AtomicLong();
     private static final AtomicReference<Companions> CURRENT = new AtomicReference<>();
+    /**
+     * R-351: when the block atlas stitches while no shader pack is active, composition
+     * is deferred into this one-shot callback so pack-OFF startups pay zero PBR PNG decode
+     * or mip-pyramid heap cost. Activating a pack invokes {@link #materializeIfDeferred()}
+     * before compilation so {@code MC_NORMAL_MAP} / {@code MC_SPECULAR_MAP} and the upload
+     * payload are ready on demand.
+     */
+    private static final AtomicReference<Runnable> DEFERRED_COMPOSER = new AtomicReference<>();
 
     private AtlasPbrCompanionSource() {
     }
@@ -111,11 +119,30 @@ public final class AtlasPbrCompanionSource {
     public static void offer(int atlasTextureId, int width, int height,
                              byte[][] normalsLevels, int normalsSprites,
                              byte[][] specularLevels, int specularSprites) {
+        DEFERRED_COMPOSER.set(null);
         CURRENT.set(new Companions(atlasTextureId, width, height,
                 normalsLevels, normalsSprites, specularLevels, specularSprites,
                 GENERATIONS.incrementAndGet(),
                 normalsLevels != null, specularLevels != null, false));
         OFFERS.incrementAndGet();
+    }
+
+    /** Registers a deferred stitch-time composer to run on demand when a pack activates (R-351). */
+    public static void registerDeferredComposer(Runnable composer) {
+        DEFERRED_COMPOSER.set(composer);
+    }
+
+    /** Runs and clears any pending deferred PBR companion composer (R-351). */
+    public static void materializeIfDeferred() {
+        Runnable pending = DEFERRED_COMPOSER.getAndSet(null);
+        if (pending != null) {
+            pending.run();
+        }
+    }
+
+    /** Whether a stitch-time PBR companion composition is currently deferred (R-351). */
+    public static boolean hasDeferredComposer() {
+        return DEFERRED_COMPOSER.get() != null;
     }
 
     /** The latest stitch's companions, or {@code null} when no stitch has offered any. */
@@ -125,6 +152,7 @@ public final class AtlasPbrCompanionSource {
 
     /** Drops the current supply (the state before the first stitch, and the test reset). */
     public static void clear() {
+        DEFERRED_COMPOSER.set(null);
         CURRENT.set(null);
     }
 

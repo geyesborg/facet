@@ -395,6 +395,35 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
     }
 
+    @Override
+    public boolean hasMainHandInputs() {
+        if (executor == null) {
+            return false;
+        }
+        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
+            if (isHandInput(input)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public void drawMainHandDepthOnly(VkCommandBuffer cmd,
+                                      org.soutalab.facet.core.shader.NonTerrainPackTarget target) {
+        if (executor == null) {
+            return;
+        }
+        resetBindDiff();
+        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
+            if (isHandInput(input)) {
+                // Depth-only echo into depthtex1 (R-333 Plan D): replay without
+                // re-consuming the ledger entry that drawMainHand already settled.
+                tryDraw(input, input.programName(), false, cmd, target);
+            }
+        }
+    }
+
     /**
      * Whether an input belongs to the shadow window's call for one translucency
      * phase: the kind casters, and the shadow supply sweep's inputs (R-176

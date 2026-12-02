@@ -41,10 +41,109 @@ final class PackDescriptorManager implements AutoCloseable {
     record LayoutBinding(int binding, DescriptorBindingPlan.Kind kind, int stageMask, int count) {
     }
 
-    /** One resolved descriptor write. Exactly one of the buffer / image shapes is used. */
-    record Write(int binding, DescriptorBindingPlan.Kind kind,
-                 long buffer, long bufferOffset, long bufferRange,
-                 long imageView, long sampler, int imageLayout) {
+    /**
+     * One resolved descriptor write (R-353: mutable reusable slot so per-frame
+     * descriptor resolution allocates zero short-lived records). Exactly one of
+     * the buffer / image shapes is used.
+     */
+    static final class Write {
+        private int binding;
+        private DescriptorBindingPlan.Kind kind;
+        private long buffer;
+        private long bufferOffset;
+        private long bufferRange;
+        private long imageView;
+        private long sampler;
+        private int imageLayout;
+
+        Write() {
+        }
+
+        Write(int binding, DescriptorBindingPlan.Kind kind,
+              long buffer, long bufferOffset, long bufferRange,
+              long imageView, long sampler, int imageLayout) {
+            set(binding, kind, buffer, bufferOffset, bufferRange, imageView, sampler, imageLayout);
+        }
+
+        Write set(int binding, DescriptorBindingPlan.Kind kind,
+                  long buffer, long bufferOffset, long bufferRange,
+                  long imageView, long sampler, int imageLayout) {
+            this.binding = binding;
+            this.kind = kind;
+            this.buffer = buffer;
+            this.bufferOffset = bufferOffset;
+            this.bufferRange = bufferRange;
+            this.imageView = imageView;
+            this.sampler = sampler;
+            this.imageLayout = imageLayout;
+            return this;
+        }
+
+        void copyFrom(Write other) {
+            set(other.binding, other.kind, other.buffer, other.bufferOffset,
+                    other.bufferRange, other.imageView, other.sampler, other.imageLayout);
+        }
+
+        boolean matches(Write other) {
+            return other != null
+                    && this.binding == other.binding
+                    && this.kind == other.kind
+                    && this.buffer == other.buffer
+                    && this.bufferOffset == other.bufferOffset
+                    && this.bufferRange == other.bufferRange
+                    && this.imageView == other.imageView
+                    && this.sampler == other.sampler
+                    && this.imageLayout == other.imageLayout;
+        }
+
+        int binding() { return binding; }
+        DescriptorBindingPlan.Kind kind() { return kind; }
+        long buffer() { return buffer; }
+        long bufferOffset() { return bufferOffset; }
+        long bufferRange() { return bufferRange; }
+        long imageView() { return imageView; }
+        long sampler() { return sampler; }
+        int imageLayout() { return imageLayout; }
+
+        Write setUniformBuffer(int binding, long buffer, long offset, long range) {
+            return set(binding, DescriptorBindingPlan.Kind.UNIFORM_BUFFER,
+                    buffer, offset, range, 0L, 0L, 0);
+        }
+
+        Write setStorageBuffer(int binding, long buffer, long offset, long range) {
+            return set(binding, DescriptorBindingPlan.Kind.STORAGE_BUFFER,
+                    buffer, offset, range, 0L, 0L, 0);
+        }
+
+        Write setCombinedImage(int binding, long imageView, long sampler) {
+            return set(binding, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                    0L, 0L, 0L, imageView, sampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+
+        Write setSampledImage(int binding, long imageView) {
+            return set(binding, DescriptorBindingPlan.Kind.SAMPLED_IMAGE,
+                    0L, 0L, 0L, imageView, 0L, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+
+        Write setSampledImageGeneral(int binding, long imageView) {
+            return set(binding, DescriptorBindingPlan.Kind.SAMPLED_IMAGE,
+                    0L, 0L, 0L, imageView, 0L, VK_IMAGE_LAYOUT_GENERAL);
+        }
+
+        Write setCombinedImageGeneral(int binding, long imageView, long sampler) {
+            return set(binding, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                    0L, 0L, 0L, imageView, sampler, VK_IMAGE_LAYOUT_GENERAL);
+        }
+
+        Write setStorageImage(int binding, long imageView) {
+            return set(binding, DescriptorBindingPlan.Kind.STORAGE_IMAGE,
+                    0L, 0L, 0L, imageView, 0L, VK_IMAGE_LAYOUT_GENERAL);
+        }
+
+        Write setSamplerOnly(int binding, long sampler) {
+            return set(binding, DescriptorBindingPlan.Kind.SAMPLER,
+                    0L, 0L, 0L, 0L, sampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
 
         static Write uniformBuffer(int binding, long buffer, long offset, long range) {
             return new Write(binding, DescriptorBindingPlan.Kind.UNIFORM_BUFFER,

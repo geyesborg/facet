@@ -142,6 +142,22 @@ public interface PackFrameEnvironment {
          */
         void drawMainHand(VkCommandBuffer cmd, NonTerrainPackTarget target);
 
+        /**
+         * Whether this frame's capture contains at least one hand input
+         * (R-333 Plan D: gates the optional depth-only hand echo into depthtex1).
+         */
+        default boolean hasMainHandInputs() {
+            return false;
+        }
+
+        /**
+         * Replays the hand inputs into a depth-only target (R-333 Plan D:
+         * echoes hand depth into {@code depthtex1} without touching color
+         * targets or double-consuming capture ledger entries).
+         */
+        default void drawMainHandDepthOnly(VkCommandBuffer cmd, NonTerrainPackTarget target) {
+        }
+
         Lane2Windows NONE = new Lane2Windows() {
             @Override
             public void drawShadow(VkCommandBuffer cmd, NonTerrainPackTarget target,

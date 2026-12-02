@@ -285,10 +285,9 @@ class PackUniformLayoutContractTest {
                 "the injected projection matrix is not a block member");
         assertTrue(members.stream().anyMatch(m -> m.name().equals("iris_ModelViewMatrix")),
                 "the injected model-view matrix is not a block member");
-        // The fullscreen vertex transform is the identity: the executor's quad
-        // is already in NDC, so coverage depends on no uniform value.
-        assertTrue(lowered.vertex().contains("return iris_Vertex;"),
-                "fullscreen ftransform is not the identity");
+        // The fullscreen vertex transform is the VBO-less triangle synthesized from gl_VertexIndex.
+        assertTrue(lowered.vertex().contains("return iris_fs_vertex();"),
+                "fullscreen ftransform is not the VBO-less fullscreen triangle");
 
         assertStageAgreement(bundle.vertexWords(), members, plan, "vertex");
         assertStageAgreement(bundle.fragmentWords(), members, plan, "fragment");

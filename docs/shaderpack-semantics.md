@@ -31,14 +31,20 @@ page is the statement and the comment is stale.
   the dump and the display is itself the anomaly signal. A dump-side
   cosmetic flip is forbidden, and so is strengthening the readback
   bypass (Neon ruling, 2026-12-01).
+- F5: Compute passes (`OrderedPass.ComputePass`, including `setup`,
+  `begin`, `shadowcomp`, `prepare`, `deferred`, `composite`, and
+  `final` compute companions) never participate in flip parity
+  (R-343 / issue #429 §8-1): they read and write storage images
+  in place on the read-side view, carry no `flipTargets` field, and
+  never flip ping-pong pairs.
 
 ## Depth textures
 
 | Texture | Content |
 |---|---|
 | `depthtex0` | The live depth: the frame's depth attachment itself. A sample reads the depth of everything drawn into it so far in the frame - by the post chain, the whole scene including the hand. |
-| `depthtex1` | Opaque snapshot: a copy of `depthtex0` taken after the opaque G-buffer half (solid/cutout terrain, sky, entities) and ahead of the deferred passes. |
-| `depthtex2` | Opaque-boundary snapshot: the same snapshot as `depthtex1` - both names sit at the one snapshot point after the opaque G-buffer half, ahead of the deferred passes, the translucent G-buffer half and the hand pass, so `depthtex2` is `depthtex1`'s image under a second name (an alias in the attachment tracker, not a second copy). Neither translucent content (translucent terrain, particles, weather, clouds, translucent entities) nor the hand ever enters it. |
+| `depthtex1` | Opaque + hand snapshot (no translucent): a copy of `depthtex0` taken after the opaque G-buffer half (solid/cutout terrain, sky, entities) and ahead of the deferred passes. When a pack consumes both `depthtex1` and `depthtex2` and hand inputs are present in the frame, `HandPass` echoes hand geometry depth-only into `depthtex1` (R-333 Plan D) so `depthtex1` carries opaque + hand while excluding translucent geometry. |
+| `depthtex2` | Opaque-boundary snapshot (no translucent, no hand): when a pack consumes only one of `depthtex1` / `depthtex2`, `depthtex2` aliases `depthtex1`'s image at zero cost (P0-2). When a pack consumes both `depthtex1` and `depthtex2`, `depthtex2` keeps its own opaque-only image snapshotted at the opaque boundary ahead of deferred, translucent, and hand passes, so neither translucent draws nor hand draws ever enter `depthtex2`. |
 
 - D1: Depth values are the Vulkan depth verbatim (`D32_SFLOAT`,
   copied without transform): 0.0 is the near plane, 1.0 is the far

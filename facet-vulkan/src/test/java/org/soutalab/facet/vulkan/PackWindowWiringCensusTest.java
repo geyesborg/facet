@@ -178,8 +178,8 @@ class PackWindowWiringCensusTest {
     @Test
     void seatedReturnUsesTheHeadDecisionAndBracketsTheFrameImage() throws IOException {
         String runtime = read(VULKAN + "pack/ShaderPackRuntime.java");
-        assertTrue(runtime.contains("seatAttemptDue = attemptDue;"));
-        assertTrue(runtime.contains("attemptDue = seatAttemptDue;"));
+        assertTrue(runtime.contains("seatState.seatAttemptDue = attemptDue;"));
+        assertTrue(runtime.contains("attemptDue = seatState.seatAttemptDue;"));
         int acquire = runtime.indexOf("sink.beginPackRecording(frameId)");
         int record = runtime.indexOf("recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot)");
         int release = runtime.indexOf("sink.endPackRecording()");
@@ -227,8 +227,8 @@ class PackWindowWiringCensusTest {
         assertTrue(recorder.contains("facet$flushCapturedUpTo(mark)"),
                 "the failure replay flushes up to the marker's watermark");
         String model = read(VULKAN + "ModelReplay.java");
-        assertTrue(model.contains("facet$captureModelInput(mesh, texture, projection, modelView, combineColor, lightCoord)"),
-                "the model mesh entry registers into the capture");
+        assertTrue(model.contains("facet$captureModelInput(mesh, texture, rawProjection, modelView, combineColor, lightCoord)"),
+                "the model mesh entry registers into the capture with raw OpenGL projection (R-358)");
         assertTrue(model.contains("lane2ModelDrawRefusals"),
                 "native model-list draws refused during a capture are counted");
     }

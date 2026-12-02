@@ -497,6 +497,7 @@ public final class FacetPackCompiler {
                 terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames, uniformPacker.layout(),
                 enablement, translucentCatalogNames);
         pruneUnreferencedSnapshots(renderTargets, passes, namedBindings);
+        refineColorPingPong(renderTargets, passes);
         PackExecutionPlan executionPlan = new PackExecutionPlan(
                 renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack),
                 new PackSkyWeatherDirectives(
@@ -504,7 +505,8 @@ public final class FacetPackCompiler {
                         directives.shouldRenderMoon(),
                         directives.shouldRenderStars(),
                         directives.shouldRenderSkyDisc(),
-                        directives.shouldRenderWeather()));
+                        directives.shouldRenderWeather(),
+                        directives.shouldRenderWeatherParticles()));
 
         ShaderLogger.LOGGER.info(
                 "Compiled shader pack: targets={}, uniforms={} ({} B), terrainPasses={}, nonTerrain={}, orderedPasses={}",
@@ -942,9 +944,77 @@ public final class FacetPackCompiler {
                     && copy.destinationTarget().equals("depthtex1"));
             renderTargets.removeIf(spec -> spec.name().equals("depthtex1")
                     || spec.name().equals("depthtex2"));
+        } else if (referenced.contains("depthtex1") && referenced.contains("depthtex2")) {
+            // R-333 (Plan D - hand depth echo): when a pack consumes both
+            // depthtex1 (no-translucent, with-hand) and depthtex2 (no-translucent,
+            // no-hand), keep depthtex2 distinct and arm the hand pass to echo
+            // hand depth into depthtex1 after drawing into depthtex0.
+            for (int i = 0; i < passes.size(); i++) {
+                if (passes.get(i) instanceof OrderedPass.HandPass hand) {
+                    passes.set(i, new OrderedPass.HandPass(
+                            hand.name(), hand.inputTargets(), hand.outputTargets(),
+                            hand.barrier(), true));
+                }
+            }
         }
         if (!referenced.contains("shadowtex1")) {
             renderTargets.removeIf(spec -> spec.name().equals("shadowtex1"));
+        }
+    }
+
+    /**
+     * P1-5: compute on-demand {@code pingPong} flags for {@code colortex0..N}
+     * from the compiled pass graph. Only targets actually flipped by a
+     * fullscreen pass or feedback-isolated (both sampled and written by a
+     * GBuffer/Hand stage) allocate a ping-pong pair; all other color targets
+     * allocate a single image, cutting VRAM and LLC pressure on iGPU/dGPU.
+     */
+    private static void refineColorPingPong(
+            List<RenderTargetSpec> renderTargets, List<OrderedPass> passes) {
+        Set<String> flipped = new LinkedHashSet<>();
+        for (OrderedPass pass : passes) {
+            if (pass instanceof OrderedPass.BeginPass p) {
+                flipped.addAll(p.flipTargets());
+            } else if (pass instanceof OrderedPass.PreparePass p) {
+                flipped.addAll(p.flipTargets());
+            } else if (pass instanceof OrderedPass.DeferredPass p) {
+                flipped.addAll(p.flipTargets());
+            } else if (pass instanceof OrderedPass.CompositePass p) {
+                flipped.addAll(p.flipTargets());
+            } else if (pass instanceof OrderedPass.GBufferPass p) {
+                for (String out : p.outputTargets()) {
+                    if (p.inputTargets().contains(out)) {
+                        flipped.add(out);
+                    }
+                }
+            } else if (pass instanceof OrderedPass.HandPass p) {
+                for (String out : p.outputTargets()) {
+                    if (p.inputTargets().contains(out)) {
+                        flipped.add(out);
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < renderTargets.size(); i++) {
+            RenderTargetSpec spec = renderTargets.get(i);
+            if (spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
+                    && spec.pingPong() != flipped.contains(spec.name())) {
+                renderTargets.set(i, new RenderTargetSpec(
+                        spec.name(),
+                        spec.kind(),
+                        spec.format(),
+                        spec.sizeScale(),
+                        flipped.contains(spec.name()),
+                        spec.clearColor(),
+                        spec.clear(),
+                        spec.mipmapEnabled(),
+                        spec.sizeScaleY(),
+                        spec.fixedWidth(),
+                        spec.fixedHeight(),
+                        spec.clearColorFromFog(),
+                        spec.nearestFilter(),
+                        spec.hardwareFiltering()));
+            }
         }
     }
 

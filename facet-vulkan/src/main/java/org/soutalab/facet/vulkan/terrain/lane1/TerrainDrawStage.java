@@ -40,6 +40,19 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     @FunctionalInterface
     public interface IndirectDrawSink {
         void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer);
+
+        /**
+         * P1-1: per-stream (axis + general) indirect draw dispatch carrying the
+         * caller's pack program pair so pack ON terrain uses GPU culling and
+         * {@code vkCmdDrawIndirectCount} instead of falling back to CPU loops.
+         */
+        default void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer,
+                              TerrainStageProgram program) {
+            if (program != null) {
+                stream.bindTerrainProgram(program);
+            }
+            drawPass(stream, kind, layer);
+        }
     }
 
     /** Compatibility for callers that consume the original per-pass list. */
@@ -234,11 +247,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     public void recordTerrainPassIndirect(VulkanCommandStream stream, TerrainPassKind kind,
                                           TerrainStageProgram program, ActiveRenderTargets targets) {
-        if (indirectSink == null || isTranslucent(kind)
-                || (program != null && program.generalStreamVariant() != null)) {
-            // The prebuilt GPU-cull regions bind one program for the whole pass; a
-            // program pair (Method A) needs the CPU path's per-stream binding instead.
-            // Translucent kinds also stay on the CPU path: the cull compute appends
+        if (indirectSink == null || isTranslucent(kind)) {
+            // Translucent kinds stay on the CPU path: the cull compute appends
             // commands in atomic order, which carries no back-to-front meaning, and the
             // CPU emission is the only seat that sorts (issue #429 section 3).
             recordTerrainPass(stream, kind, program, targets);
@@ -246,10 +256,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         stream.beginRendering(targets);
         try {
-            if (program != null) {
-                stream.bindTerrainProgram(program);
-            }
-            indirectSink.drawPass(stream, kind, layerOf(kind));
+            indirectSink.drawPass(stream, kind, layerOf(kind), program);
             Lane1SinkTrace.noteIndirectPass(
                     kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(), layerOf(kind));
         } finally {
@@ -299,6 +306,21 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     @Override
     public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
                                           TerrainStageProgram program) {
+        long activeFrameId = kind.isShadow() ? world.shadowFrameId() : world.mainFrameId();
+        // P1-1: when GPU dual-cull indirect commands are armed for the main view
+        // (non-shadow, non-translucent — translucent needs CPU back-to-front sort and
+        // shadow uses the shadow frustum / shadowCulling directives), dispatch axis and
+        // general indirect draw buffers directly inside the caller's rendering scope
+        // for both pack ON and pack OFF.
+        boolean useIndirect = indirectSink != null
+                && !kind.isShadow()
+                && !isTranslucent(kind)
+                && indirectArmed(activeFrameId);
+        if (useIndirect) {
+            indirectSink.drawPass(cmd, kind, layerOf(kind), program);
+            Lane1SinkTrace.noteIndirectPass(activeFrameId, layerOf(kind));
+            return;
+        }
         FrustumPlanes frustum = kind.isShadow() ? world.shadowFrustum() : world.mainFrustum();
         if (frustum == null) {
             throw new IllegalStateException("terrain pass " + kind + " recorded before its view "
