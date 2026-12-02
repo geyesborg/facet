@@ -59,9 +59,6 @@ public final class SectionMesher {
     /** Cells whose state carries baked-model (general) quads; gates {@link #emitGeneralQuads}. */
     private final long[] generalCells = new long[WORDS];
 
-    // TEMPORARY diagnostic budget (R-143 acceptance iteration).
-    private static final java.util.concurrent.atomic.AtomicInteger dynEmitDiagBudget =
-            new java.util.concurrent.atomic.AtomicInteger(24);
     private final long[] shifted = new long[WORDS];
     private final long[] mask = new long[WORDS];
     private final long[] singles = new long[WORDS];
@@ -912,46 +909,6 @@ public final class SectionMesher {
         boolean dynamic = count == 0 && data.isDynamicModel(state);
         if (dynamic) {
             count = snapshot.dynamicQuadCount(i);
-            if (dynEmitDiagBudget.getAndDecrement() > 0) {
-                // TEMPORARY diagnostic (R-143 acceptance iteration): prove the
-                // dynamic branch fires in the real build and what it reads.
-                StringBuilder tex = new StringBuilder();
-                for (int q = 0; q < count && q < 8; q++) {
-                    snapshot.readDynamicQuad(i, q, quadView);
-                    if (tex.length() > 0) {
-                        tex.append(',');
-                    }
-                    tex.append(quadView.textureIndex);
-                }
-                StringBuilder spans = new StringBuilder();
-                for (int q = 0; q < count && q < 4; q++) {
-                    snapshot.readDynamicQuad(i, q, quadView);
-                    float[] p = quadView.positions;
-                    spans.append(String.format(" [%.2f,%.2f,%.2f|%.2f,%.2f,%.2f]",
-                            p[0], p[1], p[2], p[9], p[10], p[11]));
-                }
-                StringBuilder uvs = new StringBuilder();
-                for (int q = 0; q < count && q < 8; q++) {
-                    snapshot.readDynamicQuad(i, q, quadView);
-                    int[] uv = quadView.uvPacked;
-                    uvs.append(String.format(" {%d:%d,%d|%d,%d}",
-                            quadView.textureIndex, uv[0], uv[1], uv[2], uv[3]));
-                }
-                StringBuilder shadeAlpha = new StringBuilder();
-                for (int q = 0; q < count && q < 8; q++) {
-                    snapshot.readDynamicQuad(i, q, quadView);
-                    shadeAlpha.append(String.format(" {%d:s%d,a%d,t%d}",
-                            quadView.textureIndex, quadView.shade, quadView.alpha,
-                            quadView.tintIndex));
-                }
-                shadeAlpha.append(String.format(" ownLight=%d/%d upLight=%d/%d",
-                        snapshot.skyLightAt(i), snapshot.blockLightAt(i),
-                        snapshot.skyLightAt(i + WorldSectionSnapshot.offset(TerrainDirs.UP)),
-                        snapshot.blockLightAt(i + WorldSectionSnapshot.offset(TerrainDirs.UP))));
-                System.out.println("[Facet] FACET_DYN_EMIT state=" + state
-                        + " cell=" + i + " dynCount=" + count + " tex=" + tex
-                        + " spans=" + spans + " uvs=" + uvs + " shadeAlpha=" + shadeAlpha);
-            }
         }
         if (count == 0) {
             return;

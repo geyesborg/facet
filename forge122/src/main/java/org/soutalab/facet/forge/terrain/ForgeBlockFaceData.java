@@ -912,7 +912,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // doesSideBlockRendering (see occludesFrom) - leaves occlude only
         // once applySolidify surrounds them (the mesher sets those bits itself).
         boolean fullCube = opaqueCube;
-        if (!fullCube && fullBox && model != null
+        if (!fullCube && fullBox && model != null && !t.dynamicModel[id]
                 && (block instanceof BlockLeaves || block instanceof BlockBreakable)
                 && modelIsFullCubeFaces(model, state)) {
             fullCube = true;
@@ -946,24 +946,20 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             // pool range stays empty and the axis path must not see the state
             // either (its face textures were never recorded and would read sprite
             // 0); the scanner captures each cell's quads from the extended state
-            // into the snapshot instead (see captureDynamicCell). The one thing the
-            // plain state's model still speaks for is the tint-index set - an
-            // authoring property of the model, not of the extended values - so the
-            // scanner can resolve this state's tints per cell exactly as it does
-            // for pooled states.
+            // into the snapshot instead (see captureDynamicCell).
+            //
+            // The model must not be queried AT ALL here, not even for the tint
+            // indices: a dynamic model may cache the first list it builds under a
+            // key that does not capture its per-cell inputs, and a build-time call
+            // - made with no world and no tile entity - then poisons every later
+            // call, the capture included. Measured on the compat-ie acceptance
+            // leg: IE's ModelConveyor.modelCache held exactly one entry, the
+            // variant built by this table's first plain-state call (a degenerate
+            // belt of vertical loop sheets), while the same model asked with a
+            // cell's extended state after a cache clear bakes the true flat belt.
+            // The tint-index set is therefore discovered at capture time, from
+            // the captured records themselves (see noteDynamicTintIndices).
             t.fullCube[id] = false;
-            IntArrayList tintIdx = new IntArrayList();
-            for (BakedQuad quad : safeQuads(model, state, null)) {
-                addTintIndex(tintIdx, quad.getTintIndex());
-            }
-            for (EnumFacing facing : EnumFacing.VALUES) {
-                for (BakedQuad quad : safeQuads(model, state, facing)) {
-                    addTintIndex(tintIdx, quad.getTintIndex());
-                }
-            }
-            if (!tintIdx.isEmpty()) {
-                t.tintIndices[id] = tintIdx.toIntArray();
-            }
             return;
         }
         if (t.fullCube[id]) {
@@ -1981,7 +1977,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * capture then bakes what the pool would have baked - and a missing model
      * captures nothing, the same degradation the pool build applies.
      */
-    public void captureDynamicCell(WorldSectionSnapshot snapshot, int cellIndex,
+    public void captureDynamicCell(WorldSectionSnapshot snapshot, int cellIndex, int stateId,
                                    IBlockState state, IBlockAccess world, BlockPos pos) {
         long started = System.nanoTime();
         IBlockState extended = state;
@@ -2022,246 +2018,92 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         dynNeedsCorrection);
                 snapshot.setDynamicCellQuads(cellIndex, dynPositions, dynMeta, dynUvs,
                         dynCullFaces);
+                // The state's tint-index set is discovered here, from the
+                // captured records - the table build must not query the model
+                // for it (see the fillRow bypass), and each record carries its
+                // quad's own tint index, so the set is exact for this variant.
+                noteDynamicTintIndices(stateId, dynMeta, written);
             }
         }
         dynCaptureCellsTotal++;
         dynCaptureQuadsTotal += written;
         dynCaptureNanosTotal += System.nanoTime() - started;
-        if (dynDiagBudget.getAndDecrement() > 0) {
-            // TEMPORARY diagnostic (R-143 acceptance iteration): the first
-            // captures print what the extended state actually produced, so a leg
-            // log separates "not flagged" from "flagged but baked plain".
-            StringBuilder seen = new StringBuilder();
-            for (int k = 0; k < written && k < 64; k++) {
-                int texture = dynMeta.getInt(k * 4);
-                TextureAtlasSprite sprite = sprites.spriteAt(texture);
-                String name = sprite == null ? "?" : sprite.getIconName();
-                if (seen.indexOf(name) < 0) {
-                    if (seen.length() > 0) {
-                        seen.append(',');
-                    }
-                    seen.append(name);
+    }
+
+    /**
+     * Tint-index sets of dynamic-model states, discovered at capture time: the
+     * table build cannot know them (it must not query a dynamic model at all -
+     * see the fillRow bypass), so each capture publishes the indices its own
+     * records carry and {@link #stateTintIndices} serves the union. The union
+     * is per state, not per variant: resolving an index a given cell's quads
+     * do not use costs one colour lookup and stores an unused extra tint,
+     * while missing one would render that cell's tinted quads white.
+     */
+    private final java.util.concurrent.ConcurrentHashMap<Integer, int[]> dynamicTintSets =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Folds one capture's record tint indices into the state's discovered set. */
+    private void noteDynamicTintIndices(int stateId, IntArrayList meta, int quads) {
+        if (stateId < 0) {
+            return;
+        }
+        IntArrayList found = null;
+        for (int q = 0; q < quads; q++) {
+            int tintIndex = meta.getInt(q * 4 + 2);
+            if (tintIndex != -1) {
+                if (found == null) {
+                    found = new IntArrayList();
+                }
+                if (!found.contains(tintIndex)) {
+                    found.add(tintIndex);
                 }
             }
-            // Full sprite census over ALL captured quads (counts per sprite),
-            // plus the extended state's unlisted values and the TE sighting -
-            // separates "belt never attached" from "attached but not drawn".
-            java.util.Map<String, Integer> census = new java.util.TreeMap<>();
-            for (int k = 0; k < written; k++) {
-                int texture = dynMeta.getInt(k * 4);
-                TextureAtlasSprite sprite = sprites.spriteAt(texture);
-                String name = sprite == null ? "?" : sprite.getIconName();
-                census.merge(name, 1, Integer::sum);
+        }
+        if (found == null) {
+            return;
+        }
+        synchronized (dynamicTintSets) {
+            int[] merged = unionTintIndices(dynamicTintSets.get(stateId), found);
+            if (merged != null) {
+                dynamicTintSets.put(stateId, merged);
             }
-            String unlisted = "-";
-            if (extended instanceof net.minecraftforge.common.property.IExtendedBlockState) {
-                StringBuilder ub = new StringBuilder();
-                for (net.minecraftforge.common.property.IUnlistedProperty<?> p
-                        : ((net.minecraftforge.common.property.IExtendedBlockState) extended)
-                                .getUnlistedNames()) {
-                    Object v = ((net.minecraftforge.common.property.IExtendedBlockState) extended)
-                            .getValue(p);
-                    if (ub.length() > 0) {
-                        ub.append(',');
-                    }
-                    ub.append(p.getName()).append('=')
-                            .append(v == null ? "null" : v.getClass().getSimpleName() + ':' + v);
-                }
-                unlisted = ub.toString();
-            }
-            Object te = null;
-            try {
-                te = world.getTileEntity(pos);
-            } catch (Throwable ignored) {
-            }
-            String facingInfo = "";
-            if (state.getBlock().getRegistryName() != null
-                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
-                StringBuilder fi = new StringBuilder(" pos=" + pos.getX() + "," + pos.getY()
-                        + "," + pos.getZ() + " stateProps=" + state.getProperties());
-                if (te != null) {
-                    try {
-                        java.lang.reflect.Method gf = te.getClass().getMethod("getFacing");
-                        fi.append(" teFacing=").append(gf.invoke(te));
-                    } catch (Throwable ignored) {
-                    }
-                }
-                facingInfo = fi.toString();
-            }
-            if (state.getBlock().getRegistryName() != null
-                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
-                // Cache-poison probe: clear IE's static modelCache reflectively,
-                // re-fetch with THIS cell's extended state (TE passthrough
-                // present) and print the missingno spans of the rebuilt variant.
-                try {
-                    java.lang.reflect.Field cacheField = Class.forName(
-                            "blusunrize.immersiveengineering.client.models.ModelConveyor")
-                            .getField("modelCache");
-                    java.util.Map<?, ?> cache = (java.util.Map<?, ?>) cacheField.get(null);
-                    int before = cache.size();
-                    cache.clear();
-                    StringBuilder rebuilt = new StringBuilder();
-                    for (net.minecraft.client.renderer.block.model.BakedQuad bq
-                            : model.getQuads(extended, null, 0L)) {
-                        if (bq.getSprite() == null || !String.valueOf(
-                                bq.getSprite().getIconName()).contains("missingno")) {
-                            continue;
-                        }
-                        int[] vd = bq.getVertexData();
-                        int stride = bq.getFormat().getIntegerSize();
-                        float mx0 = 9f, my0 = 9f, mz0 = 9f, mx1 = -9f, my1 = -9f, mz1 = -9f;
-                        for (int c = 0; c < 4; c++) {
-                            float px = Float.intBitsToFloat(vd[c * stride]);
-                            float py = Float.intBitsToFloat(vd[c * stride + 1]);
-                            float pz = Float.intBitsToFloat(vd[c * stride + 2]);
-                            mx0 = Math.min(mx0, px); mx1 = Math.max(mx1, px);
-                            my0 = Math.min(my0, py); my1 = Math.max(my1, py);
-                            mz0 = Math.min(mz0, pz); mz1 = Math.max(mz1, pz);
-                        }
-                        rebuilt.append(String.format(
-                                "%n    rebuilt face=%s x[%.2f,%.2f] y[%.2f,%.2f] z[%.2f,%.2f]",
-                                bq.getFace(), mx0, mx1, my0, my1, mz0, mz1));
-                    }
-                    System.out.println("[Facet] FACET_DYN_REBUILT cacheBefore=" + before
-                            + rebuilt);
-                } catch (Throwable t) {
-                    System.out.println("[Facet] FACET_DYN_REBUILT failed: " + t);
-                }
-            }
-            if (state.getBlock().getRegistryName() != null
-                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
-                // Declared face vs corner-0 vertex normal for the missingno quads
-                // of the null list, straight off the BakedQuads.
-                StringBuilder fn = new StringBuilder();
-                java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> raw =
-                        new java.util.ArrayList<>();
-                raw.addAll(model.getQuads(extended, null, 0L));
-                for (net.minecraft.util.EnumFacing f
-                        : net.minecraft.util.EnumFacing.values()) {
-                    fn.append(String.format("%n    -- list %s", f));
-                    for (net.minecraft.client.renderer.block.model.BakedQuad bq
-                            : model.getQuads(extended, f, 0L)) {
-                        if (bq.getSprite() == null || !String.valueOf(
-                                bq.getSprite().getIconName()).contains("missingno")) {
-                            continue;
-                        }
-                        int[] vd0 = bq.getVertexData();
-                        net.minecraft.client.renderer.vertex.VertexFormat fmt0 =
-                                bq.getFormat();
-                        int noff0 = -1;
-                        int boff0 = 0;
-                        for (net.minecraft.client.renderer.vertex.VertexFormatElement el
-                                : fmt0.getElements()) {
-                            if (el.getUsage() == net.minecraft.client.renderer.vertex
-                                    .VertexFormatElement.EnumUsage.NORMAL) {
-                                noff0 = boff0 / 4;
-                                break;
-                            }
-                            boff0 += el.getSize();
-                        }
-                        String nrm0 = "?";
-                        if (noff0 >= 0 && vd0.length >= noff0 + 1) {
-                            int p = vd0[noff0];
-                            nrm0 = String.format("(%.1f,%.1f,%.1f)",
-                                    ((byte) (p & 0xFF)) / 127f,
-                                    ((byte) ((p >> 8) & 0xFF)) / 127f,
-                                    ((byte) ((p >> 16) & 0xFF)) / 127f);
-                        }
-                        float sx = vd0.length >= 3 ? Float.intBitsToFloat(vd0[0]) : -9f;
-                        float sy = vd0.length >= 3 ? Float.intBitsToFloat(vd0[1]) : -9f;
-                        float sz = vd0.length >= 3 ? Float.intBitsToFloat(vd0[2]) : -9f;
-                        fn.append(String.format("%n    rawquad face=%s n0=%s p0=(%.2f,%.2f,%.2f)",
-                                bq.getFace(), nrm0, sx, sy, sz));
-                    }
-                }
-                for (net.minecraft.client.renderer.block.model.BakedQuad bq : raw) {
-                    if (bq.getSprite() == null || !String.valueOf(
-                            bq.getSprite().getIconName()).contains("missingno")) {
-                        continue;
-                    }
-                    int[] vd = bq.getVertexData();
-                    net.minecraft.client.renderer.vertex.VertexFormat fmt = bq.getFormat();
-                    int stride = fmt.getIntegerSize();
-                    int noff = -1;
-                    int boff = 0;
-                    for (net.minecraft.client.renderer.vertex.VertexFormatElement el
-                            : fmt.getElements()) {
-                        if (el.getUsage() == net.minecraft.client.renderer.vertex
-                                .VertexFormatElement.EnumUsage.NORMAL) {
-                            noff = boff / 4;
-                            break;
-                        }
-                        boff += el.getSize();
-                    }
-                    String nrm = "?";
-                    if (noff >= 0 && vd.length >= noff + 1) {
-                        int p = vd[noff];
-                        nrm = String.format("(%.2f,%.2f,%.2f)",
-                                ((byte) (p & 0xFF)) / 127f, ((byte) ((p >> 8) & 0xFF)) / 127f,
-                                ((byte) ((p >> 16) & 0xFF)) / 127f);
-                    }
-                    fn.append(String.format("%n    rawquad face=%s diffuse=%s n0=%s stride=%d",
-                            bq.getFace(), bq.shouldApplyDiffuseLighting(), nrm, stride));
-                }
-                System.out.println("[Facet] FACET_DYN_FACE" + fn);
-            }
-            StringBuilder spans = new StringBuilder();
-            for (int q = 0; q < written && q < 4; q++) {
-                spans.append(String.format(" [%.2f,%.2f,%.2f|%.2f,%.2f,%.2f]",
-                        dynPositions.getFloat(q * 12), dynPositions.getFloat(q * 12 + 1),
-                        dynPositions.getFloat(q * 12 + 2), dynPositions.getFloat(q * 12 + 9),
-                        dynPositions.getFloat(q * 12 + 10), dynPositions.getFloat(q * 12 + 11)));
-            }
-            if (state.getBlock().getRegistryName() != null
-                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
-                // Full per-quad dump for ONE conveyor cell: span, size, texture,
-                // cull tag - the model's actual output, undigested.
-                StringBuilder all = new StringBuilder();
-                for (int q = 0; q < written; q++) {
-                    float x0 = 9f, y0 = 9f, z0 = 9f, x1 = -9f, y1 = -9f, z1 = -9f;
-                    for (int c = 0; c < 4; c++) {
-                        float px = dynPositions.getFloat(q * 12 + c * 3);
-                        float py = dynPositions.getFloat(q * 12 + c * 3 + 1);
-                        float pz = dynPositions.getFloat(q * 12 + c * 3 + 2);
-                        x0 = Math.min(x0, px); x1 = Math.max(x1, px);
-                        y0 = Math.min(y0, py); y1 = Math.max(y1, py);
-                        z0 = Math.min(z0, pz); z1 = Math.max(z1, pz);
-                    }
-                    all.append(String.format("%n  q%d tex=%d cull=%d x[%.2f,%.2f] y[%.2f,%.2f] z[%.2f,%.2f]",
-                            q, dynMeta.getInt(q * 4), dynCullFaces.getByte(q),
-                            x0, x1, y0, y1, z0, z1));
-                    if (dynMeta.getInt(q * 4) == 30 && dynCullFaces.getByte(q) == -1) {
-                        all.append(String.format("%n    corners face=%d",
-                                dynMeta.getInt(q * 4 + 1)));
-                        for (int c = 0; c < 4; c++) {
-                            all.append(String.format(" (%.3f,%.3f,%.3f)",
-                                    dynPositions.getFloat(q * 12 + c * 3),
-                                    dynPositions.getFloat(q * 12 + c * 3 + 1),
-                                    dynPositions.getFloat(q * 12 + c * 3 + 2)));
-                        }
-                    }
-                }
-                System.out.println("[Facet] FACET_DYN_QUADS" + all);
-            }
-            System.out.println("[Facet] FACET_DYN_CAPTURE block="
-                    + state.getBlock().getRegistryName()
-                    + " extended=" + (extended != state)
-                    + " extClass=" + extended.getClass().getSimpleName()
-                    + " model=" + (model == null ? "null" : model.getClass().getName())
-                    + " quads=" + written + " sprites=" + seen
-                    + " census=" + census
-                    + " unlisted=[" + unlisted + "]"
-                    + " te=" + (te == null ? "null" : te.getClass().getSimpleName())
-                    + " spans=" + spans + facingInfo);
         }
     }
 
-    private static final java.util.concurrent.atomic.AtomicInteger dynDiagBudget =
-            new java.util.concurrent.atomic.AtomicInteger(24);
+    /**
+     * The union of a state's already-discovered tint indices with one capture's:
+     * the merged array, or null when the capture adds nothing new.
+     */
+    static int[] unionTintIndices(int[] existing, IntArrayList found) {
+        IntArrayList merged = new IntArrayList();
+        if (existing != null) {
+            for (int tintIndex : existing) {
+                merged.add(tintIndex);
+            }
+        }
+        boolean added = false;
+        for (int k = 0; k < found.size(); k++) {
+            int tintIndex = found.getInt(k);
+            if (!merged.contains(tintIndex)) {
+                merged.add(tintIndex);
+                added = true;
+            }
+        }
+        return added ? merged.toIntArray() : null;
+    }
 
-    /** Distinct baked tint indices for this state, or null when its model is untinted. */
+    /**
+     * Distinct baked tint indices for this state, or null when its model is
+     * untinted. Dynamic-model states answer from the capture-time discoveries
+     * (null until a first cell of the state has been captured); every other
+     * state's set is precomputed at build from its pooled records.
+     */
     int[] stateTintIndices(int state) {
-        return state >= 0 && state < stateCount ? tintIndices[state] : null;
+        if (state < 0 || state >= stateCount) {
+            return null;
+        }
+        int[] baked = tintIndices[state];
+        return baked != null ? baked : dynamicTintSets.get(state);
     }
 
     /**

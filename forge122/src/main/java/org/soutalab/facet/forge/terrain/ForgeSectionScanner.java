@@ -257,6 +257,23 @@ public final class ForgeSectionScanner {
                     int blockLight = blockData == null ? 0 : lightNibble(blockData, lx, ly, lz);
                     byte[] skyData = skyLightData[cx][cz][sy];
                     int skyLight = skyData == null ? 0 : lightNibble(skyData, lx, ly, lz);
+                    if (table.isDynamicModel(id) && WorldSectionSnapshot.isInner(x, y, z)) {
+                        // R-143: a dynamic model's quads depend on the extended
+                        // state, which exists only here, against the live world -
+                        // capture this cell's quads into the snapshot now, BEFORE
+                        // the tint resolution below: the capture is also where
+                        // the state's tint-index set is discovered (the table
+                        // build must not query the model at all), and this
+                        // cell's own tints resolve from that set. Apron cells
+                        // are never emitted by the mesher, so they are not
+                        // captured; their tint sets arrive via the sections they
+                        // are inner to. (The R-184 flag above is a different
+                        // sense of "dynamic" - actual-state resolution - and
+                        // the two do not interact: the capture reads the state
+                        // as resolved.)
+                        pos.setPos(wx, wy, wz);
+                        table.captureDynamicCell(snapshot, index, id, state, world, pos);
+                    }
                     int tint = WorldSectionSnapshot.NO_TINT;
                     if (table.isLiquid(id)) {
                         // R-106: liquids resolve index zero per cell outside the column cache.
@@ -281,17 +298,6 @@ public final class ForgeSectionScanner {
                     }
                     snapshot.setCell(index, id, blockLight, skyLight, tint);
                     snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
-                    if (table.isDynamicModel(id) && WorldSectionSnapshot.isInner(x, y, z)) {
-                        // R-143: a dynamic model's quads depend on the extended
-                        // state, which exists only here, against the live world -
-                        // capture this cell's quads into the snapshot now. Apron
-                        // cells are never emitted by the mesher, so they are not
-                        // captured. (The R-184 flag above is a different sense of
-                        // "dynamic" - actual-state resolution - and the two do not
-                        // interact: the capture reads the state as resolved.)
-                        pos.setPos(wx, wy, wz);
-                        table.captureDynamicCell(snapshot, index, state, world, pos);
-                    }
                 }
             }
         }

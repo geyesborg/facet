@@ -38,7 +38,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * cannot be pooled per state - the IE conveyor's model reads the belt entity out
  * of the extended state and bakes the missing sprite when the pool build calls it
  * with the plain registry state - so its quads are captured per cell from
- * {@code Block.getExtendedState} and emitted from the snapshot. These pins cover
+ * {@code Block.getExtendedState} and emitted from the snapshot. The build must
+ * not query such a model at all: the conveyor's model caches the first list it
+ * builds under a key blind to the tile entity, so the table build's plain-state
+ * call decided the geometry of every later call (measured on the acceptance
+ * leg: one cache entry, a degenerate belt; the extended-state build after a
+ * cache clear is the true flat belt). These pins cover
  * the three load-bearing pieces: the detection predicate, the capture conversion
  * (which must produce records identical to the pool's own {@code appendQuad}
  * conversion), and the snapshot store's round trip and per-fill reset. The wiring
@@ -336,12 +341,36 @@ class DynamicModelMeshContractTest {
         assertTrue(gate >= 0, "fillRow consults recordsGeometry on the state's render type");
         assertTrue(bypass > gate, "the dynamic bypass follows the render-type gate");
         assertTrue(fullCube > bypass, "the dynamic bypass precedes the full-cube shape recording");
+        // The bypass must not query the model at all: a dynamic model may cache
+        // its first-built list under a key blind to its per-cell inputs, so a
+        // build-time call poisons the capture's later calls (the IE conveyor's
+        // modelCache held exactly one, wrong, entry on the acceptance leg).
+        String bypassBody = source.substring(bypass, fullCube);
+        assertFalse(bypassBody.contains("safeQuads"),
+                "the dynamic bypass never calls getQuads with the plain state");
+        assertFalse(bypassBody.contains("appendQuad"),
+                "the dynamic bypass records no geometry");
+    }
+
+    @Test
+    void dynamicTintDiscoveryUnionsCaptureSetsWithoutDuplicates() {
+        IntArrayList found = new IntArrayList();
+        found.add(0);
+        found.add(3);
+        assertArrayEquals(new int[]{0, 3},
+                ForgeBlockFaceData.unionTintIndices(null, found));
+        assertArrayEquals(new int[]{0, 3, 5},
+                ForgeBlockFaceData.unionTintIndices(new int[]{0, 3},
+                        new IntArrayList(new int[]{3, 5})));
+        assertTrue(ForgeBlockFaceData.unionTintIndices(new int[]{0, 3},
+                        new IntArrayList(new int[]{3})) == null,
+                "a capture that adds nothing new leaves the set untouched");
     }
 
     @Test
     void scannerCapturesInnerDynamicCellsAndTheMesherEmitsTheCapturedRecords() throws IOException {
         String scanner = read("forge122/src/main/java/org/soutalab/facet/forge/terrain/ForgeSectionScanner.java");
-        assertTrue(scanner.contains("table.captureDynamicCell(snapshot, index, state, world, pos)"),
+        assertTrue(scanner.contains("table.captureDynamicCell(snapshot, index, id, state, world, pos)"),
                 "the scanner captures dynamic cells while it still has the world");
         String mesher = read("forge122/src/main/java/org/soutalab/facet/forge/terrain/SectionMesher.java");
         assertTrue(mesher.contains("snapshot.readDynamicQuad(i, q, quadView)"),
